@@ -270,6 +270,32 @@ describe('federation thread synchronization state', () => {
     );
   }
 
+  // A partial reverse page, not an authorization advertisement, reserves the
+  // local range and persists the remaining lower history gap.
+  async function scanReverseTail(
+    scannedThrough: number,
+    sourceNamespaceId = namespaceId,
+  ) {
+    const window = await states.resolveReverseWindow(
+      threadId,
+      sourceNamespaceId,
+    );
+    expect(window).not.toBeNull();
+    await database.db.transaction((tx) =>
+      FederationThreadSyncStateService.commitReverseBatchInTx(tx, {
+        threadId,
+        namespaceId: sourceNamespaceId,
+        authorizationEpoch: window!.authorizationEpoch,
+        gapId: window!.gapId,
+        beforeSeq: window!.beforeSeq,
+        scannedThrough,
+        throughSeq: window!.throughSeq,
+        closesGap: scannedThrough === window!.throughSeq,
+        writeMessages: async () => undefined,
+      }),
+    );
+  }
+
   async function createReader() {
     const [reader] = await database.db
       .insert(account)
@@ -294,7 +320,7 @@ describe('federation thread synchronization state', () => {
     return state;
   }
 
-  it('re-enters with a valid gap when the retained remote cursor is ahead of the local head', async () => {
+  it('re-enters from the retained remote cursor and reserves history only when a reverse page commits', async () => {
     await database.db
       .update(messageThread)
       .set({ curSeq: 50 })
@@ -333,10 +359,31 @@ describe('federation thread synchronization state', () => {
       authorizationEpoch: 1,
     });
     expect(
+      await states.resolveReverseWindow(threadId, namespaceId),
+    ).toMatchObject({
+      authorizationEpoch: 1,
+      gapId: null,
+      beforeSeq: 101,
+      throughSeq: 51,
+      messageSeqOffset: null,
+    });
+    expect(
+      await database.db.query.federationThreadHistoryGap.findMany({
+        where: eq(federationThreadHistoryGap.threadId, threadId),
+      }),
+    ).toEqual([]);
+    expect(
+      await database.db.query.messageThread.findFirst({
+        where: eq(messageThread.id, threadId),
+      }),
+    ).toMatchObject({ curSeq: 50 });
+
+    await scanReverseTail(75);
+    expect(
       await database.db.query.federationThreadHistoryGap.findFirst({
         where: eq(federationThreadHistoryGap.threadId, threadId),
       }),
-    ).toMatchObject({ startSeq: 51, endSeq: 100, messageSeqOffset: 0 });
+    ).toMatchObject({ startSeq: 51, endSeq: 74, messageSeqOffset: 0 });
     expect(
       await database.db.query.messageThread.findFirst({
         where: eq(messageThread.id, threadId),
@@ -344,7 +391,87 @@ describe('federation thread synchronization state', () => {
     ).toMatchObject({ curSeq: 100 });
   });
 
-  it('sets read from the reserved local window start, not subsequent forward targets', async () => {
+  it.each([false, true])(
+    'reserves a reverse tail ahead of the local allocator atomically (rollback: %s)',
+    async (rollback) => {
+      await database.db
+        .update(messageThread)
+        .set({ curSeq: 50 })
+        .where(eq(messageThread.id, threadId));
+      await database.db.insert(federationThreadSyncState).values({
+        threadId,
+        namespaceId,
+        messageTargetSeq: 110,
+        messageProcessedThroughSeq: 100,
+        authorizationEpoch: 0,
+      });
+      const commit = database.db.transaction(async (tx) => {
+        await FederationThreadSyncStateService.commitReverseBatchInTx(tx, {
+          threadId,
+          namespaceId,
+          authorizationEpoch: 0,
+          gapId: null,
+          beforeSeq: 111,
+          scannedThrough: 106,
+          throughSeq: 101,
+          closesGap: false,
+          writeMessages: async (_lock, resolveOffset) => {
+            const offset = await resolveOffset(110);
+            expect(offset).toBe(0);
+            await tx.insert(message).values(
+              withMessageDigest({
+                threadId,
+                seq: 110 + offset!,
+                originSeq: 110,
+                publisherNamespaceId: namespaceId,
+                creatorAccount: 'bob',
+                profileNamespaceId: namespaceId,
+                contentType: 'PURE_TEXT',
+                content: JSON.stringify({ text: 'resumed tail' }),
+                localState: 'STUB',
+                updatedAt: new Date(),
+              }),
+            );
+          },
+        });
+        if (rollback) throw new Error('abort reverse reservation');
+      });
+      if (rollback)
+        await expect(commit).rejects.toThrow('abort reverse reservation');
+      else await commit;
+
+      expect(
+        await database.db.query.messageThread.findFirst({
+          where: eq(messageThread.id, threadId),
+        }),
+      ).toMatchObject({ curSeq: rollback ? 50 : 110 });
+      expect(await states.require(threadId, namespaceId)).toMatchObject({
+        messageProcessedThroughSeq: rollback ? 100 : 110,
+      });
+      const gaps = await database.db.query.federationThreadHistoryGap.findMany({
+        where: eq(federationThreadHistoryGap.threadId, threadId),
+      });
+      const rows = await database.db.query.message.findMany({
+        where: eq(message.threadId, threadId),
+      });
+      if (rollback) {
+        expect(gaps).toEqual([]);
+        expect(rows).toEqual([]);
+      } else {
+        expect(gaps).toHaveLength(1);
+        expect(gaps[0]).toMatchObject({
+          startSeq: 101,
+          endSeq: 105,
+          messageSeqOffset: 0,
+          recoverable: true,
+        });
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ seq: 110, localState: 'STUB' });
+      }
+    },
+  );
+
+  it('preserves read positions when authorization and advertised targets change', async () => {
     const reader = await createReader();
     expect(reader).toMatchObject({
       lastReadSeq: 0,
@@ -360,18 +487,37 @@ describe('federation thread synchronization state', () => {
       database.db.query.accountThreadState.findFirst({
         where: eq(accountThreadState.id, reader.id),
       });
-    expect(await read()).toMatchObject({ lastReadSeq: 110, unreadCount: 0 });
+    expect(await read()).toMatchObject({ lastReadSeq: 0, unreadCount: 0 });
+    await database.db
+      .update(accountThreadState)
+      .set({ lastReadSeq: 7, unreadCount: 3 })
+      .where(eq(accountThreadState.id, reader.id));
     await initializeTail(200);
-    expect(await read()).toMatchObject({ lastReadSeq: 110 });
+    expect(await read()).toMatchObject({ lastReadSeq: 7, unreadCount: 3 });
     await database.db
       .update(messageThread)
       .set({ authorizationEpoch: 1, curSeq: 110 })
       .where(eq(messageThread.id, threadId));
     await initializeTail(200);
-    expect(await read()).toMatchObject({ lastReadSeq: 210 });
+    expect(await read()).toMatchObject({ lastReadSeq: 7, unreadCount: 3 });
+    expect(await states.require(threadId, namespaceId)).toMatchObject({
+      messageTargetSeq: 200,
+      messageProcessedThroughSeq: 0,
+      authorizationEpoch: 1,
+    });
+    expect(
+      await database.db.query.federationThreadHistoryGap.findMany({
+        where: eq(federationThreadHistoryGap.threadId, threadId),
+      }),
+    ).toEqual([]);
+    expect(
+      await database.db.query.messageThread.findFirst({
+        where: eq(messageThread.id, threadId),
+      }),
+    ).toMatchObject({ curSeq: 110 });
   });
 
-  it('rolls back read initialization with gap reservation and the source cursor', async () => {
+  it('rolls back authorization, lazy gap reservation and the source cursor without changing read positions', async () => {
     const reader = await createReader();
     const rollback = new Error('rollback window');
     await expect(
@@ -390,7 +536,33 @@ describe('federation thread synchronization state', () => {
           await tx.query.accountThreadState.findFirst({
             where: eq(accountThreadState.id, reader.id),
           }),
-        ).toMatchObject({ lastReadSeq: 100 });
+        ).toMatchObject({ lastReadSeq: 0 });
+        await FederationThreadSyncStateService.commitReverseBatchInTx(tx, {
+          threadId,
+          namespaceId,
+          authorizationEpoch: 0,
+          gapId: null,
+          beforeSeq: 101,
+          scannedThrough: 50,
+          throughSeq: 1,
+          closesGap: false,
+          writeMessages: async () => undefined,
+        });
+        expect(
+          await tx.query.federationThreadHistoryGap.findFirst({
+            where: eq(federationThreadHistoryGap.threadId, threadId),
+          }),
+        ).toMatchObject({ startSeq: 1, endSeq: 49 });
+        expect(
+          await tx.query.messageThread.findFirst({
+            where: eq(messageThread.id, threadId),
+          }),
+        ).toMatchObject({ curSeq: 100 });
+        expect(
+          await tx.query.federationThreadSyncState.findFirst({
+            where: eq(federationThreadSyncState.threadId, threadId),
+          }),
+        ).toMatchObject({ messageProcessedThroughSeq: 100 });
         throw rollback;
       }),
     ).rejects.toBe(rollback);
@@ -409,9 +581,14 @@ describe('federation thread synchronization state', () => {
         where: eq(messageThread.id, threadId),
       }),
     ).toMatchObject({ curSeq: 0 });
+    expect(
+      await database.db.query.federationThreadHistoryGap.findMany({
+        where: eq(federationThreadHistoryGap.threadId, threadId),
+      }),
+    ).toEqual([]);
   });
 
-  it('includes the newest advertised message in the inclusive reverse gap', async () => {
+  it('includes the newest advertised message in the reverse window without eagerly reserving a gap', async () => {
     await initializeTail(100);
 
     await expect(states.require(threadId, namespaceId)).resolves.toMatchObject({
@@ -421,16 +598,32 @@ describe('federation thread synchronization state', () => {
       deletionProcessedThroughSeq: 0,
       authorizationEpoch: 0,
     });
-    const [gap] = await database.db
-      .select()
-      .from(federationThreadHistoryGap)
-      .where(eq(federationThreadHistoryGap.threadId, threadId));
-    expect(gap).toMatchObject({ startSeq: 1, endSeq: 100, recoverable: true });
+    expect(
+      await states.resolveReverseWindow(threadId, namespaceId),
+    ).toMatchObject({
+      gapId: null,
+      beforeSeq: 101,
+      throughSeq: 1,
+      messageSeqOffset: null,
+    });
+    expect(
+      await database.db
+        .select()
+        .from(federationThreadHistoryGap)
+        .where(eq(federationThreadHistoryGap.threadId, threadId)),
+    ).toEqual([]);
+    expect(
+      await database.db.query.messageThread.findFirst({
+        where: eq(messageThread.id, threadId),
+      }),
+    ).toMatchObject({ curSeq: 0 });
   });
 
   it('commits STUB insertion and reverse gap shrink in one transaction', async () => {
     await initializeTail(100);
+    await scanReverseTail(100);
     const window = await states.resolveReverseWindow(threadId, namespaceId);
+    expect(window!.gapId).not.toBeNull();
     const writeMessages = vi.fn();
 
     await database.db.transaction((tx) =>
@@ -439,11 +632,13 @@ describe('federation thread synchronization state', () => {
         namespaceId,
         authorizationEpoch: 0,
         gapId: window!.gapId,
-        beforeSeq: 101,
+        beforeSeq: window!.beforeSeq,
         scannedThrough: 50,
-        throughSeq: 1,
+        throughSeq: window!.throughSeq,
         closesGap: false,
-        writeMessages: async () => {
+        writeMessages: async (_lock, resolveOffset) => {
+          const offset = await resolveOffset(99);
+          expect(offset).toBe(0);
           await tx.insert(message).values(
             withMessageDigest({
               threadId,
@@ -484,7 +679,9 @@ describe('federation thread synchronization state', () => {
 
   it('invalidates buffered facts on P2P deactivation without advancing the epoch on retries', async () => {
     await initializeTail(100);
+    await scanReverseTail(100);
     const window = await states.resolveReverseWindow(threadId, namespaceId);
+    expect(window!.gapId).not.toBeNull();
     const [pair] = await database.db
       .insert(relationshipPair)
       .values({
@@ -546,9 +743,9 @@ describe('federation thread synchronization state', () => {
           namespaceId,
           authorizationEpoch: 0,
           gapId: window!.gapId,
-          beforeSeq: 101,
+          beforeSeq: window!.beforeSeq,
           scannedThrough: 50,
-          throughSeq: 1,
+          throughSeq: window!.throughSeq,
           closesGap: false,
           writeMessages,
         }),
@@ -560,7 +757,10 @@ describe('federation thread synchronization state', () => {
       .select()
       .from(federationThreadHistoryGap)
       .where(eq(federationThreadHistoryGap.id, window!.gapId));
-    expect(gap).toMatchObject({ startSeq: 1, endSeq: 100 });
+    expect(gap).toMatchObject({ startSeq: 1, endSeq: 99 });
+    expect(await states.require(threadId, namespaceId)).toMatchObject({
+      messageProcessedThroughSeq: 100,
+    });
     expect(
       await database.db.query.messageThread.findFirst({
         where: eq(messageThread.id, threadId),
@@ -582,7 +782,9 @@ describe('federation thread synchronization state', () => {
 
   it('deletes the final gap when closing the last interval', async () => {
     await initializeTail(2);
+    await scanReverseTail(2);
     const window = await states.resolveReverseWindow(threadId, namespaceId);
+    expect(window!.gapId).not.toBeNull();
 
     await database.db.transaction((tx) =>
       FederationThreadSyncStateService.commitReverseBatchInTx(tx, {
@@ -590,9 +792,9 @@ describe('federation thread synchronization state', () => {
         namespaceId,
         authorizationEpoch: 0,
         gapId: window!.gapId,
-        beforeSeq: 3,
+        beforeSeq: window!.beforeSeq,
         scannedThrough: 1,
-        throughSeq: 1,
+        throughSeq: window!.throughSeq,
         closesGap: true,
         writeMessages: async () => undefined,
       }),
@@ -705,9 +907,21 @@ describe('federation thread synchronization state', () => {
             },
           ),
         );
+      // Both unscanned tails have a null gap ID. Commit a partial page for
+      // each publisher to exercise isolation of actual persisted reservations.
+      for (const sourceNamespaceId of [namespaceId, other.id]) {
+        expect(
+          await states.resolveReverseWindow(threadId, sourceNamespaceId),
+        ).toMatchObject({ gapId: null, beforeSeq: 11, throughSeq: 1 });
+        await scanReverseTail(10, sourceNamespaceId);
+      }
       const first = await states.resolveReverseWindow(threadId, namespaceId);
       const second = await states.resolveReverseWindow(threadId, other.id);
+      expect(first!.gapId).not.toBeNull();
+      expect(second!.gapId).not.toBeNull();
       expect(first!.gapId).not.toBe(second!.gapId);
+      expect(first!.messageSeqOffset).toBe(0);
+      expect(second!.messageSeqOffset).toBe(10);
       await database.db.transaction<unknown>((tx) =>
         mode === 'commit'
           ? FederationThreadSyncStateService.commitReverseBatchInTx(tx, {
@@ -715,7 +929,7 @@ describe('federation thread synchronization state', () => {
               namespaceId,
               authorizationEpoch: 0,
               gapId: first!.gapId,
-              beforeSeq: 11,
+              beforeSeq: first!.beforeSeq,
               scannedThrough: 1,
               throughSeq: 1,
               closesGap: true,
@@ -726,7 +940,7 @@ describe('federation thread synchronization state', () => {
               namespaceId,
               authorizationEpoch: 0,
               gapId: first!.gapId,
-              beforeSeq: 11,
+              beforeSeq: first!.beforeSeq,
             }),
       );
       await expect(
@@ -736,8 +950,9 @@ describe('federation thread synchronization state', () => {
         await states.resolveReverseWindow(threadId, other.id),
       ).toMatchObject({
         gapId: second!.gapId,
-        beforeSeq: 11,
+        beforeSeq: 10,
         throughSeq: 1,
+        messageSeqOffset: 10,
       });
     },
   );

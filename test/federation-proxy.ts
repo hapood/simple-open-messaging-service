@@ -52,8 +52,8 @@ export interface S2sProxy {
   /** Hold tombstone queries open while other federation traffic continues normally. */
   blockTombstoneFeed: (blocked: boolean) => void;
   blockedTombstoneFeedCount: () => number;
-  /** Hold only reverse message queries (`before` cursor) while forward synchronization continues. */
-  blockReverseMessages: (blocked: boolean) => void;
+  /** Hold reverse queries, optionally only older pages at or below an exclusive cursor. */
+  blockReverseMessages: (blocked: boolean, beforeAtMost?: number) => void;
   blockedReverseMessageCount: () => number;
   /** Hold state-feed GETs while feed-heads wake-ups continue. Used to prove
    * a mirror does not activate a join before the origin confirms GROUP_META. */
@@ -96,6 +96,7 @@ export function startS2sProxy(appAPort: number): Promise<S2sProxy> {
     let tombstoneFeedBlocked = false;
     const blockedTombstoneFeeds = new Set<() => void>();
     let reverseMessagesBlocked = false;
+    let reverseBeforeAtMost: number | undefined;
     const blockedReverseMessages = new Set<() => void>();
     let stateFeedBlocked = false;
     const blockedStateFeeds = new Set<() => void>();
@@ -335,7 +336,12 @@ export function startS2sProxy(appAPort: number): Promise<S2sProxy> {
         req.once('aborted', () => blockedTombstoneFeeds.delete(resume));
         return;
       }
-      if (isReverseMessageQuery && reverseMessagesBlocked) {
+      if (
+        isReverseMessageQuery &&
+        reverseMessagesBlocked &&
+        (reverseBeforeAtMost === undefined ||
+          Number(requestUrl.searchParams.get('before')) <= reverseBeforeAtMost)
+      ) {
         const resume = (): void => {
           blockedReverseMessages.delete(resume);
           relay();
@@ -420,8 +426,9 @@ export function startS2sProxy(appAPort: number): Promise<S2sProxy> {
           }
         },
         blockedTombstoneFeedCount: () => blockedTombstoneFeeds.size,
-        blockReverseMessages: (blocked: boolean) => {
+        blockReverseMessages: (blocked: boolean, beforeAtMost?: number) => {
           reverseMessagesBlocked = blocked;
+          reverseBeforeAtMost = beforeAtMost;
           if (!blocked) {
             for (const resume of [...blockedReverseMessages]) resume();
           }

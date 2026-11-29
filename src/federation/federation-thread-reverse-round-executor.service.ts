@@ -313,6 +313,11 @@ export class FederationThreadReverseRoundExecutorService {
       batch.response,
       batch.prefetchedForwardClosures,
       context.authorizationEpoch,
+      {
+        direction: 'reverse',
+        before: batch.before,
+        ...(batch.through === undefined ? {} : { through: batch.through }),
+      },
       signal,
     );
     signal.throwIfAborted();

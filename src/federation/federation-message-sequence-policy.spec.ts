@@ -27,13 +27,30 @@ describe('calculatePublisherReservationOffset', () => {
     expect(102 + offset).toBe(113);
   });
 
-  it('rejects negative offsets rather than clamping them', () => {
-    expect(() =>
-      calculatePublisherReservationOffset({
-        firstOriginSeq: 101,
-        curSeq: 50,
+  it.each([
+    { firstOriginSeq: 0, curSeq: 0 },
+    { firstOriginSeq: 1, curSeq: -1 },
+    { firstOriginSeq: 1.5, curSeq: 0 },
+    { firstOriginSeq: 1, curSeq: Number.MAX_SAFE_INTEGER },
+    { firstOriginSeq: 1, curSeq: Number.MAX_SAFE_INTEGER - 1 },
+  ])('rejects invalid or exhausted reservation coordinates: %j', (params) => {
+    expect(() => calculatePublisherReservationOffset(params)).toThrow();
+  });
+
+  it('preserves publisher coordinates when its cursor leads the local tail', () => {
+    const offset = calculatePublisherReservationOffset({
+      firstOriginSeq: 101,
+      curSeq: 50,
+    });
+    expect(offset).toBe(0);
+    expect(
+      mapFederationOriginSequence(101, {
+        kind: 'MAP_ORIGIN',
+        beforeSeq: 103,
+        throughSeq: 101,
+        messageSeqOffset: offset,
       }),
-    ).toThrow('non-negative');
+    ).toBe(101);
   });
 });
 

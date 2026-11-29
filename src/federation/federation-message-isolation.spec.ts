@@ -232,6 +232,7 @@ describe('federation message context isolation', () => {
         },
         new Map(),
         1,
+        { direction: 'forward', after: 0, through: 70 },
         new AbortController().signal,
       );
 
@@ -288,6 +289,7 @@ describe('federation message context isolation', () => {
         },
         new Map(),
         1,
+        { direction: 'forward', after: 0, through: 1 },
         new AbortController().signal,
       ),
     ).rejects.toThrow('database unavailable');
@@ -799,6 +801,7 @@ describe('federation message context isolation', () => {
       },
       new Map(),
       1,
+      { direction: 'forward', after: 0, through: 7 },
       new AbortController().signal,
     );
 
@@ -867,6 +870,7 @@ describe('federation message context isolation', () => {
       },
       new Map(),
       1,
+      { direction: 'forward', after: 0, through: 70 },
       new AbortController().signal,
     );
 
@@ -925,9 +929,138 @@ describe('federation message context isolation', () => {
         },
         new Map(),
         1,
+        { direction: 'forward', after: 0, through: 1 },
         new AbortController().signal,
       ),
     ).rejects.toThrow('friend/thread is absent');
+  });
+
+  it('rejects prepared messages outside or out of order for the requested interval', async () => {
+    const { service } = createMessagePageService();
+    const makePreparation = () =>
+      new FederationInboundMessagePreparationService(
+        {
+          db: {
+            transaction: vi.fn(async (run: (tx: unknown) => unknown) =>
+              run({
+                query: {
+                  message: { findMany: vi.fn().mockResolvedValue([]) },
+                },
+              }),
+            ),
+          },
+        } as never,
+        service,
+        {
+          resolveMessage: vi.fn().mockResolvedValue({
+            threadId: 9,
+            creatorAccount: 'bob',
+            profileNamespaceId: 12,
+            authority: 'PEER',
+            recipients: [7],
+            toAccount: 'alice',
+          }),
+        } as never,
+        { process: vi.fn() } as never,
+      );
+    const makeResponse = (seqs: number[], scannedThrough: number) => ({
+      threadId: 9,
+      peerDomain: 'peer.test',
+      peerToken: {
+        domain: 'peer.test',
+        namespaceId: 9,
+        peerAssignedLocalNamespaceId: 12,
+        rootPublicKey: 'root',
+      },
+      data: {
+        messages: seqs.map((seq) => ({
+          ...item(String(seq)),
+          author: { ref: 'THREAD_ACCOUNT' as const, namespaceId: 0 },
+          originSeq: null,
+          originCreatedAt: null,
+        })),
+        scannedThrough,
+        hasMore: false,
+      },
+    });
+
+    // Forward: (10, 20] rejects seq <= 10, seq > 20, and non-ascending order
+    await expect(
+      makePreparation().prepare(
+        makeResponse([10], 20),
+        new Map(),
+        1,
+        { direction: 'forward', after: 10, through: 20 },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('outside the requested forward interval');
+    await expect(
+      makePreparation().prepare(
+        makeResponse([21], 20),
+        new Map(),
+        1,
+        { direction: 'forward', after: 10, through: 20 },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('outside the requested forward interval');
+    await expect(
+      makePreparation().prepare(
+        makeResponse([15, 14], 20),
+        new Map(),
+        1,
+        { direction: 'forward', after: 10, through: 20 },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('outside the requested forward interval');
+
+    // Untruncated forward: (10, +∞) checks only the open side and strict ascending order
+    const openForward = await makePreparation().prepare(
+      makeResponse([11, 25], 25),
+      new Map(),
+      1,
+      { direction: 'forward', after: 10 },
+      new AbortController().signal,
+    );
+    expect(openForward.map((entry) => entry.item.seq)).toEqual([11, 25]);
+
+    // Reverse: [10, 20) rejects seq >= 20, seq < 10, and non-descending order
+    await expect(
+      makePreparation().prepare(
+        makeResponse([20], 10),
+        new Map(),
+        1,
+        { direction: 'reverse', before: 20, through: 10 },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('outside the requested reverse interval');
+    await expect(
+      makePreparation().prepare(
+        makeResponse([9], 10),
+        new Map(),
+        1,
+        { direction: 'reverse', before: 20, through: 10 },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('outside the requested reverse interval');
+    await expect(
+      makePreparation().prepare(
+        makeResponse([12, 15], 10),
+        new Map(),
+        1,
+        { direction: 'reverse', before: 20, through: 10 },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('outside the requested reverse interval');
+
+    // Untruncated reverse: (-∞, 20) checks only the open side and strict descending order
+    const openReverse = await makePreparation().prepare(
+      makeResponse([19, 1], 1),
+      new Map(),
+      1,
+      { direction: 'reverse', before: 20 },
+      new AbortController().signal,
+    );
+    expect(openReverse.map((entry) => entry.item.seq)).toEqual([19, 1]);
   });
 
   it('keeps a publisher-local group author as the local marker', () => {

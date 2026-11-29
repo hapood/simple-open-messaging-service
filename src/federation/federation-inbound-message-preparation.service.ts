@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { and, eq, inArray } from 'drizzle-orm';
 import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
@@ -13,6 +13,20 @@ import { FederationInboundMessageReceiptService } from './federation-inbound-mes
 import { FederationInboundMessageRouteService } from './federation-inbound-message-route.service.js';
 import type { FederationMessageQueryPage } from './federation-message-feed.service.js';
 import type { FederationThreadResourceResponse } from './federation-thread-resource-client.service.js';
+
+export type MessageRequestInterval =
+  | {
+      /** Forward request interval `(after, through]`, or `(after, +∞)` when untruncated. */
+      direction: 'forward';
+      after: number;
+      through?: number;
+    }
+  | {
+      /** Reverse request interval `[through, before)`, or `(-∞, before)` when untruncated. */
+      direction: 'reverse';
+      before: number;
+      through?: number;
+    };
 
 /** Completes receipts and filters known coordinates before the message write transaction. */
 @Injectable()
@@ -32,9 +46,11 @@ export class FederationInboundMessagePreparationService {
     response: FederationThreadResourceResponse<FederationMessageQueryPage>,
     prefetchedForwardClosures: ReadonlyMap<number, InboundForwardWireBundle>,
     authorizationEpoch: number,
+    requestInterval: MessageRequestInterval,
     signal: AbortSignal,
   ): Promise<readonly PreparedMessageWrite[]> {
     signal.throwIfAborted();
+    this.assertValidRequestInterval(requestInterval);
     const prepared = this.pages.prepare(
       response.peerDomain,
       response.data.messages,
@@ -64,7 +80,17 @@ export class FederationInboundMessagePreparationService {
               });
         const known = new Set(existing.map((row) => row.originSeq));
         const routed = [];
+        let previousSeq =
+          requestInterval.direction === 'forward'
+            ? requestInterval.after
+            : requestInterval.before;
         for (const entry of prepared) {
+          this.assertSeqInRequestInterval(
+            entry.item.seq,
+            previousSeq,
+            requestInterval,
+          );
+          previousSeq = entry.item.seq;
           let route;
           try {
             route = await this.routes.resolveMessage(
@@ -138,5 +164,60 @@ export class FederationInboundMessagePreparationService {
       }
     }
     return messages;
+  }
+
+  private assertValidRequestInterval(interval: MessageRequestInterval): void {
+    if (interval.direction === 'forward') {
+      if (
+        !Number.isSafeInteger(interval.after) ||
+        interval.after < 0 ||
+        (interval.through !== undefined &&
+          (!Number.isSafeInteger(interval.through) ||
+            interval.through < interval.after))
+      ) {
+        throw new Error('invalid forward message request interval');
+      }
+      return;
+    }
+    if (
+      !Number.isSafeInteger(interval.before) ||
+      interval.before < 1 ||
+      (interval.through !== undefined &&
+        (!Number.isSafeInteger(interval.through) ||
+          interval.through < 1 ||
+          interval.through >= interval.before))
+    ) {
+      throw new Error('invalid reverse message request interval');
+    }
+  }
+
+  private assertSeqInRequestInterval(
+    seq: number,
+    previousSeq: number,
+    interval: MessageRequestInterval,
+  ): void {
+    if (interval.direction === 'forward') {
+      if (
+        seq <= previousSeq ||
+        (interval.through !== undefined && seq > interval.through)
+      ) {
+        throw new BusinessException(
+          BusinessCode.FEDERATION_MALFORMED,
+          'prepared message sequence is outside the requested forward interval',
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      return;
+    }
+    if (
+      seq >= previousSeq ||
+      (interval.through !== undefined && seq < interval.through)
+    ) {
+      throw new BusinessException(
+        BusinessCode.FEDERATION_MALFORMED,
+        'prepared message sequence is outside the requested reverse interval',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
   }
 }

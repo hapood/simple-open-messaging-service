@@ -88,6 +88,11 @@ export class FederationThreadForwardRoundExecutorService {
                 messageBatch.response,
                 messageBatch.prefetchedForwardClosures,
                 authorizationEpoch,
+                {
+                  direction: 'forward',
+                  after: messageBatch.after,
+                  through: messageBatch.frozenTargetSeq,
+                },
                 signal,
               )
             : [];

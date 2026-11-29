@@ -207,6 +207,7 @@ describe('group origin rejects mirror copies as processing receipts', () => {
       },
       new Map(),
       0,
+      { direction: 'forward', after: item.seq - 1, through: item.seq },
       new AbortController().signal,
     );
     if (prepared.length === 0) return [];

@@ -64,10 +64,6 @@ export class FederationInboundMessageCommitService {
       right < left
     )
       throw new Error('invalid processed message interval');
-    for (const prepared of params.messages) {
-      if (prepared.item.seq <= left || prepared.item.seq > right)
-        throw new Error('prepared message is outside the processed interval');
-    }
     const head = await tx.execute<{ seq: number }>(sql`
       SELECT COALESCE(MAX(seq), 0)::integer AS seq FROM "Message"
       WHERE "threadId" = ${threadId}

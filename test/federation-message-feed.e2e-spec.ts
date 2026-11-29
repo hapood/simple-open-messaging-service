@@ -369,6 +369,70 @@ describe('FederationMessageFeedService thread query', () => {
     });
   });
 
+  it.each([undefined, 0, 1, 2, 3, 4])(
+    'enforces the history floor during reverse pagination with through=%s',
+    async (through) => {
+      const { alice, namespaceId, thread } = await seed();
+      for (let seq = 1; seq <= 5; seq++) {
+        await append(thread.id, alice, seq, namespaceId);
+      }
+      await database.db
+        .update(threadAudience)
+        .set({ messageAccessAfterSeq: 2 })
+        .where(
+          and(
+            eq(threadAudience.threadId, thread.id),
+            eq(threadAudience.targetNamespaceId, namespaceId),
+          ),
+        );
+
+      const selector = {
+        type: 'P2P' as const,
+        account: 'alice',
+        peerAccount: 'bob',
+      };
+      const queryStart = through ?? 3;
+      const expected = [5, 4, 3].filter((seq) => seq >= queryStart);
+      const fullPage = await service.query(
+        namespaceId,
+        selector,
+        undefined,
+        100,
+        through,
+        true,
+        6,
+      );
+      assertMessagePage(fullPage);
+      expect(fullPage.messages.map((row) => row.seq)).toEqual(expected);
+      expect(fullPage.scannedThrough).toBe(queryStart);
+      expect(fullPage.hasMore).toBe(false);
+
+      let before = 6;
+      for (const [index, seq] of expected.entries()) {
+        const page = await service.query(
+          namespaceId,
+          selector,
+          undefined,
+          1,
+          through,
+          true,
+          before,
+        );
+        assertMessagePage(page);
+        expect(page.messages.map((row) => row.seq)).toEqual([seq]);
+        const hasMore = index + 1 < expected.length;
+        expect(page.hasMore).toBe(hasMore);
+        expect(page.scannedThrough).toBe(hasMore ? seq : queryStart);
+        if (through !== undefined) {
+          // Bounded reverse consumers require exhaustion at the requested bound,
+          // even when the publisher excludes an unauthorized history prefix.
+          expect(page.hasMore).toBe(page.scannedThrough > through);
+        }
+        before = page.scannedThrough;
+      }
+    },
+  );
+
   it('describes optional LINK artwork referenced by wire content', async () => {
     const { alice, namespaceId, thread } = await seed();
     const digest = 'a'.repeat(64);

@@ -155,7 +155,10 @@ describe('federation durable missed transport (two nodes)', () => {
             ),
           });
         expect(syncState?.messageTargetSeq).toBe(received!.originSeq);
-        expect(syncState?.messageProcessedThroughSeq).toBe(0);
+        // Message persistence and the processed cursor commit atomically.
+        expect(syncState?.messageProcessedThroughSeq).toBe(
+          syncState?.messageTargetSeq,
+        );
       },
       { timeout: 5000 },
     );
@@ -278,7 +281,10 @@ describe('federation durable missed transport (two nodes)', () => {
         expect(syncState?.messageTargetSeq).toBeGreaterThanOrEqual(
           stagedMessage!.originSeq!,
         );
-        expect(syncState?.messageProcessedThroughSeq).toBe(0);
+        // Pending bytes do not hold back the committed message cursor.
+        expect(syncState?.messageProcessedThroughSeq).toBe(
+          syncState?.messageTargetSeq,
+        );
         const progress = await appB.database.query.fileSyncProgress.findFirst({
           where: eq(fileSyncProgress.batchId, batchId),
         });
@@ -426,7 +432,10 @@ describe('federation durable missed transport (two nodes)', () => {
         expect(syncState?.messageTargetSeq).toBeGreaterThanOrEqual(
           stagedMessage!.originSeq!,
         );
-        expect(syncState?.messageProcessedThroughSeq).toBe(0);
+        // Pending bytes do not hold back the committed message cursor.
+        expect(syncState?.messageProcessedThroughSeq).toBe(
+          syncState?.messageTargetSeq,
+        );
         const progress = await appB.database.query.fileSyncProgress.findFirst({
           where: eq(fileSyncProgress.batchId, batchId),
         });
@@ -503,7 +512,7 @@ describe('federation durable missed transport (two nodes)', () => {
           });
         expect(state).toBeDefined();
         expect(state!.messageTargetSeq).toBeGreaterThan(0);
-        expect(state!.messageProcessedThroughSeq).toBe(0);
+        expect(state!.messageProcessedThroughSeq).toBe(state!.messageTargetSeq);
         return state!;
       },
       { timeout: 10_000, interval: 100 },

@@ -18,11 +18,10 @@ export function calculatePublisherReservationOffset(
     )
       throw new Error(`invalid reservation coordinate: ${label}`);
   }
-  const offset = params.curSeq + 1 - params.firstOriginSeq;
-  if (!Number.isSafeInteger(offset) || offset < 0)
-    throw new Error(
-      'publisher reservation offset must be a non-negative integer',
-    );
+  // Filtered publisher coordinates and resumed access can lead the local tail.
+  // Preserve those coordinates with offset zero instead of rejecting the range;
+  // reserving its end advances the local allocator past the intervening holes.
+  const offset = Math.max(0, params.curSeq + 1 - params.firstOriginSeq);
   assertThreadSequence(
     params.firstOriginSeq + offset,
     'first reserved local seq',

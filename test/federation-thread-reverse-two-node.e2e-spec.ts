@@ -25,7 +25,6 @@ import {
   accountThreadState,
   clientStateFeed,
   deletedMessage,
-  messageTombstone,
   federationThreadHistoryGap,
   federationThreadSyncState,
   groupMetaMemberFeed,
@@ -38,6 +37,7 @@ import {
   identityNamespace,
 } from '../src/database/schema.js';
 import { FEDERATION_HISTORY_ACCESS_SETTING_KEY } from '../src/federation/federation-history-access-setting.js';
+import { FEDERATION_THREAD_ROUND_DEFAULT_TAKE } from '../src/federation/federation-thread-round.constants.js';
 import {
   bootFederationPair,
   FED_DOMAIN_A,
@@ -182,6 +182,56 @@ describe('federation reverse thread rounds (two nodes)', () => {
     await appB?.close();
     await proxy?.close();
   });
+
+  async function seedHistory(threadId: number, texts: string[]): Promise<void> {
+    // One real send supplies the exact author/profile fixture. Bulk historical
+    // rows avoid exercising the HTTP burst limiter while filling multiple pages
+    // before any remote audience exists.
+    const sent = await request(appA.baseUrl)
+      .post('/api/v1/send-message')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        threadId,
+        content: JSON.stringify({ text: texts[0] }),
+        contentType: ContentType.PURE_TEXT,
+        clientMessageId: randomUUID(),
+      });
+    expect(sent.body.code).toBe(BusinessCode.OK);
+    const source = await appA.database.query.message.findFirst({
+      where: and(
+        eq(message.threadId, threadId),
+        eq(message.seq, sent.body.data.seq),
+      ),
+    });
+    expect(source).toBeDefined();
+    await appA.database.transaction(async (tx) => {
+      const [thread] = await tx
+        .update(messageThread)
+        .set({ curSeq: sql`${messageThread.curSeq} + ${texts.length - 1}` })
+        .where(eq(messageThread.id, threadId))
+        .returning({ seq: messageThread.curSeq });
+      await tx.insert(message).values(
+        withMessageDigest(
+          texts.slice(1).map((text, index) => {
+            const seq = thread.seq - texts.length + 2 + index;
+            return {
+              threadId,
+              seq,
+              originSeq: seq,
+              publisherNamespaceId: 0,
+              creatorAccount: source!.creatorAccount,
+              profileNamespaceId: source!.profileNamespaceId,
+              profileRev: source!.profileRev,
+              contentType: ContentType.PURE_TEXT,
+              content: JSON.stringify({ text }),
+              localState: 'READY' as const,
+              updatedAt: new Date(),
+            };
+          }),
+        ),
+      );
+    });
+  }
 
   async function createJoinedFederatedGroup(
     name: string,
@@ -365,6 +415,15 @@ describe('federation reverse thread rounds (two nodes)', () => {
         take: 1,
       });
     expect(queried.body.code).toBe(BusinessCode.OK);
+    // Storage retains the publisher coordinate and digest even though the body
+    // was withdrawn before this mirror was authorized. The client projection
+    // retains that coordinate rather than inventing a local target sequence.
+    const storedQuote = JSON.parse(mirror.content).quote;
+    expect(storedQuote).toEqual({
+      seq: sourceSeq,
+      namespaceId: mirror.publisherNamespaceId,
+      digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
     expect(JSON.parse(queried.body.data.messages[0].content)).toMatchObject({
       text: 'late-join-quote',
       quote: { namespaceId: mirror.publisherNamespaceId, originSeq: sourceSeq },
@@ -675,23 +734,11 @@ describe('federation reverse thread rounds (two nodes)', () => {
     expect(originGroup).toBeDefined();
 
     // Seed history before the authorization snapshot initializes the mirror.
-    const historicalTexts = [
-      'reverse-history-one',
-      'reverse-history-two',
-      'reverse-history-three',
-    ];
-    for (const text of historicalTexts) {
-      const sent = await request(appA.baseUrl)
-        .post('/api/v1/send-message')
-        .set('Authorization', `Bearer ${tokenA}`)
-        .send({
-          threadId: originThreadId,
-          content: JSON.stringify({ text }),
-          contentType: ContentType.PURE_TEXT,
-          clientMessageId: randomUUID(),
-        });
-      expect(sent.body.code).toBe(BusinessCode.OK);
-    }
+    const historicalTexts = Array.from(
+      { length: FEDERATION_THREAD_ROUND_DEFAULT_TAKE + 3 },
+      (_, index) => `reverse-history-${index}`,
+    );
+    await seedHistory(originThreadId, historicalTexts);
     const sourceMessages = await appA.database.query.message.findMany({
       where: and(
         eq(message.threadId, originThreadId),
@@ -703,7 +750,12 @@ describe('federation reverse thread rounds (two nodes)', () => {
     });
     expect(sourceMessages).toHaveLength(historicalTexts.length);
 
-    proxy.blockReverseMessages(true);
+    // Gaps are allocated only when a reverse page commits. Let the newest
+    // page through, then hold the older page so there is real durable work.
+    proxy.blockReverseMessages(
+      true,
+      Math.max(...sourceMessages.map((m) => m.seq)),
+    );
 
     const invited = await request(appA.baseUrl)
       .post('/api/v1/group/invite')
@@ -818,16 +870,20 @@ describe('federation reverse thread rounds (two nodes)', () => {
         const newest = await appB.database.query.message.findFirst({
           where: and(
             eq(message.threadId, mirror.id),
-            eq(message.originSeq, state!.messageTargetSeq),
+            eq(
+              message.content,
+              JSON.stringify({ text: historicalTexts.at(-1)! }),
+            ),
             eq(message.publisherNamespaceId, mirror.authorityNamespaceId),
           ),
         });
-        expect(newest).toBeUndefined();
-        expect(gap!.endSeq).toBe(state!.messageTargetSeq);
+        expect(newest).toMatchObject({ localState: 'READY' });
+        expect(gap!.endSeq).toBeLessThan(state!.messageTargetSeq);
+        expect(state!.messageProcessedThroughSeq).toBe(state!.messageTargetSeq);
         return {
           state: state!,
           gap: gap!,
-          latestLocalSeq: gap!.endSeq + gap!.messageSeqOffset,
+          latestLocalSeq: newest!.seq,
         };
       },
       { timeout: 15_000, interval: 100 },
@@ -849,7 +905,7 @@ describe('federation reverse thread rounds (two nodes)', () => {
           },
         });
         expect(head).toBeDefined();
-        expect(head!.messageEndSeq).toBeLessThan(beforeRestart.latestLocalSeq);
+        expect(head!.messageEndSeq).toBe(beforeRestart.latestLocalSeq);
         return head!;
       },
       { timeout: 15_000, interval: 100 },
@@ -925,8 +981,7 @@ describe('federation reverse thread rounds (two nodes)', () => {
       expect(restored.originSeq).toBe(sourceSeqs.get(restored.content));
       expect(restored.localState).toBe('READY');
     }
-    // The formerly blocked tail is now published by its reverse page. Older
-    // reconstruction does not prevent that page from advancing the visible head.
+    // Backfilling older history must not republish or move the visible tail.
     await vi.waitFor(
       async () => {
         const head = await appB.database.query.accountThreadState.findFirst({
@@ -935,12 +990,7 @@ describe('federation reverse thread rounds (two nodes)', () => {
             eq(accountThreadState.threadId, mirror.id),
           ),
         });
-        expect(head!.messageEndSeq).toBeGreaterThanOrEqual(
-          beforeRestart.latestLocalSeq,
-        );
-        expect(head!.threadFeedId).toBeGreaterThan(
-          clientFeedBefore.threadFeedId,
-        );
+        expect(head).toMatchObject(clientFeedBefore);
       },
       { timeout: 15_000, interval: 100 },
     );
@@ -1115,7 +1165,8 @@ describe('federation reverse thread rounds (two nodes)', () => {
           await appB.database.query.federationThreadSyncState.findFirst({
             where: and(eq(federationThreadSyncState.threadId, mirror.id)),
           });
-        expect(state!.messageProcessedThroughSeq).toBe(0);
+        expect(state!.messageTargetSeq).toBeGreaterThan(0);
+        expect(state!.messageProcessedThroughSeq).toBe(state!.messageTargetSeq);
         const historicalMessage = await appB.database.query.message.findFirst({
           where: and(
             eq(message.threadId, mirror.id),
@@ -1469,28 +1520,20 @@ describe('federation reverse thread rounds (two nodes)', () => {
   }, 180_000);
 
   it('marks only an unavailable reverse gap terminal and keeps reverse tail delivery live', async () => {
-    const historicalTexts = [
-      'unavailable-history-one',
-      'unavailable-history-two',
-      'unavailable-history-three',
-    ];
-    proxy.blockReverseMessages(true);
+    const historicalTexts = Array.from(
+      { length: FEDERATION_THREAD_ROUND_DEFAULT_TAKE + 3 },
+      (_, index) => `unavailable-history-${index}`,
+    );
+    let lastHistoricalSeq!: number;
     const { originThreadId, mirrorThreadId } = await createJoinedFederatedGroup(
       'unavailable-reverse-gap',
       async (threadId) => {
         // The authorization snapshot must include the history to backfill.
-        for (const text of historicalTexts) {
-          const sent = await request(appA.baseUrl)
-            .post('/api/v1/send-message')
-            .set('Authorization', `Bearer ${tokenA}`)
-            .send({
-              threadId,
-              content: JSON.stringify({ text }),
-              contentType: ContentType.PURE_TEXT,
-              clientMessageId: randomUUID(),
-            });
-          expect(sent.body.code).toBe(BusinessCode.OK);
-        }
+        await seedHistory(threadId, historicalTexts);
+        lastHistoricalSeq = (await appA.database.query.messageThread.findFirst({
+          where: eq(messageThread.id, threadId),
+        }))!.curSeq;
+        proxy.blockReverseMessages(true, lastHistoricalSeq);
       },
     );
 
@@ -1509,16 +1552,13 @@ describe('federation reverse thread rounds (two nodes)', () => {
             ),
           });
         expect(gap?.recoverable).toBe(true);
-        // The advertised tail belongs to the blocked reverse gap as well.
-        expect(gap!.endSeq).toBe(state!.messageTargetSeq);
+        // The first page publishes the tail and reserves only its older gap.
+        expect(gap!.endSeq).toBeLessThan(state!.messageTargetSeq);
         expect(
           await appB.database.query.message.findFirst({
             where: and(
               eq(message.threadId, mirrorThreadId),
-              eq(
-                message.content,
-                JSON.stringify({ text: historicalTexts.at(-1)! }),
-              ),
+              eq(message.content, JSON.stringify({ text: historicalTexts[0] })),
             ),
           }),
         ).toBeUndefined();
@@ -1559,15 +1599,28 @@ describe('federation reverse thread rounds (two nodes)', () => {
       { timeout: 20_000, interval: 100 },
     );
 
-    for (const text of historicalTexts) {
-      expect(
-        await appB.database.query.message.findFirst({
-          where: and(
-            eq(message.threadId, mirrorThreadId),
-            eq(message.content, JSON.stringify({ text })),
-          ),
-        }),
-      ).toBeUndefined();
+    const sourceHistory = await appA.database.query.message.findMany({
+      where: and(
+        eq(message.threadId, originThreadId),
+        inArray(
+          message.content,
+          historicalTexts.map((text) => JSON.stringify({ text })),
+        ),
+      ),
+    });
+    for (const source of sourceHistory) {
+      const retained = await appB.database.query.message.findFirst({
+        where: and(
+          eq(message.threadId, mirrorThreadId),
+          eq(message.content, source.content),
+        ),
+      });
+      if (source.seq <= active.gap.endSeq) expect(retained).toBeUndefined();
+      else
+        expect(retained).toMatchObject({
+          originSeq: source.seq,
+          localState: 'READY',
+        });
     }
     const liveText = 'reverse-tail-after-unavailable-history';
     const sentLive = await request(appA.baseUrl)
@@ -1692,7 +1745,8 @@ describe('federation reverse thread rounds (two nodes)', () => {
             where: and(eq(federationThreadSyncState.threadId, mirrorThreadId)),
           });
         expect(state).toBeDefined();
-        expect(state!.messageProcessedThroughSeq).toBe(0);
+        expect(state!.messageTargetSeq).toBeGreaterThan(0);
+        expect(state!.messageProcessedThroughSeq).toBe(state!.messageTargetSeq);
         expect(
           await appB.database.query.message.findFirst({
             where: and(
@@ -1743,10 +1797,23 @@ describe('federation reverse thread rounds (two nodes)', () => {
       { timeout: 20_000, interval: 100 },
     );
 
+    proxy.clearRequestLog();
     proxy.blockMessageFeedResponse(true);
     proxy.blockMessageFeed(false);
     await vi.waitFor(
-      () => expect(proxy.blockedMessageFeedResponseCount()).toBeGreaterThan(0),
+      () => {
+        expect(proxy.blockedMessageFeedResponseCount()).toBeGreaterThan(0);
+        expect(
+          proxy.requestLog().some((entry) => {
+            const url = new URL(entry.path, appA.baseUrl);
+            return (
+              url.pathname === '/somfp/v1/messages' &&
+              entry.responseBody &&
+              JSON.parse(entry.responseBody).code === BusinessCode.FORBIDDEN
+            );
+          }),
+        ).toBe(true);
+      },
       { timeout: 20_000, interval: 100 },
     );
 
@@ -1842,14 +1909,21 @@ describe('federation reverse thread rounds (two nodes)', () => {
       },
       { timeout: 20_000, interval: 100 },
     );
-    expect(
-      await appB.database.query.message.findFirst({
-        where: and(
-          eq(message.threadId, mirrorThreadId),
-          eq(message.content, JSON.stringify({ text: staleText })),
-        ),
-      }),
-    ).toBeUndefined();
+    // Retained-history policy permits this message after reauthorization.
+    // A stale denial must not discard it or revoke the new membership.
+    await vi.waitFor(
+      async () => {
+        expect(
+          await appB.database.query.message.findFirst({
+            where: and(
+              eq(message.threadId, mirrorThreadId),
+              eq(message.content, JSON.stringify({ text: staleText })),
+            ),
+          }),
+        ).toMatchObject({ localState: 'READY', isDeleted: false });
+      },
+      { timeout: 20_000, interval: 100 },
+    );
 
     const liveText = 'message-after-stale-forbidden';
     const sentLive = await request(appA.baseUrl)
