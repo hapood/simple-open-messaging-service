@@ -84,7 +84,7 @@ use std::time::Duration;
 // the JS errors do (visible via edge://inspect / adb logcat). Previously these were swallowed or silent.
 use log::{error, warn};
 use tauri::http::{Response, StatusCode};
-use tauri::{Emitter, Manager, UriSchemeResponder};
+use tauri::{Manager, UriSchemeResponder};
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "ios"))]
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};

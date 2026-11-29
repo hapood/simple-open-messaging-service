@@ -1401,9 +1401,7 @@ fn measure_additional_cache_bytes(avatars: &std::path::Path, cache: &std::path::
         let pending_bytes: u64 = files(&cache.join("pending-uploads"), true)?.into_iter().map(size).collect::<Result<Vec<_>, _>>()?.into_iter().sum();
         // Recordings created before the dedicated directory remain part of the same usage category.
         let legacy_bytes: u64 = files(&cache, false)?.into_iter().filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            name.starts_with("voice-") && name.ends_with(".m4a")
+            is_legacy_recording_name(&entry.file_name())
         }).map(size).collect::<Result<Vec<_>, _>>()?.into_iter().sum();
         Ok((avatar_bytes, pending_bytes + legacy_bytes))
 }
@@ -1470,6 +1468,89 @@ pub(crate) async fn set_media_cache_limit(
         avatar_bytes,
         temporary_upload_bytes,
     })
+}
+
+fn is_legacy_recording_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with("voice-") && name.ends_with(".m4a"))
+}
+
+/// Logout owns both current uploads and recordings made before the dedicated directory existed.
+/// The caller has already ended and drained the login's producers before deleting these files.
+pub(crate) fn clear_owned_upload_cache(app: &tauri::AppHandle) -> Result<(), String> {
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("resolve app cache: {e}"))?;
+    clear_owned_upload_cache_at(&cache)
+}
+
+fn clear_owned_upload_cache_at(cache: &std::path::Path) -> Result<(), String> {
+    let entries = match std::fs::read_dir(cache) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("read upload cache: {error}")),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("read upload cache entry: {error}"))?;
+        if !is_legacy_recording_name(&entry.file_name()) {
+            continue;
+        }
+        // Do not recurse or follow symlinks. A matching name outside this trusted
+        // cache root is never sufficient evidence that a file belongs to the app.
+        let kind = entry.file_type().map_err(|error| format!("inspect legacy recording: {error}"))?;
+        if !kind.is_file() {
+            continue;
+        }
+        match std::fs::remove_file(entry.path()) {
+            Ok(()) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(format!("clear legacy recording: {error}")),
+        }
+    }
+    match std::fs::remove_dir_all(cache.join("pending-uploads")) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("clear pending uploads: {error}")),
+    }
+}
+
+#[test]
+fn owned_upload_cleanup_removes_current_and_legacy_files_only_and_is_retryable() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("cache");
+    clear_owned_upload_cache_at(&cache).unwrap();
+    std::fs::create_dir_all(cache.join("pending-uploads/nested")).unwrap();
+    std::fs::create_dir_all(cache.join("other")).unwrap();
+    std::fs::create_dir_all(cache.join("voice-directory.m4a")).unwrap();
+    std::fs::write(cache.join("pending-uploads/nested/upload"), b"pending").unwrap();
+    std::fs::write(cache.join("voice-old.m4a"), b"recording").unwrap();
+    for name in ["unrelated", "voice-note.txt", "music.m4a", "other/voice-other.m4a", "voice-directory.m4a/keep"] {
+        std::fs::write(cache.join(name), b"keep").unwrap();
+    }
+    clear_owned_upload_cache_at(&cache).unwrap();
+    clear_owned_upload_cache_at(&cache).unwrap();
+    assert!(!cache.join("pending-uploads").exists());
+    assert!(!cache.join("voice-old.m4a").exists());
+    for name in ["unrelated", "voice-note.txt", "music.m4a", "other/voice-other.m4a", "voice-directory.m4a/keep"] {
+        assert_eq!(std::fs::read(cache.join(name)).unwrap(), b"keep");
+    }
+    assert!(clear_owned_upload_cache_at(&cache.join("unrelated")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn owned_upload_cleanup_does_not_follow_legacy_recording_symlinks() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    let external = root.path().join("voice-external.m4a");
+    std::fs::write(&external, b"keep").unwrap();
+    let link = cache.join("voice-link.m4a");
+    std::os::unix::fs::symlink(&external, &link).unwrap();
+    clear_owned_upload_cache_at(&cache).unwrap();
+    assert_eq!(std::fs::read(&external).unwrap(), b"keep");
+    assert!(std::fs::symlink_metadata(link).unwrap().file_type().is_symlink());
 }
 
 #[tauri::command]

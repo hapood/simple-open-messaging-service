@@ -1071,6 +1071,7 @@ pub(crate) async fn native_db_clear_all() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         owner
             .with_database(|conn| {
+                let owned = crate::send_outbox::SendOutboxStorage::new(conn).clear()?;
                 conn.execute_batch(
                     "DELETE FROM thread_previews;
                  DELETE FROM threads;
@@ -1082,6 +1083,7 @@ pub(crate) async fn native_db_clear_all() -> Result<(), String> {
                  VACUUM;",
                 )
                 .map_err(|e| format!("clear native db: {e}"))?;
+                crate::send_outbox::release_owned_recordings(owned)?;
                 profile_avatars::clear()
             })
             .map_err(|e| e.to_string())
