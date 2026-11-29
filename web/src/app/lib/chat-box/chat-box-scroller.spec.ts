@@ -1766,7 +1766,8 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       setHeight(99, 100 + growth);
       return { ...item };
     });
-    expect(viewport.scrollTop).toBe(before);
+    // Oversized arrivals release the pin immediately; reduced motion snaps the peek.
+    expect(viewport.scrollTop).toBe(before + (growth === 420 ? 0 : 20));
     await new Promise(resolve => setTimeout(resolve, 130));
     expect(viewport.scrollTop).toBe(before + (growth === 420 ? growth : 20));
     expect(viewport.scrollTo).not.toHaveBeenCalled();
@@ -2745,7 +2746,7 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     expect(src.newers()).toBe(settledCalls);
   });
 
-  it('full newer pages preserve each old tail and resume demand only after scrolling back to the edge', async () => {
+  it('peeks an oversized live arrival, then preserves history-page tails until scrolling back to the edge', async () => {
     const { hooks } = controllableHooks();
     const live = pushedSource(fakeSource(500));
     const requestCursors: number[] = [];
@@ -2766,7 +2767,8 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     expect(requestCursors).toEqual([499]);
 
     const beforePage = scroller.getMountedGeometry(499)!.bottom;
-    // A full page mounts atomically and preserves the old formal tail.
+    // The first live page exceeds the arrival budget: trim preserves the anchor,
+    // then the immediate oversized-arrival peek moves it up by 20px.
     source.pushLive(
       Array.from({ length: 50 }, (_, i) => ({ id: 600 + i, data: i })),
     );
@@ -2778,7 +2780,7 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       expect(content.querySelector(`[data-cb-id="${id}"]`)).toBeTruthy();
     expect(afterFirst.mounted).toBe(67); // 83 old rows trimmed; all 50 new rows remain mounted
     expect(afterFirst.oldestId).toBe(483);
-    expect(scroller.getMountedGeometry(499)!.bottom).toBe(beforePage);
+    expect(scroller.getMountedGeometry(499)!.bottom).toBe(beforePage - 20);
     expect(afterFirst.noNewer).toBe(false);
     expect(requestCursors).toEqual([499]);
 

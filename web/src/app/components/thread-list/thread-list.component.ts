@@ -15,7 +15,6 @@ import {
   OnInit,
   afterRenderEffect,
   effect,
-  DestroyRef,
   signal,
   viewChild,
   viewChildren,
@@ -89,21 +88,36 @@ export class ThreadListComponent implements OnInit {
   private readonly unreadPresentation = inject(UnreadPresentation);
   private previousItems: ConversationItem[] = [];
   private readonly heldPins = signal(new Map<number, number>());
-  private readonly pinTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  readonly pinExitTokens = signal(new Map<number, number>());
+  private nextPinExitToken = 0;
   private readonly pendingFocus = signal<number | null>(null);
   private readonly renderedRange = signal({ start: 0, end: 0 });
+  private readonly viewportScroll = signal(0);
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => {
-      for (const timer of this.pinTimers.values()) clearTimeout(timer);
-    });
     effect(() => {
       const items = this.items();
+      const query = this.searchText().trim().toLowerCase();
+      const viewportElement = untracked(() => this.viewport())?.elementRef
+        .nativeElement;
+      const viewportRect = viewportElement?.getBoundingClientRect();
       const visibleIds = new Set(
         Array.from(
-          untracked(() => this.viewport())?.elementRef.nativeElement.querySelectorAll<HTMLElement>('[data-thread-id]') ?? [],
-          (element) => Number(element.dataset['threadId']),
-        ),
+          untracked(() =>
+            this.viewport(),
+          )?.elementRef.nativeElement.querySelectorAll<HTMLElement>(
+            '[data-thread-id]',
+          ) ?? [],
+        )
+          .filter((element) => {
+            const rect = element.getBoundingClientRect();
+            return (
+              viewportRect &&
+              rect.bottom > viewportRect.top &&
+              rect.top < viewportRect.bottom
+            );
+          })
+          .map((element) => Number(element.dataset['threadId'])),
       );
       const currentById = new Map(items.map((item) => [item.threadId, item]));
       const originalHeld = untracked(this.heldPins);
@@ -121,22 +135,33 @@ export class ThreadListComponent implements OnInit {
           current &&
           !current.pinned &&
           visibleIds.has(current.threadId) &&
+          (!query ||
+            displayThreadName(current).toLowerCase().includes(query)) &&
           !matchMedia('(prefers-reduced-motion: reduce)').matches
         ) {
           held.set(current.threadId, index);
-          clearTimeout(this.pinTimers.get(current.threadId));
-          // transitionend releases early; this also covers unmount and reduced motion.
-          this.pinTimers.set(
-            current.threadId,
-            setTimeout(() => this.releasePin(current.threadId), 200),
+          const token = ++this.nextPinExitToken;
+          this.pinExitTokens.update((tokens) =>
+            new Map(tokens).set(current.threadId, token),
           );
+          // The badge completion owns release; viewport/filter cleanup handles
+          // exits that cease to be visible without racing the animation clock.
         }
       }
       for (const id of held.keys()) {
-        if (!currentById.has(id) || currentById.get(id)?.pinned) {
+        const item = currentById.get(id);
+        if (
+          !item ||
+          item.pinned ||
+          !visibleIds.has(id) ||
+          (query && !displayThreadName(item).toLowerCase().includes(query))
+        ) {
           held.delete(id);
-          clearTimeout(this.pinTimers.get(id));
-          this.pinTimers.delete(id);
+          this.pinExitTokens.update((tokens) => {
+            const next = new Map(tokens);
+            next.delete(id);
+            return next;
+          });
         }
       }
       this.previousItems = items;
@@ -145,6 +170,27 @@ export class ThreadListComponent implements OnInit {
         [...held].some(([id, index]) => originalHeld.get(id) !== index)
       )
         this.heldPins.set(held);
+    });
+    afterRenderEffect(() => {
+      this.renderedRange();
+      this.viewportScroll();
+      this.rows();
+      const held = this.heldPins();
+      const viewport = this.viewport()?.elementRef.nativeElement;
+      const bounds = viewport?.getBoundingClientRect();
+      for (const id of held.keys()) {
+        const row = viewport?.querySelector<HTMLElement>(
+          `[data-thread-id="${id}"]`,
+        );
+        const rect = row?.getBoundingClientRect();
+        if (
+          !rect ||
+          !bounds ||
+          rect.bottom <= bounds.top ||
+          rect.top >= bounds.bottom
+        )
+          untracked(() => this.releasePin(id));
+      }
     });
     afterRenderEffect(() => {
       this.searchText();
@@ -162,7 +208,11 @@ export class ThreadListComponent implements OnInit {
         this.renderedRange.set(range),
       );
       this.renderedRange.set(viewport.getRenderedRange());
+      const scrollSubscription = viewport
+        .elementScrolled()
+        .subscribe(() => this.viewportScroll.update((value) => value + 1));
       onCleanup(() => {
+        scrollSubscription.unsubscribe();
         observer.disconnect();
         subscription.unsubscribe();
       });
@@ -180,8 +230,10 @@ export class ThreadListComponent implements OnInit {
       const range = this.renderedRange();
       this.rows();
       if (index < range.start || index >= range.end) return;
-      const row = this.viewport()?.elementRef.nativeElement
-        .querySelector<HTMLElement>(`[data-thread-id="${focus}"]`);
+      const row =
+        this.viewport()?.elementRef.nativeElement.querySelector<HTMLElement>(
+          `[data-thread-id="${focus}"]`,
+        );
       if (row) {
         row.focus({ preventScroll: true });
         this.pendingFocus.set(null);
@@ -234,9 +286,16 @@ export class ThreadListComponent implements OnInit {
       ),
   );
 
-  releasePin(threadId: number): void {
-    clearTimeout(this.pinTimers.get(threadId));
-    this.pinTimers.delete(threadId);
+  releasePin(
+    threadId: number,
+    token = this.pinExitTokens().get(threadId),
+  ): void {
+    if (token !== this.pinExitTokens().get(threadId)) return;
+    this.pinExitTokens.update((tokens) => {
+      const next = new Map(tokens);
+      next.delete(threadId);
+      return next;
+    });
     this.heldPins.update((held) => {
       const next = new Map(held);
       next.delete(threadId);

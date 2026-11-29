@@ -170,6 +170,8 @@ type ConversationItemBase = {
   account: string;
   /** Display mirror of the selected profile revision; not persisted in thread rows. */
   profile: ThreadProfileSlot;
+  /** Selected revision is awaiting the common resolver; presentation may retain its prior face. */
+  profilePending?: boolean;
   /** Viewer home namespace in the group origin's space, never a receiver-local namespace. */
   selfMentionNamespaceId: number | null;
   role: 'OWNER' | 'ADMIN' | 'MEMBER' | null;

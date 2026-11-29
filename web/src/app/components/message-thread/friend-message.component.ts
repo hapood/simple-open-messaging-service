@@ -624,6 +624,7 @@ export class MessageThreadComponent implements OnDestroy {
       const tid = this.threadId() ?? 0;
       const { messages, uploads, messageCount, uploadCount, failedCount } = this.sendingPresentation.forThread(tid);
       const hasSelfTasks = messageCount > 0 || uploadCount > 0 || failedCount > 0;
+      const selfStatus = failedCount === 0 ? 'normal' : failedCount === messages.length + uploads.length ? 'failed' : 'mixed';
       untracked(() => {
         if (this.tailCacheThreadId !== tid) {
           this.tailCacheThreadId = tid;
@@ -635,8 +636,9 @@ export class MessageThreadComponent implements OnDestroy {
             .map((row) => row.task.clientMessageId),
           this.latestTailEnd(),
         );
-        if (!gapChanged && this.tailHasSelfTasks === hasSelfTasks) return;
+        if (!gapChanged && this.tailHasSelfTasks === hasSelfTasks && this.tailSelfStatus === selfStatus) return;
         this.tailHasSelfTasks = hasSelfTasks;
+        this.tailSelfStatus = selfStatus;
         this.scroller?.refreshTailPresentation();
       });
     });
@@ -1441,6 +1443,7 @@ export class MessageThreadComponent implements OnDestroy {
   );
   private tailCacheThreadId = 0;
   private tailHasSelfTasks = false;
+  private tailSelfStatus: 'normal' | 'mixed' | 'failed' = 'normal';
   readonly tailCueVisible = signal(false);
   private readonly tailCues = new Map<HTMLElement, { sync: (enabled: boolean) => boolean; cue: HTMLElement; contains: (seq: number) => boolean }>();
 
@@ -1472,6 +1475,7 @@ export class MessageThreadComponent implements OnDestroy {
         : null;
       ref.setInput('enabled', next);
       ref.setInput('selfVisible', this.tailHasSelfTasks || snap.hasPendingSelf);
+      ref.setInput('selfStatus', this.tailSelfStatus);
       ref.setInput('peerVisible', snap.hasPendingPeer);
       ref.setInput('primaryPeerProfile', primary?.profile);
       ref.setInput('primaryPeerAccount', primary?.account ?? null);

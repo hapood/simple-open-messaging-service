@@ -33,7 +33,7 @@ describe('outbox indicator browser geometry', () => {
     expect(
       host.querySelector('app-task-count-group, app-flip-count'),
     ).toBeNull();
-    expect(host.textContent?.trim()).toBe('');
+    expect(host.textContent?.trim()).toBe('Sending…');
     expect(host.offsetHeight).toBe(20);
     expect(svg?.classList.contains('unavailable')).toBe(false);
     expect(host.querySelector('.bio, .faces')).toBeNull();

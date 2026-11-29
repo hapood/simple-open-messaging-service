@@ -169,8 +169,7 @@
   font-weight: 600;
   line-height: 20px;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: visible;
   flex: 0 1 auto;
 }
 
@@ -185,8 +184,7 @@
   // bold name above — the same faint tier the playground header uses for its sub-line.
   color: var(--app-text-faint);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: visible;
   display: block;
   margin-top: 0;
 }

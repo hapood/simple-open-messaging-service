@@ -2,7 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import { TranslocoTestingModule } from '@jsverse/transloco';
-import { of } from 'rxjs';
+import { Observable, of } from 'rxjs';
 import { vi } from 'vitest';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import { ProfileWatchService } from '../../services/profile-watch.service';
@@ -12,7 +12,10 @@ import { TailActivityRowComponent } from './tail-activity-row.component';
 import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
 import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
 import { WebdbService } from '../../services/webdb.service';
-import { WebsocketService, ConnectionState } from '../../services/websocket.service';
+import {
+  WebsocketService,
+  ConnectionState,
+} from '../../services/websocket.service';
 
 describe('TailActivityRowComponent', () => {
   let fixture: ComponentFixture<TailActivityRowComponent>;
@@ -33,7 +36,12 @@ describe('TailActivityRowComponent', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: WebsocketService, useValue: { state: connection } },
-        { provide: WebdbService, useValue: { enqueuePendingSend: vi.fn().mockResolvedValue(undefined) } },
+        {
+          provide: WebdbService,
+          useValue: {
+            enqueuePendingSend: vi.fn().mockResolvedValue(undefined),
+          },
+        },
         {
           provide: ProfileWatchService,
           useValue: { watchProfile },
@@ -147,21 +155,30 @@ describe('TailActivityRowComponent', () => {
     const dots = host.querySelector<HTMLButtonElement>('.tail-self .dots')!;
     expect(dots.querySelectorAll('i')).toHaveLength(3);
     expect(host.querySelectorAll('.tail-self button')).toHaveLength(1);
-    expect(host.querySelector('app-outbox-indicator, app-flip-count, .tail-self .tail-bubble svg, .cue-content')).toBeNull();
+    expect(
+      host.querySelector(
+        'app-outbox-indicator, app-flip-count, .tail-self .tail-bubble svg, .cue-content',
+      ),
+    ).toBeNull();
     dots.click();
     expect(open).toHaveBeenCalledOnce();
     expect(host.offsetHeight).toBe(43);
     fixture.componentRef.setInput('selfVisible', false);
     fixture.detectChanges();
-    expect(host.querySelector('.tail-activity-row')).toBeNull();
+    expect(host.offsetHeight).toBe(0);
   });
 
   it.each(['multiple', 'failed', 'unavailable'] as const)(
-    'keeps self dots and details without extra icons for %s owner tasks', async (phase) => {
+    'keeps self dots and details without extra icons for %s owner tasks',
+    async (phase) => {
       const outbox = TestBed.inject(ThreadSendOutbox);
       const presentation = TestBed.inject(SendingTaskPresentation);
       for (const clientMessageId of ['first', 'second']) {
-        await outbox.enqueue({ clientMessageId, threadId: 7, item: { type: 'PURE_TEXT', content: 'hello' } });
+        await outbox.enqueue({
+          clientMessageId,
+          threadId: 7,
+          item: { type: 'PURE_TEXT', content: 'hello' },
+        });
         if (phase === 'failed') outbox.setPhase(clientMessageId, 'failed');
       }
       if (phase === 'unavailable') connection.set('reconnecting');
@@ -169,15 +186,147 @@ describe('TailActivityRowComponent', () => {
       const open = vi.fn();
       fixture.componentInstance.openPanel.subscribe(open);
       fixture.componentRef.setInput('enabled', true);
-      fixture.componentRef.setInput('selfVisible', summary.messageCount > 0 || summary.uploadCount > 0 || summary.failedCount > 0);
+      fixture.componentRef.setInput(
+        'selfVisible',
+        summary.messageCount > 0 ||
+          summary.uploadCount > 0 ||
+          summary.failedCount > 0,
+      );
       fixture.detectChanges();
       const host: HTMLElement = fixture.nativeElement;
       expect(host.querySelectorAll('.tail-self .dots i')).toHaveLength(3);
-      expect(host.querySelector('app-outbox-indicator, app-flip-count, .tail-self .tail-bubble svg')).toBeNull();
+      expect(
+        host.querySelector(
+          'app-outbox-indicator, app-flip-count, .tail-self .tail-bubble svg',
+        ),
+      ).toBeNull();
       host.querySelector<HTMLButtonElement>('.tail-self .dots')!.click();
       expect(open).toHaveBeenCalledOnce();
     },
   );
+
+  it('colors only the existing self dots for normal, mixed and all-failed status', () => {
+    fixture.componentRef.setInput('enabled', true);
+    fixture.componentRef.setInput('selfVisible', true);
+    const host: HTMLElement = fixture.nativeElement;
+    host.style.setProperty('--app-warning', 'rgb(200, 150, 0)');
+    host.style.setProperty('--app-danger', 'rgb(200, 0, 0)');
+    fixture.detectChanges();
+    const dots = host.querySelector<HTMLElement>('.tail-self .dots')!;
+    const normal = getComputedStyle(dots).color;
+    fixture.componentRef.setInput('selfStatus', 'mixed');
+    fixture.detectChanges();
+    expect(getComputedStyle(dots).color).toBe('rgb(200, 150, 0)');
+    fixture.componentRef.setInput('selfStatus', 'failed');
+    fixture.detectChanges();
+    expect(getComputedStyle(dots).color).toBe('rgb(200, 0, 0)');
+    fixture.componentRef.setInput('selfStatus', 'normal');
+    fixture.detectChanges();
+    expect(getComputedStyle(dots).color).toBe(normal);
+    expect(dots.querySelectorAll('i')).toHaveLength(3);
+    expect(host.querySelector('app-icon, app-flip-count')).toBeNull();
+  });
+
+  it('retains peer avatar instances through exit and same-key revival including the wrapper', async () => {
+    fixture.componentRef.setInput('enabled', true);
+    fixture.componentRef.setInput('peerVisible', true);
+    fixture.componentRef.setInput('primaryPeerAccount', 'alice');
+    const peers = [{ key: 'bob', account: 'bob', namespaceId: 0 }];
+    fixture.componentRef.setInput('overlapPeers', peers);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const primary = host.querySelector('.tail-avatar-slot app-demand-avatar');
+    const overlap = host.querySelector('.overlap-avatar app-demand-avatar');
+    fixture.componentRef.setInput('overlapPeers', []);
+    fixture.componentRef.setInput('peerVisible', false);
+    fixture.detectChanges();
+    expect(host.querySelector('.overlap-avatar app-demand-avatar')).toBe(
+      overlap,
+    );
+    fixture.componentRef.setInput('overlapPeers', peers);
+    fixture.componentRef.setInput('peerVisible', true);
+    fixture.detectChanges();
+    expect(host.querySelector('.overlap-avatar app-demand-avatar')).toBe(
+      overlap,
+    );
+    expect(host.querySelector('.tail-avatar-slot app-demand-avatar')).toBe(
+      primary,
+    );
+    fixture.componentRef.setInput('peerVisible', false);
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(
+        host.querySelectorAll('.tail-peer app-demand-avatar'),
+      ).toHaveLength(0);
+      expect(host.offsetHeight).toBe(0);
+    });
+  });
+
+  it('releases disabled self demand immediately while retaining peer avatars until exit completes', async () => {
+    const active = new Set<string>();
+    const released: string[] = [];
+    watchProfile.mockImplementation(
+      ({ target }: { target: { account: string } }) =>
+        new Observable((subscriber) => {
+          active.add(target.account);
+          subscriber.next(null);
+          return () => {
+            active.delete(target.account);
+            released.push(target.account);
+          };
+        }),
+    );
+    TestBed.inject(UserService).sessionProfile.set({
+      account: 'self',
+      name: 'Self',
+      profileRev: 1,
+    } as NonNullable<ReturnType<UserService['sessionProfile']>>);
+    const profile = (account: string) => ({
+      account,
+      publisherNamespaceId: 0,
+      profileNamespaceId: 0,
+      rev: 1,
+      linked: true,
+    });
+    fixture.componentRef.setInput('selfVisible', true);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.querySelector('.tail-self app-demand-avatar')).toBeNull();
+    expect(active.size).toBe(0);
+    fixture.componentRef.setInput('enabled', true);
+    fixture.componentRef.setInput('peerVisible', true);
+    fixture.componentRef.setInput('primaryPeerAccount', 'alice');
+    fixture.componentRef.setInput('primaryPeerProfile', profile('alice'));
+    fixture.componentRef.setInput('overlapPeers', [
+      {
+        key: 'bob',
+        account: 'bob',
+        namespaceId: 0,
+        profile: profile('bob'),
+        domainSource: { type: 'namespace', namespaceId: 0 },
+      },
+    ]);
+    fixture.detectChanges();
+    expect(active).toEqual(new Set(['self', 'alice', 'bob']));
+    const peers = [...host.querySelectorAll('.tail-peer app-demand-avatar')];
+    fixture.componentRef.setInput('enabled', false);
+    fixture.detectChanges();
+    expect(host.querySelector('.tail-self app-demand-avatar')).toBeNull();
+    expect(host.querySelector('.tail-self .dots')).toBeNull();
+    expect(released).toEqual(['self']);
+    expect(active).toEqual(new Set(['alice', 'bob']));
+    expect([...host.querySelectorAll('.tail-peer app-demand-avatar')]).toEqual(
+      peers,
+    );
+    expect(host.offsetHeight).toBe(0);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelectorAll('app-demand-avatar')).toHaveLength(0);
+      expect(active.size).toBe(0);
+    });
+    expect(released.sort()).toEqual(['alice', 'bob', 'self']);
+  });
 
   it('renders up to 3 overlapping avatars and ellipsis overflow without +N', () => {
     const host = fixture.nativeElement as HTMLElement;

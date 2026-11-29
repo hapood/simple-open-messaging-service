@@ -22,6 +22,8 @@
     "callResponseHint": "从单聊中发起通话时生效；群聊不支持通话。"
   },
   "transfer": {
+    "statusSending": "发送中…",
+    "statusFailed": "发送失败",
     "taskActionFailed": "无法更新此任务，请重试。",
     "messageSending": "消息发送中",
     "attachmentUnavailable": "附件已不可用，请取消后重新上传。",

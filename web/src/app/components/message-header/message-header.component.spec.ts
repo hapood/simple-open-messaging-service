@@ -86,7 +86,10 @@ describe('MessageHeaderComponent — back-button unread badge', () => {
           loader: InlineTranslocoLoader,
         }),
         provideTranslocoTranspiler(CspSafeIcuTranspiler),
-        { provide: ConversationListService, useValue: { items, activeThreadId } },
+        {
+          provide: ConversationListService,
+          useValue: { items, activeThreadId },
+        },
         {
           provide: NavStateMachineService,
           useValue: { searchOpen: signal(false), openAside, asideTop },
@@ -97,7 +100,17 @@ describe('MessageHeaderComponent — back-button unread badge', () => {
             mode: signal<'compact' | 'medium' | 'expanded'>('compact'),
           },
         },
-        { provide: SendingTaskPresentation, useValue: { forThread: vi.fn() } },
+        {
+          provide: SendingTaskPresentation,
+          useValue: {
+            forThread: () => ({
+              messageCount: 0,
+              uploadCount: 0,
+              failedCount: 0,
+              unavailable: false,
+            }),
+          },
+        },
         { provide: MsgService, useValue: {} },
         {
           provide: UserService,
@@ -116,6 +129,92 @@ describe('MessageHeaderComponent — back-button unread badge', () => {
     });
     fixture = TestBed.createComponent(MessageHeaderComponent);
     comp = fixture.componentInstance;
+  });
+
+  it('retains only same-entity presentation while the exact revision is pending', () => {
+    const original = {
+      ...item(1, 0),
+      profile: { name: 'Alice', bio: 'Bio', avatarDigest: null },
+    };
+    fixture.componentRef.setInput('userMsgTrd', original);
+    expect(comp.title()).toBe('Alice');
+    expect(comp.subtitle()).toBe('Bio');
+    const pending = {
+      ...original,
+      profileRev: 2,
+      profilePending: true,
+      profile: { name: '', bio: '', avatarDigest: null },
+    };
+    fixture.componentRef.setInput('userMsgTrd', pending);
+    expect(comp.title()).toBe('Alice');
+    expect(comp.subtitle()).toBe('Bio');
+    expect(pending.profile.name).toBe('');
+    fixture.componentRef.setInput('userMsgTrd', {
+      ...pending,
+      alias: 'Remark',
+    });
+    expect(comp.title()).toBe('Remark');
+    fixture.componentRef.setInput('userMsgTrd', {
+      ...pending,
+      profilePending: false,
+      profile: original.profile,
+    });
+    expect(comp.title()).toBe('Alice');
+    expect(comp.subtitle()).toBe('Bio');
+    fixture.componentRef.setInput('userMsgTrd', {
+      ...pending,
+      profilePending: false,
+      profile: { ...original.profile, name: 'Changed', bio: '' },
+    });
+    expect(comp.title()).toBe('Changed');
+    expect(comp.subtitle()).toBe('');
+    fixture.componentRef.setInput('userMsgTrd', {
+      ...pending,
+      account: 'another',
+    });
+    expect(comp.title()).toBe('');
+    expect(comp.subtitle()).toBe('');
+  });
+
+  it('flips resolved text changes only, not pending or unchanged revisions', () => {
+    const original = {
+      ...item(1, 0),
+      profile: { name: 'Alice', bio: 'Bio', avatarDigest: null },
+    };
+    fixture.componentRef.setInput('userMsgTrd', original);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const faces = () => host.querySelectorAll('.msg-title-text .text');
+    expect([...faces()].map((el) => el.textContent)).toEqual(['Alice', '']);
+    fixture.componentRef.setInput('userMsgTrd', {
+      ...original,
+      profileRev: 2,
+      profilePending: true,
+      profile: { name: '', bio: '', avatarDigest: null },
+    });
+    fixture.detectChanges();
+    expect([...faces()].map((el) => el.textContent)).toEqual(['Alice', '']);
+    fixture.componentRef.setInput('userMsgTrd', {
+      ...original,
+      profileRev: 2,
+      profilePending: false,
+    });
+    fixture.detectChanges();
+    expect([...faces()].map((el) => el.textContent)).toEqual(['Alice', '']);
+    fixture.componentRef.setInput('userMsgTrd', {
+      ...original,
+      profileRev: 3,
+      profile: { ...original.profile, name: 'New' },
+    });
+    fixture.detectChanges();
+    expect([...faces()].map((el) => el.textContent)).toEqual(['Alice', 'New']);
+    fixture.componentRef.setInput('userMsgTrd', {
+      ...original,
+      threadId: 2,
+      alias: 'Other',
+    });
+    fixture.detectChanges();
+    expect([...faces()].map((el) => el.textContent)).toEqual(['Other', '']);
   });
 
   it('sums unread across all threads except the open one', () => {

@@ -8,127 +8,133 @@ import {
   input,
   viewChild,
 } from '@angular/core';
+import { InterruptibleMotion } from '../../lib/motion-utils';
 
-/** One visual value transition; superseding updates cancel rather than queue animations. */
+/** Freeze both faces for each flip, then consume only the latest requested value. */
 @Component({
   selector: 'app-flip-count',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `<span #previous class="previous" aria-hidden="true"></span
-    ><span #current class="current">{{ value() }}</span>`,
+  template: `<span #first class="face"></span><span #second class="face"></span
+    ><span #measure class="measure" aria-hidden="true"></span>`,
   styles: `
     :host {
       position: relative;
-      display: inline-grid;
+      display: inline-block;
       height: 20px;
       line-height: 20px;
       perspective: 160px;
       font-variant-numeric: tabular-nums;
+      overflow: visible;
+      vertical-align: top;
     }
-    span {
-      grid-area: 1 / 1;
+    .face {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: max-content;
       height: 20px;
       line-height: 20px;
       backface-visibility: hidden;
       transform-origin: center;
+      white-space: nowrap;
     }
-    .previous {
+    .measure {
       position: absolute;
-      inset: 0;
+      width: max-content;
       visibility: hidden;
+      height: 20px;
+      line-height: 20px;
+      white-space: nowrap;
     }
   `,
 })
 export class FlipCountComponent {
   readonly value = input<number | string>(0);
   readonly animate = input(true);
-  private readonly previous =
-    viewChild.required<ElementRef<HTMLElement>>('previous');
-  private readonly current =
-    viewChild.required<ElementRef<HTMLElement>>('current');
-  private lastValue: number | string | undefined;
-  private animations: Animation[] = [];
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly first = viewChild.required<ElementRef<HTMLElement>>('first');
+  private readonly second =
+    viewChild.required<ElementRef<HTMLElement>>('second');
+  private readonly measure =
+    viewChild.required<ElementRef<HTMLElement>>('measure');
+  private readonly incoming = new InterruptibleMotion();
+  private readonly outgoing = new InterruptibleMotion();
+  private readonly width = new InterruptibleMotion();
+  private current?: string;
+  private latest = '';
+  private slot = 0;
+  private busy = false;
 
   constructor() {
-    const preference = matchMedia('(prefers-reduced-motion: reduce)');
-    const onPreferenceChange = (): void => {
-      if (preference.matches) this.cancelAnimations();
-    };
-    preference.addEventListener('change', onPreferenceChange);
-    inject(DestroyRef).onDestroy(() => {
-      preference.removeEventListener('change', onPreferenceChange);
-      this.cancelAnimations();
-    });
     afterRenderEffect(() => {
-      const value = this.value();
-      const enabled = this.animate();
-      const previous = this.previous().nativeElement;
-      const current = this.current().nativeElement;
-      const old = this.lastValue;
-      if (old === value && enabled && !preference.matches) return;
-      const running = this.animations.some(
-        (animation) => animation.playState === 'running',
-      );
-      const visual = getComputedStyle(current);
-      const transform = visual.transform;
-      const opacity = visual.opacity;
-      const outgoing = getComputedStyle(previous);
-      const outgoingTransform = outgoing.transform;
-      const outgoingOpacity = outgoing.opacity;
-      this.cancelAnimations();
-      this.lastValue = value;
-      if (old === undefined || old === value || !enabled || preference.matches)
-        return;
-      if (running) {
-        // Retarget from the rendered face, not the original animation endpoint.
-        this.animations = [
-          previous.animate(
-            [
-              {
-                visibility: 'visible',
-                transform: outgoingTransform,
-                opacity: outgoingOpacity,
-              },
-              {
-                visibility: 'visible',
-                transform: 'rotateX(90deg)',
-                opacity: 0,
-              },
-            ],
-            { duration: 220, easing: 'ease-out' },
-          ),
-          current.animate(
-            [
-              { transform, opacity },
-              { transform: 'rotateX(0)', opacity: 1 },
-            ],
-            { duration: 220, easing: 'ease-out' },
-          ),
-        ];
-        return;
-      }
-      previous.textContent = String(old);
-      this.animations = [
-        previous.animate(
-          [
-            { visibility: 'visible', transform: 'rotateX(0)', opacity: 1 },
-            { visibility: 'visible', transform: 'rotateX(90deg)', opacity: 0 },
-          ],
-          { duration: 220, easing: 'ease-in' },
-        ),
-        current.animate(
-          [
-            { transform: 'rotateX(-90deg)', opacity: 0 },
-            { transform: 'rotateX(0)', opacity: 1 },
-          ],
-          { duration: 220, easing: 'ease-out' },
-        ),
-      ];
+      this.latest = String(this.value());
+      if (this.current === undefined || !this.animate()) this.reset();
+      else this.advance();
+    });
+    inject(DestroyRef).onDestroy(() => {
+      this.incoming.destroy();
+      this.outgoing.destroy();
+      this.width.destroy();
     });
   }
 
-  private cancelAnimations(): void {
-    for (const animation of this.animations) animation.cancel();
-    this.animations = [];
+  private face(slot: number): HTMLElement {
+    return (slot === 0 ? this.first() : this.second()).nativeElement;
+  }
+
+  private resize(text: string, immediate: boolean): void {
+    this.measure().nativeElement.textContent = text;
+    const width = this.measure().nativeElement.offsetWidth;
+    this.measure().nativeElement.textContent = '';
+    this.width.retarget(
+      this.host.nativeElement,
+      { width: `${width}px` },
+      { duration: immediate ? 0 : 0.22 },
+    );
+  }
+
+  private reset(): void {
+    this.incoming.cancel();
+    this.outgoing.cancel();
+    this.busy = false;
+    this.current = this.latest;
+    this.face(this.slot).textContent = this.current;
+    this.face(this.slot).style.cssText = 'opacity: 1; transform: none';
+    this.face(this.slot).setAttribute('aria-hidden', 'false');
+    this.face(1 - this.slot).style.opacity = '0';
+    this.face(1 - this.slot).setAttribute('aria-hidden', 'true');
+    this.resize(this.current, true);
+  }
+
+  private advance(): void {
+    if (this.busy || this.current === this.latest) return;
+    this.busy = true;
+    const target = this.latest;
+    const old = this.face(this.slot);
+    const next = this.face(1 - this.slot);
+    next.textContent = target;
+    next.style.cssText = 'opacity: 0; transform: rotateX(-90deg)';
+    next.setAttribute('aria-hidden', 'false');
+    old.setAttribute('aria-hidden', 'true');
+    this.resize(target, false);
+    this.outgoing.retarget(
+      old,
+      { opacity: '0', transform: 'rotateX(90deg)' },
+      { duration: 0.22 },
+    );
+    this.incoming.retarget(
+      next,
+      { opacity: '1', transform: 'none' },
+      {
+        duration: 0.22,
+        onComplete: () => {
+          this.current = target;
+          this.slot = 1 - this.slot;
+          this.busy = false;
+          this.advance();
+        },
+      },
+    );
   }
 }

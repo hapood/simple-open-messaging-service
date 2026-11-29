@@ -22,6 +22,8 @@
     "callResponseHint": "Applies when you start a call from a direct chat. Group calls are not available."
   },
   "transfer": {
+    "statusSending": "Sending…",
+    "statusFailed": "Sending failed",
     "taskActionFailed": "Could not update this task. Please try again.",
     "messageSending": "Sending message",
     "attachmentUnavailable": "Attachment unavailable. Please cancel and upload again.",

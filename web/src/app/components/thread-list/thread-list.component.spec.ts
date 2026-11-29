@@ -2,10 +2,15 @@ import { of } from 'rxjs';
 import { CdkVirtualScrollViewport } from '@angular/cdk/scrolling';
 import { ThreadListItemComponent } from './thread-list-item.component';
 import { FlipCountComponent } from '../message-header/flip-count.component';
+import { SendingTaskIndicatorComponent } from '../message-header/sending-task-indicator.component';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import type { Mock } from 'vitest';
 import { TestBed, ComponentFixture } from '@angular/core/testing';
-import { signal, provideZonelessChangeDetection } from '@angular/core';
+import {
+  DestroyRef,
+  signal,
+  provideZonelessChangeDetection,
+} from '@angular/core';
 import {
   provideTransloco,
   provideTranslocoTranspiler,
@@ -129,7 +134,8 @@ describe('ThreadListComponent', () => {
   });
 
   function viewport(): CdkVirtualScrollViewport {
-    return fixture.debugElement.query(By.directive(CdkVirtualScrollViewport))
+    return fixture.debugElement
+      .query(By.directive(CdkVirtualScrollViewport))
       .injector.get(CdkVirtualScrollViewport);
   }
 
@@ -182,7 +188,9 @@ describe('ThreadListComponent', () => {
     list.scrollToIndex(4999);
     await settleViewport();
     expect(list.getRenderedRange().end).toBe(5000);
-    expect(element.querySelectorAll('.thread-item').length).toBeLessThanOrEqual(22);
+    expect(element.querySelectorAll('.thread-item').length).toBeLessThanOrEqual(
+      22,
+    );
   });
 
   it('resets search to the top and clamps the window after the list shrinks', async () => {
@@ -190,6 +198,11 @@ describe('ThreadListComponent', () => {
     const element = list.elementRef.nativeElement;
     list.scrollToIndex(4000);
     await settleViewport();
+    // Still longer than the viewport: this must reset, not merely clamp.
+    fixture.componentRef.setInput('searchText', 'User 4');
+    await settleViewport();
+    expect(list.measureScrollOffset()).toBe(0);
+    expect(element.querySelector('[data-thread-id="4"]')).not.toBeNull();
     fixture.componentRef.setInput('searchText', 'User 4999');
     await settleViewport();
     expect(list.measureScrollOffset()).toBe(0);
@@ -207,19 +220,34 @@ describe('ThreadListComponent', () => {
     await settleViewport();
     expect(list.measureScrollOffset()).toBe(0);
     expect(element.querySelectorAll('.thread-item')).toHaveLength(3);
+    fixture.componentRef.setInput('searchText', 'missing');
+    await settleViewport();
+    expect(
+      fixture.debugElement.query(By.directive(CdkVirtualScrollViewport)),
+    ).toBeNull();
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.textContent).toContain(
+      TestBed.inject(TranslocoService).translate('threadList.noMatchTitle'),
+    );
+    fixture.componentRef.setInput('searchText', '');
+    await settleViewport();
+    expect(viewport().measureScrollOffset()).toBe(0);
+    expect(viewport().getDataLength()).toBe(3);
   });
 
   it('moves keyboard focus beyond the mounted window without selecting a conversation', async () => {
     const list = await renderLargeList();
     const select = vi.fn();
     comp.onSelect.subscribe(select);
-    list.elementRef.nativeElement.querySelector<HTMLElement>('[data-thread-id="1"]')!.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'End',
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
+    list.elementRef.nativeElement
+      .querySelector<HTMLElement>('[data-thread-id="1"]')!
+      .dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'End',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
     await settleViewport();
     expect(list.measureScrollOffset()).toBe(359280);
     expect(document.activeElement?.getAttribute('data-thread-id')).toBe('5000');
@@ -238,7 +266,9 @@ describe('ThreadListComponent', () => {
         new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
       );
       await settleViewport();
-      expect(document.activeElement?.getAttribute('data-thread-id')).toBe(String(index));
+      expect(document.activeElement?.getAttribute('data-thread-id')).toBe(
+        String(index),
+      );
     }
     document.activeElement!.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }),
@@ -248,28 +278,98 @@ describe('ThreadListComponent', () => {
     expect(select).not.toHaveBeenCalled();
   });
 
-  it('recalculates the window on resize and disconnects the observer on destroy', async () => {
-    let resized!: ResizeObserverCallback;
-    const disconnect = vi.fn();
+  it('checks CDK on panel resize and hidden-to-visible changes and disconnects on destroy', async () => {
+    const NativeResizeObserver = ResizeObserver;
+    const disconnects: Mock[] = [];
     vi.stubGlobal(
       'ResizeObserver',
-      class {
+      class extends NativeResizeObserver {
         constructor(callback: ResizeObserverCallback) {
-          resized = callback;
+          super(callback);
+          const observer: ResizeObserver = this;
+          const disconnect = vi.spyOn(observer, 'disconnect');
+          disconnects.push(disconnect);
         }
-        observe() {}
-        disconnect = disconnect;
       },
     );
-    let height = 720;
-    const viewport = await renderLargeList(() => height);
-    expect(viewport.querySelectorAll('.thread-item')).toHaveLength(16);
-    height = 144;
-    resized([], {} as ResizeObserver);
-    await fixture.whenStable();
-    expect(viewport.querySelectorAll('.thread-item')).toHaveLength(8);
+    const list = await renderLargeList();
+    const host: HTMLElement = fixture.nativeElement;
+    const check = vi.spyOn(list, 'checkViewportSize');
+    host.style.height = '144px';
+    await vi.waitFor(() => expect(list.getViewportSize()).toBe(144));
+    host.style.display = 'none';
+    await vi.waitFor(() => expect(list.getViewportSize()).toBe(0));
+    host.style.height = '1440px';
+    host.style.display = 'block';
+    await vi.waitFor(() => expect(list.getViewportSize()).toBe(1440));
+    await settleViewport();
+    expect(
+      list.elementRef.nativeElement.querySelectorAll('.thread-item'),
+    ).toHaveLength(26);
+    expect(check).toHaveBeenCalled();
     fixture.destroy();
-    expect(disconnect).toHaveBeenCalledOnce();
+    expect(disconnects.length).toBeGreaterThan(0);
+    disconnects.forEach((disconnect) =>
+      expect(disconnect).toHaveBeenCalledOnce(),
+    );
+  });
+
+  it('destroys offscreen row state instead of recycling pin and count animations across thread IDs', async () => {
+    const list = await renderLargeList();
+    items.update((threads) =>
+      threads.map((thread, index) =>
+        index === 0 ? { ...thread, pinned: true, unreadCount: 8 } : thread,
+      ),
+    );
+    await settleViewport();
+    const first = fixture.debugElement.query(
+      By.directive(ThreadListItemComponent),
+    );
+    const originalRow = first.injector.get(ThreadListItemComponent);
+    const originalCount = first
+      .query(By.directive(FlipCountComponent))
+      .injector.get(FlipCountComponent);
+    const destroyed = vi.fn();
+    first.injector.get(DestroyRef).onDestroy(destroyed);
+    expect(originalRow.pinVisible()).toBe(true);
+    list.scrollToIndex(2000);
+    await settleViewport();
+    expect(destroyed).toHaveBeenCalledOnce();
+    const next = fixture.debugElement.query(
+      By.directive(ThreadListItemComponent),
+    );
+    expect(next.injector.get(ThreadListItemComponent)).not.toBe(originalRow);
+    expect(next.injector.get(ThreadListItemComponent).pinVisible()).toBe(false);
+    expect(
+      next
+        .query(By.directive(FlipCountComponent))
+        .injector.get(FlipCountComponent),
+    ).not.toBe(originalCount);
+    expect(
+      list.elementRef.nativeElement.querySelector('.pin-corner-badge.visible'),
+    ).toBeNull();
+    list.scrollToIndex(0);
+    await settleViewport();
+    const returned = fixture.debugElement.query(
+      By.directive(ThreadListItemComponent),
+    );
+    expect(returned.injector.get(ThreadListItemComponent)).not.toBe(
+      originalRow,
+    );
+    expect(returned.injector.get(ThreadListItemComponent).pinVisible()).toBe(
+      true,
+    );
+    const returnedHost: HTMLElement = returned.nativeElement;
+    const returnedPin =
+      returnedHost.querySelector<HTMLElement>('.pin-corner-badge');
+    expect(returnedPin).not.toBeNull();
+    expect(getComputedStyle(returnedPin!).opacity).toBe('1');
+    expect(returnedPin!.getAnimations()).toHaveLength(0);
+    expect(
+      list.elementRef.nativeElement
+        .querySelector('.unread-badge')
+        ?.textContent?.trim(),
+    ).toBe('8');
   });
 
   it('holds an unpin in presentation order until badge exit without changing canonical items', async () => {
@@ -278,7 +378,7 @@ describe('ThreadListComponent', () => {
     items.set([pinned, other]);
     status.set(ConversationLoadStatus.READY);
     fixture.detectChanges();
-    await fixture.whenStable();
+    await settleViewport();
     const host: HTMLElement = fixture.nativeElement;
     const row = host.querySelector('[data-thread-id="1"]');
     items.set([other, { ...pinned, pinned: false }]);
@@ -288,13 +388,28 @@ describe('ThreadListComponent', () => {
       1, 2,
     ]);
     expect(host.querySelector('[data-thread-id="1"]')).toBe(row);
-    row?.querySelector('.pin-corner-badge')?.dispatchEvent(
-      new TransitionEvent('transitionend', {
-        propertyName: 'opacity',
-        bubbles: true,
-      }),
+    const overlay = document.body.querySelector<HTMLElement>(
+      '[data-pin-exit="1"]',
+    )!;
+    expect(overlay.parentElement).toBe(document.body);
+    expect(getComputedStyle(overlay).position).toBe('fixed');
+    expect(row?.contains(overlay)).toBe(false);
+    const anchor = row
+      ?.querySelector('.pin-corner-badge')
+      ?.getBoundingClientRect();
+    expect(Number.parseFloat(overlay.style.left)).toBe(anchor?.left);
+    expect(Number.parseFloat(overlay.style.top)).toBe(anchor?.top);
+    const originalTop = overlay.style.top;
+    viewport().elementRef.nativeElement.style.transform = 'translateY(30px)';
+    expect(overlay.style.top).toBe(originalTop);
+    expect(overlay.closest('cdk-virtual-scroll-viewport')).toBeNull();
+    viewport().elementRef.nativeElement.style.transform = '';
+    overlay.getAnimations().forEach((animation) => animation.finish());
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
     );
     fixture.detectChanges();
+    expect(document.body.contains(overlay)).toBe(false);
     expect(comp.filteredThreadList().map((item) => item.threadId)).toEqual([
       2, 1,
     ]);
@@ -309,23 +424,21 @@ describe('ThreadListComponent', () => {
       items.set([a, b, c]);
       status.set(ConversationLoadStatus.READY);
       fixture.detectChanges();
-      await fixture.whenStable();
+      await settleViewport();
       const host: HTMLElement = fixture.nativeElement;
       const displayedIds = () =>
         Array.from(
           host.querySelectorAll<HTMLElement>('[data-thread-id]'),
           (row) => Number(row.dataset['threadId']),
         );
-      const exitBadge = (id: number) => {
-        const badge = host.querySelector(
-          `[data-thread-id="${id}"] .pin-corner-badge`,
+      const exitBadge = async (id: number) => {
+        const badge = document.body.querySelector<HTMLElement>(
+          `[data-pin-exit="${id}"]`,
         );
         expect(badge).not.toBeNull();
-        badge?.dispatchEvent(
-          new TransitionEvent('transitionend', {
-            propertyName: 'opacity',
-            bubbles: true,
-          }),
+        badge?.getAnimations().forEach((animation) => animation.finish());
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
         );
         fixture.detectChanges();
       };
@@ -340,9 +453,9 @@ describe('ThreadListComponent', () => {
       expect(displayedIds()).toEqual([1, 2, 3]);
       expect(items()).toBe(canonical);
       expect(items().map((item) => item.threadId)).toEqual([3, 1, 2]);
-      exitBadge(firstExit);
+      await exitBadge(firstExit);
       expect(displayedIds()).toEqual(firstExit === 1 ? [3, 2, 1] : [1, 3, 2]);
-      exitBadge(firstExit === 1 ? 2 : 1);
+      await exitBadge(firstExit === 1 ? 2 : 1);
       expect(displayedIds()).toEqual([3, 1, 2]);
       expect(items()).toBe(canonical);
     },
@@ -354,12 +467,12 @@ describe('ThreadListComponent', () => {
     items.set([pinned, other]);
     status.set(ConversationLoadStatus.READY);
     fixture.detectChanges();
-    await fixture.whenStable();
+    await settleViewport();
     items.set([other, { ...pinned, pinned: false }]);
     fixture.detectChanges();
     items.set([pinned, other]);
     fixture.detectChanges();
-    await fixture.whenStable();
+    await settleViewport();
     const host: HTMLElement = fixture.nativeElement;
     const row = host.querySelector<HTMLElement>('[data-thread-id="1"]');
     expect(
@@ -384,12 +497,125 @@ describe('ThreadListComponent', () => {
     ).toBe(true);
   });
 
+  it('releases a running pin exit when reduced motion becomes enabled', async () => {
+    const media = matchMedia('(prefers-reduced-motion: reduce)');
+    const matches = vi.spyOn(media, 'matches', 'get').mockReturnValue(false);
+    vi.spyOn(window, 'matchMedia').mockReturnValue(media);
+    const pinned = { ...p2p(1, 1), pinned: true };
+    const other = p2p(2, 2);
+    items.set([pinned, other]);
+    status.set(ConversationLoadStatus.READY);
+    fixture.detectChanges();
+    await settleViewport();
+    items.set([other, { ...pinned, pinned: false }]);
+    fixture.detectChanges();
+    expect(document.body.querySelector('[data-pin-exit="1"]')).not.toBeNull();
+    matches.mockReturnValue(true);
+    media.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(document.body.querySelector('[data-pin-exit="1"]')).toBeNull();
+    expect(comp.filteredThreadList().map((item) => item.threadId)).toEqual([
+      2, 1,
+    ]);
+    expect(comp.pinExitTokens().size).toBe(0);
+  });
+
+  it('flips unread to zero while the badge fades and revives status keys without replacing their views', async () => {
+    const thread: ConversationItem = {
+      ...p2p(1, 1),
+      muted: true,
+      unreadCount: 8,
+      mentionUnread: ['me'],
+    };
+    items.set([thread]);
+    status.set(ConversationLoadStatus.READY);
+    fixture.detectChanges();
+    await settleViewport();
+    const host: HTMLElement = fixture.nativeElement;
+    const badge = host.querySelector<HTMLElement>('.unread-badge')!;
+    const mute = host.querySelector('[data-motion-key="mute"]');
+    const mention = host.querySelector('[data-motion-key="mention"]');
+    items.set([{ ...thread, muted: false, unreadCount: 0 }]);
+    fixture.detectChanges();
+    expect(badge.classList.contains('visible')).toBe(false);
+    expect(badge.querySelector('.face[aria-hidden="false"]')?.textContent).toBe(
+      '0',
+    );
+    expect(
+      badge.querySelector('app-flip-count')?.getAnimations({ subtree: true })
+        .length,
+    ).toBeGreaterThan(0);
+    expect(badge.getAnimations().length).toBeGreaterThan(0);
+    expect(host.querySelector('[data-motion-key="mute"]')).toBe(mute);
+    expect(host.querySelector('[data-motion-key="mention"]')).toBe(mention);
+    items.set([thread]);
+    fixture.detectChanges();
+    expect(host.querySelector('[data-motion-key="mute"]')).toBe(mute);
+    expect(host.querySelector('[data-motion-key="mention"]')).toBe(mention);
+  });
+
+  it('rejects an obsolete exit token after repin and a new unpin', async () => {
+    const pinned = { ...p2p(1, 1), pinned: true };
+    const other = p2p(2, 2);
+    items.set([pinned, other]);
+    status.set(ConversationLoadStatus.READY);
+    fixture.detectChanges();
+    await settleViewport();
+    items.set([other, { ...pinned, pinned: false }]);
+    fixture.detectChanges();
+    const oldToken = comp.pinExitTokens().get(1)!;
+    items.set([pinned, other]);
+    fixture.detectChanges();
+    expect(document.body.querySelector('[data-pin-exit="1"]')).toBeNull();
+    const host: HTMLElement = fixture.nativeElement;
+    const entry = host
+      .querySelector('.pin-corner-badge')
+      ?.getAnimations()[0]?.effect;
+    expect(
+      entry instanceof KeyframeEffect && entry.getKeyframes()[0]['transform'],
+    ).toBe('scale(2)');
+    items.set([other, { ...pinned, pinned: false }]);
+    fixture.detectChanges();
+    comp.releasePin(1, oldToken);
+    expect(comp.filteredThreadList().map((item) => item.threadId)).toEqual([
+      1, 2,
+    ]);
+    fixture.componentRef.setInput('searchText', 'not-a-match');
+    fixture.detectChanges();
+    expect(comp.pinExitTokens().has(1)).toBe(false);
+    expect(document.body.querySelector('[data-pin-exit="1"]')).toBeNull();
+  });
+
+  it('never holds a buffered offscreen unpin and releases a mounted exit when scrolled out', async () => {
+    const list = await renderLargeList();
+    const first = items()[0];
+    const offscreen = items()[15];
+    items.update((threads) =>
+      threads.map((thread) =>
+        thread === first || thread === offscreen
+          ? { ...thread, pinned: true }
+          : thread,
+      ),
+    );
+    fixture.detectChanges();
+    items.update((threads) =>
+      threads.map((thread) => ({ ...thread, pinned: false })),
+    );
+    fixture.detectChanges();
+    expect(comp.pinExitTokens().has(offscreen.threadId)).toBe(false);
+    expect(comp.pinExitTokens().has(first.threadId)).toBe(true);
+    list.scrollToIndex(2000);
+    await settleViewport();
+    expect(comp.pinExitTokens().has(first.threadId)).toBe(false);
+    expect(document.body.querySelector('[data-pin-exit]')).toBeNull();
+  });
+
   it('suppresses only the presented unread badge and announcement, retaining durable counts', async () => {
     const item = { ...p2p(1, 1), unreadCount: 8 };
     items.set([item]);
     status.set(ConversationLoadStatus.READY);
     fixture.detectChanges();
-    await fixture.whenStable();
+    await settleViewport();
     const presentation = TestBed.inject(UnreadPresentation);
     const owner = {};
     focused.set(true);
@@ -424,7 +650,7 @@ describe('ThreadListComponent', () => {
 
   it('leaves the preview blank until a message body is available', async () => {
     fixture.detectChanges();
-    await fixture.whenStable();
+    await settleViewport();
     const thread = p2p(1, 2);
     thread.messageEndSeq = 5;
     expect(comp.previewText(thread)).toBe('');
@@ -442,7 +668,7 @@ describe('ThreadListComponent', () => {
 
   it('keeps initial loading visually quiet while exposing an accessible status', async () => {
     fixture.detectChanges();
-    await fixture.whenStable();
+    await settleViewport();
 
     const host = fixture.nativeElement as HTMLElement;
     expect(host.querySelector('.thread-list')?.getAttribute('aria-busy')).toBe(
@@ -535,7 +761,7 @@ describe('ThreadListComponent', () => {
     items.set([thread]);
     status.set(ConversationLoadStatus.READY);
     fixture.detectChanges();
-    await fixture.whenStable();
+    await settleViewport();
 
     const row = fixture.nativeElement.querySelector(
       '.thread-item',
@@ -569,7 +795,7 @@ describe('ThreadListComponent', () => {
     items.set([thread]);
     status.set(ConversationLoadStatus.READY);
     fixture.detectChanges();
-    await fixture.whenStable();
+    await settleViewport();
     const selected: ConversationItem[] = [];
     comp.onSelect.subscribe((item) => selected.push(item));
 
@@ -593,13 +819,34 @@ describe('ThreadListComponent', () => {
     ]);
     status.set(ConversationLoadStatus.READY);
     fixture.detectChanges();
-    await fixture.whenStable();
+    await settleViewport();
 
     const rows = fixture.nativeElement.querySelectorAll(
       '.thread-item',
     ) as NodeListOf<HTMLElement>;
     expect(rows[0].querySelector('.group-avatar-badge')).not.toBeNull();
     expect(rows[1].querySelector('.group-avatar-badge')).toBeNull();
+  });
+
+  it('suppresses list outbox presentation for the active row', async () => {
+    items.set([p2p(1, 11), p2p(2, 12)]);
+    status.set(ConversationLoadStatus.READY);
+    activeThreadId.set(1);
+    fixture.detectChanges();
+    await settleViewport();
+    const indicators = fixture.debugElement.queryAll(
+      By.directive(SendingTaskIndicatorComponent),
+    );
+    const first: SendingTaskIndicatorComponent =
+      indicators[0].componentInstance;
+    const second: SendingTaskIndicatorComponent =
+      indicators[1].componentInstance;
+    expect(first.suppressed()).toBe(true);
+    expect(second.suppressed()).toBe(false);
+    activeThreadId.set(2);
+    fixture.detectChanges();
+    expect(first.suppressed()).toBe(false);
+    expect(second.suppressed()).toBe(true);
   });
 
   it('renders muted icon in second row preview for unblocked muted conversation', async () => {
@@ -614,7 +861,7 @@ describe('ThreadListComponent', () => {
     ]);
     status.set(ConversationLoadStatus.READY);
     fixture.detectChanges();
-    await fixture.whenStable();
+    await settleViewport();
 
     const row = fixture.nativeElement.querySelector(
       '.thread-item',
@@ -626,7 +873,9 @@ describe('ThreadListComponent', () => {
       1,
     );
     expect(
-      row.querySelector('.thread-msg-text .bio')?.textContent?.trim(),
+      row
+        .querySelector('.thread-msg-text .text[aria-hidden="false"]')
+        ?.textContent?.trim(),
     ).toBe('Hello there');
   });
 
@@ -640,7 +889,7 @@ describe('ThreadListComponent', () => {
     ]);
     status.set(ConversationLoadStatus.READY);
     fixture.detectChanges();
-    await fixture.whenStable();
+    await settleViewport();
 
     const row = fixture.nativeElement.querySelector(
       '.thread-item',
@@ -676,7 +925,7 @@ describe('ThreadListComponent', () => {
     ]);
     status.set(ConversationLoadStatus.READY);
     fixture.detectChanges();
-    await fixture.whenStable();
+    await settleViewport();
 
     const badge = fixture.nativeElement.querySelector(
       '.thread-status-icon--warning',
@@ -696,5 +945,16 @@ describe('ThreadListComponent', () => {
         .querySelector('.thread-status-icon--mention')
         ?.textContent?.trim(),
     ).toBe('@');
+    const original = items()[0];
+    items.set([{ ...original, joinRequestReadFeedId: 5 }]);
+    fixture.detectChanges();
+    expect(
+      fixture.nativeElement.querySelector('.thread-status-icon--warning'),
+    ).toBe(badge);
+    items.set([original]);
+    fixture.detectChanges();
+    expect(
+      fixture.nativeElement.querySelector('.thread-status-icon--warning'),
+    ).toBe(badge);
   });
 });

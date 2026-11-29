@@ -1,77 +1,84 @@
 import { TestBed } from '@angular/core/testing';
-import { describe, expect, it, vi } from 'vitest';
 import { FlipCountComponent } from './flip-count.component';
 
+const frames = () =>
+  new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
+
 describe('FlipCountComponent', () => {
-  it('renders the latest capped value without remounting the counter', async () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('seeds without animation and updates the same face when disabled', () => {
     const fixture = TestBed.createComponent(FlipCountComponent);
     fixture.componentRef.setInput('animate', false);
     fixture.componentRef.setInput('value', 99);
     fixture.detectChanges();
-    await fixture.whenStable();
     const host: HTMLElement = fixture.nativeElement;
-    const current = host.querySelector('.current');
+    const current = host.querySelector('.face[aria-hidden="false"]');
     fixture.componentRef.setInput('value', '99+');
     fixture.detectChanges();
-    await fixture.whenStable();
-    expect(host.querySelector('.current')).toBe(current);
+    expect(host.querySelector('.face[aria-hidden="false"]')).toBe(current);
     expect(current?.textContent).toBe('99+');
+    expect(host.getAnimations({ subtree: true })).toHaveLength(0);
+    expect(host.offsetHeight).toBe(20);
   });
 
-  it('retargets both rendered faces from their current visual state and cancels on disposal', async () => {
-    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+  it('finishes frozen digit endpoints then consumes latest, synchronizing unclipped width', async () => {
+    const fixture = TestBed.createComponent(FlipCountComponent);
+    fixture.componentRef.setInput('value', 9);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    fixture.componentRef.setInput('value', 10);
+    fixture.detectChanges();
+    const running = host.getAnimations({ subtree: true });
+    running.forEach((a) => a.pause());
+    const widthTarget = host.getAnimations()[0].effect;
+    fixture.componentRef.setInput('value', 999);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('value', 0);
+    fixture.detectChanges();
+    expect(
+      [...host.querySelectorAll('.face')].map((el) => el.textContent),
+    ).toEqual(['9', '10']);
+    expect(host.getAnimations()[0].effect).toBe(widthTarget);
+    expect(running.every((a) => a.playState === 'paused')).toBe(true);
+    running.forEach((a) => a.finish());
+    await frames();
+    expect(
+      [...host.querySelectorAll('.face')].map((el) => el.textContent),
+    ).toEqual(['0', '10']);
+    expect(getComputedStyle(host).overflow).toBe('visible');
+    host.getAnimations({ subtree: true }).forEach((a) => a.finish());
+    await frames();
+    expect(host.querySelector('.face[aria-hidden="false"]')?.textContent).toBe(
+      '0',
+    );
+    expect(host.offsetHeight).toBe(20);
+  });
+
+  it('settles queued updates on reduced motion and cancels on destruction', () => {
+    const media = matchMedia('(prefers-reduced-motion: reduce)');
     const matches = vi.spyOn(media, 'matches', 'get').mockReturnValue(false);
-    const matchMedia = vi.spyOn(window, 'matchMedia').mockReturnValue(media);
-    try {
-      const fixture = TestBed.createComponent(FlipCountComponent);
-      fixture.detectChanges();
-      await fixture.whenStable();
-      fixture.componentRef.setInput('value', 1);
-      fixture.detectChanges();
-      await fixture.whenStable();
-      const host: HTMLElement = fixture.nativeElement;
-      const current = host.querySelector<HTMLElement>('.current')!;
-      const previous = host.querySelector<HTMLElement>('.previous')!;
-      const oldAnimations = host.getAnimations({ subtree: true });
-      expect(oldAnimations).toHaveLength(2);
-      for (const animation of oldAnimations) animation.currentTime = 80;
-      const currentTransform = getComputedStyle(current).transform;
-      const previousTransform = getComputedStyle(previous).transform;
-      fixture.componentRef.setInput('value', 2);
-      fixture.detectChanges();
-      await fixture.whenStable();
-      expect(
-        oldAnimations.every((animation) => animation.playState === 'idle'),
-      ).toBe(true);
-      const currentEffect = current.getAnimations()[0]?.effect;
-      const previousEffect = previous.getAnimations()[0]?.effect;
-      expect(currentEffect).toBeInstanceOf(KeyframeEffect);
-      if (
-        currentEffect instanceof KeyframeEffect &&
-        previousEffect instanceof KeyframeEffect
-      ) {
-        expect(currentEffect.getKeyframes()[0]['transform']).toBe(
-          currentTransform,
-        );
-        expect(previousEffect.getKeyframes()[0]['transform']).toBe(
-          previousTransform,
-        );
-      }
-      expect(current.textContent).toBe('2');
-      const animations = host.getAnimations({ subtree: true });
-      matches.mockReturnValue(true);
-      media.dispatchEvent(new Event('change'));
-      expect(
-        animations.every((animation) => animation.playState === 'idle'),
-      ).toBe(true);
-      fixture.componentRef.setInput('value', 3);
-      fixture.detectChanges();
-      await fixture.whenStable();
-      expect(host.getAnimations({ subtree: true })).toHaveLength(0);
-      fixture.destroy();
-    } finally {
-      matchMedia.mockRestore();
-      matches.mockRestore();
-    }
+    vi.spyOn(window, 'matchMedia').mockReturnValue(media);
+    const fixture = TestBed.createComponent(FlipCountComponent);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('value', 1);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('value', 2);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    matches.mockReturnValue(true);
+    media.dispatchEvent(new Event('change'));
+    expect(host.querySelector('.face[aria-hidden="false"]')?.textContent).toBe(
+      '2',
+    );
+    expect(host.getAnimations({ subtree: true })).toHaveLength(0);
+    matches.mockReturnValue(false);
+    fixture.componentRef.setInput('value', 3);
+    fixture.detectChanges();
+    const running = host.getAnimations({ subtree: true });
+    fixture.destroy();
+    expect(running.every((a) => a.playState === 'idle')).toBe(true);
   });
 });

@@ -231,6 +231,27 @@ describe('CbLayoutScheduler', () => {
     expect(balance).not.toHaveBeenCalled();
   });
 
+  it('records dirty while scrollingToLatest without running balance, then runs once on leave', () => {
+    const balance = vi.fn();
+    const owner = scheduler(balance);
+    owner.enterScrollingToLatest();
+    expect(owner.phase).toBe('scrollingToLatest');
+    owner.requestBalance();
+    expect(frames.size).toBe(0);
+    expect(balance).not.toHaveBeenCalled();
+
+    owner.leaveScrollingToLatest();
+    expect(owner.phase).toBe('idle');
+    expect(frames.size).toBe(1);
+    frame();
+    expect(balance).toHaveBeenCalledTimes(1);
+
+    // Leaving without dirty recorded does not schedule a balance pass.
+    owner.enterScrollingToLatest();
+    owner.leaveScrollingToLatest();
+    expect(frames.size).toBe(0);
+  });
+
   it('a failing balance does not spin or strand the scheduler', () => {
     const balance = vi.fn((): void => {
       throw new Error('commit');

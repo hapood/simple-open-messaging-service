@@ -530,7 +530,9 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
   private mounting = false;
   private measuring = false;
   private scheduler: CbLayoutScheduler | null = null;
-  private readonly gapCoordinator = new CbGapCoordinator<CbItem<T>>();
+  private readonly gapCoordinator = new CbGapCoordinator<CbItem<T>>(
+    (item) => item.id,
+  );
   private readonly gapEntries = new Map<string, Entry<T>>();
   private pendingOlderDelivery: CbDemandResult<T> | null = null;
   private pendingNewerDelivery: CbDemandResult<T> | null = null;
@@ -540,7 +542,6 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
   private outOfBounds = false;
   private lockedScrollTop = 0;
   private savedOverflowY: string | null = null;
-  private savedScrollbarGutter: string | null = null;
   private followIntent = false;
   private motionRequest: {
     id: number;
@@ -562,9 +563,10 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
   private programmaticScrollTop: number | null = null;
   private arrivalWindowTimer: ReturnType<typeof setTimeout> | null = null;
   private arrivalWindowWasPinned = false;
-  private arrivalWindowAddedH = 0;
+  private arrivalWindowRemainingBudget = 0;
   private arrivalWindowBaseline: ScrollLayoutSnapshot | null = null;
   private arrivalWindowAcceptedOffset = 0;
+  private scrollingToLatest = false;
   // Oversized bursts reveal a small fixed peek, never the full rejected growth.
   private readonly arrivalOversizeReveal = 20;
   private lastScrollTop = 0;
@@ -602,7 +604,10 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
         this.onViewportStateChanged();
       },
       onFinish: () => {
+        const wasScrollingToLatest = this.scrollingToLatest;
         this.motionRequest = null;
+        this.scrollingToLatest = false;
+        if (wasScrollingToLatest) this.scheduler?.leaveScrollingToLatest();
       },
     });
     this.hooks = opts.hooks;
@@ -921,19 +926,85 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     }
   }
 
+  private hasMountedLatest(): boolean {
+    if (this.noNewer && this.mounted.length === 0) return true;
+    return this.mounted.some(
+      (entry) =>
+        entry.item.boundary === 'newest' ||
+        entry.item.boundary === 'both' ||
+        entry.optimistic,
+    );
+  }
+
+  private forceTailGapOlder(): void {
+    const tailGap = [...this.mounted]
+      .reverse()
+      .find(
+        (entry) =>
+          entry.item.displayInterval &&
+          (entry.item.boundary === 'newest' || entry.item.boundary === 'both'),
+      );
+    if (!tailGap || !tailGap.item.displayInterval || !this.source.watchInterval) {
+      return;
+    }
+    const gapId = `interval:${tailGap.item.id}`;
+    const managed = this.gapCoordinator.get(gapId);
+    if (!managed || (managed.direction === 'older' && managed.readyPage === null)) {
+      return;
+    }
+    const prev = this.intervalSubscriptions.get(tailGap);
+    this.intervalSubscriptions.delete(tailGap);
+    prev?.unsubscribe();
+    this.gapCoordinator.retargetDirection(gapId, 'older');
+    const interval = tailGap.item.displayInterval;
+    const subscription = new Subscription();
+    this.intervalSubscriptions.set(tailGap, subscription);
+    subscription.add(
+      this.source.watchInterval(tailGap.item).subscribe({
+        next: (items) => {
+          if (this.intervalSubscriptions.get(tailGap) !== subscription) return;
+          if (
+            this.gapCoordinator.stageReadyPage(gapId, {
+              left: interval.left,
+              right: interval.right,
+              messages: items,
+            })
+          ) {
+            this.scheduler?.requestBalance();
+          }
+        },
+        error: () => {},
+      }),
+    );
+  }
+
+  private startScrollToLatest(): void {
+    this.motionGeneration++;
+    this.followIntent = true;
+    this.motionRequest = null;
+    this.scrollingToLatest = true;
+    this.scheduler?.enterScrollingToLatest();
+    this.forceTailGapOlder();
+    this.moveToOffset(this.clampOffset(Infinity));
+    if (!this.animator.isRunning) {
+      this.scrollingToLatest = false;
+      this.scheduler?.leaveScrollingToLatest();
+    }
+  }
+
   async goToLatest(): Promise<boolean> {
     if (this.inactive || !this.steady) return false;
     const generation = ++this.navigationGeneration;
     const chatId = this.windowContext.chatId;
-    if (!this.noNewer) {
+    if (!this.hasMountedLatest()) {
       if (!this.onWindowJump) return false;
       const opened = await this.onWindowJump({ kind: 'latest' });
       if (!opened || this.inactive || generation !== this.navigationGeneration ||
-          chatId !== this.windowContext.chatId || !this.noNewer) return false;
+          chatId !== this.windowContext.chatId || !this.hasMountedLatest()) return false;
     }
     this.measurePending();
     this.cancelArrivalWindow();
-    this.followAcceptedBottom();
+    this.startScrollToLatest();
     this.onViewportStateChanged();
     return true;
   }
@@ -948,7 +1019,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     if (this.arrivalWindowTimer !== null) clearTimeout(this.arrivalWindowTimer);
     this.arrivalWindowTimer = null;
     this.arrivalWindowWasPinned = false;
-    this.arrivalWindowAddedH = 0;
+    this.arrivalWindowRemainingBudget = 0;
     this.arrivalWindowBaseline = null;
   }
 
@@ -961,7 +1032,8 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     this.followIntent = true;
     if (this.arrivalWindowTimer === null) {
       this.arrivalWindowWasPinned = wasPinned;
-      this.arrivalWindowAddedH = 0;
+      this.arrivalWindowRemainingBudget =
+        baseline.viewportHeight * ARRIVAL_FOLLOW_MAX_VIEWPORT_RATIO;
       this.arrivalWindowBaseline = baseline;
       const preserved = compensateScrollLayout(baseline, this.snapshotLayout());
       this.arrivalWindowAcceptedOffset = (baseline.targetOffset ?? visualOffsetOf(baseline)) +
@@ -972,23 +1044,23 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
         this.settleArrivalWindow();
       }, ARRIVAL_FOLLOW_WINDOW_MS);
     }
-    this.arrivalWindowAddedH += Math.max(0, addedHeight);
+    this.arrivalWindowRemainingBudget -= Math.max(0, addedHeight);
+    if (this.arrivalWindowRemainingBudget < 0) {
+      const accepted = this.arrivalWindowAcceptedOffset;
+      this.cancelArrivalWindow();
+      this.followIntent = false;
+      this.motionRequest = null;
+      // Retarget, rather than cancel: an already approved flight keeps its velocity.
+      this.moveToOffset(this.clampOffset(accepted + this.arrivalOversizeReveal));
+    }
   }
 
   private settleArrivalWindow(): void {
     const baseline = this.arrivalWindowBaseline;
-    const addedH = this.arrivalWindowAddedH;
-    const accepted = this.arrivalWindowAcceptedOffset;
     const pinned = this.arrivalWindowWasPinned;
     this.cancelArrivalWindow();
     if (!pinned || !baseline || this.inactive) return;
-    if (addedH <= baseline.viewportHeight * ARRIVAL_FOLLOW_MAX_VIEWPORT_RATIO) {
-      this.followAcceptedBottom();
-    } else {
-      // Retarget, rather than cancel: an already approved flight keeps its velocity.
-      this.motionRequest = null;
-      this.moveToOffset(this.clampOffset(accepted + this.arrivalOversizeReveal));
-    }
+    this.followAcceptedBottom();
   }
 
   private get visualOffset(): number {
@@ -1011,15 +1083,6 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     if (this.outOfBounds) {
       if (this.savedOverflowY === null) {
         this.savedOverflowY = this.viewport.style.overflowY;
-        this.savedScrollbarGutter = this.viewport.style.scrollbarGutter;
-        const style = getComputedStyle(this.viewport);
-        const borders = (parseFloat(style.borderLeftWidth) || 0) +
-          (parseFloat(style.borderRightWidth) || 0);
-        // Preserve an existing classic scrollbar, but never introduce a new
-        // gutter for a short stack or an overlay-scrollbar host.
-        if (this.viewport.offsetWidth - this.viewport.clientWidth - borders > 0) {
-          this.viewport.style.scrollbarGutter = 'stable';
-        }
       }
       this.viewport.style.overflowY = 'hidden';
     } else {
@@ -1030,9 +1093,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
   private releaseInputLock(): void {
     if (this.savedOverflowY !== null) {
       this.viewport.style.overflowY = this.savedOverflowY;
-      this.viewport.style.scrollbarGutter = this.savedScrollbarGutter ?? '';
       this.savedOverflowY = null;
-      this.savedScrollbarGutter = null;
     }
   }
 
@@ -1063,6 +1124,10 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     this.motionGeneration++;
     this.animator.cancel();
     this.motionRequest = null;
+    if (this.scrollingToLatest) {
+      this.scrollingToLatest = false;
+      this.scheduler?.leaveScrollingToLatest();
+    }
     // A legal fractional coordinate only needs paint interpolation while owned.
     // Hand input back at the DOM's rounded position, never with a stranded transform.
     if (!this.outOfBounds) this.releasePresentation();
@@ -2178,7 +2243,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     this.lastScrollTop = st;
 
     this.onViewportPaint?.();
-    const admission = this.gapCoordinator.admitOne((item) => item.id, {
+    const admission = this.gapCoordinator.admitOne({
       pinToBottom: this.isPinnedToBottom(),
       distanceToViewport: (gap) => {
         const entry = this.gapEntries.get(gap.id);
@@ -2283,11 +2348,8 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
   }
 
   private commitNewerDelivery(result: CbDemandResult<T>): void {
+    const beforeTotalH = this.totalH();
     const layout = this.snapshotLayout();
-    const before = this.mounted.map((entry) => ({
-      entry, height: this.messageHeight(entry), seqs: [...this.entrySeqs(entry.item)],
-    }));
-    const known = new Set(before.flatMap((row) => [...row.seqs]));
     const attached = this.isFollowingBottom();
     const loaded = this.applyNewerResult(result);
     if (loaded <= 0) {
@@ -2295,16 +2357,9 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
       return;
     }
     this.reconcileOptimistic();
-    const arrivals = this.mounted.flatMap((entry) => {
-      const seqs = this.entrySeqs(entry.item).filter((seq) => !known.has(seq));
-      return seqs.length ? [{ entry, seqs }] : [];
-    });
-    const addedHeight = arrivals.reduce((height, { entry }) => {
-      const old = before.find((row) => row.entry === entry);
-      return height + Math.max(0, this.messageHeight(entry) - (old?.height ?? 0));
-    }, 0);
     const survived = this.restoreLayout(layout);
-    this.trimOlder();
+    const trimmedTopH = this.trimOlder();
+    const addedHeight = Math.max(0, this.totalH() - beforeTotalH + trimmedTopH);
     if (survived && attached && addedHeight > 0) {
       this.scheduleArrivalWindow(attached, addedHeight, layout);
     }
@@ -2607,8 +2662,8 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
    *  visible item — the buffer guarantees it is never mounted[0]); after the loop, applyAnchor sets scrollTop =
    *  topOf(anchor)+offset, and topOf(anchor) has dropped by exactly cumH, so scrollTop = orig - cumH (equivalent to the
    *  old per-iteration `scrollTop -= h`, and to re-pinning when the viewport was at the bottom). Trimming resets noOlder. */
-  private trimOlder(): void {
-    if (this.resorting) return; // rule 4a: never trim during a resort
+  private trimOlder(): number {
+    if (this.resorting) return 0; // rule 4a: never trim during a resort
     const anchor = this.captureAnchor();
     const previousOffset = this.visualOffset;
     let trimmed = false;
@@ -2638,6 +2693,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
       this.noOlder = false;
       this.applyAnchor(anchor, previousOffset); // Rebase from pre-removal geometry, before browser clamping.
     }
+    return cumH;
   }
 
   // ---------- Height / viewport stabilization ----------

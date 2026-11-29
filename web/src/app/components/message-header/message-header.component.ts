@@ -1,9 +1,10 @@
 import { SendingTaskIndicatorComponent } from './sending-task-indicator.component';
 import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
-import { toObservable, toSignal } from '@angular/core/rxjs-interop';
+import { TextFaceComponent } from '../text-face/text-face.component';
 import {
   Component,
   computed,
+  linkedSignal,
   inject,
   input,
   output,
@@ -38,6 +39,7 @@ import { currentGroupAnnouncement } from '../../services/group-announcement';
     TranslocoModule,
     MessageSearchComponent,
     SendingTaskIndicatorComponent,
+    TextFaceComponent,
   ],
   templateUrl: './message-header.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -171,12 +173,37 @@ export class MessageHeaderComponent {
    *  overlay to leave. */
   protected readonly mode = this.layout.mode;
 
+  readonly presentationIdentity = computed(() => {
+    const thread = this.userMsgTrd();
+    return thread
+      ? JSON.stringify([
+          thread.threadId,
+          thread.type,
+          thread.publisherNamespaceId,
+          thread.account,
+        ])
+      : '';
+  });
+  // Retain only a local face while the exact selected revision is unresolved.
+  // Never copy the previous snapshot back into the conversation domain model.
+  private readonly presentedProfile = linkedSignal({
+    source: () => ({
+      identity: this.presentationIdentity(),
+      thread: this.userMsgTrd(),
+    }),
+    computation: (source, previous): ConversationItem['profile'] | undefined =>
+      source.thread?.profilePending &&
+      previous?.source.identity === source.identity
+        ? previous.value
+        : source.thread?.profile,
+  });
+
   readonly title = computed(() => {
     const trd = this.userMsgTrd();
     if (!trd) return '';
     // A per-user alias (remark) overrides the real name in the caller's header.
     if (trd.alias) return trd.alias;
-    return displayUserName(trd.profile);
+    return displayUserName(this.presentedProfile() ?? {});
   });
 
   /** Group size shown as quiet context beside the title. P2P threads omit it. */
@@ -191,7 +218,7 @@ export class MessageHeaderComponent {
   readonly subtitle = computed(() => {
     const trd = this.userMsgTrd();
     if (!trd) return '';
-    return trd.profile.bio ?? '';
+    return this.presentedProfile()?.bio ?? '';
   });
 
   readonly moreExpanded = computed(() => {

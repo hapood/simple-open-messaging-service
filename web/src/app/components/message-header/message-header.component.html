@@ -31,7 +31,11 @@
   } @else {
     <div class="msg-title">
       <span class="msg-title-line">
-        <span class="msg-title-text" [title]="title()">{{ title() }}</span>
+        <app-text-face
+          class="msg-title-text"
+          [text]="title()"
+          [identity]="presentationIdentity()"
+        />
         @if (groupMemberCount(); as count) {
           <span
             class="group-member-count"
@@ -62,6 +66,7 @@
       </span>
       <app-sending-task-indicator
         class="msg-subtitle"
+        [identity]="presentationIdentity()"
         [bio]="subtitle()"
         [suppressed]="tailCueVisible()"
         [composerActive]="composerEditing()"

@@ -37,7 +37,31 @@ describe('SendingTaskIndicatorComponent', () => {
     fixture.detectChanges();
     expect(host.querySelector('svg')).toBe(svg);
     expect(svg?.classList.contains('unavailable')).toBe(false);
-    expect(host.querySelector('.tasks')?.textContent?.trim()).toBe('');
+    expect(host.querySelector('.tasks')?.textContent?.trim()).toBe('Sending…');
+  });
+
+  it('updates task text immediately while a preview flip keeps frozen endpoints', () => {
+    const fixture = TestBed.createComponent(SendingTaskIndicatorComponent);
+    const host: HTMLElement = fixture.nativeElement;
+    fixture.componentRef.setInput('bio', 'A');
+    fixture.detectChanges();
+    fixture.componentRef.setInput('bio', 'B');
+    fixture.detectChanges();
+    host.getAnimations({ subtree: true }).forEach((a) => a.pause());
+    fixture.componentRef.setInput('messageCount', 1);
+    fixture.detectChanges();
+    expect(host.querySelector('.status-text')?.textContent?.trim()).toBe(
+      'Sending…',
+    );
+    fixture.componentRef.setInput('messageCount', 0);
+    fixture.componentRef.setInput('failedCount', 1);
+    fixture.detectChanges();
+    expect(host.querySelector('.status-text')?.textContent?.trim()).toBe(
+      'Sending failed',
+    );
+    expect(
+      [...host.querySelectorAll('.text')].map((el) => el.textContent),
+    ).toEqual(['A', 'B']);
   });
 
   it('keeps the composer face active without counters', () => {
@@ -71,7 +95,9 @@ describe('SendingTaskIndicatorComponent', () => {
     fixture.componentRef.setInput('failedCount', 0);
     fixture.detectChanges();
     expect(fixture.componentInstance.visible()).toBe(false);
-    expect(host.querySelector('.bio')?.textContent).toBe('Last message');
+    expect(host.querySelector('.text[aria-hidden="false"]')?.textContent).toBe(
+      'Last message',
+    );
   });
 
   it('keeps details clickable only on the visible interactive face', () => {
@@ -117,17 +143,21 @@ describe('SendingTaskIndicatorComponent', () => {
     const fixture = TestBed.createComponent(SendingTaskIndicatorComponent);
     fixture.detectChanges();
     const host: HTMLElement = fixture.nativeElement;
-    const faces = host.querySelector('.faces');
+    const faces = host.querySelector('app-text-face');
     expect(host.classList.contains('empty')).toBe(true);
-    expect(faces?.classList.contains('fade-only')).toBe(true);
+    expect(
+      faces?.querySelector('.alternate')?.getAttribute('style'),
+    ).not.toContain('rotateX');
     fixture.componentRef.setInput('messageCount', 1);
     fixture.detectChanges();
     expect(host.classList.contains('empty')).toBe(false);
-    expect(faces?.classList.contains('fade-only')).toBe(true);
+    expect(
+      faces?.querySelector('.alternate')?.getAttribute('style'),
+    ).not.toContain('rotateX');
     fixture.componentRef.setInput('messageCount', 0);
     fixture.componentRef.setInput('bio', 'Hello');
     fixture.detectChanges();
     expect(host.classList.contains('empty')).toBe(false);
-    expect(faces?.classList.contains('fade-only')).toBe(false);
+    expect(fixture.componentInstance.hasBio()).toBe(true);
   });
 });

@@ -6,7 +6,7 @@ interface Msg {
 
 describe('CbGapCoordinator', () => {
   it('admits bottom-most when pinToBottom is true, and closest-to-viewport otherwise', () => {
-    const coord = new CbGapCoordinator<Msg>();
+    const coord = new CbGapCoordinator<Msg>((m) => m.seq);
     coord.register({
       id: 'top',
       left: 0,
@@ -34,7 +34,7 @@ describe('CbGapCoordinator', () => {
 
     // Not pinned to bottom: pick closest to viewport ('middle' at distance 0).
     const distMap: Record<string, number> = { top: 400, middle: 0, bottom: 300 };
-    const first = coord.admitOne((m) => m.seq, {
+    const first = coord.admitOne({
       pinToBottom: false,
       distanceToViewport: (g) => distMap[g.id],
     });
@@ -43,7 +43,7 @@ describe('CbGapCoordinator', () => {
     expect(first.hasMoreReady).toBe(true);
 
     // Pinned to bottom: pick bottom-most ('bottom') regardless of distance.
-    const second = coord.admitOne((m) => m.seq, {
+    const second = coord.admitOne({
       pinToBottom: true,
       distanceToViewport: (g) => distMap[g.id],
     });
@@ -51,14 +51,14 @@ describe('CbGapCoordinator', () => {
     expect(second.filteredMessages).toEqual([{ seq: 85 }]);
     expect(second.hasMoreReady).toBe(true);
 
-    const third = coord.admitOne((m) => m.seq, { pinToBottom: true });
+    const third = coord.admitOne({ pinToBottom: true });
     expect(third.admitted?.id).toBe('top');
     expect(third.hasMoreReady).toBe(false);
   });
 
-  it('filters tombs for the active stale consumer without inheriting them to residual gaps', () => {
-    const coord = new CbGapCoordinator<Msg>();
-    coord.register({
+  it('consumes and releases buffered tombs on stageReadyPage, and applies later tombs directly to staged data', () => {
+    const coord = new CbGapCoordinator<Msg>((m) => m.seq);
+    const gap = coord.register({
       id: 'g1',
       left: 10,
       right: 50,
@@ -66,13 +66,23 @@ describe('CbGapCoordinator', () => {
       direction: 'older',
     });
     coord.recordTomb(35);
+    expect(gap.consumerTombs.has(35)).toBe(true);
+
     coord.stageReadyPage('g1', {
       left: 30,
       right: 50,
-      messages: [{ seq: 35 }, { seq: 40 }],
+      messages: [{ seq: 35 }, { seq: 40 }, { seq: 45 }],
     });
+    // Buffered tomb is consumed immediately on arrival and released.
+    expect(gap.consumerTombs.size).toBe(0);
+    expect(gap.readyPage?.messages).toEqual([{ seq: 40 }, { seq: 45 }]);
 
-    const admitted = coord.admitOne((m) => m.seq, { pinToBottom: true });
+    // A tomb arriving after prefetch is applied directly to readyPage without re-populating consumerTombs.
+    coord.recordTomb(45);
+    expect(gap.consumerTombs.size).toBe(0);
+    expect(gap.readyPage?.messages).toEqual([{ seq: 40 }]);
+
+    const admitted = coord.admitOne({ pinToBottom: true });
     expect(admitted.filteredMessages).toEqual([{ seq: 40 }]);
 
     // Residual gap (10, 30] must NOT inherit consumerTombs from g1.
@@ -88,8 +98,42 @@ describe('CbGapCoordinator', () => {
     expect(residual.consumerTombs.size).toBe(0);
   });
 
+  it('retargets a gap from newer to older, discarding staged data while keeping buffered tombs', () => {
+    const coord = new CbGapCoordinator<Msg>((m) => m.seq);
+    const gap = coord.register({
+      id: 'tail',
+      left: 50,
+      right: 100,
+      kind: 'serverPending',
+      direction: 'newer',
+    });
+    coord.stageReadyPage('tail', {
+      left: 50,
+      right: 70,
+      messages: [{ seq: 55 }, { seq: 60 }],
+    });
+    expect(gap.readyPage?.messages).toHaveLength(2);
+
+    // Force switch to older (bottom-up): staged upper-half page is cleared.
+    coord.retargetDirection('tail', 'older');
+    expect(gap.direction).toBe('older');
+    expect(gap.readyPage).toBeNull();
+
+    // Tomb recorded while lower-half request is in flight is consumed on arrival and released.
+    coord.recordTomb(95);
+    coord.stageReadyPage('tail', {
+      left: 80,
+      right: 100,
+      messages: [{ seq: 95 }, { seq: 100 }],
+    });
+    expect(gap.consumerTombs.size).toBe(0);
+    expect(coord.admitOne({ pinToBottom: true }).filteredMessages).toEqual([
+      { seq: 100 },
+    ]);
+  });
+
   it('ignores ready pages staged for removed gaps', () => {
-    const coord = new CbGapCoordinator<Msg>();
+    const coord = new CbGapCoordinator<Msg>((m) => m.seq);
     coord.register({
       id: 'g1',
       left: 0,
@@ -101,6 +145,6 @@ describe('CbGapCoordinator', () => {
     expect(
       coord.stageReadyPage('g1', { left: 0, right: 10, messages: [{ seq: 5 }] }),
     ).toBe(false);
-    expect(coord.admitOne((m) => m.seq, { pinToBottom: true }).admitted).toBeNull();
+    expect(coord.admitOne({ pinToBottom: true }).admitted).toBeNull();
   });
 });

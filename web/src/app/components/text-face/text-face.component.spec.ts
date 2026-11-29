@@ -1,0 +1,229 @@
+import { TestBed } from '@angular/core/testing';
+import { TextFaceComponent } from './text-face.component';
+import { TranslocoTestingModule } from '@jsverse/transloco';
+import { SendingTaskIndicatorComponent } from '../message-header/sending-task-indicator.component';
+
+const frame = () =>
+  new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
+
+describe('TextFaceComponent', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('mounts directly, freezes A to B, then flips only to the latest text', async () => {
+    const fixture = TestBed.createComponent(TextFaceComponent);
+    const host: HTMLElement = fixture.nativeElement;
+    fixture.componentRef.setInput('text', 'A');
+    fixture.detectChanges();
+    expect(host.getAnimations({ subtree: true })).toHaveLength(0);
+    fixture.componentRef.setInput('text', 'B');
+    fixture.detectChanges();
+    const faces = () =>
+      [...host.querySelectorAll('.text')].map((el) => el.textContent);
+    expect(faces()).toEqual(['A', 'B']);
+    const animations = host.getAnimations({ subtree: true });
+    animations.forEach((animation) => animation.pause());
+    fixture.componentRef.setInput('text', 'Skipped');
+    fixture.detectChanges();
+    fixture.componentRef.setInput('text', 'C');
+    fixture.detectChanges();
+    expect(faces()).toEqual(['A', 'B']);
+    host
+      .querySelectorAll<HTMLElement>('.face')
+      .forEach((el) => el.getAnimations().forEach((a) => a.finish()));
+    await frame();
+    expect(faces()).toEqual(['C', 'B']);
+    host.getAnimations({ subtree: true }).forEach((a) => a.finish());
+    await frame();
+    expect(host.querySelector('.text[aria-hidden="false"]')?.textContent).toBe(
+      'C',
+    );
+    expect(host.offsetHeight).toBe(20);
+    expect(getComputedStyle(host).overflow).toBe('visible');
+  });
+
+  it('continuously retargets width but resets faces and animation on identity switch', async () => {
+    const fixture = TestBed.createComponent(TextFaceComponent);
+    const host: HTMLElement = fixture.nativeElement;
+    fixture.componentRef.setInput('text', 'Short');
+    fixture.detectChanges();
+    fixture.componentRef.setInput('text', 'A much longer name');
+    fixture.detectChanges();
+    const animation = host.getAnimations()[0];
+    animation.pause();
+    animation.currentTime = 80;
+    const width = getComputedStyle(host).width;
+    fixture.componentRef.setInput('text', 'Next');
+    fixture.detectChanges();
+    const current = host.getAnimations()[0];
+    expect(
+      current.effect instanceof KeyframeEffect &&
+        current.effect.getKeyframes()[0]['width'],
+    ).toBe(width);
+    fixture.componentRef.setInput('identity', 'another-thread');
+    fixture.detectChanges();
+    expect(host.querySelector('.text[aria-hidden="false"]')?.textContent).toBe(
+      'Next',
+    );
+    expect(host.getAnimations({ subtree: true })).toHaveLength(0);
+    fixture.componentRef.setInput('text', 'Another');
+    fixture.detectChanges();
+    const running = host.getAnimations({ subtree: true });
+    fixture.destroy();
+    await frame();
+    expect(running.every((a) => a.playState === 'idle')).toBe(true);
+  });
+
+  it.each([
+    ['header', true],
+    ['list', false],
+  ] as const)(
+    'bounds narrow %s text and outbox faces without clipping transforms',
+    async (_surface, interactive) => {
+      TestBed.configureTestingModule({
+        imports: [
+          TranslocoTestingModule.forRoot({
+            langs: {
+              en: {
+                transfer: {
+                  openDetails: 'Open details',
+                  statusSending: 'Sending a very long translated status',
+                  statusFailed: 'Sending failed',
+                },
+              },
+            },
+            translocoConfig: { availableLangs: ['en'], defaultLang: 'en' },
+          }),
+        ],
+      });
+      const fixture = TestBed.createComponent(SendingTaskIndicatorComponent);
+      const host: HTMLElement = fixture.nativeElement;
+      host.style.width = '64px';
+      host.style.setProperty(
+        '--task-alignment',
+        interactive ? 'center' : 'flex-start',
+      );
+      fixture.componentRef.setInput('interactive', interactive);
+      fixture.componentRef.setInput(
+        'bio',
+        'A very long preview that must not widen the page',
+      );
+      fixture.detectChanges();
+      const faces = host.querySelector<HTMLElement>('app-text-face')!;
+      const text = faces.querySelector<HTMLElement>(
+        '.text[aria-hidden="false"]',
+      )!;
+      const measure = faces.querySelector<HTMLElement>('.measure')!;
+      expect(measure.offsetWidth).toBeGreaterThan(host.clientWidth);
+      expect(parseFloat(faces.style.width)).toBe(measure.offsetWidth);
+      expect(text.clientWidth).toBe(64);
+      expect(text.scrollWidth).toBeGreaterThan(text.clientWidth);
+      expect(getComputedStyle(text).textOverflow).toBe('ellipsis');
+      expect(host.scrollWidth).toBe(host.clientWidth);
+
+      fixture.componentRef.setInput('messageCount', 1);
+      fixture.detectChanges();
+      await frame();
+      const target = () => {
+        const animation = faces.getAnimations()[0];
+        const frames = (
+          animation?.effect as KeyframeEffect | undefined
+        )?.getKeyframes();
+        return parseFloat(
+          String(frames?.at(-1)?.['width'] ?? faces.style.width),
+        );
+      };
+      const sendingWidth = target();
+      expect(sendingWidth).toBeGreaterThan(64);
+      // Width motion and rotating faces must remain outside clipping ancestors.
+      expect(getComputedStyle(faces).overflow).toBe('visible');
+      expect(
+        getComputedStyle(faces.querySelector('.alternate')!).overflow,
+      ).toBe('visible');
+      expect(
+        faces.querySelector<HTMLElement>('.alternate-content')!.offsetWidth,
+      ).toBeLessThanOrEqual(64);
+      for (const element of [faces, ...faces.querySelectorAll('.face')]) {
+        element.getAnimations().forEach((a) => a.finish());
+      }
+      await frame();
+      const status = host.querySelector<HTMLElement>('.status-text')!;
+      expect(status.scrollWidth).toBeGreaterThan(status.clientWidth);
+      expect(getComputedStyle(status).textOverflow).toBe('ellipsis');
+      expect(status.getBoundingClientRect().right).toBeLessThanOrEqual(
+        host.getBoundingClientRect().right,
+      );
+      expect(host.scrollWidth).toBe(64);
+
+      // A bounded box must not become its own intrinsic width target. Changing
+      // projected text still updates the target even when both strings truncate.
+      fixture.componentRef.setInput('messageCount', 0);
+      fixture.componentRef.setInput('failedCount', 1);
+      fixture.detectChanges();
+      await frame();
+      expect(target()).toBeLessThan(sendingWidth);
+      const intrinsicWidth = target();
+      host.style.width = '600px';
+      fixture.componentRef.setInput('identity', 'wide');
+      fixture.detectChanges();
+      expect(faces.offsetWidth).toBe(intrinsicWidth);
+      expect(status.scrollWidth).toBe(status.clientWidth);
+    },
+  );
+
+  it('grows an alternate from an empty face using its intrinsic width', async () => {
+    TestBed.configureTestingModule({
+      imports: [
+        TranslocoTestingModule.forRoot({
+          langs: {
+            en: {
+              transfer: {
+                statusSending: 'Sending…',
+                openDetails: 'Open details',
+              },
+            },
+          },
+          translocoConfig: { availableLangs: ['en'], defaultLang: 'en' },
+        }),
+      ],
+    });
+    const fixture = TestBed.createComponent(SendingTaskIndicatorComponent);
+    fixture.detectChanges();
+    const faces: HTMLElement =
+      fixture.nativeElement.querySelector('app-text-face');
+    expect(faces.offsetWidth).toBe(0);
+    fixture.componentRef.setInput('messageCount', 1);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(faces.offsetWidth).toBeGreaterThan(20));
+  });
+
+  it('uses opacity only for empty faces and settles to the latest reduced-motion target', () => {
+    const media = matchMedia('(prefers-reduced-motion: reduce)');
+    const matches = vi.spyOn(media, 'matches', 'get').mockReturnValue(false);
+    vi.spyOn(window, 'matchMedia').mockReturnValue(media);
+    const fixture = TestBed.createComponent(TextFaceComponent);
+    const host: HTMLElement = fixture.nativeElement;
+    fixture.detectChanges();
+    fixture.componentRef.setInput('alternateActive', true);
+    fixture.detectChanges();
+    const alternate = host.querySelector<HTMLElement>('.alternate')!;
+    const frames = alternate
+      .getAnimations()
+      .flatMap((a) =>
+        a.effect instanceof KeyframeEffect ? a.effect.getKeyframes() : [],
+      );
+    expect(frames.every((keyframe) => keyframe['transform'] === 'none')).toBe(
+      true,
+    );
+    fixture.componentRef.setInput('alternateActive', false);
+    fixture.componentRef.setInput('text', 'Latest');
+    fixture.detectChanges();
+    matches.mockReturnValue(true);
+    media.dispatchEvent(new Event('change'));
+    expect(host.querySelector('.text[aria-hidden="false"]')?.textContent).toBe(
+      'Latest',
+    );
+    expect(host.getAnimations({ subtree: true })).toHaveLength(0);
+  });
+});

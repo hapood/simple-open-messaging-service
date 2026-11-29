@@ -2,6 +2,7 @@ type LayoutState =
   | { kind: 'idle' }
   | { kind: 'balancing' }
   | { kind: 'resizing' }
+  | { kind: 'scrollingToLatest' }
   | { kind: 'destroyed' };
 
 /** One window's nonrecursive layout admission.
@@ -40,6 +41,20 @@ export class CbLayoutScheduler {
   /** Leave width-resize settling and schedule a coalesced balance if facts arrived during resize. */
   leaveResizing(): void {
     if (this.state.kind !== 'resizing') return;
+    this.state = { kind: 'idle' };
+    this.scheduleBalance();
+  }
+
+  /** Enter scroll-to-latest state and block balance while still recording dirty requests. */
+  enterScrollingToLatest(): void {
+    if (this.state.kind === 'destroyed' || this.state.kind === 'scrollingToLatest') return;
+    this.state = { kind: 'scrollingToLatest' };
+    this.cancelFrame();
+  }
+
+  /** Leave scroll-to-latest state and schedule a coalesced balance if dirty was recorded. */
+  leaveScrollingToLatest(): void {
+    if (this.state.kind !== 'scrollingToLatest') return;
     this.state = { kind: 'idle' };
     this.scheduleBalance();
   }

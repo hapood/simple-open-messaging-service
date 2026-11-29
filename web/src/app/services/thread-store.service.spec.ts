@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
-import { NEVER, Observable, Subject } from 'rxjs';
+import { NEVER, Observable, Subject, of } from 'rxjs';
 import { ThreadRepository } from './thread-store.service';
 import { WebdbService } from './webdb.service';
 import { UserService, type SelfProfileView } from './user.service';
@@ -377,6 +377,52 @@ describe('ThreadRepository public projections', () => {
     expect(repo.navigationReady()).toBe(true);
     TestBed.inject(AppDataLifetime).end();
     expect(repo.navigationReady()).toBe(false);
+  });
+
+  it('matches profile wakes by publisher, home namespace, account and selected revision', async () => {
+    const { repo, load, profiles, webdb, commit } = setup();
+    await load(
+      [{ ...peer(), publisherNamespaceId: 4, profileRev: 2 }],
+      [state(7, { publisherNamespaceId: 4, profileRev: 2 })],
+    );
+    profiles.resolve.mockClear();
+    const key = {
+      publisherNamespaceId: 4,
+      profileNamespaceId: 0,
+      account: 'peer-7',
+      rev: 2,
+    };
+    for (const wrong of [
+      { ...key, publisherNamespaceId: 0 },
+      { ...key, profileNamespaceId: 4 },
+      { ...key, account: 'other' },
+      { ...key, rev: 1 },
+    ])
+      webdb.profileWake$.next({ event: 'PROFILE_AVAILABLE', key: wrong });
+    expect(profiles.resolve).not.toHaveBeenCalled();
+    profiles.resolve.mockReturnValue(
+      of({
+        ...key,
+        namespaceId: 0,
+        name: 'Resolved',
+        bio: 'Foreign bio',
+        avatarDigest: null,
+        avatarBlob: null,
+      }),
+    );
+    webdb.profileWake$.next({ event: 'PROFILE_AVAILABLE', key });
+    await Promise.resolve();
+    expect(profiles.resolve).toHaveBeenCalledOnce();
+    expect(repo.items()[0].profile.name).toBe('Resolved');
+    commit(
+      state(7, { publisherNamespaceId: 4, profileRev: 3, threadFeedId: 2 }),
+    );
+    await Promise.resolve();
+    // A stale resolver result must not repopulate a newly selected revision.
+    expect(repo.items()[0]).toMatchObject({
+      profilePending: true,
+      profile: { name: '', bio: '' },
+    });
   });
 
   it('adopts a committed snapshot revision by feed order, not revision magnitude', async () => {

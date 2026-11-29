@@ -19,7 +19,6 @@
     [class.visible]="pinVisible()"
     [title]="'threadList.pinned' | transloco"
     aria-hidden="true"
-    (transitionend)="onPinTransitionEnd($event)"
   >
     <app-icon
       [type]="AppIconType.PIN"
@@ -44,30 +43,34 @@
         [account]="avatarAccount(item)"
         [profileRef]="avatarProfile(item)"
       />
-      @if (
-        joinRequests() || (unreadCount() > 0 && item.mentionUnread.length > 0)
-      ) {
-        <span class="thread-status-group" aria-hidden="true">
-          @if (joinRequests()) {
-            <span
-              class="thread-status-icon thread-status-icon--warning"
-              [title]="'group.joinRequests' | transloco"
-            >
-              <app-icon
-                [type]="AppIconType.GROUP_JOIN_REQUESTS"
-                [style]="{ width: '14px', height: '14px' }"
-              />
-            </span>
-          }
-          @if (unreadCount() > 0 && item.mentionUnread.length > 0) {
-            <span
-              class="thread-status-icon thread-status-icon--mention"
-              [title]="'threadList.mentionedYou' | transloco"
-              >&#64;</span
-            >
-          }
-        </span>
-      }
+      <ng-template #statusIcon let-kind>
+        @if (kind === 'requests') {
+          <span
+            class="thread-status-icon thread-status-icon--warning"
+            [title]="'group.joinRequests' | transloco"
+          >
+            <app-icon
+              [type]="AppIconType.GROUP_JOIN_REQUESTS"
+              [style]="{ width: '14px', height: '14px' }"
+            />
+          </span>
+        } @else {
+          <span
+            class="thread-status-icon thread-status-icon--mention"
+            [title]="'threadList.mentionedYou' | transloco"
+            >&#64;</span
+          >
+        }
+      </ng-template>
+      <app-motion-rail
+        class="thread-status-group"
+        aria-hidden="true"
+        [items]="statusIcons()"
+        [template]="statusIcon"
+        [gap]="4"
+        [leading]="8"
+        [height]="16"
+      />
       <span class="thread-time">{{ time() }}</span>
     </span>
     <span class="thread-row">
@@ -81,7 +84,7 @@
         </span>
       } @else {
         <span class="thread-msg">
-          @if (item.muted) {
+          <ng-template #muteIcon>
             <span
               class="thread-status-icon thread-status-icon--muted"
               [title]="'threadList.muted' | transloco"
@@ -92,7 +95,13 @@
                 [style]="{ width: '14px', height: '14px' }"
               />
             </span>
-          }
+          </ng-template>
+          <app-motion-rail
+            [items]="muteIcons()"
+            [template]="muteIcon"
+            [trailing]="4"
+            [height]="16"
+          />
           <app-sending-task-indicator
             class="thread-msg-text"
             style="
@@ -101,6 +110,8 @@
               --task-text-align: left;
             "
             [interactive]="false"
+            [identity]="item.threadId"
+            [suppressed]="active()"
             [bio]="preview()"
             [messageCount]="messageCount()"
             [uploadCount]="uploadCount()"

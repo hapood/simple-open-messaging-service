@@ -65,7 +65,7 @@
   align-items: center;
   height: 20px;
   flex: 0 0 20px;
-  gap: 8px;
+  gap: 0;
   &:last-child {
     margin-top: 4px;
   }
@@ -74,6 +74,7 @@ app-user-identity-label {
   --identity-name-size: 16px;
 }
 .thread-time {
+  margin-left: 8px;
   flex: 0 0 auto;
   font-size: 12px;
   color: var(--app-text-muted);
@@ -107,18 +108,16 @@ app-user-identity-label {
   min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 0;
   font-size: 14px;
   color: var(--app-text-muted);
-  line-height: 16px;
-  overflow: hidden;
+  line-height: 20px;
+  overflow: visible;
 }
 .thread-msg-text {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
 }
 .thread-blocked {
   flex: 1 1 auto;
@@ -175,10 +174,7 @@ app-user-identity-label {
   z-index: 2;
   pointer-events: none;
   opacity: 0;
-  transform: translateY(-8px) scale(0.6);
-  transition:
-    opacity 180ms ease,
-    transform 180ms ease;
+  transform: scale(1);
   &.visible {
     opacity: 1;
     transform: translateY(0) scale(1);

@@ -40,6 +40,10 @@ import { TranslocoPipe } from '@jsverse/transloco';
         <g class="spinner"><circle cx="12" cy="12" r="9" /></g>
         <path class="cross" d="m8 8 8 8M16 8l-8 8" />
       </svg>
+      <span class="status-text" [class.failed]="showError()">{{
+        (showError() ? 'transfer.statusFailed' : 'transfer.statusSending')
+          | transloco
+      }}</span>
     </ng-template>
   `,
   styleUrl: './outbox-indicator.component.scss',

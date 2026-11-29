@@ -1,7 +1,4 @@
-<div
-  class="thread-list"
-  [attr.aria-busy]="status() === LoadStatus.LOADING"
->
+<div class="thread-list" [attr.aria-busy]="status() === LoadStatus.LOADING">
   @switch (status()) {
     @case (LoadStatus.LOADING) {
       <span class="thread-loading-status" role="status">{{
@@ -48,35 +45,41 @@
           [minBufferPx]="432"
           [maxBufferPx]="432"
         >
-              <!-- Rows own transient badge state: never recycle a view for another thread. -->
-              <div
-                *cdkVirtualFor="let thread of filteredThreadList(); trackBy: trackThread; let i = index; templateCacheSize: 0"
-                class="thread-slot"
-                role="listitem"
-                [attr.aria-posinset]="i + 1"
-                [attr.aria-setsize]="filteredThreadList().length"
-              >
-                @let resolvedDomain =
-                  avatarNamespaceId(thread) | namespaceDomain | async;
-                @let tasks = sendingTasks.forThread(thread.threadId);
-                <app-thread-list-item
-                  [thread]="thread"
-                  [active]="thread.threadId === activeThreadId()"
-                  [unreadCount]="presentedUnread(thread)"
-                  [name]="displayName(thread)"
-                  [preview]="previewText(thread)"
-                  [time]="fmtTime(previewTime(thread))"
-                  [label]="accessibleLabel(thread, resolvedDomain)"
-                  [joinRequests]="hasUnreadJoinRequests(thread)"
-                  [messageCount]="tasks.messageCount"
-                  [uploadCount]="tasks.uploadCount"
-                  [failedCount]="tasks.failedCount"
-                  [unavailable]="tasks.unavailable"
-                  (select)="onUsrTrdClick(thread)"
-                  (navigate)="onRowKeydown($event, thread.threadId)"
-                  (pinExited)="releasePin(thread.threadId)"
-                />
-              </div>
+          <!-- Rows own transient badge state: never recycle a view for another thread. -->
+          <div
+            *cdkVirtualFor="
+              let thread of filteredThreadList();
+              trackBy: trackThread;
+              let i = index;
+              templateCacheSize: 0
+            "
+            class="thread-slot"
+            role="listitem"
+            [attr.aria-posinset]="i + 1"
+            [attr.aria-setsize]="filteredThreadList().length"
+          >
+            @let resolvedDomain =
+              avatarNamespaceId(thread) | namespaceDomain | async;
+            @let tasks = sendingTasks.forThread(thread.threadId);
+            <app-thread-list-item
+              [thread]="thread"
+              [active]="thread.threadId === activeThreadId()"
+              [unreadCount]="presentedUnread(thread)"
+              [name]="displayName(thread)"
+              [preview]="previewText(thread)"
+              [time]="fmtTime(previewTime(thread))"
+              [label]="accessibleLabel(thread, resolvedDomain)"
+              [joinRequests]="hasUnreadJoinRequests(thread)"
+              [messageCount]="tasks.messageCount"
+              [uploadCount]="tasks.uploadCount"
+              [failedCount]="tasks.failedCount"
+              [unavailable]="tasks.unavailable"
+              (select)="onUsrTrdClick(thread)"
+              (navigate)="onRowKeydown($event, thread.threadId)"
+              [pinExitToken]="pinExitTokens().get(thread.threadId) ?? 0"
+              (pinExited)="releasePin(thread.threadId, $event)"
+            />
+          </div>
         </cdk-virtual-scroll-viewport>
       }
     }

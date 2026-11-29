@@ -6,25 +6,24 @@ import {
   output,
 } from '@angular/core';
 import { OutboxIndicatorComponent } from './outbox-indicator.component';
+import { TextFaceComponent } from '../text-face/text-face.component';
 
-/** Interruptible bio/preview flip container; task status graphics belong to its child. */
+/** Shared input-driven bio/preview and outbox presentation. */
 @Component({
   selector: 'app-sending-task-indicator',
   standalone: true,
-  imports: [OutboxIndicatorComponent],
+  imports: [OutboxIndicatorComponent, TextFaceComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '[class.empty]': 'empty()',
   },
   template: `
-    <div
+    <app-text-face
       class="faces"
-      [class.tasks-visible]="visible()"
-      [class.fade-only]="!hasBio()"
+      [text]="bio()"
+      [alternateActive]="visible()"
+      [identity]="identity()"
     >
-      <span class="bio" [attr.title]="bio()" [attr.aria-hidden]="visible()">{{
-        bio()
-      }}</span>
       <app-outbox-indicator
         class="tasks"
         [interactive]="interactive()"
@@ -35,11 +34,12 @@ import { OutboxIndicatorComponent } from './outbox-indicator.component';
         [failedCount]="failedCount()"
         (openPanel)="openPanel.emit()"
       />
-    </div>
+    </app-text-face>
   `,
   styleUrl: './sending-task-indicator.component.scss',
 })
 export class SendingTaskIndicatorComponent {
+  readonly identity = input<string | number>('');
   readonly unavailable = input(false);
   readonly interactive = input(true);
   readonly suppressed = input(false);

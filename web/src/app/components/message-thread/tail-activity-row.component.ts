@@ -4,11 +4,13 @@ import {
   computed,
   input,
   output,
+  signal,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType, type AvatarDomainSource } from '../user-avatar/model';
 import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
+import { MotionRailComponent } from '../motion-rail/motion-rail.component';
 
 export interface TailOverlapPeerAvatar {
   readonly key: string;
@@ -26,18 +28,18 @@ export interface TailOverlapPeerAvatar {
 @Component({
   selector: 'app-tail-activity-row',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [DemandAvatarComponent, TranslocoPipe],
+  imports: [DemandAvatarComponent, TranslocoPipe, MotionRailComponent],
   template: `
-    @if (visible()) {
-      <div class="tail-activity-row">
-        <div class="tail-side tail-peer">
-          @if (peerVisible()) {
+    <div class="tail-activity-row" [style.display]="visible() ? null : 'none'">
+      <div class="tail-peer">
+        <ng-template #peerContent let-peer>
+          <div class="tail-side">
             <div class="msg-avatar tail-avatar-slot">
               @if (!peerContinuation()) {
                 <app-demand-avatar
-                  [profile]="primaryPeerProfile()"
-                  [account]="primaryPeerAccount()"
-                  [domainSource]="effectivePrimaryPeerDomainSource()"
+                  [profile]="peer.profile"
+                  [account]="peer.account"
+                  [domainSource]="peer.domainSource"
                   [type]="otherType"
                 />
               }
@@ -49,51 +51,66 @@ export interface TailOverlapPeerAvatar {
             >
               <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
             </div>
-            @if (overlapPeers().length > 0 || hasOverflow()) {
-              <div class="overlap-avatars" aria-hidden="true">
-                @for (peer of overlapPeers(); track peer.key) {
-                  <span class="overlap-avatar">
-                    <app-demand-avatar
-                      [profile]="peer.profile"
-                      [account]="peer.account"
-                      [domainSource]="overlapPeerDomainSource(peer)"
-                      [type]="otherType"
-                    />
-                  </span>
-                }
-                @if (hasOverflow()) {
-                  <span class="overlap-more">…</span>
-                }
-              </div>
-            }
+          </div>
+        </ng-template>
+        <app-motion-rail
+          [items]="primaryItems()"
+          [template]="peerContent"
+          [height]="40"
+          (occupied)="peerOccupied.set($event)"
+        />
+        <ng-template #overlapContent let-peer>
+          @if (peer) {
+            <span class="overlap-avatar">
+              <app-demand-avatar
+                [profile]="peer.profile"
+                [account]="peer.account"
+                [domainSource]="overlapPeerDomainSource(peer)"
+                [type]="otherType"
+              />
+            </span>
+          } @else {
+            <span class="overlap-more">…</span>
           }
-        </div>
-
-        <div class="tail-side tail-self">
-          @if (selfVisible()) {
-            <div
-              class="msg-bubble msg-self tail-bubble"
-              [class.msg-tail]="selfContinuation()"
-              [class.msg-single]="!selfContinuation()"
-            >
-              <button
-                type="button"
-                class="dots"
-                [attr.aria-label]="'transfer.openDetails' | transloco"
-                (click)="openPanel.emit()"
-              >
-                <i></i><i></i><i></i>
-              </button>
-            </div>
-            <div class="msg-avatar tail-avatar-slot">
-              @if (!selfContinuation()) {
-                <app-demand-avatar [type]="selfType" />
-              }
-            </div>
-          }
-        </div>
+        </ng-template>
+        <app-motion-rail
+          class="overlap-avatars"
+          aria-hidden="true"
+          [items]="overlapItems()"
+          [template]="overlapContent"
+          [gap]="-8"
+          [leading]="8"
+          [height]="24"
+          (occupied)="overlapOccupied.set($event)"
+        />
       </div>
-    }
+
+      <div class="tail-side tail-self">
+        @if (enabled() && selfVisible()) {
+          <div
+            class="msg-bubble msg-self tail-bubble"
+            [class.msg-tail]="selfContinuation()"
+            [class.msg-single]="!selfContinuation()"
+          >
+            <button
+              type="button"
+              class="dots"
+              [class.mixed]="selfStatus() === 'mixed'"
+              [class.failed]="selfStatus() === 'failed'"
+              [attr.aria-label]="'transfer.openDetails' | transloco"
+              (click)="openPanel.emit()"
+            >
+              <i></i><i></i><i></i>
+            </button>
+          </div>
+          <div class="msg-avatar tail-avatar-slot">
+            @if (!selfContinuation()) {
+              <app-demand-avatar [type]="selfType" />
+            }
+          </div>
+        }
+      </div>
+    </div>
   `,
   styles: `
     @use '../message-cards/row-base';
@@ -106,7 +123,8 @@ export interface TailOverlapPeerAvatar {
       justify-content: space-between;
       gap: 12px;
       line-height: 20px;
-      padding: var(--chat-timeline-gap-compact) var(--chat-timeline-inset-inline) 0;
+      padding: var(--chat-timeline-gap-compact)
+        var(--chat-timeline-inset-inline) 0;
       box-sizing: border-box;
     }
     .tail-side {
@@ -115,6 +133,17 @@ export interface TailOverlapPeerAvatar {
       gap: 8px;
       height: 40px;
       min-width: 0;
+    }
+    .tail-peer {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+    }
+    .dots.mixed {
+      color: var(--app-warning);
+    }
+    .dots.failed {
+      color: var(--app-danger);
     }
     .tail-self {
       margin-left: auto;
@@ -175,10 +204,6 @@ export interface TailOverlapPeerAvatar {
       border-radius: 50%;
       overflow: hidden;
       flex: 0 0 24px;
-      animation: tail-avatar-fade 160ms ease-out;
-    }
-    .overlap-avatar + .overlap-avatar {
-      margin-left: -8px;
     }
     .overlap-more {
       margin-left: 4px;
@@ -198,17 +223,8 @@ export interface TailOverlapPeerAvatar {
         opacity: 1;
       }
     }
-    @keyframes tail-avatar-fade {
-      from {
-        opacity: 0;
-      }
-      to {
-        opacity: 1;
-      }
-    }
     @media (prefers-reduced-motion: reduce) {
-      .dots i,
-      .overlap-avatar {
+      .dots i {
         animation: none;
       }
     }
@@ -217,6 +233,9 @@ export interface TailOverlapPeerAvatar {
 export class TailActivityRowComponent {
   readonly enabled = input(false);
   readonly selfVisible = input(false);
+  readonly selfStatus = input<'normal' | 'mixed' | 'failed'>('normal');
+  readonly peerOccupied = signal(false);
+  readonly overlapOccupied = signal(false);
   readonly selfContinuation = input(false);
   readonly peerVisible = input(false);
   readonly peerContinuation = input(false);
@@ -255,8 +274,41 @@ export class TailActivityRowComponent {
     );
   }
 
-  protected readonly visible = computed(
-    () => this.enabled() && (this.selfVisible() || this.peerVisible()),
+  readonly primaryItems = computed(() =>
+    this.enabled() && this.peerVisible()
+      ? [
+          {
+            key: `${this.primaryPeerNamespaceId()}\0${this.primaryPeerAccount()}`,
+            width: 98,
+            data: {
+              profile: this.primaryPeerProfile(),
+              account: this.primaryPeerAccount(),
+              domainSource: this.effectivePrimaryPeerDomainSource(),
+            },
+          },
+        ]
+      : [],
   );
-
+  readonly overlapItems = computed(() =>
+    this.enabled() && this.peerVisible()
+      ? [
+          ...this.overlapPeers().map((peer) => ({
+            key: peer.key,
+            width: 24,
+            data: peer as TailOverlapPeerAvatar | null,
+          })),
+          ...(this.hasOverflow()
+            ? [{ key: 'overflow', width: 24, data: null }]
+            : []),
+        ]
+      : [],
+  );
+  protected readonly visible = computed(
+    () =>
+      this.enabled() &&
+      (this.selfVisible() ||
+        this.peerVisible() ||
+        this.peerOccupied() ||
+        this.overlapOccupied()),
+  );
 }

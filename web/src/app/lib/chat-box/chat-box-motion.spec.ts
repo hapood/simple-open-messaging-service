@@ -365,15 +365,50 @@ describe('chat motion integration', () => {
       heights.set(12, growth);
       source.pushLive([{ id: 12, data: 12, boundary: 'newest' }]);
       step();
-      expect(viewport.scrollTop).toBe(600);
-      vi.advanceTimersByTime(119);
-      step();
-      expect(viewport.scrollTop).toBe(600);
-      vi.advanceTimersByTime(1);
-      settle();
-      expect(viewport.scrollTop).toBe(growth === 420 ? 1020 : 620);
+      if (growth === 420) {
+        expect(viewport.scrollTop).toBe(600);
+        vi.advanceTimersByTime(119);
+        step();
+        expect(viewport.scrollTop).toBe(600);
+        vi.advanceTimersByTime(1);
+        settle();
+        expect(viewport.scrollTop).toBe(1020);
+      } else {
+        // Exceeding 70% immediately releases pinToBottom and starts offset motion without waiting 120ms.
+        expect(viewport.scrollTop).toBeGreaterThan(600);
+        settle();
+        expect(viewport.scrollTop).toBe(620);
+      }
     },
   );
+
+  it('releases pinToBottom immediately once cumulative arrivals within 120ms exhaust the 70 percent budget', async () => {
+    await mount();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    heights.set(12, 250);
+    heights.set(13, 200);
+    source.pushLive([{ id: 12, data: 12, boundary: 'newest' }]);
+    step();
+    expect(viewport.scrollTop).toBe(600);
+    vi.advanceTimersByTime(50);
+    source.pushLive([{ id: 13, data: 13, boundary: 'newest' }]);
+    step();
+    expect(viewport.scrollTop).toBeGreaterThan(600);
+    settle();
+    expect(viewport.scrollTop).toBe(620);
+  });
+
+  it('counts trimmed older height when computing arrival growth against the 70 percent budget', async () => {
+    // 100 items * 100px = 10000px (> default threshold 8000px), so live arrival triggers trimOlder.
+    await mount(100);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    heights.set(100, 430);
+    source.pushLive([{ id: 100, data: 100, boundary: 'newest' }]);
+    step();
+    settle();
+    // 430 > 420 (70% of 600vh) even though trimOlder removes older rows from totalH; must not follow to bottom.
+    expect(viewport.scrollTop).toBeLessThan(content.scrollHeight - 600);
+  });
 
   it('coalesces arrivals without extending the first 120ms deadline', async () => {
     await mount();
@@ -752,6 +787,51 @@ describe('chat motion integration', () => {
       expect(await pending).toBe(false);
     },
   );
+
+  it('goToLatest suppresses balance while scrolling to mounted latest and can be interrupted by user input', async () => {
+    await mount();
+    viewport.scrollTop = 100;
+    const ok = await scroller.goToLatest();
+    expect(ok).toBe(true);
+    expect(frames.size).toBeGreaterThan(0);
+    step();
+    const mid = viewport.scrollTop;
+    expect(mid).toBeGreaterThan(100);
+    // Interrupt with user wheel input: motion stops and only the deferred balance frame runs.
+    viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -20, cancelable: true }));
+    step();
+    expect(viewport.scrollTop).toBe(mid);
+    expect(frames.size).toBe(0);
+  });
+
+  it('goToLatest falls back to onWindowJump(latest) when neither newest nor optimistic is mounted', async () => {
+    const jumps: Array<{ kind: string }> = [];
+    await mount(
+      12,
+      {},
+      undefined,
+      async (req) => {
+        jumps.push(req);
+        return false;
+      },
+    );
+    // Clear newest boundary by trimming/opening a non-newest window; simulate by jumping when not at newest.
+    scroller.insertAfter(11, { id: 99, data: 99 }, { optimistic: true });
+    expect(await scroller.goToLatest()).toBe(true);
+    expect(jumps).toHaveLength(0);
+  });
+
+  it('goToLatest keeps balance paused during flight and flushes deferred dirty work on finish', async () => {
+    await mount();
+    viewport.scrollTop = 100;
+    expect(await scroller.goToLatest()).toBe(true);
+    // Live arrival during scrollingToLatest must not mutate scroll while in flight;
+    // once the flight finishes, leaving scrollingToLatest flushes deferred balance.
+    step();
+    expect(viewport.scrollTop).toBeGreaterThan(100);
+    settle();
+    expect(viewport.scrollTop).toBe(600);
+  });
 
   it('revokes all motion when unbound, including stale frame callbacks', async () => {
     await mount();

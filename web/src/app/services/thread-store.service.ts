@@ -215,7 +215,8 @@ export class ThreadRepository {
         for (const item of this._items()) {
           const reference = threadProfileReference(item);
           if (
-            reference.namespaceId === wake.key.profileNamespaceId &&
+            reference.namespaceId === wake.key.publisherNamespaceId &&
+            wake.key.profileNamespaceId === 0 &&
             reference.account === wake.key.account &&
             reference.profileRev === wake.key.rev
           )
@@ -384,6 +385,7 @@ export class ThreadRepository {
             return current;
           return {
             ...current,
+            profilePending: false,
             profile: {
               name: profile.name,
               bio: profile.bio,
@@ -1046,7 +1048,10 @@ export class ThreadRepository {
         threadFeedId,
         profileRev,
         ...(current.profileRev !== profileRev
-          ? { profile: { name: '', bio: '', avatarDigest: null } }
+          ? {
+              profilePending: profileRev > 0,
+              profile: { name: '', bio: '', avatarDigest: null },
+            }
           : {}),
       });
     }
