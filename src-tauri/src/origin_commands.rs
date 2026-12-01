@@ -79,41 +79,8 @@ pub(crate) async fn set_session_token(
     // Once admitted, activation belongs to the worker rather than the IPC waiter.
     tauri::async_runtime::spawn_blocking(move || {
         let uuid = session_uuid.ok_or("native login UUID is required")?;
-        guard.validate_login(&uuid)?;
         let id = crate::login_session_store::LoginSessionId::try_from(uuid)?;
-        if token.is_empty() {
-            return Err("empty native login credential".into());
-        }
-        let preferences = crate::native_db::preferences_connection()?;
-        let record = preferences
-            .with_database(|conn| crate::login_session_store::SessionStore::read(conn))?;
-        let stored = record
-            .account
-            .filter(|_| record.session.as_ref() == Some(&id));
-        if stored.as_ref().is_some_and(|stored| stored != &account) {
-            return Err("native session account mismatch".into());
-        }
-        let owner = crate::native_db::login_connection(&id)?;
-        account.validate()?;
-        owner
-            .with_initialization_database(|conn| {
-                crate::native_db::account_state::prepare_session_account(conn, &account)
-            })
-            .map_err(|e| e.to_string())?;
-        let activation = if owner.credential().ok().as_deref() == Some(token.as_str()) {
-            None
-        } else {
-            Some(owner.begin_activation().map_err(|e| e.to_string())?)
-        };
-        preferences.with_database(|conn| {
-            crate::login_session_store::SessionStore::activate(conn, &id, &account)
-        })?;
-        if let Some(activation) = activation {
-            activation
-                .commit(token.clone())
-                .map_err(|e| e.to_string())?;
-        }
-        owner.assert_active().map_err(|e| e.to_string())?;
+        crate::native_db::activate_login_account(&id, &account, &token, &guard)?;
         drop(guard);
         proxy.login_activated();
         Ok(crate::login_session_store::SessionSnapshot {

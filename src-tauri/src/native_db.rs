@@ -307,6 +307,63 @@ pub(crate) fn login_connection(
     Ok(owner)
 }
 
+/// Admit canonical account storage and the durable journal before publishing a credential.
+/// The worker retains auth admission; all SQL uses the captured owner's physical connection.
+/// No error path deletes cache files or ends an owner.
+pub(crate) fn activate_login_account(
+    id: &crate::login_session_store::LoginSessionId,
+    account: &crate::login_session_store::SessionAccount,
+    token: &str,
+    guard: &crate::auth_lifecycle::TransitionGuard,
+) -> Result<(), String> {
+    guard.validate_login(&id.to_string())?;
+    if token.is_empty() {
+        return Err("empty native login credential".into());
+    }
+    account.validate()?;
+    let owner = login_connection(id)?;
+    lifetime::CACHE_LIFETIME.with_cache_access(|| {
+        preferences_connection()?.with_database(|journal| {
+            let record = crate::login_session_store::SessionStore::read(journal)?;
+            let stored = record
+                .account
+                .filter(|_| record.session.as_ref() == Some(id));
+            if stored.as_ref().is_some_and(|stored| stored != account) {
+                return Err("native session account mismatch".into());
+            }
+            let activation = if owner.credential().ok().as_deref() == Some(token) {
+                None
+            } else {
+                Some(owner.begin_activation().map_err(|e| e.to_string())?)
+            };
+            owner
+                .with_initialization_database(|cache| {
+                    // Keep account binding tentative until the journal accepts it. A journal
+                    // failure rolls back only this transaction, leaving the preparation reusable
+                    // for any account and retaining any preexisting account data.
+                    let tx = cache
+                        .transaction_with_behavior(TransactionBehavior::Immediate)
+                        .map_err(|e| format!("begin login account preparation: {e}"))?;
+                    account_state::prepare_session_account(&tx, account)?;
+                    crate::login_session_store::SessionStore::activate(journal, id, account)?;
+                    // These databases cannot commit atomically. Once the journal commits, the
+                    // identity is durable even if cache commit or credential publication fails.
+                    // Leave that journal/owner intact: retry or restoration prepares the same
+                    // account again; never treat a post-journal error as a signed-out rollback.
+                    tx.commit()
+                        .map_err(|e| format!("commit login account preparation: {e}"))
+                })
+                .map_err(|e| e.to_string())?;
+            if let Some(activation) = activation {
+                activation
+                    .commit(token.to_string())
+                    .map_err(|e| e.to_string())?;
+            }
+            owner.assert_active().map_err(|e| e.to_string())
+        })
+    })
+}
+
 /// End admission before scheduling SQL drain. The captured owner survives asynchronous cleanup;
 /// a late release cannot close or remove a successor's connection.
 pub(crate) fn release_login_connection(
@@ -1089,6 +1146,9 @@ pub(crate) async fn native_db_clear_all() -> Result<(), String> {
 #[cfg(test)]
 #[path = "tests/native_login_command_tests.rs"]
 mod login_command_tests;
+#[cfg(test)]
+#[path = "tests/native_login_activation_tests.rs"]
+mod login_activation_tests;
 #[cfg(test)]
 #[path = "tests/native_owned_work_tests.rs"]
 mod owned_work_tests;
