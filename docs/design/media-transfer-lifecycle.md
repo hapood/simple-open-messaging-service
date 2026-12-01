@@ -1,6 +1,4 @@
-# Media Transfer Lifecycle Proposal
-
-Status: approved three-outcome and atomic-publication design; implementation and acceptance validation are in progress. The rebuilt `0000_base.sql` and Drizzle schema describe the transfer model. This rollout requires database recreation, not an incremental upgrade of an existing migration ledger.
+# Media Transfer Lifecycle
 
 This document defines transfer task ownership, resumability, publication, temporary cleanup, and client saving behavior. Implementation status and test results are tracked separately from these design contracts.
 

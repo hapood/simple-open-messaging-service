@@ -17,7 +17,6 @@ and client behavior.
 - [Android E2E test plan](./test/android-e2e-test-plan.md)
 - [Cross-platform AI E2E runner](./test/cross-platform-ai-e2e.md)
 - [Browser E2E reusable tools](./test/browser-e2e-tools.md)
-- [Federation implementation scope and acceptance](./development/federation-implementation-handoff.md)
 
 ## Federation Specification
 
@@ -34,6 +33,7 @@ and client behavior.
 - [Administrator account security](./design/admin-account-security.md)
 - [Business mutation SQL pattern](./design/business-mutation-sql-pattern.md)
 - [Provider dependency cleanup](./design/provider-dependency-cleanup.md)
+- [Setup wizard, UI-managed edge TLS, and one-click deployment](./design/setup-wizard-and-edge-management.md)
 
 - [Database concurrency and locking](./design/database-concurrency-and-locking.md)
 - [Local call history](./design/local-call-history.md)
@@ -45,12 +45,13 @@ and client behavior.
 - [Chat history entry and message windows](./design/chat-history-entry-and-window.md) — superseded presentation design and implementation context
 - [Composer avoidance silhouette](./design/composer-avoidance-silhouette.md) — static gray placeholder revealed by the composer's slide-down fade on Web and Android native
 - [Canonical Group Meta and asymmetric mirrors](./design/canonical-group-meta.md)
-- [Client Group Meta, member queries, and batched notices](./development/client-group-meta-and-members-plan.md) — member query implemented; client/feed/message migration pending
 - [Group announcement](./design/group-announcement.md)
 - [Durable task scheduling](./design/durable-task-scheduling.md)
 - [Task responsibilities and business locks](./design/durable-task-responsibilities-and-locks.md)
 - [Message deletion](./design/message-deletion.md)
 - [Message inline entities](./design/message-entities.md)
+- [Media transfer lifecycle](./design/media-transfer-lifecycle.md)
+- [Notification delivery transactions](./design/notification-delivery-transactions.md)
 - [Federation consistency stress testing](./design/federation-consistency-stress-testing.md)
 - [Federation P2P observed-fact oracle](./design/federation-p2p-consistency-state-machine.md)
 - [Profile Namespace Feed](./design/profile-namespace-feed.md)
@@ -58,6 +59,7 @@ and client behavior.
 ## Platform
 
 - [Tauri workspace](../src-tauri/README.md)
+- [Native launch presentation](./native/native-launch.md)
 - [Android calls](./platform/android/calls.md)
 - [Android native composer](./platform/android/native-composer.md)
 

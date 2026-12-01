@@ -84,10 +84,10 @@ there is no separate in-app badge toggle.
 
 Relevant implementation:
 
-- [Notification renderer and message channels](../src-tauri/gen/android/app/src/main/java/com/soms/client/SomsMessagingService.kt)
-- [Call channels](../src-tauri/gen/android/app/src/main/java/com/soms/client/CallService.kt)
-- [Count conversion tests](../src-tauri/gen/android/app/src/test/java/com/soms/client/NotifThreadLogicTest.kt)
-- [Android settings tests](../web/src/app/components/settings/settings-push.component.spec.ts)
+- [Notification renderer and message channels](../../src-tauri/gen/android/app/src/main/java/com/soms/client/SomsMessagingService.kt)
+- [Call channels](../../src-tauri/gen/android/app/src/main/java/com/soms/client/CallService.kt)
+- [Count conversion tests](../../src-tauri/gen/android/app/src/test/java/com/soms/client/NotifThreadLogicTest.kt)
+- [Android settings tests](../../web/src/app/components/settings/settings-push.component.spec.ts)
 
 Device acceptance (requires real launcher validation, not just unit tests):
 

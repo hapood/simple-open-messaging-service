@@ -2,10 +2,11 @@
 
 ## Host coverage
 
-macOS now creates its primary OS window and installs an AppKit launch layer before
-opening client storage or constructing WebKit. Android retains its existing native
-Activity launch presentation. Windows and Linux still use their existing startup
-path; their native presentation adapters are not implemented by this change.
+macOS creates its primary OS window and installs an AppKit launch layer before
+opening client storage or constructing WebKit. Android keeps a static native logo
+until Rust tells the current Activity to recolor or dismiss it. Windows and Linux
+still use their existing startup path; their native presentation adapters are not
+implemented.
 
 The macOS artwork, light/dark palette, 288-point logo canvas, 24-point lift,
 320 ms logo movement, 100 ms delayed 220 ms brand reveal, and 180 ms dismissal
@@ -15,18 +16,19 @@ then recolors the existing layer without recreating it.
 
 ## Ownership and readiness
 
-- [Rust launch owner](../src-tauri/src/launch/mod.rs) owns the launch identity,
-  readiness, slow-start notice and closed/completed guards. Timeout only changes
-  the status; it never reveals an unready renderer. Completion or window destruction
-  cancels the outstanding slow-start task.
-- [AppKit adapter](../src-tauri/src/launch/macos.m) draws and animates an overlay
+- [Rust launch owner](../../src-tauri/src/launch/mod.rs) owns desktop launch
+  identity, readiness, slow-start notice and closed/completed guards. Android does
+  not use that window identity. Its adapter commands only the current Activity, and
+  destroyed activities ignore them. A timeout changes status; it never reveals an
+  unready renderer.
+- [AppKit adapter](../../src-tauri/src/launch/macos.m) draws and animates an overlay
   retained by the primary window. There is no second browser or splash window.
   It does not read preferences, restore sessions or decide when to dismiss.
-- [Renderer bridge](../web/src/app/services/native-launch.ts) reports presentation
-  facts using the Rust-injected launch identity. The root component waits for the
-  first completed route, login configuration when relevant, Angular stability and
-  two rendering opportunities before reporting ready. First-run `/config` does not
-  request remote login configuration.
+- [Renderer bridge](../../web/src/app/services/native-launch.ts) reports presentation
+  facts. Desktop reports include the Rust-injected launch identity; Android does not.
+  The root component waits for the first completed route, login configuration when
+  relevant, Angular stability and two rendering opportunities before reporting ready.
+  First-run `/config` does not request remote login configuration.
 - Storage initialization runs off the macOS event thread. Attaching the sole child
   WebView and restoring overlay stacking occur in the same main-thread callback.
   Native calls are never made while holding the launch-state mutex.
