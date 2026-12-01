@@ -60,7 +60,7 @@ describe('chat-box real browser layout', () => {
     });
   }
 
-  async function mount(count = 12): Promise<void> {
+  async function mount(count = 12, withTail = false): Promise<void> {
     const rows: CbItem<number>[] = Array.from({ length: count }, (_, id) => ({
       id,
       data: 100,
@@ -85,8 +85,18 @@ describe('chat-box real browser layout', () => {
           el.className = 'real-layout-row';
           el.dataset['row'] = String(item.id);
           el.style.height = `${item.data}px`;
+          const tail = withTail && item.id === count - 1 ? document.createElement('div') : null;
+          if (tail) {
+            const body = document.createElement('div');
+            body.style.height = `${item.data}px`;
+            tail.className = 'real-layout-tail';
+            tail.style.height = '0px';
+            el.style.height = 'auto';
+            el.append(body, tail);
+          }
           return {
             el,
+            measureTailHeight: () => tail?.offsetHeight ?? 0,
             update: (next) => {
               el.style.height = `${next.data}px`;
             },
@@ -319,6 +329,77 @@ describe('chat-box real browser layout', () => {
     expect(content.style.transform).toBe('');
     expect(paintedTop(6)).toBe(100);
     expectModelMatchesDOM();
+  });
+
+  it('preserves the painted message through native tail shrink clamping at observer delivery', async () => {
+    await mount(12, true);
+    const host = row(11);
+    const tail = host.querySelector<HTMLElement>('.real-layout-tail')!;
+    const deliveries: number[] = [];
+    const observer = new ResizeObserver(() => {
+      scroller!.notifyTailHeightChange(host);
+      deliveries.push(tail.offsetHeight);
+    });
+    observer.observe(tail);
+    try {
+      await deliverBrowserLayout();
+      for (const height of [43, 54, 43, 0]) {
+        const before = paintedTop(6);
+        const previousBottom = viewport.scrollTop;
+        tail.style.height = `${height}px`;
+        const newBottom = 600 + height;
+        if (newBottom < previousBottom) {
+          // Force real layout before the callback: Chromium has already lost the
+          // old scrollTop by clamping it, but the kernel must retain its paint.
+          expect(viewport.scrollTop).toBe(newBottom);
+          expect(paintedTop(6)).not.toBeCloseTo(before, 3);
+        }
+        await deliverBrowserLayout();
+        expect(deliveries.at(-1)).toBe(height);
+        expect(scroller!.getMountedGeometry(11)?.height).toBe(100 + height);
+        expect(paintedTop(6)).toBeCloseTo(before, 3);
+        expectModelMatchesDOM();
+        step();
+        expect(paintedTop(6)).not.toBeCloseTo(before, 3);
+        settleMotion();
+        expect(viewport.scrollTop).toBe(newBottom);
+        expect(content.style.transform).toBe('');
+        await deliverBrowserLayout();
+        expectModelMatchesDOM();
+      }
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  it('uses the latest animated paint when an observer tail shrink clamps a running flight', async () => {
+    await mount(12, true);
+    const host = row(11);
+    const tail = host.querySelector<HTMLElement>('.real-layout-tail')!;
+    const observer = new ResizeObserver(() => scroller!.notifyTailHeightChange(host));
+    observer.observe(tail);
+    try {
+      tail.style.height = '54px';
+      await deliverBrowserLayout();
+      step();
+      step();
+      const before = paintedTop(6);
+      expect(before).toBeLessThan(0);
+      tail.style.height = '0px';
+      expect(viewport.scrollTop).toBe(600);
+      await deliverBrowserLayout();
+      expect(paintedTop(6)).toBeCloseTo(before, 3);
+      expectModelMatchesDOM();
+      step();
+      expect(paintedTop(6)).toBeLessThan(before);
+      settleMotion();
+      expect(viewport.scrollTop).toBe(600);
+      expect(content.style.transform).toBe('');
+      await deliverBrowserLayout();
+      expectModelMatchesDOM();
+    } finally {
+      observer.disconnect();
+    }
   });
 
   it('rebases a second deletion during rebound without a painted discontinuity', async () => {

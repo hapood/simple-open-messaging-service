@@ -316,6 +316,8 @@ export interface ScrollerApi<T = unknown> {
   /** Resolve one mounted item (album-member aware) without reading layout from the DOM. */
   getMountedGeometry(id: number): CbMountedGeometry<T> | null;
   refresh(): void;
+  /** Report a mounted host's post-layout tail resize without rebuilding its message. */
+  notifyTailHeightChange(host: HTMLElement): void;
   /** Re-render one mounted item's data IN PLACE (no remount, no height re-measure) — for a data-only
    *  change whose presentation never alters the cell's measured height (e.g. a mediaStatus flip: the
    *  status overlay + meta slot are height-neutral). Album-aware via {@link indexOfId}: any member id
@@ -1336,6 +1338,41 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
   refreshTailPresentation(): void {
     if (this.inactive) return;
     const before = this.captureLayoutChange();
+    this.finishLayoutChange(before);
+    this.emit();
+    this.onViewportStateChanged();
+  }
+
+  /** ResizeObserver delivery is post-layout: cached heights still describe the old message stack. */
+  notifyTailHeightChange(host: HTMLElement): void {
+    if (this.inactive) return;
+    const entry = this.mounted.find(row => row.el === host);
+    if (!entry || (entry.height === host.offsetHeight &&
+        entry.tailHeight === (entry.vs.measureTailHeight?.() ?? 0))) return;
+
+    const before = this.captureLayoutChange();
+    const current = before.snapshot;
+    const committed = this.committedLayout;
+    const domMax = Math.max(0, this.content.scrollHeight - this.vh);
+    // A shrink can clamp native scrollTop before observer delivery. Recover only
+    // the last published position of this geometry/motion, never a cancelled trip
+    // or its stale target. emit() records every animator frame, including its
+    // fractional translation; an unclamped current position always wins.
+    if (committed && committed.rows === current.rows &&
+        committed.totalHeight === current.totalHeight &&
+        committed.viewportHeight === current.viewportHeight &&
+        committed.translateY === current.translateY &&
+        this.layoutMotion.get(committed)?.generation === this.motionGeneration &&
+        committed.scrollTop > domMax && Math.abs(current.scrollTop - domMax) < 1) {
+      before.snapshot = Object.freeze({ ...current, scrollTop: committed.scrollTop });
+      this.layoutMotion.set(before.snapshot, this.layoutMotion.get(current)!);
+      before.attached ||= this.cfg.followBottom && this.pendingMeasure.length === 0 &&
+        (this.noNewer || this.arrivalDemand) &&
+        visualOffsetOf(before.snapshot) + this.vh >= current.totalHeight - 1;
+    }
+    // Capture attachment and message/tail budgets before marking any measurement
+    // pending: unsettled geometry intentionally cannot establish bottom intent.
+    if (!this.pendingMeasure.includes(entry)) this.pendingMeasure.push(entry);
     this.finishLayoutChange(before);
     this.emit();
     this.onViewportStateChanged();

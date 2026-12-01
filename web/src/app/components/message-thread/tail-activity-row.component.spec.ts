@@ -1,8 +1,20 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideZonelessChangeDetection, signal } from '@angular/core';
+import {
+  EnvironmentInjector,
+  provideZonelessChangeDetection,
+  signal,
+} from '@angular/core';
 import { By } from '@angular/platform-browser';
 import { TranslocoTestingModule } from '@jsverse/transloco';
-import { Observable, of } from 'rxjs';
+import { NEVER, Observable, of } from 'rxjs';
+import { MessageThreadComponent } from './friend-message.component';
+import { TailAuthorCache } from './tail-author-cache';
+import {
+  ChatBoxScroller,
+  type CbElement,
+  type CbItem,
+} from '../../lib/chat-box/chat-box-scroller';
+import type { ChatItemData } from '../message-cards/chat-item';
 import { vi } from 'vitest';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import { ProfileWatchService } from '../../services/profile-watch.service';
@@ -71,23 +83,259 @@ describe('TailActivityRowComponent', () => {
     fixture = TestBed.createComponent(TailActivityRowComponent);
   });
 
-  it('keeps the exact same integer row height when peer-only, self-only, or both sides are visible', () => {
+  it.each([
+    {
+      peer: true,
+      self: false,
+      peerContinuation: true,
+      selfContinuation: false,
+      height: 43,
+    },
+    {
+      peer: false,
+      self: true,
+      peerContinuation: false,
+      selfContinuation: true,
+      height: 43,
+    },
+    {
+      peer: true,
+      self: true,
+      peerContinuation: true,
+      selfContinuation: false,
+      height: 54,
+    },
+    {
+      peer: true,
+      self: true,
+      peerContinuation: false,
+      selfContinuation: true,
+      height: 54,
+    },
+    {
+      peer: true,
+      self: false,
+      peerContinuation: false,
+      selfContinuation: false,
+      height: 54,
+    },
+    {
+      peer: false,
+      self: true,
+      peerContinuation: false,
+      selfContinuation: false,
+      height: 54,
+    },
+  ])('measures independent grouping gaps: %o', (state) => {
     const host = fixture.nativeElement as HTMLElement;
     fixture.componentRef.setInput('enabled', true);
-
-    fixture.componentRef.setInput('peerVisible', true);
-    fixture.componentRef.setInput('selfVisible', false);
+    fixture.componentRef.setInput('hasPreviousMessage', true);
+    fixture.componentRef.setInput('peerVisible', state.peer);
+    fixture.componentRef.setInput('selfVisible', state.self);
+    fixture.componentRef.setInput('peerContinuation', state.peerContinuation);
+    fixture.componentRef.setInput('selfContinuation', state.selfContinuation);
     fixture.detectChanges();
-    const peerOnlyHeight = host.offsetHeight;
-    expect(peerOnlyHeight).toBe(43);
 
+    const row = host.querySelector<HTMLElement>('.tail-activity-row')!;
+    expect(getComputedStyle(row).paddingTop).toBe('0px');
+    expect(host.offsetHeight).toBe(state.height);
+    for (const [side, visible, continuation] of [
+      ['peer', state.peer, state.peerContinuation],
+      ['self', state.self, state.selfContinuation],
+    ] as const) {
+      if (!visible) continue;
+      const bubble = host.querySelector<HTMLElement>(
+        `.tail-${side} .tail-bubble`,
+      )!;
+      expect(
+        bubble.getBoundingClientRect().top - row.getBoundingClientRect().top,
+      ).toBe(continuation ? 3 : 14);
+    }
+  });
+
+  it('uses the ordinary item gap after a non-message boundary', () => {
+    fixture.componentRef.setInput('enabled', true);
     fixture.componentRef.setInput('selfVisible', true);
+    fixture.componentRef.setInput('peerVisible', true);
     fixture.detectChanges();
-    expect(host.offsetHeight).toBe(peerOnlyHeight);
+    expect(fixture.nativeElement.offsetHeight).toBe(46);
+  });
 
-    fixture.componentRef.setInput('peerVisible', false);
-    fixture.detectChanges();
-    expect(host.offsetHeight).toBe(peerOnlyHeight);
+  it('notifies the real kernel after bound peer exit, retargets bottom motion, and respects user interruption', async () => {
+    // Exercise the production binding and native ResizeObserver, not a hook that
+    // unconditionally marks the tail dirty on every measurement.
+    const browserRaf = window.requestAnimationFrame.bind(window);
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 0;
+    let now = performance.now();
+    const raf = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback) => {
+        frames.set(++nextFrame, callback);
+        return nextFrame;
+      });
+    const cancel = vi
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation((id) => {
+        frames.delete(id);
+      });
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const viewport = document.createElement('div');
+    viewport.style.cssText =
+      'position:fixed;top:0;left:0;width:500px;height:600px;overflow:auto;overflow-anchor:none;scrollbar-width:none;--soms-content-bottom-reserve:0px';
+    const content = document.createElement('div');
+    content.style.cssText =
+      'display:flex;flex-direction:column;justify-content:flex-end;min-height:100%';
+    viewport.append(content);
+    document.body.append(viewport);
+    const cache = new TailAuthorCache(
+      { account: 'self', namespaceId: 0 },
+      true,
+    );
+    const thread = Object.create(MessageThreadComponent.prototype);
+    Object.assign(thread, {
+      envInjector: TestBed.inject(EnvironmentInjector),
+      tailAuthorCache: cache,
+      tailHasSelfTasks: true,
+      tailSelfStatus: 'normal',
+      tailCues: new Map(),
+      tailCueVisible: signal(false),
+      userMsgTrd: () => ({ type: 'GROUP', publisherNamespaceId: 0 }),
+      convList: { items: () => [] },
+      viewportRef: () => ({ nativeElement: viewport }),
+    });
+    const rows: CbItem<ChatItemData>[] = Array.from(
+      { length: 12 },
+      (_, id) => ({
+        id,
+        boundary: id === 0 ? 'oldest' : id === 11 ? 'newest' : undefined,
+        data: {
+          type: 'msg',
+          msgId: id,
+          creator: '[0,"self"]',
+          isSelf: true,
+          name: 'Self',
+          text: 'Hello',
+          time: '12:00',
+          createdAtMs: 0,
+          contentType: 'PURE_TEXT',
+          images: null,
+          file: null,
+        },
+      }),
+    );
+    const scroller = new ChatBoxScroller<ChatItemData>({
+      viewport,
+      content,
+      config: { thresholdFloor: 20000, initBatch: 12 },
+      hooks: {
+        createItem: (item) => {
+          const el = document.createElement('div');
+          el.style.flexShrink = '0';
+          const body = document.createElement('div');
+          body.style.height = '100px';
+          el.append(body);
+          const rendered: CbElement<ChatItemData> = {
+            el,
+            update: () => {},
+            predestory: () => {},
+            destroy: () => {},
+          };
+          if (item.id === 11) thread.bindTailCue(rendered, item);
+          return rendered;
+        },
+        updateTailPresentation: (newest) => thread.syncTailCue(newest),
+      },
+    });
+    thread.scroller = scroller;
+    const notify = vi.spyOn(scroller, 'notifyTailHeightChange');
+    const deliverLayout = async () => {
+      TestBed.tick();
+      await new Promise<void>((resolve) =>
+        browserRaf(() => browserRaf(() => resolve())),
+      );
+    };
+    const step = () => {
+      now += 16;
+      const pending = [...frames.values()];
+      frames.clear();
+      pending.forEach((callback) => callback(now));
+      TestBed.tick();
+    };
+    const settle = async () => {
+      // Angular rail occupancy, native resize delivery, and kernel motion may
+      // each schedule the next stage after the previous stage's frames finish.
+      for (let pass = 0; pass < 3; pass++) {
+        TestBed.tick();
+        for (let i = 0; i < 500 && frames.size; i++) step();
+        await deliverLayout();
+      }
+      expect(frames.size).toBe(0);
+    };
+    const expectHeight = (height: number) => {
+      const geometry = scroller.getMountedGeometry(11)!;
+      expect(geometry.height).toBe(100 + height);
+      expect(geometry.el.offsetHeight).toBe(100 + height);
+    };
+    try {
+      scroller.bind({
+        loadWindow: async () => rows,
+        requestOlder: () => NEVER,
+        requestNewer: () => NEVER,
+        requestMessagesForEmptyWindow: () => NEVER,
+        pushLive: () => {},
+        destroy: () => {},
+      });
+      await scroller.openWindow({ kind: 'latest' });
+      await settle();
+      expectHeight(43);
+      expect(viewport.scrollTop).toBe(643);
+
+      cache.observe(12, { account: 'alice', namespaceId: 0 });
+      scroller.refreshTailPresentation();
+      expectHeight(54);
+      expect(viewport.scrollTop).toBe(643);
+      step();
+      expect(viewport.scrollTop).toBeGreaterThan(643);
+      await settle();
+      expect(viewport.scrollTop).toBe(654);
+
+      cache.consumeCoveredInterval(11, 12);
+      scroller.refreshTailPresentation();
+      expectHeight(54); // Peer is retained during the rail's fade.
+      notify.mockClear();
+      for (let i = 0; i < 20; i++) step();
+      await deliverLayout();
+      expect(notify).toHaveBeenCalled();
+      expectHeight(43); // No explicit refresh after the fade completed.
+      await settle();
+      expect(viewport.scrollTop).toBe(643);
+      expect(content.style.transform).toBe('');
+
+      cache.observe(13, { account: 'bob', namespaceId: 0 });
+      scroller.refreshTailPresentation();
+      step();
+      // Deliver the growth frame before starting a later exit; real RAF-driven
+      // rail animation necessarily crosses a browser layout boundary here.
+      await deliverLayout();
+      const wheel = new WheelEvent('wheel', { deltaY: -100, cancelable: true });
+      viewport.dispatchEvent(wheel);
+      expect(wheel.defaultPrevented).toBe(false);
+      viewport.scrollTop = 400;
+      viewport.dispatchEvent(new Event('scroll'));
+      cache.consumeCoveredInterval(12, 13);
+      scroller.refreshTailPresentation();
+      await settle();
+      expectHeight(43);
+      expect(viewport.scrollTop).toBe(400);
+      expect(content.style.transform).toBe('');
+    } finally {
+      scroller.destroy();
+      viewport.remove();
+      raf.mockRestore();
+      cancel.mockRestore();
+      clock.mockRestore();
+    }
   });
 
   it('uses normal message avatar geometry, timeline inset, and incoming bubble tokens', () => {
@@ -162,7 +410,7 @@ describe('TailActivityRowComponent', () => {
     ).toBeNull();
     dots.click();
     expect(open).toHaveBeenCalledOnce();
-    expect(host.offsetHeight).toBe(43);
+    expect(host.offsetHeight).toBe(46);
     fixture.componentRef.setInput('selfVisible', false);
     fixture.detectChanges();
     expect(host.offsetHeight).toBe(0);
@@ -344,7 +592,71 @@ describe('TailActivityRowComponent', () => {
 
     expect(host.querySelectorAll('.overlap-avatar').length).toBe(3);
     expect(host.querySelector('.overlap-more')?.textContent?.trim()).toBe('…');
-    expect(host.offsetHeight).toBe(43);
+    expect(host.offsetHeight).toBe(46);
+  });
+
+  it('keeps group dots stable while trailing avatars animate and the next author is promoted', async () => {
+    fixture.componentRef.setInput('enabled', true);
+    fixture.componentRef.setInput('groupConversation', true);
+    fixture.componentRef.setInput('peerVisible', true);
+    fixture.componentRef.setInput('primaryPeerAccount', 'alice');
+    fixture.componentRef.setInput('primaryPeerNamespaceId', 0);
+    fixture.componentRef.setInput('overlapPeers', [
+      { key: '0\0bob', account: 'bob', namespaceId: 0 },
+    ]);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const bubble = host.querySelector('.tail-peer .tail-bubble');
+    const avatars = () =>
+      fixture.debugElement.queryAll(By.directive(DemandAvatarComponent));
+    const bob = avatars().find(
+      (avatar) => avatar.componentInstance.account() === 'bob',
+    )!.nativeElement;
+    expect(
+      host.querySelector('.tail-avatar-slot app-demand-avatar'),
+    ).toBeNull();
+    expect(host.querySelectorAll('.overlap-avatar')).toHaveLength(2);
+
+    fixture.componentRef.setInput('peerContinuation', true);
+    fixture.componentRef.setInput('primaryPeerAccount', 'bob');
+    fixture.componentRef.setInput('overlapPeers', []);
+    fixture.detectChanges();
+    expect(host.querySelector('.tail-peer .tail-bubble')).toBe(bubble);
+    expect(
+      host.querySelector('.tail-avatar-slot app-demand-avatar'),
+    ).toBeNull();
+    // The outgoing avatar survives until its fade finishes; Bob retains its view.
+    expect(host.querySelectorAll('.overlap-avatar')).toHaveLength(2);
+    expect(
+      avatars().find((avatar) => avatar.componentInstance.account() === 'bob')!
+        .nativeElement,
+    ).toBe(bob);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelectorAll('.overlap-avatar')).toHaveLength(1);
+    });
+    expect(host.querySelector('.overlap-avatar app-demand-avatar')).toBe(bob);
+    expect(host.querySelector('.tail-peer .tail-bubble')).toBe(bubble);
+  });
+
+  it('counts the primary group author toward the trailing avatar limit', () => {
+    fixture.componentRef.setInput('enabled', true);
+    fixture.componentRef.setInput('groupConversation', true);
+    fixture.componentRef.setInput('peerVisible', true);
+    fixture.componentRef.setInput('primaryPeerAccount', 'alice');
+    fixture.componentRef.setInput('primaryPeerNamespaceId', 0);
+    fixture.componentRef.setInput('overlapPeers', [
+      { key: '0\0bob', account: 'bob', namespaceId: 0 },
+      { key: '0\0carol', account: 'carol', namespaceId: 0 },
+      { key: '0\0dave', account: 'dave', namespaceId: 0 },
+    ]);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.querySelectorAll('.overlap-avatar')).toHaveLength(3);
+    expect(host.querySelector('.overlap-more')?.textContent?.trim()).toBe('…');
+    expect(
+      host.querySelector('.tail-avatar-slot app-demand-avatar'),
+    ).toBeNull();
   });
 
   it('hides grouped avatars independently per side when continuation is true', () => {

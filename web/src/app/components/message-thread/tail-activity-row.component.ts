@@ -11,6 +11,7 @@ import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType, type AvatarDomainSource } from '../user-avatar/model';
 import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
 import { MotionRailComponent } from '../motion-rail/motion-rail.component';
+import { TAIL_OVERLAP_AVATAR_LIMIT } from './tail-author-cache';
 
 export interface TailOverlapPeerAvatar {
   readonly key: string;
@@ -22,8 +23,8 @@ export interface TailOverlapPeerAvatar {
 
 /**
  * Shared live-tail activity row hosting peer-side incoming 3dots and self-side
- * sending/incoming 3dots on one horizontal line. Adding a second side never
- * adds a second row height.
+ * sending/incoming 3dots on one horizontal line. Each side owns its grouping
+ * gap; the measured row height is the larger of the two independent sides.
  */
 @Component({
   selector: 'app-tail-activity-row',
@@ -31,11 +32,18 @@ export interface TailOverlapPeerAvatar {
   imports: [DemandAvatarComponent, TranslocoPipe, MotionRailComponent],
   template: `
     <div class="tail-activity-row" [style.display]="visible() ? null : 'none'">
-      <div class="tail-peer">
+      <div
+        class="tail-peer"
+        [class.tail-group-start]="hasPreviousMessage()"
+        [class.tail-continuation]="peerContinuation()"
+        [style.display]="
+          peerVisible() || peerOccupied() || overlapOccupied() ? null : 'none'
+        "
+      >
         <ng-template #peerContent let-peer>
           <div class="tail-side">
             <div class="msg-avatar tail-avatar-slot">
-              @if (!peerContinuation()) {
+              @if (!groupConversation() && !peerContinuation()) {
                 <app-demand-avatar
                   [profile]="peer.profile"
                   [account]="peer.account"
@@ -85,7 +93,12 @@ export interface TailOverlapPeerAvatar {
         />
       </div>
 
-      <div class="tail-side tail-self">
+      <div
+        class="tail-side tail-self"
+        [class.tail-group-start]="hasPreviousMessage()"
+        [class.tail-continuation]="selfContinuation()"
+        [style.display]="enabled() && selfVisible() ? null : 'none'"
+      >
         @if (enabled() && selfVisible()) {
           <div
             class="msg-bubble msg-self tail-bubble"
@@ -119,12 +132,11 @@ export interface TailOverlapPeerAvatar {
     }
     .tail-activity-row {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       justify-content: space-between;
       gap: 12px;
       line-height: 20px;
-      padding: var(--chat-timeline-gap-compact)
-        var(--chat-timeline-inset-inline) 0;
+      padding: 0 var(--chat-timeline-inset-inline);
       box-sizing: border-box;
     }
     .tail-side {
@@ -138,6 +150,17 @@ export interface TailOverlapPeerAvatar {
       display: flex;
       align-items: center;
       min-width: 0;
+    }
+    .tail-peer,
+    .tail-self {
+      padding-top: var(--chat-timeline-gap-item);
+      box-sizing: content-box;
+      &.tail-group-start {
+        padding-top: var(--chat-timeline-gap-group);
+      }
+      &.tail-continuation {
+        padding-top: var(--chat-timeline-gap-compact);
+      }
     }
     .dots.mixed {
       color: var(--app-warning);
@@ -236,6 +259,8 @@ export class TailActivityRowComponent {
   readonly selfStatus = input<'normal' | 'mixed' | 'failed'>('normal');
   readonly peerOccupied = signal(false);
   readonly overlapOccupied = signal(false);
+  readonly hasPreviousMessage = input(false);
+  readonly groupConversation = input(false);
   readonly selfContinuation = input(false);
   readonly peerVisible = input(false);
   readonly peerContinuation = input(false);
@@ -278,7 +303,10 @@ export class TailActivityRowComponent {
     this.enabled() && this.peerVisible()
       ? [
           {
-            key: `${this.primaryPeerNamespaceId()}\0${this.primaryPeerAccount()}`,
+            // Group author changes animate only the trailing avatars, not the dots.
+            key: this.groupConversation()
+              ? 'group-dots'
+              : `${this.primaryPeerNamespaceId()}\0${this.primaryPeerAccount()}`,
             width: 98,
             data: {
               profile: this.primaryPeerProfile(),
@@ -289,20 +317,36 @@ export class TailActivityRowComponent {
         ]
       : [],
   );
-  readonly overlapItems = computed(() =>
-    this.enabled() && this.peerVisible()
-      ? [
-          ...this.overlapPeers().map((peer) => ({
-            key: peer.key,
-            width: 24,
-            data: peer as TailOverlapPeerAvatar | null,
-          })),
-          ...(this.hasOverflow()
-            ? [{ key: 'overflow', width: 24, data: null }]
-            : []),
-        ]
-      : [],
-  );
+  readonly overlapItems = computed(() => {
+    if (!this.enabled() || !this.peerVisible()) return [];
+    const account = this.primaryPeerAccount();
+    const namespaceId = this.primaryPeerNamespaceId();
+    const primary: TailOverlapPeerAvatar[] =
+      this.groupConversation() && account !== null && namespaceId !== null
+        ? [
+            {
+              key: `${namespaceId}\0${account}`,
+              account,
+              namespaceId,
+              profile: this.primaryPeerProfile(),
+              domainSource: this.effectivePrimaryPeerDomainSource(),
+            },
+          ]
+        : [];
+    // Include the primary group author in the same keyed rail so promotion from
+    // an overlapping author retains its avatar instance and animates its position.
+    const peers = [...primary, ...this.overlapPeers()];
+    return [
+      ...peers.slice(0, TAIL_OVERLAP_AVATAR_LIMIT).map((peer) => ({
+        key: peer.key,
+        width: 24,
+        data: peer as TailOverlapPeerAvatar | null,
+      })),
+      ...(this.hasOverflow() || peers.length > TAIL_OVERLAP_AVATAR_LIMIT
+        ? [{ key: 'overflow', width: 24, data: null }]
+        : []),
+    ];
+  });
   protected readonly visible = computed(
     () =>
       this.enabled() &&

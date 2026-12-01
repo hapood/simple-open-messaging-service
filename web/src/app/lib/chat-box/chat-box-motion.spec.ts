@@ -93,6 +93,28 @@ describe('chat motion integration', () => {
     settle();
   }
 
+  async function mountTail(): Promise<{ host: HTMLElement; setHeight(height: number): void }> {
+    let tailHeight = 0;
+    let host!: HTMLElement;
+    await mount(12, {
+      createItem: (item) => {
+        const el = document.createElement('div');
+        Object.defineProperty(el, 'offsetHeight', {
+          get: () => 100 + (item.id === 11 ? tailHeight : 0),
+        });
+        if (item.id === 11) host = el;
+        return {
+          el,
+          update: () => {},
+          predestory: () => {},
+          destroy: () => {},
+          measureTailHeight: () => item.id === 11 ? tailHeight : 0,
+        };
+      },
+    });
+    return { host, setHeight: height => { tailHeight = height; } };
+  }
+
   beforeEach(() => {
     now = 0;
     roundScrollTop = false;
@@ -510,6 +532,143 @@ describe('chat motion integration', () => {
     settle();
     expect(viewport.scrollTop).toBe(600);
     expect(content.style.transform).toBe('');
+  });
+
+  it('measures observer-only tail changes 0 -> 43 -> 54 -> 43 -> 0 without arrival delay', async () => {
+    const tail = await mountTail();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let previous = 0;
+    for (const height of [43, 54, 43, 0]) {
+      const before = visualOffset();
+      tail.setHeight(height);
+      scroller.notifyTailHeightChange(tail.host);
+      expect(scroller.getMountedGeometry(11)?.height).toBe(100 + height);
+      expect(visualOffset()).toBeCloseTo(before, 5);
+      step();
+      expect((visualOffset() - before) * Math.sign(height - previous)).toBeGreaterThan(0);
+      settle();
+      expect(viewport.scrollTop).toBe(600 + height);
+      expect(content.style.transform).toBe('');
+      previous = height;
+    }
+    vi.advanceTimersByTime(200);
+    settle();
+    expect(viewport.scrollTop).toBe(600);
+  });
+
+  it('retargets observer tail changes from the current frame without resetting velocity', async () => {
+    const tail = await mountTail();
+    tail.setHeight(43);
+    scroller.notifyTailHeightChange(tail.host);
+    step();
+    const first = visualOffset();
+    tail.setHeight(54);
+    scroller.notifyTailHeightChange(tail.host);
+    expect(visualOffset()).toBeCloseTo(first, 5);
+    step();
+    expect(visualOffset() - first).toBeGreaterThan(first - 600);
+    const beforeShrink = visualOffset();
+    tail.setHeight(0);
+    scroller.notifyTailHeightChange(tail.host);
+    expect(visualOffset()).toBeCloseTo(beforeShrink, 5);
+    step();
+    // A reversed target brakes rather than resetting the shared animator.
+    expect(visualOffset()).toBeGreaterThan(beforeShrink);
+    settle();
+    expect(viewport.scrollTop).toBe(600);
+    expect(content.style.transform).toBe('');
+  });
+
+  it('does not revive tail following after wheel cancellation and later observer delivery', async () => {
+    const tail = await mountTail();
+    tail.setHeight(43);
+    scroller.notifyTailHeightChange(tail.host);
+    step();
+    const wheel = new WheelEvent('wheel', { deltaY: -20, cancelable: true });
+    viewport.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(false);
+    viewport.scrollTop -= 20;
+    viewport.dispatchEvent(new Event('scroll'));
+    const stopped = visualOffset();
+    // Notify before another frame can overwrite the old committed flight.
+    tail.setHeight(0);
+    scroller.notifyTailHeightChange(tail.host);
+    expect(visualOffset()).toBeCloseTo(stopped, 5);
+    tail.setHeight(54);
+    scroller.notifyTailHeightChange(tail.host);
+    settle();
+    expect(viewport.scrollTop).toBeCloseTo(stopped, 5);
+    expect(content.style.transform).toBe('');
+  });
+
+  it('does not recover a cancelled flight from a stale committed snapshot after native clamp', async () => {
+    const tail = await mountTail();
+    tail.setHeight(43);
+    scroller.notifyTailHeightChange(tail.host);
+    step();
+    expect(visualOffset()).toBeGreaterThan(600);
+    viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -20, cancelable: true }));
+    tail.setHeight(0);
+    expect(viewport.scrollTop).toBe(600);
+    scroller.notifyTailHeightChange(tail.host);
+    expect(visualOffset()).toBe(600);
+    expect(content.style.transform).toBe('');
+    settle();
+    expect(viewport.scrollTop).toBe(600);
+  });
+
+  it('remeasures a changed tail even when the combined host height is unchanged', async () => {
+    let tailHeight = 0;
+    let host!: HTMLElement;
+    await mount(12, {
+      createItem: (item) => {
+        const el = document.createElement('div');
+        Object.defineProperty(el, 'offsetHeight', { get: () => 100 });
+        if (item.id === 11) host = el;
+        return {
+          el,
+          update: () => {},
+          predestory: () => {},
+          destroy: () => {},
+          measureTailHeight: () => item.id === 11 ? tailHeight : 0,
+        };
+      },
+    });
+    const kernel = scroller as unknown as {
+      snapshotLayout(): { rows: readonly { tailHeight: number }[] };
+    };
+    tailHeight = 43;
+    scroller.notifyTailHeightChange(host);
+    expect(kernel.snapshotLayout().rows[11].tailHeight).toBe(43);
+    expect(viewport.scrollTop).toBe(600);
+    settle();
+    expect(content.style.transform).toBe('');
+  });
+
+  it('ignores duplicate, unmounted and inactive tail notifications', async () => {
+    const tail = await mountTail();
+    const finish = vi.spyOn(scroller as unknown as { finishLayoutChange(before: unknown): void }, 'finishLayoutChange');
+    scroller.notifyTailHeightChange(tail.host);
+    scroller.notifyTailHeightChange(document.createElement('div'));
+    expect(finish).not.toHaveBeenCalled();
+    tail.setHeight(43);
+    scroller.notifyTailHeightChange(tail.host);
+    expect(finish).toHaveBeenCalledTimes(1);
+    step();
+    const before = visualOffset();
+    const scheduled = [...frames.keys()];
+    scroller.notifyTailHeightChange(tail.host);
+    expect(visualOffset()).toBe(before);
+    expect([...frames.keys()]).toEqual(scheduled);
+    expect(finish).toHaveBeenCalledTimes(1);
+    scroller.removeItem(11);
+    tail.setHeight(54);
+    scroller.notifyTailHeightChange(tail.host);
+    scroller.unbind();
+    scroller.notifyTailHeightChange(tail.host);
+    scroller.destroy();
+    scroller.notifyTailHeightChange(tail.host);
+    expect(finish).toHaveBeenCalledTimes(1);
   });
 
   it('resolves a non-head album member through the same public message API', async () => {

@@ -56,6 +56,7 @@ import {
 import type { ThreadAuthor } from '../../../../../shared/thread-author';
 import type { AvatarDomainSource } from '../user-avatar/model';
 import { TailAuthorCache } from './tail-author-cache';
+import { tailActivityGrouping } from './tail-activity-grouping';
 import { MessageRepository } from '../../services/message-repository.service';
 import { ChatAppearanceService } from '../../services/chat-appearance.service';
 import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
@@ -1454,8 +1455,13 @@ export class MessageThreadComponent implements OnDestroy {
     const app = this.envInjector.get(ApplicationRef);
     app.attachView(ref.hostView);
     const cue = ref.location.nativeElement as HTMLElement;
-    ref.setInput('selfContinuation', item.data.type === 'msg' && item.data.isSelf && item.data.contentType === 'PURE_TEXT');
-    ref.setInput('peerContinuation', item.data.type === 'msg' && !item.data.isSelf && item.data.contentType === 'PURE_TEXT');
+    const setGrouping = (data: ChatItemData, primary: ThreadAuthor | null) => {
+      const grouping = tailActivityGrouping(data, primary);
+      ref.setInput('hasPreviousMessage', grouping.hasPreviousMessage);
+      ref.setInput('selfContinuation', grouping.selfContinuation);
+      ref.setInput('peerContinuation', grouping.peerContinuation);
+    };
+    setGrouping(item.data, this.tailAuthorCache.project().primaryPeer);
     const lifetime = new CbItemLifetime();
     const panelSubscription = ref.instance.openPanel.subscribe(() => this.openUploadDetails());
     lifetime.onPredestory(() => panelSubscription.unsubscribe());
@@ -1472,6 +1478,8 @@ export class MessageThreadComponent implements OnDestroy {
       if (!lifetime.active) return false;
       const beforeHeight = cue.offsetHeight;
       const snap = this.tailAuthorCache.project();
+      setGrouping(currentItem.data, snap.primaryPeer);
+      ref.setInput('groupConversation', this.userMsgTrd()?.type === 'GROUP');
       const primary = snap.primaryPeer
         ? this.tailPeerAvatar(snap.primaryPeer)
         : null;
@@ -1491,15 +1499,20 @@ export class MessageThreadComponent implements OnDestroy {
       ref.changeDetectorRef.detectChanges();
       return cue.offsetHeight !== beforeHeight;
     } });
-    const observer = new ResizeObserver(() => this.updateTailCueVisibility());
+    const observer = new ResizeObserver(() => {
+      if (!lifetime.active) return;
+      // Rail exits can change the tail after synchronous presentation refresh.
+      // The kernel compares against its committed height, not the already-updated DOM.
+      this.scroller?.notifyTailHeightChange(rendered.el);
+      this.updateTailCueVisibility();
+    });
     observer.observe(cue);
     const update = rendered.update.bind(rendered);
     rendered.update = (next, prev) => {
       if (!lifetime.active) return;
       currentItem = next;
       update(next, prev);
-      ref.setInput('selfContinuation', next.data.type === 'msg' && next.data.isSelf && next.data.contentType === 'PURE_TEXT');
-      ref.setInput('peerContinuation', next.data.type === 'msg' && !next.data.isSelf && next.data.contentType === 'PURE_TEXT');
+      setGrouping(next.data, this.tailAuthorCache.project().primaryPeer);
     };
     const predestory = rendered.predestory?.bind(rendered);
     const destroy = rendered.destroy.bind(rendered);
