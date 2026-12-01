@@ -1,27 +1,34 @@
-@if (startup.restoring()) {
-  <div class="app-splash" role="status">
-    <img class="app-splash__mark" src="logo.svg" alt="" />
-    <div class="app-splash__word">SOMS.im</div>
-    @if (!startup.databaseFailure()) {
-      <div class="app-splash__spinner"></div>
-    }
-  </div>
+<app-launch-overlay
+  [mode]="startup.launchMode()"
+  [stage]="startup.stage()"
+  [failed]="startup.failed()"
+  [retryIn]="startup.retryIn()"
+  (retry)="retryStartup()"
+  (retrySession)="startup.retryNow()"
+/>
+@if (startup.launchMode() === 'ready') {
+  <app-indicator-slot>
+    <app-connection-banner />
+  </app-indicator-slot>
 }
-<app-indicator-slot>
-  <app-connection-banner />
-</app-indicator-slot>
-@if (!startup.restoring()) {
-  <router-outlet />
-}
-<app-update-banner />
-<app-debug-log-fab />
-@if (serverConfigDialog.visible()) {
-  <app-material-dialog [isShow]="true">
-    <div class="server-config-dialog-frame">
-      <app-server-config-page
-        [dialog]="true"
-        (closed)="serverConfigDialog.close()"
-      />
-    </div>
-  </app-material-dialog>
-}
+<!-- Render for readiness measurement without admitting pointer or keyboard input. -->
+<div
+  style="display: contents"
+  [inert]="startup.launchMode() !== 'ready' || startup.failed()"
+>
+  @if (!startup.restoring() && !startup.failed()) {
+    <router-outlet />
+  }
+  <app-update-banner />
+  <app-debug-log-fab />
+  @if (serverConfigDialog.visible()) {
+    <app-material-dialog [isShow]="true">
+      <div class="server-config-dialog-frame">
+        <app-server-config-page
+          [dialog]="true"
+          (closed)="serverConfigDialog.close()"
+        />
+      </div>
+    </app-material-dialog>
+  }
+</div>

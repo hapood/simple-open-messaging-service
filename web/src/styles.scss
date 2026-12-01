@@ -153,6 +153,18 @@ $dark-theme: mat.define-theme(
   )
 );
 
+/* Shell chrome uses 0–52, custom dialogs/editors 1000, viewers 1100, and
+ * call/debug surfaces 1200. Startup must cover all of them without covering
+ * CDK recovery dialogs. Keep the container (not only its child pane) above launch. */
+:root {
+  --app-layer-launch: 2000;
+  --app-layer-dialog: 2100;
+}
+
+.cdk-overlay-container {
+  z-index: var(--app-layer-dialog);
+}
+
 :root {
   @include mat.all-component-themes($theme);
   /* Keep the existing error color so login/register .error / .err-hint do not drift with the M3 error palette. */

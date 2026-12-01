@@ -227,6 +227,7 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_initializeRuntime(
             .into();
         crate::android_notifications::initialize(&mut env)?;
         crate::logout_platform::initialize(&mut env)?;
+        crate::launch::android::initialize(&mut env)?;
         let path = crate::native_db::location::initialize(std::path::Path::new(&directory))?;
         crate::native_db::initialize_preferences()?;
         if let Err(error) = crate::native_db::initialize_login_cache() {

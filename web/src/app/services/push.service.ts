@@ -28,15 +28,6 @@ export class PushService {
   private readonly injector = inject(Injector);
   private readonly registration = inject(PushRegistrationService);
 
-  /** One-shot guard so the POST_NOTIFICATIONS prompt is asked at most once. Seeded from the persisted
-   *  native flag (set by MainActivity.onRequestPermissionsResult) so the auto-prompt fires only on the
-   *  first login EVER — not the first login of every cold start (which would re-prompt users who merely
-   *  dismissed/denied-without-"don't ask again" on each session). */
-  private permissionPrompted =
-    typeof window !== 'undefined'
-      ? !!window.SomsFcm?.getNotifPermRequested?.()
-      : false;
-
   /** Wire up at app boot (AppComponent). Self-guards to a no-op outside the Tauri shell. */
   init() {
     if (!isTauri()) return;
@@ -150,24 +141,15 @@ export class PushService {
     }
   }
 
-  /** Permission prompting remains user-session driven; HELLO supplies the registration revision. */
+  /** HELLO supplies the registration revision; notification permission is coordinated separately. */
   onLogin() {
     if (!isTauri()) return;
-    this.maybePromptPermission();
     this.registration.refresh();
   }
 
   /** Native token rotation is another event-driven registration trigger. */
   private onToken(_token: string) {
     this.registration.refresh();
-  }
-
-  /** Ask for POST_NOTIFICATIONS once, after the first login (Android 13+). The native side handles the
-   *  actual system prompt; this is the contextual trigger point (not cold launch). */
-  private maybePromptPermission() {
-    if (this.permissionPrompted) return;
-    this.permissionPrompted = true;
-    window.SomsFcm?.requestNotificationPermission();
   }
 
   /** Open the tapped thread via the nav state machine (the URL mirror updates `/chat/:id`; ChatPane renders

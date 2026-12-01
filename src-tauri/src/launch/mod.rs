@@ -7,6 +7,9 @@ use tauri::Manager;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod platform;
 
+#[cfg(target_os = "android")]
+pub(crate) mod android;
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Stage {
@@ -18,11 +21,19 @@ pub(crate) enum Stage {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ThemeMode {
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Update {
     Stage { stage: Stage },
-    Theme { dark: bool },
+    Theme { mode: ThemeMode },
     Ready,
     Failed,
 }
@@ -31,6 +42,7 @@ pub(crate) enum Update {
 struct Launch {
     generation: String,
     stage: Stage,
+    system_dark: bool,
     dark: bool,
     finished: bool,
     closed: bool,
@@ -42,7 +54,13 @@ impl Launch {
             return false;
         }
         match update {
-            Update::Theme { dark } => self.dark = dark,
+            Update::Theme { mode } => {
+                self.dark = match mode {
+                    ThemeMode::Dark => true,
+                    ThemeMode::Light => false,
+                    ThemeMode::System => self.system_dark,
+                };
+            }
             Update::Stage { stage } if self.stage != Stage::Failed => self.stage = stage,
             Update::Ready if self.stage != Stage::Failed => self.finished = true,
             Update::Failed => self.stage = Stage::Failed,
@@ -58,8 +76,26 @@ pub(crate) struct LaunchState(
     tokio_util::sync::CancellationToken,
 );
 
+/// Android has an Activity-owned visual adapter, not a desktop launch window identity.
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub(crate) async fn launch_update(
+    webview: tauri::Webview,
+    update: Update,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("launch updates require the main webview".into());
+    }
+    match update {
+        Update::Theme { mode } => android::set_theme(mode),
+        Update::Ready => android::finish(),
+        Update::Stage { .. } | Update::Failed => Ok(()),
+    }
+}
+
 /// The caller is injected by Tauri, not supplied by JavaScript. Only the primary local WebView can
 /// report presentation facts, and a late callback cannot affect a closed or completed launch.
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub(crate) async fn launch_update(
     webview: tauri::Webview,
@@ -131,6 +167,7 @@ pub(crate) fn create_window(app: &tauri::App) -> tauri::Result<tauri::Window> {
     *state.0.lock().expect("launch state") = Some(Launch {
         generation: generation.clone(),
         stage: Stage::Preparing,
+        system_dark: dark,
         dark,
         finished: false,
         closed: false,
@@ -217,6 +254,7 @@ mod tests {
         Launch {
             generation: "current".into(),
             stage: Stage::Preparing,
+            system_dark: false,
             dark: false,
             finished: false,
             closed: false,
@@ -253,7 +291,20 @@ mod tests {
         assert!(launch.apply("current", Update::Failed));
         assert!(!launch.apply("current", Update::Ready));
         assert!(!launch.apply("current", Update::Stage { stage: Stage::Slow }));
-        assert!(launch.apply("current", Update::Theme { dark: true }));
+        assert!(launch.apply(
+            "current",
+            Update::Theme {
+                mode: ThemeMode::Dark
+            }
+        ));
+        assert!(launch.dark);
+        assert!(launch.apply(
+            "current",
+            Update::Theme {
+                mode: ThemeMode::System
+            }
+        ));
+        assert!(!launch.dark);
         assert_eq!(launch.stage, Stage::Failed);
         assert!(!launch.finished);
     }

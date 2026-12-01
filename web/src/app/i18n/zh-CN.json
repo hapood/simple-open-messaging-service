@@ -1129,5 +1129,14 @@
     "secondaryAddress": "第二服务器",
     "secondUse": "保存两个地址",
     "secondIgnore": "仅保存主地址"
+  },
+  "splash": {
+    "tagline": "简洁、开放的即时通讯。",
+    "preparing": "正在准备…",
+    "session": "正在恢复会话…",
+    "config": "正在加载配置…",
+    "interface": "正在准备界面…",
+    "failed": "启动初始化失败，请重试。",
+    "retry": "重试"
   }
 }

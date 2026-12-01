@@ -44,6 +44,7 @@ object SomsSecureStore {
     private const val KEY_FCM_LAST_CHECK = "fcm_last_check"
     private const val KEY_FIREBASE_CONFIG = "firebase_config"
     private const val KEY_NOTIF_PERM_REQUESTED = "notif_perm_requested"
+    private const val KEY_LAUNCH_THEME_MODE = "launch_theme_mode"
 
     @Volatile
     private var cachedOrigin: String? = null
@@ -231,6 +232,26 @@ object SomsSecureStore {
 
     fun setNotifPermRequested(ctx: Context, requested: Boolean) {
         prefs(ctx).edit().putBoolean(KEY_NOTIF_PERM_REQUESTED, requested).apply()
+    }
+
+    /** Last persisted launch theme mode ("system" | "light" | "dark") stored outside the client
+     *  database so cold start can paint the native static logo overlay with the right palette before
+     *  WebView/DB boot. Defaults to "system". */
+    fun getLaunchThemeMode(ctx: Context): String =
+        when (prefs(ctx).getString(KEY_LAUNCH_THEME_MODE, "system")) {
+            "light" -> "light"
+            "dark" -> "dark"
+            else -> "system"
+        }
+
+    fun setLaunchThemeMode(ctx: Context, mode: String) {
+        val normalized = when (mode) {
+            "light" -> "light"
+            "dark" -> "dark"
+            else -> "system"
+        }
+        if (getLaunchThemeMode(ctx) == normalized) return
+        prefs(ctx).edit().putString(KEY_LAUNCH_THEME_MODE, normalized).apply()
     }
 
     /** Epoch ms of the last FCM availability check (token fetch). 0 = never. The Settings "FCM status"

@@ -8,13 +8,20 @@ import {
 } from './native-launch';
 
 const originalTauri = window.__TAURI__;
+const originalTauriInternals = window.__TAURI_INTERNALS__;
 const originalShell = window.SomsShell;
 const originalGeneration = window.__SOMS_LAUNCH_GENERATION__;
+const originalUa = navigator.userAgent;
 
 afterEach(() => {
   window.__TAURI__ = originalTauri;
+  window.__TAURI_INTERNALS__ = originalTauriInternals;
   window.SomsShell = originalShell;
   window.__SOMS_LAUNCH_GENERATION__ = originalGeneration;
+  Object.defineProperty(navigator, 'userAgent', {
+    value: originalUa,
+    configurable: true,
+  });
   vi.restoreAllMocks();
 });
 
@@ -25,7 +32,7 @@ describe('native launch renderer facts', () => {
     const invoke = vi.fn();
     window.__TAURI__ = { core: { invoke } };
     expect(hasNativeLaunch()).toBe(false);
-    await setLaunchTheme(true);
+    await setLaunchTheme('dark');
     setLaunchStage('session');
     await finishNativeLaunch();
     expect(invoke).not.toHaveBeenCalled();
@@ -33,16 +40,17 @@ describe('native launch renderer facts', () => {
 
   it('includes the native launch generation in each desktop report', async () => {
     window.__SOMS_LAUNCH_GENERATION__ = 'launch-1';
+    window.__TAURI_INTERNALS__ = {};
     const invoke = vi.fn().mockResolvedValue(undefined);
     window.__TAURI__ = { core: { invoke } };
     expect(hasNativeLaunch()).toBe(true);
-    await setLaunchTheme(true);
+    await setLaunchTheme('dark');
     setLaunchStage('interface');
     await finishNativeLaunch();
     expect(invoke.mock.calls).toEqual([
       [
         'launch_update',
-        { generation: 'launch-1', update: { kind: 'theme', dark: true } },
+        { generation: 'launch-1', update: { kind: 'theme', mode: 'dark' } },
       ],
       [
         'launch_update',
@@ -55,23 +63,30 @@ describe('native launch renderer facts', () => {
     ]);
   });
 
-  it('preserves the Android presentation bridge', async () => {
+  it('reports Android facts without a fabricated desktop launch identity', async () => {
     delete window.__SOMS_LAUNCH_GENERATION__;
-    const setSplashStage = vi.fn();
-    const setSplashTheme = vi.fn();
-    const finishSplash = vi.fn();
-    window.SomsShell = {
-      getSafeInsets: () => '{}',
-      setSplashStage,
-      setSplashTheme,
-      finishSplash,
-    };
-    await setLaunchTheme(false);
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    window.__TAURI__ = { core: { invoke } };
+    window.__TAURI_INTERNALS__ = {};
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 (Linux; Android 14)',
+      configurable: true,
+    });
+    expect(hasNativeLaunch()).toBe(true);
+    await setLaunchTheme('system');
     setLaunchStage('config');
     await finishNativeLaunch();
-    expect(setSplashTheme).toHaveBeenCalledExactlyOnceWith(false);
-    expect(setSplashStage).toHaveBeenCalledExactlyOnceWith('config');
-    expect(finishSplash).toHaveBeenCalledOnce();
+    expect(invoke.mock.calls).toEqual([
+      [
+        'launch_update',
+        { update: { kind: 'theme', mode: 'system' } },
+      ],
+      [
+        'launch_update',
+        { update: { kind: 'stage', stage: 'config' } },
+      ],
+      ['launch_update', { update: { kind: 'ready' } }],
+    ]);
   });
 
   it('does not equate stability or the first animation frame with painted readiness', async () => {

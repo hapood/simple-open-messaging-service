@@ -33,6 +33,7 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.Keep
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -89,6 +90,7 @@ class MainActivity : TauriActivity() {
     private var restoringActivity = false
     private var launchVisualRequest = 0L
     private var pendingSystemBarDark: Boolean? = null
+    private var pendingNotificationPermissionRequest = false
     private val launchTimeout = Runnable {
         launchOverlay?.showSlowRecovery { recreate() }
     }
@@ -404,9 +406,14 @@ class MainActivity : TauriActivity() {
 
     /** Native presentation above the WebView until its first stable route is painted. */
     private fun installLaunchOverlay() {
+        activeLaunchActivity = java.lang.ref.WeakReference(this)
         val decor = window.decorView as? ViewGroup ?: return
-        val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
-            Configuration.UI_MODE_NIGHT_YES
+        val dark = when (SomsSecureStore.getLaunchThemeMode(this)) {
+            "dark" -> true
+            "light" -> false
+            else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
         val overlay = LaunchOverlayView(this, dark)
         decor.addView(overlay, ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -451,25 +458,13 @@ class MainActivity : TauriActivity() {
     private fun applyLaunchTheme(dark: Boolean) {
         val overlay = launchOverlay ?: return
         if (launchThemeDark == dark) return
-        // Recolor in place: replacing the view would reset captured geometry and replay the animation.
+        // Recolor in place: replacing the view would reset captured geometry.
         overlay.applyPalette(dark)
         launchThemeDark = dark
         window.setBackgroundDrawable(overlay.background.constantState?.newDrawable())
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = !dark
         controller.isAppearanceLightNavigationBars = !dark
-    }
-
-    private fun updateLaunchStage(stage: String) {
-        val label = when (stage) {
-            "session" -> R.string.splash_restoring_session
-            "config" -> R.string.splash_loading_config
-            "interface" -> R.string.splash_preparing_interface
-            else -> return
-        }
-        launchOverlay?.let { overlay ->
-            if (overlay.retry.visibility != View.VISIBLE) overlay.status.setText(label)
-        }
     }
 
     private fun applySystemBarTheme(dark: Boolean) {
@@ -517,6 +512,10 @@ class MainActivity : TauriActivity() {
                 pendingSystemBarDark?.let {
                     pendingSystemBarDark = null
                     applySystemBarTheme(it)
+                }
+                if (pendingNotificationPermissionRequest && !isDestroyed && !isFinishing) {
+                    pendingNotificationPermissionRequest = false
+                    requestNotificationPermission()
                 }
             }
             .start()
@@ -1306,6 +1305,8 @@ class MainActivity : TauriActivity() {
         launchOverlay?.removeCallbacks(launchHandoffFallback)
         launchOverlay?.cancelAnimations()
         launchOverlay = null
+        pendingNotificationPermissionRequest = false
+        if (activeLaunchActivity?.get() === this) activeLaunchActivity = null
         finishNativeVoiceRecording(cancel = true)
         nativeComposer.destroy()
         // Drop the webview reference so a destroyed activity can be GC'd; the FCM service may keep
@@ -1521,6 +1522,10 @@ class MainActivity : TauriActivity() {
      *  login so the prompt has user context, not on cold launch. */
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (launchOverlay != null) {
+            pendingNotificationPermissionRequest = true
+            return
+        }
         val granted = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.POST_NOTIFICATIONS,
@@ -2051,29 +2056,6 @@ class MainActivity : TauriActivity() {
                 .toString()
         }
 
-        /** Update the restrained, native-localized launch label. Unknown stages are ignored. */
-        @JavascriptInterface
-        fun setSplashStage(stage: String) {
-            val a = activityRef.get() ?: return
-            a.runOnUiThread { a.updateLaunchStage(stage) }
-        }
-
-        /** Angular calls this only after its initial route has settled and stable content has painted. */
-        @JavascriptInterface
-        fun finishSplash() {
-            val a = activityRef.get() ?: return
-            a.runOnUiThread { a.finishLaunchWhenDrawable() }
-        }
-
-        /** Render the shared resolved theme without independently reading or caching preferences. */
-        @JavascriptInterface
-        fun setSplashTheme(dark: Boolean) {
-            val a = activityRef.get() ?: return
-            a.runOnUiThread {
-                if (!a.isDestroyed) a.applyLaunchTheme(dark)
-            }
-        }
-
         /** Keep transparent edge-to-edge system-bar icons legible when the web theme overrides the OS. */
         @JavascriptInterface
         fun setSystemBarTheme(dark: Boolean) {
@@ -2325,6 +2307,35 @@ class MainActivity : TauriActivity() {
     }
 
     companion object {
+        @Volatile
+        private var activeLaunchActivity: java.lang.ref.WeakReference<MainActivity>? = null
+
+        @Keep
+        @JvmStatic
+        fun applyLaunchThemeFromRust(mode: String) {
+            val a = activeLaunchActivity?.get() ?: return
+            SomsSecureStore.setLaunchThemeMode(a, mode)
+            a.runOnUiThread {
+                if (a.isDestroyed) return@runOnUiThread
+                val dark = when (mode) {
+                    "dark" -> true
+                    "light" -> false
+                    else -> a.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+                        Configuration.UI_MODE_NIGHT_YES
+                }
+                a.applyLaunchTheme(dark)
+            }
+        }
+
+        @Keep
+        @JvmStatic
+        fun finishLaunchFromRust() {
+            val a = activeLaunchActivity?.get() ?: return
+            a.runOnUiThread {
+                if (!a.isDestroyed) a.finishLaunchWhenDrawable()
+            }
+        }
+
         private const val REQ_POST_NOTIF = 1001
         /** Runtime-permission request for a call's mic (+ camera for VIDEO) — see ensureCallPermissions.
          *  Distinct from REQ_POST_NOTIF so onRequestPermissionsResult routes the result to the deferred call. */

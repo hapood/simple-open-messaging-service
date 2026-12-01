@@ -29,6 +29,16 @@ class SplashResourcesTest {
     }
 
     @Test
+    fun rustLaunchEntryPointsAreKeptForReleaseJniLookup() {
+        val activity = File("src/main/java/com/soms/client/MainActivity.kt").readText()
+        listOf("applyLaunchThemeFromRust", "finishLaunchFromRust").forEach { method ->
+            assertTrue("JNI entry point $method must survive R8", Regex(
+                "@Keep\\s+@JvmStatic\\s+fun $method\\(",
+            ).containsMatchIn(activity))
+        }
+    }
+
+    @Test
     fun legacyStartingWindowContainsTheSameCenteredVectorCanvasAsTheContinuation() {
         val theme = launchTheme("values/themes.xml")
         assertEquals("@drawable/splash_window", theme["android:windowBackground"])

@@ -39,9 +39,11 @@ describe('AppComponent context menu', () => {
 
 describe('native launch route handoff', () => {
   const originalTauri = window.__TAURI__;
+  const originalTauriInternals = window.__TAURI_INTERNALS__;
   const originalGeneration = window.__SOMS_LAUNCH_GENERATION__;
   afterEach(() => {
     window.__TAURI__ = originalTauri;
+    window.__TAURI_INTERNALS__ = originalTauriInternals;
     window.__SOMS_LAUNCH_GENERATION__ = originalGeneration;
     vi.restoreAllMocks();
   });
@@ -53,8 +55,18 @@ describe('native launch route handoff', () => {
       auth: { isLoggedIn: () => false },
       config: { ensureLoaded: vi.fn().mockResolvedValue(undefined) },
       applicationRef: { whenStable: vi.fn().mockResolvedValue(undefined) },
+      startup: {
+        setLaunchMode: vi.fn(),
+        setStage: vi.fn(),
+        failed: vi.fn(() => false),
+        fail: vi.fn(),
+      },
+      notificationPermission: {
+        markLaunchReady: vi.fn(),
+      },
     };
     window.__SOMS_LAUNCH_GENERATION__ = 'test-launch';
+    window.__TAURI_INTERNALS__ = {};
     const finish = vi.fn();
     window.__TAURI__ = {
       core: {
@@ -94,6 +106,29 @@ describe('native launch route handoff', () => {
     await run();
     expect(context.config.ensureLoaded).not.toHaveBeenCalled();
     expect(finish).toHaveBeenCalledOnce();
+  });
+
+  it('does not publish readiness after startup has failed', async () => {
+    const { context, finish, run } = setup('/config');
+    context.startup.failed.mockReturnValue(true);
+    await run();
+    expect(finish).not.toHaveBeenCalled();
+    expect(
+      context.notificationPermission.markLaunchReady,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('closes the Angular gate as well as reporting a presentation failure to native', () => {
+    const { context } = setup('/config');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const error = new Error('paint failed');
+    (
+      AppComponent.prototype as unknown as {
+        failStartup: (error: unknown) => void;
+      }
+    ).failStartup.call(context, error);
+    expect(context.startup.fail).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledWith('[bootstrap] failed', error);
   });
 
   it('login waits for its configuration before publishing readiness', async () => {

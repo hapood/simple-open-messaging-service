@@ -11,6 +11,7 @@ import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { ThemeService } from './services/theme.service';
 import { LanguageService } from './services/language.service';
 import { PushService } from './services/push.service';
+import { NotificationPermissionService } from './services/notification-permission.service';
 import { WebPushService } from './services/web-push.service';
 import { SseLifecycleService } from './services/sse-lifecycle.service';
 import { UnreadAttentionService } from './services/unread-attention.service';
@@ -53,10 +54,12 @@ import { DatabaseInitDialogComponent } from './components/database-init-dialog/d
 import { IndicatorSlotComponent } from './components/indicator-slot/indicator-slot.component';
 import { ConnectionBannerComponent } from './components/connection-banner/connection-banner.component';
 import { AppBackDispatcherService } from './services/app-back-dispatcher.service';
+import { AppLaunchOverlayComponent } from './components/app-launch-overlay/app-launch-overlay.component';
 @Component({
   selector: 'app-root',
   imports: [
     RouterOutlet,
+    AppLaunchOverlayComponent,
     IndicatorSlotComponent,
     ConnectionBannerComponent,
     DebugLogFabComponent,
@@ -117,6 +120,9 @@ export class AppComponent {
   private readonly router = inject(Router);
   private readonly auth = inject(AuthService);
   private readonly config = inject(ConfigService);
+  private readonly notificationPermission = inject(
+    NotificationPermissionService,
+  );
   // CallEventService: routes CALL_EVENT SSE frames + the native __SOMS_CALL_EVENT__ snapshot push into the
   // callState signal. Eagerly constructed so an incoming ring (which can arrive at any time) is never
   // missed — it subscribes in its constructor + installs the native snapshot hook.
@@ -136,8 +142,9 @@ export class AppComponent {
       const kind = this.startup.databaseFailure();
       if (!kind || this.databaseDialogOpen) return;
       this.databaseDialogOpen = true;
-      // The native launch overlay must not cover the choice.
-      void finishNativeLaunch();
+      // Keep Angular's opaque launch surface behind the CDK recovery dialog.
+      // Dismissing native presentation here does not admit routed business UI.
+      void finishNativeLaunch().catch((error) => this.failStartup(error));
       this.dialog
         .open(DatabaseInitDialogComponent, {
           data: kind,
@@ -147,7 +154,9 @@ export class AppComponent {
         .afterClosed()
         .subscribe((choice: 'rebuild' | 'exit' | undefined) => {
           this.databaseDialogOpen = false;
-          this.startup.answerDatabase(choice === 'rebuild' ? 'rebuild' : 'exit');
+          this.startup.answerDatabase(
+            choice === 'rebuild' ? 'rebuild' : 'exit',
+          );
         });
     });
     // App-shell fallback below temporary AppBackDispatcher handlers: minimize a foreground call, peel one
@@ -216,7 +225,9 @@ export class AppComponent {
     // A root render is not route readiness: asynchronous guards can still leave its outlet empty.
     afterNextRender(() => {
       void this.clientCompat.check().then(() => this.maybePromptIncompatible());
-      void this.finishNativeSplashWhenReady().catch(failNativeLaunch);
+      void this.finishNativeSplashWhenReady().catch((error) =>
+        this.failStartup(error),
+      );
     });
   }
 
@@ -270,8 +281,16 @@ export class AppComponent {
    * Paint waits let DOM updates settle; the native host confirms WebView visual readiness
    * before removing its overlay.
    */
+  protected retryStartup(): void {
+    window.location.reload();
+  }
+
+  private failStartup(error: unknown): void {
+    this.startup.fail();
+    failNativeLaunch(error);
+  }
+
   private async finishNativeSplashWhenReady(): Promise<void> {
-    if (!hasNativeLaunch()) return;
     if (!this.router.navigated) {
       await firstValueFrom(
         this.router.events.pipe(
@@ -280,13 +299,32 @@ export class AppComponent {
         ),
       );
     }
-    if (!this.auth.isLoggedIn() && this.router.url.startsWith('/auth/')) {
-      setLaunchStage('config');
-      await this.config.ensureLoaded();
+    if (this.startup.failed()) return;
+    const loggedIn = this.auth.isLoggedIn();
+    if (loggedIn) {
+      this.startup.setLaunchMode('skeleton');
+      this.startup.setStage('interface');
+      setLaunchStage('interface');
+    } else {
+      this.startup.setLaunchMode('brand-intro');
+      if (this.router.url.startsWith('/auth/')) {
+        this.startup.setStage('config');
+        setLaunchStage('config');
+        await this.config.ensureLoaded();
+      }
+      this.startup.setStage('interface');
+      setLaunchStage('interface');
     }
-    setLaunchStage('interface');
     await waitForLaunchPaint(() => this.applicationRef.whenStable());
-    await finishNativeLaunch();
+    if (hasNativeLaunch()) {
+      await finishNativeLaunch();
+    }
+    if (!loggedIn) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 420));
+    }
+    if (this.startup.failed()) return;
+    this.startup.setLaunchMode('ready');
+    this.notificationPermission.markLaunchReady();
   }
 
   /** Surface a once-per-launch dialog when the probe found this shell is incompatible with the backend.

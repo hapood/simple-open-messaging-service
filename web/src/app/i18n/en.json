@@ -1129,5 +1129,14 @@
     "secondaryAddress": "Second server",
     "secondUse": "Save both addresses",
     "secondIgnore": "Save primary only"
+  },
+  "splash": {
+    "tagline": "Simple, open messaging.",
+    "preparing": "Preparing…",
+    "session": "Restoring session…",
+    "config": "Loading configuration…",
+    "interface": "Preparing interface…",
+    "failed": "Startup initialization failed. Please retry.",
+    "retry": "Retry"
   }
 }

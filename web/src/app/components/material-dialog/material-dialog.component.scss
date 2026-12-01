@@ -7,7 +7,7 @@
   // below the 1100 lightbox viewers (the documented top-most overlay). Nested popups stack via
   // [style]="{zIndex:$index}" (0,1,2…) scoped WITHIN this element's own stacking context (position:fixed +
   // z-index), so they order correctly regardless of this base value.
-  z-index: 1000;
+  z-index: var(--app-layer-dialog);
   // Pin to the fixed-position containing block instead of sizing with 100vw/100vh. Android WebView can
   // expose a stale `vh` during its first edge-to-edge/system-bar layout pass; a dialog opened in that
   // window inherited the short height through its `height:100%` wrapper and sometimes stayed short.

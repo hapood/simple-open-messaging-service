@@ -12,9 +12,12 @@ import { initialThemeMode, prepareTheme } from './theme-bootstrap';
 
 describe('pre-render theme bootstrap', () => {
   const originalShell = window.SomsShell;
+  const originalTauri = window.__TAURI__;
+  const originalTauriInternals = window.__TAURI_INTERNALS__;
+  const originalUa = navigator.userAgent;
   let get: ReturnType<typeof vi.spyOn>;
   let close: ReturnType<typeof vi.spyOn>;
-  let setSplashTheme: Mock<(dark: boolean) => void>;
+  let invoke: Mock<(...args: unknown[]) => Promise<unknown>>;
   let setSystemBarTheme: Mock<(dark: boolean) => void>;
   let meta: HTMLMetaElement;
 
@@ -22,11 +25,16 @@ describe('pre-render theme bootstrap', () => {
     get = vi.spyOn(PreferenceStorage.prototype, 'get');
     close = vi.spyOn(PreferenceStorage.prototype, 'close').mockResolvedValue();
     document.documentElement.setAttribute('data-theme-pending', '');
-    setSplashTheme = vi.fn();
+    invoke = vi.fn().mockResolvedValue(undefined);
     setSystemBarTheme = vi.fn();
+    window.__TAURI__ = { core: { invoke } };
+    window.__TAURI_INTERNALS__ = {};
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 (Linux; Android 14)',
+      configurable: true,
+    });
     window.SomsShell = {
       getSafeInsets: () => '{}',
-      setSplashTheme,
       setSystemBarTheme,
     };
     vi.spyOn(window, 'matchMedia').mockReturnValue({
@@ -39,6 +47,12 @@ describe('pre-render theme bootstrap', () => {
 
   afterEach(() => {
     window.SomsShell = originalShell;
+    window.__TAURI__ = originalTauri;
+    window.__TAURI_INTERNALS__ = originalTauriInternals;
+    Object.defineProperty(navigator, 'userAgent', {
+      value: originalUa,
+      configurable: true,
+    });
     meta.remove();
     document.documentElement.removeAttribute('data-theme-pending');
     vi.restoreAllMocks();
@@ -66,9 +80,10 @@ describe('pre-render theme bootstrap', () => {
       expect(document.documentElement.getAttribute('data-theme')).toBe(
         effective,
       );
-      expect(setSplashTheme).toHaveBeenCalledExactlyOnceWith(
-        effective === 'dark',
-      );
+      expect(invoke).toHaveBeenCalledExactlyOnceWith('launch_update', {
+        generation: 'android',
+        update: { kind: 'theme', mode },
+      });
       expect(setSystemBarTheme).toHaveBeenCalledExactlyOnceWith(
         effective === 'dark',
       );
@@ -90,7 +105,7 @@ describe('pre-render theme bootstrap', () => {
         resolve = done;
       }),
     );
-    setSplashTheme.mockImplementation(() => {
+    invoke.mockImplementation(async () => {
       expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
       expect(document.documentElement.hasAttribute('data-theme-pending')).toBe(
         true,
@@ -100,7 +115,7 @@ describe('pre-render theme bootstrap', () => {
     expect(document.documentElement.hasAttribute('data-theme-pending')).toBe(
       true,
     );
-    expect(setSplashTheme).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
     resolve('dark');
     await ready;
     expect(document.documentElement.hasAttribute('data-theme-pending')).toBe(
@@ -122,6 +137,7 @@ describe('pre-render theme bootstrap', () => {
 
   it('uses the same preference resolution without a native bridge in the browser', async () => {
     get.mockResolvedValue('dark');
+    delete window.__TAURI_INTERNALS__;
     delete window.SomsShell;
     await prepareTheme();
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');

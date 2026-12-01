@@ -1,45 +1,54 @@
-import { isAndroidNative, tauriInvoke } from './runtime';
+import { isAndroidNative, isTauri, tauriInvoke } from './runtime';
 
 declare global {
   interface Window {
-    /** Per-window launch identity installed by Rust before any page script executes. */
+    /** Desktop launch-window identity installed by Rust before any page script executes. */
     __SOMS_LAUNCH_GENERATION__?: string;
   }
 }
 
 type LaunchStage = 'session' | 'config' | 'interface';
+export type LaunchThemeMode = 'system' | 'light' | 'dark';
 type LaunchUpdate =
   | { kind: 'stage'; stage: LaunchStage }
-  | { kind: 'theme'; dark: boolean }
+  | { kind: 'theme'; mode: LaunchThemeMode }
   | { kind: 'ready' }
   | { kind: 'failed' };
 
 export function hasNativeLaunch(): boolean {
-  return (
-    !!window.__SOMS_LAUNCH_GENERATION__ ||
-    (isAndroidNative() && !!window.SomsShell?.finishSplash)
-  );
+  return isTauri() && (isAndroidNative() || !!window.__SOMS_LAUNCH_GENERATION__);
 }
 
 async function report(update: LaunchUpdate): Promise<void> {
+  if (!isTauri()) return;
+  // Android's Activity adapter has no desktop launch-window identity.
+  if (isAndroidNative()) {
+    await tauriInvoke('launch_update', { update });
+    return;
+  }
   const generation = window.__SOMS_LAUNCH_GENERATION__;
   if (!generation) return;
   await tauriInvoke('launch_update', { generation, update });
 }
 
 export function setLaunchStage(stage: LaunchStage): void {
-  window.SomsShell?.setSplashStage?.(stage);
   void report({ kind: 'stage', stage }).catch(() => {});
 }
 
-export async function setLaunchTheme(dark: boolean): Promise<void> {
-  window.SomsShell?.setSplashTheme?.(dark);
+export async function setLaunchTheme(mode: LaunchThemeMode): Promise<void> {
   // Theme presentation must not prevent application bootstrap if a native adapter fails.
-  await report({ kind: 'theme', dark }).catch(() => {});
+  await report({ kind: 'theme', mode }).catch(() => {});
+}
+
+export function setSystemBarTheme(dark: boolean): void {
+  if (!isAndroidNative()) {
+    console.warn('[native-launch] setSystemBarTheme is a no-op on this platform');
+    return;
+  }
+  window.SomsShell!.setSystemBarTheme(dark);
 }
 
 export async function finishNativeLaunch(): Promise<void> {
-  window.SomsShell?.finishSplash?.();
   await report({ kind: 'ready' });
 }
 

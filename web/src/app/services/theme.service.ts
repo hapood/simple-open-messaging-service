@@ -7,6 +7,7 @@ import {
   signal,
 } from '@angular/core';
 import { PreferenceStore } from './preference-store.service';
+import { setLaunchTheme, setSystemBarTheme } from './native-launch';
 
 import {
   EffectiveTheme,
@@ -67,8 +68,8 @@ export class ThemeService implements OnDestroy {
       document.documentElement.setAttribute('data-theme', t);
       const meta = document.querySelector('meta[name="theme-color"]');
       meta?.setAttribute('content', META_THEME_COLOR[t]);
-      window.SomsShell?.setSplashTheme?.(t === 'dark');
-      window.SomsShell?.setSystemBarTheme?.(t === 'dark');
+      void setLaunchTheme(this.mode());
+      setSystemBarTheme(t === 'dark');
     });
   }
 
