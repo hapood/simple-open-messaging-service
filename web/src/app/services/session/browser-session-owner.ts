@@ -15,13 +15,13 @@ import {
   type LogoutCompletion,
 } from './logout-operation';
 import { classifyLogoutFailure, type LogoutOutcome } from './logout-outcome';
-import { SessionStore, type ServerSessionIdentity } from './session-store';
+import { SessionStore, parseSessionAccount, type ServerSessionIdentity, type SessionAccount } from './session-store';
 
 /** Each operation has one owner. resetState must not close resources or invalidate again. */
 export interface BrowserSessionResources {
   close(): Promise<void>;
-  initialize(session: SessionCacheDescriptor): Promise<void>;
-  restore(session: SessionCacheDescriptor, signal: AbortSignal): Promise<void>;
+  initialize(session: SessionCacheDescriptor, account: SessionAccount, signal: AbortSignal): Promise<void>;
+  restore(session: SessionCacheDescriptor, account: SessionAccount, signal: AbortSignal): Promise<void>;
   delete(): Promise<void>;
   prepareFreshCache(): Promise<void>;
   resetState(): void;
@@ -44,7 +44,7 @@ export class BrowserSessionOwner {
     private readonly sessionStore: SessionStore,
     private readonly resources: BrowserSessionResources,
     private readonly invalidate: () => void,
-    private readonly publish: (session: SessionCacheDescriptor) => void,
+    private readonly publish: (session: SessionCacheDescriptor, account: SessionAccount) => void,
     private readonly serverConfig?: unknown,
     private readonly assertAppAdmission: () => void = () => {},
   ) {}
@@ -98,19 +98,20 @@ export class BrowserSessionOwner {
   }
 
   /** Authentication callback invokes this only when the server confirmed login. */
-  activate(signal: AbortSignal): Promise<void> {
+  activate(signal: AbortSignal, account: SessionAccount): Promise<void> {
     this.check(signal);
     if (signal !== this.work.signal) throw new SessionSupersededError();
     return this.serializeTransition(async () => {
       this.check(signal);
       this.assertAppAdmission();
+      const confirmed = parseSessionAccount(account);
       const descriptor = createSessionCacheDescriptor();
-      await this.resources.initialize(descriptor);
+      await this.resources.initialize(descriptor, confirmed, signal);
       this.check(signal);
-      await this.sessionStore.activate(descriptor.id, signal);
+      const saved = await this.sessionStore.activate(descriptor.id, confirmed, signal);
       this.check(signal);
       this.active = descriptor;
-      this.publish(descriptor);
+      this.publish(descriptor, saved.account!);
     });
   }
 
@@ -178,8 +179,6 @@ export class BrowserSessionOwner {
         );
       await this.resources.close();
       this.check(signal);
-      await this.resources.restore(descriptor, signal);
-      this.check(signal);
       const current = await restoringDatabase(() => this.sessionStore.read());
       if (
         current.lifecycleState !== 'active' ||
@@ -188,8 +187,14 @@ export class BrowserSessionOwner {
         throw new SessionSupersededError();
       }
       this.check(signal);
+      await this.resources.restore(descriptor, current.account!, signal);
+      this.check(signal);
+      const restored = await this.sessionStore.read();
+      this.check(signal);
+      if (restored.lifecycleState !== 'active' || restored.session?.id !== descriptor.id)
+        throw new SessionSupersededError();
       this.active = descriptor;
-      this.publish(descriptor);
+      this.publish(descriptor, current.account!);
       return true;
     }, signal);
   }

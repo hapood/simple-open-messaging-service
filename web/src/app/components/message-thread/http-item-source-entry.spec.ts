@@ -9,7 +9,7 @@ import {
   type NativeMessageHistoryResult,
   type MessageHistoryIntervalPage,
 } from '../../services/message-repository.service';
-import { UserService } from '../../services/user.service';
+import { SessionStateService } from '../../services/session-state.service';
 import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
 import { MsgService } from '../../services/message.service';
 import { createP2PConversation, type Message } from '../../services/model';
@@ -61,9 +61,8 @@ function setup(readSeq = 100) {
     watchHistoryInterval,
   };
   const users = {
-    sessionProfile:
-      signal<ReturnType<UserService['sessionProfile']>>(undefined),
-  } satisfies Pick<UserService, 'sessionProfile'>;
+    account: signal({ userId: 1, account: 'me', namespaceId: 0 }),
+  } satisfies Pick<SessionStateService, 'account'>;
   const outbox = {
     forThread: () => [],
     confirm: vi.fn(async () => {}),
@@ -71,7 +70,7 @@ function setup(readSeq = 100) {
   TestBed.configureTestingModule({
     providers: [
       { provide: MessageRepository, useValue: repo },
-      { provide: UserService, useValue: users },
+      { provide: SessionStateService, useValue: users },
       { provide: ThreadSendOutbox, useValue: outbox },
       { provide: MsgService, useValue: {} },
       ProfileRepository,
@@ -89,7 +88,7 @@ function setup(readSeq = 100) {
     conversation,
     readSeq,
     TestBed.inject(MessageRepository),
-    TestBed.inject(UserService),
+    TestBed.inject(SessionStateService),
     TestBed.inject(ThreadSendOutbox),
     {},
     TestBed.inject(MsgService),

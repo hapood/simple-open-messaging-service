@@ -25,7 +25,7 @@ describe('app-state session lifecycle', () => {
     expect((await store.initialize()).lifecycleState).toBe('unconfigured');
     expect(storage.state.get('schemaVersion')).toBe(1);
     await expect(
-      store.activate(createSessionCacheDescriptor().id),
+      store.activate(createSessionCacheDescriptor().id, { userId: 1, account: 'me', namespaceId: 0 }),
     ).rejects.toThrow(SessionSupersededError);
     await store.configure({ primary: 'https://chat.test' });
     expect((await store.read()).lifecycleState).toBe('signed-out');
@@ -56,7 +56,7 @@ describe('app-state session lifecycle', () => {
     await expect(store.bindIdentity(id, identity)).rejects.toThrow(
       SessionSupersededError,
     );
-    await store.activate(id);
+    await store.activate(id, { userId: 42, account: 'me', namespaceId: 0 });
     await store.bindIdentity(id, identity);
     await store.bindIdentity(id, identity);
     await expect(
@@ -78,7 +78,7 @@ describe('app-state session lifecycle', () => {
     storage.state.set('forwardRecentThreads', [1]);
     storage.state.set('cacheRebuild', 'pending');
     const { id } = createSessionCacheDescriptor();
-    await store.activate(id);
+    await store.activate(id, { userId: 1, account: 'me', namespaceId: 0 });
     await store.beginCleaning(id);
     const restarted = new SessionStore(storage);
     expect(await restarted.read()).toMatchObject({
@@ -86,7 +86,7 @@ describe('app-state session lifecycle', () => {
       session: { id },
     });
     await expect(
-      restarted.activate(createSessionCacheDescriptor().id),
+      restarted.activate(createSessionCacheDescriptor().id, { userId: 1, account: 'me', namespaceId: 0 }),
     ).rejects.toThrow();
     await restarted.finishCleaning(id);
     expect(await restarted.read()).toMatchObject({
@@ -100,7 +100,7 @@ describe('app-state session lifecycle', () => {
     expect(storage.state.has('forwardRecentThreads')).toBe(false);
     expect(storage.state.has('cacheRebuild')).toBe(false);
     const next = createSessionCacheDescriptor();
-    await store.activate(next.id);
+    await store.activate(next.id, { userId: 1, account: 'me', namespaceId: 0 });
     await expect(store.beginCleaning(id)).rejects.toThrow(
       SessionSupersededError,
     );
@@ -114,10 +114,10 @@ describe('app-state session lifecycle', () => {
     const { store, storage } = await setup();
     const { id } = createSessionCacheDescriptor();
     storage.failWrites = true;
-    await expect(store.activate(id)).rejects.toThrow('Metadata unavailable');
+    await expect(store.activate(id, { userId: 1, account: 'me', namespaceId: 0 })).rejects.toThrow('Metadata unavailable');
     expect((await store.read()).lifecycleState).toBe('signed-out');
     storage.failWrites = false;
-    await store.activate(id);
+    await store.activate(id, { userId: 1, account: 'me', namespaceId: 0 });
     await store.beginCleaning(id);
     storage.failWrites = true;
     await expect(store.finishCleaning(id)).rejects.toThrow(
@@ -133,7 +133,7 @@ describe('app-state session lifecycle', () => {
     storage.failReads = true;
     await expect(store.read()).rejects.toThrow('Read failed');
     await expect(
-      store.activate(createSessionCacheDescriptor().id),
+      store.activate(createSessionCacheDescriptor().id, { userId: 1, account: 'me', namespaceId: 0 }),
     ).rejects.toThrow('Read failed');
     for (const state of [
       'preparing',
@@ -158,8 +158,8 @@ describe('app-state session lifecycle', () => {
     const first = createSessionCacheDescriptor();
     const second = createSessionCacheDescriptor();
     const results = await Promise.allSettled([
-      store.activate(first.id),
-      new SessionStore(storage).activate(second.id),
+      store.activate(first.id, { userId: 1, account: 'me', namespaceId: 0 }),
+      new SessionStore(storage).activate(second.id, { userId: 1, account: 'me', namespaceId: 0 }),
     ]);
     expect(results.map((result) => result.status)).toEqual([
       'fulfilled',
@@ -176,7 +176,7 @@ describe('app-state session lifecycle', () => {
       await store.initialize();
       await store.configure({ primary: 'https://chat.test' });
       const { id } = createSessionCacheDescriptor();
-      await store.activate(id);
+      await store.activate(id, { userId: 1, account: 'me', namespaceId: 0 });
       await expect(
         appState.update((state) => {
           state.set('lifecycleState', 'cleaning');

@@ -2,6 +2,7 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
 import { of, throwError } from 'rxjs';
+import { SessionStateService } from '../../services/session-state.service';
 import { UserService } from '../../services/user.service';
 import { LocalDomainService } from '../../services/local-domain.service';
 import { ToastService } from '../../services/toast.service';
@@ -21,6 +22,7 @@ describe('ProfileEditorComponent', () => {
       imports: [ProfileEditorComponent],
       providers: [
         provideZonelessChangeDetection(),
+        { provide: SessionStateService, useValue: { account: signal({ userId: 1, account: 'charlie', namespaceId: 0 }) } },
         {
           provide: UserService,
           useValue: {

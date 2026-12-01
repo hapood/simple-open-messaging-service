@@ -1,49 +1,38 @@
-import { Injectable, signal } from '@angular/core';
-import { isTauri } from './runtime';
+import { Injectable, computed, signal } from '@angular/core';
+import { parseSessionAccount, type SessionAccount } from './session/session-store';
 
 /** Public presence flag only; the actual browser credential remains httpOnly. */
 const SESSION_PRESENCE_COOKIE = 'logged_in';
 
-/** Credential-free session state. Infrastructure reads this without constructing auth/UI services. */
+/** Credential-free admitted session. The host session owner alone publishes admission. */
 @Injectable({ providedIn: 'root' })
 export class SessionStateService {
-  private readonly authenticated = signal(
-    isTauri() ? false : this.hasPresenceCookie(),
-  );
-  readonly loggedIn = this.authenticated.asReadonly();
-  private blocked = false;
+  private readonly admitted = signal<Readonly<{ account: SessionAccount }> | null>(null);
+  readonly session = this.admitted.asReadonly();
+  readonly account = computed(() => this.session()?.account);
+  readonly loggedIn = computed(() => this.session() !== null);
 
-  /** Auth orchestration publishes only after credential restoration/login or local teardown. */
-  setAuthenticated(value: boolean): void {
-    this.blocked = !value;
-    this.authenticated.set(value);
+  admit(account: SessionAccount): void {
+    this.admitted.set(Object.freeze({ account: parseSessionAccount(account) }));
+  }
+
+  clear(): void {
+    this.admitted.set(null);
   }
 
   isLoggedIn(): boolean {
-    return isTauri()
-      ? this.loggedIn()
-      : !this.blocked && this.hasPresenceCookie();
+    return this.loggedIn();
   }
 
   /** Credential hint only. A durable logout record can still prohibit restoration. */
   hasBrowserSessionHint(): boolean {
-    return this.hasPresenceCookie();
+    return typeof document !== 'undefined' && document.cookie.split(';').some(
+      (cookie) => cookie.trim().startsWith(`${SESSION_PRESENCE_COOKIE}=`),
+    );
   }
 
-  /** Expiry can clear the readable browser flag before the server clears its httpOnly credential. */
   clearPresenceCookie(): void {
     if (typeof document !== 'undefined')
       document.cookie = `${SESSION_PRESENCE_COOKIE}=; Max-Age=0; Path=/; SameSite=Strict`;
-  }
-
-  private hasPresenceCookie(): boolean {
-    return (
-      typeof document !== 'undefined' &&
-      document.cookie
-        .split(';')
-        .some((cookie) =>
-          cookie.trim().startsWith(`${SESSION_PRESENCE_COOKIE}=`),
-        )
-    );
   }
 }

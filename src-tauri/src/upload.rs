@@ -1,4 +1,6 @@
 use crate::*;
+#[cfg(target_os = "android")]
+use tauri::Emitter;
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

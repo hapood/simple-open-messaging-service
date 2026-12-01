@@ -27,7 +27,7 @@ import {
   ConversationListService,
   ConversationLoadStatus,
 } from '../../services/conversation-list.service';
-import { UserService } from '../../services/user.service';
+import { SessionStateService } from '../../services/session-state.service';
 import { ConversationItem, displayThreadName } from '../../services/model';
 import { UserAvatarType } from '../user-avatar/model';
 import {
@@ -76,7 +76,7 @@ export class ThreadListComponent implements OnInit {
 
   private readonly routeService = inject(RouteService);
   private readonly convList = inject(ConversationListService);
-  private readonly userService = inject(UserService);
+  private readonly sessionState = inject(SessionStateService);
   private readonly transloco = inject(TranslocoService);
   private readonly language = inject(LanguageService);
   private readonly viewport = viewChild(CdkVirtualScrollViewport);
@@ -416,7 +416,7 @@ export class ThreadListComponent implements OnInit {
       t.lastMessageSenderNamespaceId == null
     )
       return base;
-    const self = this.userService.sessionProfile();
+    const self = this.sessionState.account();
     if (
       self &&
       t.lastMessageSenderAccount === self.account &&

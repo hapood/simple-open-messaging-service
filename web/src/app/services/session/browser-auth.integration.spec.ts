@@ -6,7 +6,7 @@ import {
   inject,
   runInInjectionContext,
 } from '@angular/core';
-import { HttpErrorResponse } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Observable, firstValueFrom } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthService } from '../auth.service';
@@ -37,7 +37,7 @@ type Request = {
   body: unknown;
   aborted: boolean;
   flush(value: unknown): void;
-  fail(): void;
+  fail(status?: number): void;
 };
 const databases: WebdbStorage[] = [];
 const preferenceStores: PreferenceStore[] = [];
@@ -59,9 +59,6 @@ function client(
     releaseSession: vi.fn<() => Promise<void>>(() => {
       throw new Error('Native release is forbidden on the browser');
     }),
-    prepareFreshCache: vi.fn(() => {
-      throw new Error('Duplicate invalidation');
-    }),
     restoreWebdb: vi.fn(async (signal: AbortSignal) => {
       if (signal.aborted) throw new Error('Obsolete restoration');
       await database.openExistingForUser('1');
@@ -81,9 +78,9 @@ function client(
             subscriber.next(value);
             subscriber.complete();
           },
-          fail: () => {
+          fail: (status = 0) => {
             finished = true;
-            subscriber.error(new HttpErrorResponse({ status: 0 }));
+            subscriber.error(new HttpErrorResponse({ status }));
           },
         };
         requests.push(request);
@@ -96,6 +93,7 @@ function client(
   const injector = Injector.create({
     providers: [
       ServerConfigDialogService,
+      { provide: HttpClient, useValue: http },
       SessionStartupService,
       { provide: AppDataLifetime, useValue: appData },
       { provide: RESTART_APP_DOCUMENT, useValue: vi.fn() },
@@ -162,7 +160,7 @@ async function signIn(app: ReturnType<typeof client>) {
   const request = app.requests[count];
   expect(request.url).toMatch(/\/auth\/login$/);
   document.cookie = 'logged_in=1; Path=/';
-  request.flush({ code: 0, data: { session_token: 'never-persisted-in-js' } });
+  request.flush({ code: 0, data: { session_token: 'never-persisted-in-js', account: { userId: 1, account: 'alice', namespaceId: 0 } } });
   await done;
   expect(app.lifecycle.capture().sessionId).toBe(app.owner!.currentSession?.id);
   expect(app.lifecycle.capture().signal.aborted).toBe(false);
@@ -229,7 +227,6 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
     expect(app.auth.loggedIn()).toBe(true);
     const names = (await indexedDB.databases()).map((item) => item.name);
     expect(names).toContain(session.indexedDbName);
-    expect(app.user.prepareFreshCache).not.toHaveBeenCalled();
     expect(app.requests[0].body).toMatchObject({
       account: 'alice',
       client: 'web',
@@ -475,7 +472,7 @@ describe('native logout adapter integration', () => {
         (
           app.auth as unknown as { nativeLoginUuid: typeof loginId }
         ).nativeLoginUuid = loginId;
-        app.state.setAuthenticated(true);
+        app.state.admit({ userId: 42, account: 'me', namespaceId: 0 });
         app.user.releaseSession.mockResolvedValue(undefined);
         let finished = false;
         const done = firstValueFrom(app.auth.logout()).then(() => {
@@ -536,7 +533,7 @@ describe('native logout adapter integration', () => {
     window.__TAURI__ = { core: { invoke } };
     try {
       const app = client(undefined, false);
-      app.state.setAuthenticated(true);
+      app.state.admit({ userId: 42, account: 'me', namespaceId: 0 });
       app.user.releaseSession.mockResolvedValue(undefined);
       const first = firstValueFrom(app.auth.logout());
       const second = firstValueFrom(app.auth.logout());
@@ -577,7 +574,7 @@ describe('native logout adapter integration', () => {
     window.__TAURI__ = { core: { invoke } };
     try {
       const app = client(undefined, false);
-      app.state.setAuthenticated(true);
+      app.state.admit({ userId: 42, account: 'me', namespaceId: 0 });
       app.user.releaseSession.mockResolvedValue(undefined);
       await expect(firstValueFrom(app.auth.logout())).rejects.toThrow(
         'storage unavailable',

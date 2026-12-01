@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideTransloco } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
@@ -6,6 +7,7 @@ import { createGroupConversation, createP2PConversation } from './model';
 import { MsgService } from './message.service';
 import { PopupType, RouteService } from './route.service';
 import { ToastService } from './toast.service';
+import { SessionStateService } from './session-state.service';
 import { UserService } from './user.service';
 import { ContactCardShareService } from './contact-card-share.service';
 import { ProfileNamespaceRepository } from './profile-namespace-store.service';
@@ -47,9 +49,13 @@ describe('ContactCardShareService', () => {
           },
         },
         {
+          provide: SessionStateService,
+          useValue: { account: signal({ userId: 1, account: 'me', namespaceId: 0 }) },
+        },
+        {
           provide: UserService,
           useValue: {
-            sessionProfile: () => ({ id: 1, name: 'Me', account: 'me' }),
+            sessionProfile: () => undefined,
           },
         },
         { provide: ToastService, useValue: { info, warn } },
@@ -96,6 +102,10 @@ describe('ContactCardShareService', () => {
     const forward = popupDlg.mock.calls[0][1] as {
       messages: Array<{ original: { text: string } }>;
     };
+    expect(forward.messages[0].original).toMatchObject({
+      name: 'me',
+      isSelf: true,
+    });
     expect(JSON.parse(forward.messages[0].original.text)).toEqual({
       account: 'alice',
       domain: 'alpha.test',

@@ -21,7 +21,8 @@ describe('QrLoginService', () => {
     }),
     del: vi.fn(async (k: string) => (store.delete(k) ? 1 : 0)),
   };
-  const sessionTokens = { issue: vi.fn() };
+  const identity = { userId: 42, account: 'alice', namespaceId: 0 };
+  const sessionTokens = { issueWithAccount: vi.fn() };
   const svc = new QrLoginService(
     kv as unknown as KvStoreService,
     sessionTokens as unknown as SessionTokenService,
@@ -32,35 +33,44 @@ describe('QrLoginService', () => {
     kv.get.mockClear();
     kv.setex.mockClear();
     kv.del.mockClear();
-    sessionTokens.issue.mockReset();
-    sessionTokens.issue.mockResolvedValue('sess-token');
+    sessionTokens.issueWithAccount.mockReset();
+    sessionTokens.issueWithAccount.mockImplementation(
+      async (userId: number) => ({
+        token: 'sess-token',
+        account: { ...identity, userId },
+      }),
+    );
   });
 
   describe('create + poll state machine', () => {
     it('creates a pending token, then polls pending', async () => {
       const r = await svc.create('web');
       expect(r.qrToken).toMatch(/^[0-9a-f]+$/);
-      expect((await svc.poll(r.qrToken, {})).status).toBe('pending');
+      expect(await svc.poll(r.qrToken, {})).toEqual({ status: 'pending' });
     });
 
     it('scan → scanned; confirm → confirmed; the first confirming poll claims + issues ONCE', async () => {
       const { qrToken } = await svc.create('desktop');
       await svc.scan(qrToken, 42); // phone scanned
-      expect((await svc.poll(qrToken, {})).status).toBe('scanned');
+      expect(await svc.poll(qrToken, {})).toEqual({ status: 'scanned' });
       await svc.confirm(qrToken, 42); // phone confirmed → desktop session belongs to userId 42
 
       const claimed = await svc.poll(qrToken, { ip: '1.2.3.4' });
       expect(claimed.status).toBe('confirmed');
-      expect(claimed.sessionToken).toBe('sess-token');
-      expect(sessionTokens.issue).toHaveBeenCalledWith(
+      expect(claimed).toEqual({
+        status: 'confirmed',
+        sessionToken: 'sess-token',
+        account: identity,
+      });
+      expect(sessionTokens.issueWithAccount).toHaveBeenCalledWith(
         42,
         'desktop',
         expect.objectContaining({ ip: '1.2.3.4' }),
       );
 
       // A second poll finds the key already claimed (del returns 0) → expired. Issue-once is enforced.
-      expect((await svc.poll(qrToken, {})).status).toBe('expired');
-      expect(sessionTokens.issue).toHaveBeenCalledTimes(1);
+      expect(await svc.poll(qrToken, {})).toEqual({ status: 'expired' });
+      expect(sessionTokens.issueWithAccount).toHaveBeenCalledTimes(1);
     });
 
     it('polls an unknown token → expired', async () => {
@@ -73,7 +83,7 @@ describe('QrLoginService', () => {
         await svc.scan(qrToken, 7);
         await svc.confirm(qrToken, 7);
         await svc.poll(qrToken, {});
-        return sessionTokens.issue.mock.calls.at(-1)!;
+        return sessionTokens.issueWithAccount.mock.calls.at(-1)!;
       };
 
       it.each(['app', 'web', 'desktop'] as const)(
@@ -114,13 +124,13 @@ describe('QrLoginService', () => {
       await svc.confirm(qrToken, 42);
       const claimed = await svc.poll(qrToken, {});
       expect(claimed.status).toBe('confirmed');
-      expect(sessionTokens.issue).toHaveBeenCalledWith(
+      expect(sessionTokens.issueWithAccount).toHaveBeenCalledWith(
         42,
         'web',
         expect.any(Object),
       );
-      expect((await svc.poll(qrToken, {})).status).toBe('expired');
-      expect(sessionTokens.issue).toHaveBeenCalledTimes(1);
+      expect(await svc.poll(qrToken, {})).toEqual({ status: 'expired' });
+      expect(sessionTokens.issueWithAccount).toHaveBeenCalledTimes(1);
     });
 
     it('scan on an unknown token → QR_EXPIRED', async () => {

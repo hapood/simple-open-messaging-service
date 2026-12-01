@@ -42,7 +42,7 @@ import { PreferenceStorage } from './preference-storage';
 import { deleteBrowserSessionCache } from './session/browser-session-cache';
 import { DatabaseRestorationError } from './session/database-restoration-error';
 import { classifyDatabaseInitFailure } from './session/database-init-failure';
-import { SessionStore } from './session/session-store';
+import { SessionStore, parseSessionAccount, type SessionAccount } from './session/session-store';
 import {
   LOGOUT_REQUEST_AUTHORITY,
   LogoutRequestAuthority,
@@ -73,7 +73,7 @@ import {
 type LoginRes = {
   code: number;
   message: string;
-  data?: { session_token?: string; mustChangePassword?: boolean };
+  data?: { session_token?: string; mustChangePassword?: boolean; account: SessionAccount };
 };
 type LogoutRes = { code: number; message: string };
 type NativeAuthentication = Readonly<{
@@ -215,7 +215,7 @@ export class AuthService {
       // Rust held admission through deletion. A successor may start before the IPC reply arrives.
       if (!this.lifecycle.isCurrent(recovery.work)) return false;
       this.nativeLoginUuid = null;
-      this.sessionState.setAuthenticated(false);
+      this.sessionState.clear();
       this.lifecycle.invalidateSession();
       recovery.work = this.lifecycle.capture();
       if (this.appData.signal.aborted)
@@ -284,8 +284,7 @@ export class AuthService {
   private async prepareNativeLogin(): Promise<NativeAuthentication> {
     // Cancel and release renderer restoration handles before Rust replaces the fixed cache.
     const released = this.userService.releaseSession();
-    this.userService.prepareFreshCache();
-    this.sessionState.setAuthenticated(false);
+    this.sessionState.clear();
     const work = this.lifecycle.capture();
     await released;
     this.lifecycle.assertCurrent(work);
@@ -326,7 +325,7 @@ export class AuthService {
               // Await activation so Rust's ProxyState.token is populated BEFORE this observable emits — the
               // caller's post-login navigation then issues its first authenticated request with the Bearer
               // already in place (closes the login race; no JS-side token needed on the wire).
-              await this.activateSession(res.data.session_token, context);
+              await this.activateSession(res.data.session_token, context, parseSessionAccount(res.data.account));
             }
             return res;
           }),
@@ -359,7 +358,7 @@ export class AuthService {
         .pipe(
           mergeMap(async (res) => {
             if (res.code === 0 && res.data?.session_token) {
-              await this.activateSession(res.data.session_token, context);
+              await this.activateSession(res.data.session_token, context, parseSessionAccount(res.data.account));
             }
             return res;
           }),
@@ -400,6 +399,7 @@ export class AuthService {
     data?: {
       status: string;
       session_token?: string;
+      account?: SessionAccount;
       mustChangePassword?: boolean;
     };
   }> {
@@ -410,6 +410,7 @@ export class AuthService {
           data?: {
             status: string;
             session_token?: string;
+            account?: SessionAccount;
             mustChangePassword?: boolean;
           };
         }>(
@@ -427,7 +428,7 @@ export class AuthService {
         .pipe(
           mergeMap(async (res) => {
             if (res.code === 0 && res.data?.session_token) {
-              await this.activateSession(res.data.session_token, context);
+              await this.activateSession(res.data.session_token, context, parseSessionAccount(res.data.account));
             }
             return res;
           }),
@@ -457,22 +458,24 @@ export class AuthService {
   private async activateSession(
     token: string,
     context: Authentication,
+    account: SessionAccount,
   ): Promise<void> {
     let admitted: SessionWorkScope;
     if (!isTauri()) {
       if (context.host !== 'browser') throw new SessionSupersededError();
-      await this.requireBrowserSession().activate(context.signal);
+      await this.requireBrowserSession().activate(context.signal, account);
       admitted = this.lifecycle.capture();
     } else {
       if (context.host !== 'native') throw new SessionSupersededError();
-      admitted = await this.setSessionToken(token, context);
+      admitted = await this.setSessionToken(token, context, account);
     }
     await clearSessionNotifications().catch((error) =>
       console.warn('[notification] login cleanup failed', error),
     );
     this.lifecycle.assertCurrent(admitted);
     // Browser credentials remain in the httpOnly cookie; this is only an admission mirror.
-    this.sessionState.setAuthenticated(true);
+    if (!this.sessionState.loggedIn())
+      throw new Error('Session owner did not publish an admitted account');
     this.push.onLogin();
     void this.webPush.onLogin();
   }
@@ -499,19 +502,29 @@ export class AuthService {
   private async setSessionToken(
     token: string,
     context: NativeAuthentication,
+    account: SessionAccount,
     onAdmitted?: (work: SessionWorkScope) => void,
+    onRustActivated?: () => void,
   ): Promise<SessionWorkScope> {
     if (!isTauri())
       throw new Error('Native token installation requires the native host');
     this.lifecycle.assertCurrent(context.work);
     this.appData.assertCanAuthenticate();
     // The original operation supplies the UUID, never the mutable current-login mirror.
-    await tauriInvoke('set_session_token', {
+    const snapshot = await tauriInvoke<{ sessionUuid: string; account: SessionAccount }>('set_session_token', {
       token,
       sessionUuid: context.id,
+      account,
     });
     this.lifecycle.assertCurrent(context.work);
+    if (snapshot.sessionUuid !== context.id) throw new SessionSupersededError();
+    const confirmed = parseSessionAccount(snapshot.account);
+    this.nativeLoginUuid = context.id;
+    onRustActivated?.();
+    await this.userService.restoreWebdb(context.work.signal, confirmed);
+    this.lifecycle.assertCurrent(context.work);
     this.lifecycle.publishIdentity(context.id);
+    this.sessionState.admit(confirmed);
     this.nativeLoginUuid = context.id;
     const admitted = this.lifecycle.capture();
     onAdmitted?.(admitted);
@@ -561,11 +574,13 @@ export class AuthService {
     if (!isTauri()) {
       const browser = this.requireBrowserSession();
       const hint = this.sessionState.hasBrowserSessionHint();
-      this.sessionState.setAuthenticated(false);
+      this.sessionState.clear();
       try {
         await browser.restore(hint, undefined, (restored) => {
-          this.sessionState.setAuthenticated(restored);
-          if (!restored) this.clearPresenceCookie();
+          if (!restored) {
+            this.sessionState.clear();
+            this.clearPresenceCookie();
+          }
         });
       } catch (error) {
         if (isSessionSupersededError(error)) return;
@@ -573,7 +588,7 @@ export class AuthService {
         if (choice === 'rebuild') {
           await this.resetBrowserFrontend();
           await new SessionStore().initialize();
-          this.sessionState.setAuthenticated(false);
+          this.sessionState.clear();
           this.clearPresenceCookie();
         } else if (choice !== 'exit') {
           throw error;
@@ -581,7 +596,7 @@ export class AuthService {
       }
       return;
     }
-    const recovery = { work, sessionUuid: null as string | null };
+    const recovery = { work, sessionUuid: null as string | null, rustActivated: false };
     if (isAndroidNative()) {
       try {
         const t = window.SomsFcm!.getSessionToken(); // synchronous JNI
@@ -613,7 +628,7 @@ export class AuthService {
 
   private async handleNativeRestoreFailure(
     error: unknown,
-    recovery: { work: SessionWorkScope; sessionUuid: string | null },
+    recovery: { work: SessionWorkScope; sessionUuid: string | null; rustActivated?: boolean },
   ): Promise<void> {
     if (
       !this.lifecycle.isCurrent(recovery.work) ||
@@ -623,11 +638,15 @@ export class AuthService {
     const choice = await this.answerDatabaseInit(error, recovery.work);
     if (choice === 'rebuild') {
       await this.resetNativeFrontend(recovery);
-    } else if (recovery.work.sessionId) {
+    } else if (recovery.rustActivated || recovery.work.sessionId) {
       // A transient cache read is not permission to delete the database. But this
       // renderer already admitted data work, so retire its owner and restart only
       // after credential/resource release, never expose a dead sign-in screen.
       if (!(await this.clearToken())) throw error;
+    } else {
+      // A failed restoration is not a signed-out result. Keep the existing startup
+      // cutoff closed rather than exposing login while durable ownership is unknown.
+      throw error;
     }
   }
 
@@ -637,13 +656,13 @@ export class AuthService {
    * never authorize resetting the current store. */
   private async restoreNativeSession(
     credential: { token: string; sessionUuid: string },
-    recovery: { work: SessionWorkScope; sessionUuid: string | null },
+    recovery: { work: SessionWorkScope; sessionUuid: string | null; rustActivated?: boolean },
   ): Promise<void> {
     const work = recovery.work;
     this.lifecycle.assertCurrent(work);
-    let uuid: string | null;
+    let snapshot: { sessionUuid: string; account: SessionAccount } | null;
     try {
-      uuid = await tauriInvoke<string | null>('login_session_for_token', {
+      snapshot = await tauriInvoke<{ sessionUuid: string; account: SessionAccount } | null>('login_session_for_token', {
         token: credential.token,
         sessionUuid: credential.sessionUuid,
       });
@@ -657,11 +676,12 @@ export class AuthService {
       throw error;
     }
     this.lifecycle.assertCurrent(work);
-    if (!uuid) {
+    if (!snapshot) {
       // Residual credentials are not database corruption and grant no cleanup ownership.
       return;
     }
-    const id = parseLoginSessionId(uuid);
+    const id = parseLoginSessionId(snapshot.sessionUuid);
+    parseSessionAccount(snapshot.account);
     this.nativeLoginUuid = id;
     try {
       await tauriInvoke('native_db_validate_cache');
@@ -684,14 +704,16 @@ export class AuthService {
         id,
         work,
       },
+      snapshot.account,
       (scope) => {
         recovery.work = scope;
       },
+      () => { recovery.rustActivated = true; },
     );
     recovery.work = admitted;
-    await this.userService.restoreWebdb(admitted.signal);
     this.lifecycle.assertCurrent(admitted);
-    this.sessionState.setAuthenticated(true);
+    if (!this.sessionState.loggedIn())
+      throw new Error('Session owner did not publish an admitted account');
   }
 
   /** Drop a credential that no longer belongs to any admitted login, from the store that still holds
@@ -723,7 +745,7 @@ export class AuthService {
    *  touch the native token (Rust `ProxyState.token` / OS secure store) — an in-flight authenticated
    *  request must still carry the Bearer, so the native clear is ordered after it (see {@link logout}). */
   private clearLocalSessionState(): void {
-    this.sessionState.setAuthenticated(false);
+    this.sessionState.clear();
   }
 
   /** End the captured login owner before clearing its OS credential. A delayed storage command

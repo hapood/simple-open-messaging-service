@@ -29,13 +29,15 @@ export class BrowserSessionService extends BrowserSessionOwner {
       new SessionStore(),
       {
         close: () => database.close(),
-        initialize: async (session) => {
+        initialize: async (session, account, signal) => {
           database.bindSessionCache(session);
           await database.initializeSessionCache();
+          signal.throwIfAborted();
+          await user.restoreWebdb(signal, account);
         },
-        restore: async (session, signal) => {
+        restore: async (session, account, signal) => {
           database.bindSessionCache(session);
-          await user.restoreWebdb(signal);
+          await user.restoreWebdb(signal, account);
         },
         delete: deleteBrowserSessionCache,
         prepareFreshCache: resetNotificationSince,
@@ -44,10 +46,13 @@ export class BrowserSessionService extends BrowserSessionOwner {
         },
       },
       () => {
-        state.setAuthenticated(false);
+        state.clear();
         lifecycle.invalidateSession();
       },
-      (session) => lifecycle.publishIdentity(session.id),
+      (session, account) => {
+        lifecycle.publishIdentity(session.id);
+        state.admit(account);
+      },
       { primary: location.origin, secondary: null },
       () => appData.assertCanAuthenticate(),
     );

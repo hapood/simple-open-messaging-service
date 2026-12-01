@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { KvStoreService } from '../kv-store/kv-store.service.js';
-import { SessionTokenService } from './session-token.service.js';
+import {
+  SessionTokenService,
+  type SessionAccount,
+} from './session-token.service.js';
 import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
 
@@ -35,6 +38,7 @@ type QrPollStatus = 'pending' | 'scanned' | 'confirmed' | 'expired';
 export interface QrPollResult {
   status: QrPollStatus;
   sessionToken?: string;
+  account?: SessionAccount;
 }
 
 /**
@@ -105,17 +109,14 @@ export class QrLoginService {
     const claimed = await this.kv.del(this.key(qrToken));
     if (claimed === 0) return { status: 'expired' };
 
-    const sessionToken = await this.sessionTokens.issue(
-      state.userId!,
-      state.client,
-      {
+    const { token: sessionToken, account } =
+      await this.sessionTokens.issueWithAccount(state.userId!, state.client, {
         device: opts.device,
         userAgent: opts.userAgent,
         ip: opts.ip,
         authorizingSessionId: state.authorizingSessionId,
-      },
-    );
-    return { status: 'confirmed', sessionToken };
+      });
+    return { status: 'confirmed', sessionToken, account };
   }
 
   /** The phone (already logged in) scans the QR → marks it 'scanned'. The desktop's next poll shows

@@ -103,6 +103,27 @@ pub(super) fn read(conn: &Connection, user_id: i64) -> Result<AccountState, Stri
     .ok_or_else(|| "missing account state".into())
 }
 
+/// Prepare the single account row before publishing login admission. Existing account data is
+/// retained, but a cache owned by another account is never silently adopted or overwritten.
+pub(crate) fn prepare_session_account(
+    conn: &Connection,
+    account: &crate::login_session_store::SessionAccount,
+) -> Result<(), String> {
+    account.validate()?;
+    let other: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM account_state WHERE user_id != ?1)",
+        [account.user_id], |row| row.get(0),
+    ).map_err(|e| format!("validate session account storage: {e}"))?;
+    if other {
+        return Err("native session account storage mismatch".into());
+    }
+    conn.execute(
+        "INSERT INTO account_state(user_id) VALUES(?1) ON CONFLICT(user_id) DO NOTHING",
+        [account.user_id],
+    ).map_err(|e| format!("prepare session account storage: {e}"))?;
+    Ok(())
+}
+
 /** Explicit initialization is separate from strict reads; it creates no observed heads. */
 #[tauri::command]
 pub(crate) async fn native_db_initialize_account_state(user_id: i64) -> Result<(), String> {
@@ -120,65 +141,6 @@ pub(crate) async fn native_db_initialize_account_state(user_id: i64) -> Result<(
     })
     .await
     .map_err(|error| format!("join account initialization: {error}"))?
-}
-
-/// Discover self facts from the login-owned cache without a renderer-supplied account ID.
-fn read_cached_self_profile(conn: &Connection) -> Result<Option<AccountSelfProfile>, String> {
-    let mut statement = conn
-        .prepare(
-            "SELECT user_id,schema_version,self_profile_json,self_identity_json
-         FROM account_state WHERE user_id > 0 LIMIT 2",
-        )
-        .map_err(|error| format!("prepare cached self read: {error}"))?;
-    let mut rows = statement
-        .query([])
-        .map_err(|error| format!("query cached self: {error}"))?;
-    let Some(row) = rows
-        .next()
-        .map_err(|error| format!("read cached self: {error}"))?
-    else {
-        return Ok(None);
-    };
-    let decode_row = || -> rusqlite::Result<_> {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, Option<String>>(2)?
-                .map(decode::<AccountSelfProfile>)
-                .transpose()?,
-            row.get::<_, Option<String>>(3)?
-                .map(decode::<AccountSelfIdentity>)
-                .transpose()?,
-        ))
-    };
-    let (user_id, version, profile, identity) =
-        decode_row().map_err(|error| format!("decode cached self: {error}"))?;
-    if rows
-        .next()
-        .map_err(|error| format!("read cached self owner: {error}"))?
-        .is_some()
-    {
-        return Err("ambiguous cached self owner".into());
-    }
-    if version != 1 {
-        return Err("invalid cached account state version".into());
-    }
-    if let Some(profile) = &profile {
-        if profile.id != user_id
-            || identity.as_ref().map(|value| &value.account) != Some(&profile.account)
-        {
-            return Err("cached self identity mismatch".into());
-        }
-    }
-    Ok(profile)
-}
-
-#[tauri::command]
-pub(crate) async fn native_db_read_cached_self_profile(
-) -> Result<Option<AccountSelfProfile>, String> {
-    super::spawn_login_database(|conn| read_cached_self_profile(conn))
-        .await
-        .map_err(|error| format!("join cached self read: {error}"))?
 }
 
 #[tauri::command]
@@ -287,74 +249,21 @@ mod tests {
         conn
     }
 
-    fn seed(conn: &Connection, user_id: i64, profile_id: i64) {
-        let profile = serde_json::json!({
-            "id": profile_id, "account": "alice", "namespaceId": 0,
-            "profileRev": 7, "isGroup": false, "isDeleted": false,
-        });
-        conn.execute(
-            "INSERT INTO account_state(user_id,self_profile_json,self_identity_json) VALUES(?1,?2,?3)",
-            params![user_id, profile.to_string(), r#"{"account":"alice"}"#],
-        ).unwrap();
-    }
-
     #[test]
-    fn cached_self_discovery_is_read_only_and_requires_positive_owner() {
+    fn admission_prepares_account_without_display_and_preserves_existing_data() {
         let conn = cache();
-        assert!(read_cached_self_profile(&conn).unwrap().is_none());
-        seed(&conn, 0, 0);
-        assert!(read_cached_self_profile(&conn).unwrap().is_none());
-        seed(&conn, 42, 42);
-        let profile = read_cached_self_profile(&conn).unwrap().unwrap();
-        assert_eq!(profile.id, 42);
-        assert_eq!(profile.account, "alice");
-        assert_eq!(profile.profile_rev, 7);
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM account_state", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(count, 2);
-    }
-
-    #[test]
-    fn cached_self_discovery_rejects_mismatched_or_ambiguous_owners() {
-        let conn = cache();
-        seed(&conn, 42, 43);
-        assert!(read_cached_self_profile(&conn)
-            .unwrap_err()
-            .contains("identity mismatch"));
-        conn.execute("DELETE FROM account_state", []).unwrap();
-        seed(&conn, 42, 42);
-        seed(&conn, 43, 43);
-        assert!(read_cached_self_profile(&conn)
-            .unwrap_err()
-            .contains("ambiguous"));
-    }
-
-    #[test]
-    fn cached_self_discovery_rejects_expired_database_work() {
-        let conn = cache();
-        seed(&conn, 42, 42);
-        let id =
-            crate::login_session_store::LoginSessionId::try_from(uuid::Uuid::new_v4().to_string())
-                .unwrap();
-        let owner = crate::login_connection::LoginConnection::preparing(id, conn);
-        owner
-            .begin_activation()
-            .unwrap()
-            .commit("test-token".into())
-            .unwrap();
-        let work = owner.capture_database_work().unwrap();
-        assert_eq!(
-            work.with_database(|conn| read_cached_self_profile(conn))
-                .unwrap()
-                .unwrap()
-                .id,
-            42
-        );
-        owner.end().unwrap();
-        assert!(work
-            .with_database(|conn| read_cached_self_profile(conn))
-            .is_err());
+        let account = crate::login_session_store::SessionAccount::fixture();
+        prepare_session_account(&conn, &account).unwrap();
+        let state = read(&conn, account.user_id).unwrap();
+        assert!(state.self_profile.is_none());
+        assert!(state.self_identity.is_none());
+        conn.execute("UPDATE account_state SET state_feed_id=17 WHERE user_id=?1", [account.user_id]).unwrap();
+        prepare_session_account(&conn, &account).unwrap();
+        assert_eq!(read(&conn, account.user_id).unwrap().state_feed_id, Some(17));
+        let other = crate::login_session_store::SessionAccount { user_id: 2, ..account.clone() };
+        assert!(prepare_session_account(&conn, &other).is_err());
+        assert_eq!(read(&conn, account.user_id).unwrap().state_feed_id, Some(17));
+        assert!(read(&conn, other.user_id).is_err());
     }
 
     #[test]

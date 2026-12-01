@@ -1,6 +1,4 @@
-use crate::{
-    pick_origin_race, OriginMode, ServerSessionState, DEFAULT_API_ORIGIN,
-};
+use crate::{pick_origin_race, OriginMode, ServerSessionState, DEFAULT_API_ORIGIN};
 
 // --- frontend-facing commands (origin + token) --------------------------------------------
 
@@ -71,8 +69,9 @@ pub(crate) async fn init_pick_origin(
 pub(crate) async fn set_session_token(
     token: String,
     session_uuid: Option<String>,
+    account: crate::login_session_store::SessionAccount,
     state: tauri::State<'_, ServerSessionState>,
-) -> Result<(), String> {
+) -> Result<crate::login_session_store::SessionSnapshot, String> {
     let guard = state
         .auth_lifecycle
         .enter(crate::auth_lifecycle::Phase::Login)?;
@@ -82,15 +81,32 @@ pub(crate) async fn set_session_token(
         let uuid = session_uuid.ok_or("native login UUID is required")?;
         guard.validate_login(&uuid)?;
         let id = crate::login_session_store::LoginSessionId::try_from(uuid)?;
+        if token.is_empty() {
+            return Err("empty native login credential".into());
+        }
+        let preferences = crate::native_db::preferences_connection()?;
+        let record = preferences
+            .with_database(|conn| crate::login_session_store::SessionStore::read(conn))?;
+        let stored = record
+            .account
+            .filter(|_| record.session.as_ref() == Some(&id));
+        if stored.as_ref().is_some_and(|stored| stored != &account) {
+            return Err("native session account mismatch".into());
+        }
         let owner = crate::native_db::login_connection(&id)?;
+        account.validate()?;
+        owner
+            .with_initialization_database(|conn| {
+                crate::native_db::account_state::prepare_session_account(conn, &account)
+            })
+            .map_err(|e| e.to_string())?;
         let activation = if owner.credential().ok().as_deref() == Some(token.as_str()) {
             None
         } else {
             Some(owner.begin_activation().map_err(|e| e.to_string())?)
         };
-        let preferences = crate::native_db::preferences_connection()?;
         preferences.with_database(|conn| {
-            crate::login_session_store::SessionStore::activate(conn, &id)
+            crate::login_session_store::SessionStore::activate(conn, &id, &account)
         })?;
         if let Some(activation) = activation {
             activation
@@ -100,7 +116,10 @@ pub(crate) async fn set_session_token(
         owner.assert_active().map_err(|e| e.to_string())?;
         drop(guard);
         proxy.login_activated();
-        Ok(())
+        Ok(crate::login_session_store::SessionSnapshot {
+            session_uuid: id,
+            account,
+        })
     })
     .await
     .map_err(|e| format!("join native login activation: {e}"))?
@@ -111,22 +130,39 @@ pub(crate) async fn set_session_token(
 /// so an ended login is never revived.
 #[tauri::command]
 pub(crate) async fn login_session_for_token(
-    _token: String,
+    token: String,
     session_uuid: String,
     state: tauri::State<'_, ServerSessionState>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<crate::login_session_store::SessionSnapshot>, String> {
     let guard = state
         .auth_lifecycle
         .enter(crate::auth_lifecycle::Phase::Login)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let id = crate::native_db::restore_session_journal(&session_uuid, &guard)?;
-        if let Some(id) = &id {
-            guard.register_login(id)?;
+        if token.is_empty() {
+            return Err("empty native login credential".into());
         }
-        Ok(id)
+        let id = crate::native_db::restore_session_journal(&session_uuid, &guard)?;
+        let Some(id) = id else { return Ok(None) };
+        let id = crate::login_session_store::LoginSessionId::try_from(id)?;
+        let account = crate::native_db::preferences_connection()?.with_database(|conn| {
+            crate::login_session_store::SessionStore::read(conn)?
+                .account
+                .ok_or_else(|| "native session account is required".to_string())
+        })?;
+        let owner = crate::native_db::login_connection(&id)?;
+        owner
+            .with_initialization_database(|conn| {
+                crate::native_db::account_state::prepare_session_account(conn, &account)
+            })
+            .map_err(|e| format!("SESSION_DATABASE_ERROR: {e}"))?;
+        guard.register_login(&id.to_string())?;
+        Ok(Some(crate::login_session_store::SessionSnapshot {
+            session_uuid: id,
+            account,
+        }))
     })
     .await
-    .map_err(|e| format!("join native login restoration check: {e}"))?
+    .map_err(|e| format!("join native login restoration: {e}"))?
 }
 
 #[tauri::command]
@@ -174,4 +210,3 @@ pub(crate) async fn try_logout(
 ) -> Result<crate::native_logout::LogoutOutcome, String> {
     state.logout.revoke().await
 }
-

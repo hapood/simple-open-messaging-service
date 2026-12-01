@@ -29,7 +29,7 @@ import { Observable, firstValueFrom, Subject, of, throwError } from 'rxjs';
 import { HttpItemSource } from './http-item-source';
 import { StableReadTracker } from './stable-read-tracker';
 import { MessageRepository } from '../../services/message-repository.service';
-import { UserService } from '../../services/user.service';
+import { SessionStateService } from '../../services/session-state.service';
 import type {
   ConversationItem,
   Message,
@@ -352,16 +352,17 @@ describe('HttpItemSource (source-owned live demand over MessageRepository)', () 
       );
     const userService = {
       queryUserInfo,
-      // The source resolves the self id LIVE from sessionUserId() at shape time (not a constructor arg), so
-      // the stub must expose it — user 1 is "Me" in the fixtures above.
       sessionUserId: () => 1,
-      sessionProfile: () => ({
+      sessionProfile: vi.fn(() => undefined),
+      account: vi.fn(() => ({
         id: 1,
         account: 'me',
-        name: 'Me',
-        domain: 'local',
-      }),
-    } as unknown as UserService;
+        namespaceId: 0,
+        profileRev: 1,
+        isGroup: false,
+        isDeleted: false,
+      })),
+    } as unknown as SessionStateService;
     const messages = {
       cancelUploadBatch: vi
         .fn()
@@ -436,10 +437,54 @@ describe('HttpItemSource (source-owned live demand over MessageRepository)', () 
       intervalCommitted,
       intervalStarted,
       outbox,
+      userService,
       queryUserInfo,
       messages,
     };
   }
+
+  it.each([true, false])(
+    'aligns self history before display hydration (cached author: %s) without confusing remote namesakes',
+    async (cachedAuthor) => {
+      const remote = {
+        ...row(2, 1),
+        publisherNamespaceId: 1,
+        creator: { account: 'me', namespaceId: 1 },
+      };
+      const { src, userService } = setup(
+        {
+          code: 0,
+          message: 'ok',
+          data: [remote, row(1, 1)],
+        },
+        cachedAuthor ? {} : { profileRepository: { watch: () => of(null) } },
+      );
+      // A reload restores the account and warm history before HELLO hydrates
+      // sessionProfile. Cached-window shaping must already know the viewer.
+      expect(userService.account()).toBeDefined();
+      try {
+        const items = await src.loadWindow({ kind: 'cached', count: 50 });
+        expect(items.map((item) => [item.id, msgData(item.data).isSelf])).toEqual([
+          [1, true],
+          [2, false],
+        ]);
+      } finally {
+        src.destroy();
+      }
+    },
+  );
+
+  it('rejects presentation without admitted identity instead of guessing ownership', async () => {
+    const { src, userService } = setup({ code: 0, message: 'ok', data: [row(1, 1)] });
+    vi.mocked(userService.account).mockReturnValue(undefined);
+    try {
+      await expect(src.loadWindow({ kind: 'latest', count: 50 })).rejects.toThrow(
+        'Message presentation requires an admitted account',
+      );
+    } finally {
+      src.destroy();
+    }
+  });
 
   it.each([10, 11])(
     'captures exact cached-head evidence for known end %s',

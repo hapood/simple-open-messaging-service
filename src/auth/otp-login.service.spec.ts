@@ -40,7 +40,8 @@ describe('OtpLoginService', () => {
       update: vi.fn(),
     },
   };
-  const sessionTokens = { issue: vi.fn(), idOfToken: vi.fn() };
+  const identity = { userId: 42, account: 'alice', namespaceId: 0 };
+  const sessionTokens = { issueWithAccount: vi.fn(), idOfToken: vi.fn() };
   const settings = { getOtpTtlMinutes: vi.fn() };
   // A REAL BruteForceService drives the account-dimension throttle end-to-end (no mock) — so the lock test
   // exercises the shared engine OtpLoginService delegates to, not a stub. Built fresh per test so a ban
@@ -139,7 +140,7 @@ describe('OtpLoginService', () => {
     store.loginCode.findMany.mockReset();
     store.loginCode.updateMany.mockReset();
     store.loginCode.update.mockReset();
-    sessionTokens.issue.mockReset();
+    sessionTokens.issueWithAccount.mockReset();
     sessionTokens.idOfToken.mockReset();
     settings.getOtpTtlMinutes.mockReset();
     settings.getOtpTtlMinutes.mockResolvedValue(10); // 10-minute validity window
@@ -236,12 +237,19 @@ describe('OtpLoginService', () => {
         { id: 5, codeHash, expiresAt: new Date(Date.now() + 60_000) },
       ]);
       store.loginCode.updateMany.mockResolvedValue({ count: 1 }); // single-use guard wins
-      sessionTokens.issue.mockResolvedValue('token-xyz');
+      sessionTokens.issueWithAccount.mockResolvedValue({
+        token: 'token-xyz',
+        account: identity,
+      });
       sessionTokens.idOfToken.mockResolvedValue(99);
 
-      const r = await svc.verifyAndLogin('alice', code, { ip: '1.2.3.4' });
-      expect(r.token).toBe('token-xyz');
-      expect(sessionTokens.issue).toHaveBeenCalledWith(
+      const r = await svc.verifyAndLogin('ALICE', code, { ip: '1.2.3.4' });
+      expect(r).toEqual({
+        token: 'token-xyz',
+        account: identity,
+        mustChangePassword: false,
+      });
+      expect(sessionTokens.issueWithAccount).toHaveBeenCalledWith(
         42,
         'app',
         expect.objectContaining({
@@ -276,7 +284,10 @@ describe('OtpLoginService', () => {
         },
       ]);
       store.loginCode.updateMany.mockResolvedValue({ count: 1 });
-      sessionTokens.issue.mockResolvedValue('t');
+      sessionTokens.issueWithAccount.mockResolvedValue({
+        token: 't',
+        account: identity,
+      });
 
       await svc.verifyAndLogin('alice', '111111', {});
       // The matched (older) code is the one single-use-claimed.
@@ -295,19 +306,22 @@ describe('OtpLoginService', () => {
         { id: 5, codeHash, expiresAt: new Date(Date.now() + 60_000) },
       ]);
       store.loginCode.updateMany.mockResolvedValue({ count: 1 });
-      sessionTokens.issue.mockResolvedValue('t');
+      sessionTokens.issueWithAccount.mockResolvedValue({
+        token: 't',
+        account: identity,
+      });
 
       await svc.verifyAndLogin('alice', '333333', { client: 'web' });
-      expect(sessionTokens.issue).toHaveBeenLastCalledWith(
+      expect(sessionTokens.issueWithAccount).toHaveBeenLastCalledWith(
         42,
         'web',
         expect.not.objectContaining({ trusted: expect.anything() }),
       );
 
       store.loginCode.updateMany.mockClear();
-      sessionTokens.issue.mockClear();
+      sessionTokens.issueWithAccount.mockClear();
       await svc.verifyAndLogin('alice', '333333', { client: 'desktop' });
-      expect(sessionTokens.issue).toHaveBeenLastCalledWith(
+      expect(sessionTokens.issueWithAccount).toHaveBeenLastCalledWith(
         42,
         'desktop',
         expect.not.objectContaining({ trusted: expect.anything() }),

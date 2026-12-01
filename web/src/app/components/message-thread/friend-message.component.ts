@@ -115,6 +115,7 @@ import { uuid } from '../../lib/uuid';
 import { assetUrl, isAndroidNative } from '../../services/runtime';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { UserService } from '../../services/user.service';
+import { SessionStateService } from '../../services/session-state.service';
 import { WebsocketService } from '../../services/websocket.service';
 import { LayoutService } from '../../services/layout.service';
 import { ConversationListService } from '../../services/conversation-list.service';
@@ -290,7 +291,8 @@ export class MessageThreadComponent implements OnDestroy {
   private readonly envInjector = inject(EnvironmentInjector);
   private readonly threadAdapter = inject(MESSAGE_THREAD_ADAPTER);
   private readonly userService = inject(UserService);
-  readonly selfUserId = computed(() => this.userService.sessionProfile()?.id);
+  private readonly sessionState = inject(SessionStateService);
+  readonly selfUserId = computed(() => this.sessionState.account()?.userId);
   private readonly profileRepo = inject(ProfileRepository);
   private readonly namespaces = inject(ProfileNamespaceRepository);
   private readonly wsService = inject(WebsocketService);
@@ -403,7 +405,7 @@ export class MessageThreadComponent implements OnDestroy {
       search: query,
       exclude: selfMentionIdentity(
         trd,
-        this.userService.sessionProfile()?.account,
+        this.sessionState.account()?.account,
       ),
     });
     if (
@@ -794,7 +796,7 @@ export class MessageThreadComponent implements OnDestroy {
         canRecord: true,
         canUpload: true,
         mentionsEnabled: this.userMsgTrd()?.type === 'GROUP',
-        userId: this.userService.sessionProfile()?.id ?? 0,
+        userId: this.sessionState.account()?.userId ?? 0,
         mentionAllLabel: this.transloco.translate('chat.mentionAll'),
         quote,
         theme,
@@ -1434,9 +1436,9 @@ export class MessageThreadComponent implements OnDestroy {
   private readonly sendingPresentation = inject(SendingTaskPresentation);
   private readonly tailAuthorCache = new TailAuthorCache(
     () => {
-      const profile = this.userService.sessionProfile();
-      return profile
-        ? { account: profile.account, namespaceId: profile.namespaceId ?? 0 }
+      const account = this.sessionState.account();
+      return account
+        ? { account: account.account, namespaceId: account.namespaceId }
         : null;
     },
     () => this.userMsgTrd()?.type === 'GROUP',
@@ -1789,7 +1791,7 @@ export class MessageThreadComponent implements OnDestroy {
           namespaceId: profile.namespaceId,
           friendThreadId,
           relationship:
-            profile.account === this.userService.sessionProfile()?.account
+            profile.account === this.sessionState.account()?.account
               ? 'SELF'
               : friendThreadId === undefined
                 ? 'NONE'

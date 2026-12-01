@@ -146,13 +146,13 @@
               >
                 <app-demand-avatar
                   [type]="UserAvatarType.SELF"
-                  [name]="selfProfile()?.name || selfProfile()?.account || ''"
-                  [account]="selfProfile()?.account"
+                  [name]="selfProfile()?.name || selfAccount()?.account || ''"
+                  [account]="selfAccount()?.account"
                   [domainSource]="{ type: 'namespace', namespaceId: 0 }"
                 />
                 <div class="forward-dialog__direct-more-content">
                   <span class="forward-dialog__direct-more-name">{{
-                    selfProfile()?.name || selfProfile()?.account
+                    selfProfile()?.name || selfAccount()?.account
                   }}</span>
                   <span class="forward-dialog__direct-more-bubble">
                     {{

@@ -1,4 +1,4 @@
-import { Injectable, InjectionToken, inject } from '@angular/core';
+import { DestroyRef, Injectable, InjectionToken, inject } from '@angular/core';
 import { Observable, Subject } from 'rxjs';
 import { assetUrl, isTauri, listenEvent, tauriInvoke } from './runtime';
 import { MediaSaveCancelledError, MediaSaveService } from './media-save.service';
@@ -100,7 +100,14 @@ export class DownloadService {
   private readonly changes = new Subject<Exclude<DownloadTaskEvent, { type: 'snapshot' }>>();
 
   constructor() {
-    void this.restore();
+    const scope = this.lifecycle.capture();
+    const destroyRef = inject(DestroyRef);
+    const current = () =>
+      !destroyRef.destroyed && this.lifecycle.isCurrent(scope);
+    void this.restore(current).catch((error) => {
+      if (current())
+        console.warn('[download] history restoration failed', error);
+    });
     this.lifecycle.invalidated$.subscribe(() => {
       for (const abort of this.executions.values()) abort.abort();
       this.executions.clear();
@@ -200,8 +207,9 @@ export class DownloadService {
     }
   }
 
-  private async restore(): Promise<void> {
+  private async restore(current: () => boolean): Promise<void> {
     const rows = await this.records?.downloadRecords() ?? [];
+    if (!current()) return;
     for (const record of rows) {
       if (this.tasks.has(record.id)) continue;
       const task = taskFromRecord(record);

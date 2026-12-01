@@ -10,6 +10,7 @@ import { MessageRepository } from './message-repository.service';
 import { MsgService } from './message.service';
 import { WebsocketService } from './websocket.service';
 import { UserService } from './user.service';
+import { SessionStateService } from './session-state.service';
 import { createP2PConversation, type Message } from './model';
 import { HttpItemSource } from '../components/message-thread/http-item-source';
 import { MessageThreadComponent } from '../components/message-thread/friend-message.component';
@@ -44,28 +45,23 @@ describe('MessageRepository', () => {
   let reconnect$: Subject<void>;
   let queryMessageHistoryPageSpy: ReturnType<typeof vi.fn>;
   let queryDeletedMessagesSpy: ReturnType<typeof vi.fn>;
-  /** The sessionProfile signal the repo's session-end effect watches (logout = set undefined). */
-  let sessionProfile: ReturnType<
-    typeof signal<
-      | {
-          id: number;
-        }
-      | undefined
-    >
-  >;
+  /** Identity changes, not display hydration, drive the session-end effect. */
+  let sessionAccount: ReturnType<typeof signal<
+    { userId: number; account: string; namespaceId: number } | undefined
+  >>;
+  let sessionProfile: ReturnType<typeof signal<{ id: number } | undefined>>;
 
   beforeEach(async () => {
     eventSubject = new Subject();
     reconnect$ = new Subject();
-    sessionProfile = signal<
-      | {
-          id: number;
-        }
-      | undefined
-    >({ id: 1 });
+    sessionAccount = signal<
+      { userId: number; account: string; namespaceId: number } | undefined
+    >({ userId: 1, account: 'me', namespaceId: 0 });
+    sessionProfile = signal<{ id: number } | undefined>(undefined);
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
+        { provide: SessionStateService, useValue: { account: sessionAccount } },
         MessageRepository,
         WebdbService,
         ProfileRepository,
@@ -96,7 +92,12 @@ describe('MessageRepository', () => {
               .mockName('queryMessageHistoryPage')),
           },
         },
-        { provide: UserService, useValue: { sessionProfile } },
+        {
+          provide: UserService,
+          useValue: {
+            sessionProfile,
+          },
+        },
       ],
     });
     repo = TestBed.inject(MessageRepository);
@@ -112,6 +113,20 @@ describe('MessageRepository', () => {
         profileRev: 1,
       }),
     ]);
+  });
+
+  it('retains ceilings across display hydration and clears them when account identity ends', () => {
+    TestBed.tick();
+    repo.retainNewestSeq(42, 80);
+    sessionProfile.set({ id: 1 });
+    TestBed.tick();
+    sessionProfile.set(undefined);
+    TestBed.tick();
+    expect(repo.newestKnownSeq(42)).toBe(80);
+
+    sessionAccount.set(undefined);
+    TestBed.tick();
+    expect(repo.newestKnownSeq(42)).toBe(0);
   });
 
   it('preserves deletion types and rejects a deletion check from an expired account session', async () => {
@@ -851,7 +866,7 @@ describe('MessageRepository', () => {
       }),
       0,
       repo,
-      TestBed.inject(UserService),
+      TestBed.inject(SessionStateService),
       TestBed.inject(ThreadSendOutbox),
       { onNewerAvailable: available },
       TestBed.inject(MsgService),

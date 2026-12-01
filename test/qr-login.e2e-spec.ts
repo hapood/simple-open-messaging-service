@@ -87,7 +87,7 @@ describe('QR login e2e', () => {
   }
 
   it('create → pending; scan → scanned; confirm → confirmed + a session bound to the scanner; issue-once', async () => {
-    const { token: scannerToken } = await seedScanner('qrscanner');
+    const { userId, token: scannerToken } = await seedScanner('qrscanner');
 
     const created = await request(app.getHttpServer())
       .post('/api/v1/auth/qr/create')
@@ -130,6 +130,11 @@ describe('QR login e2e', () => {
     expect(claimed.body.data.status).toBe('confirmed');
     const desktopToken: string = claimed.body.data.session_token;
     expect(desktopToken).toBeTruthy();
+    expect(claimed.body.data.account).toEqual({
+      userId,
+      account: 'qrscanner',
+      namespaceId: 0,
+    });
 
     // The issued session authenticates AND is bound to the SCANNER's account: listing sessions as the
     // desktop token returns that user's sessions — their seeded `app` session + this new `web` one.

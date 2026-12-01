@@ -44,6 +44,8 @@ import {
 import { MemberProfileRepository } from '../app/services/member-profile-store.service';
 import { ProfileNamespaceRepository } from '../app/services/profile-namespace-store.service';
 import { UserService } from '../app/services/user.service';
+import { SessionStateService } from '../app/services/session-state.service';
+import { PlaygroundSocialState } from './playground-social-state';
 import { WebdbService } from '../app/services/webdb.service';
 import { PlaygroundWebdbStorage } from './playground-webdb-storage';
 import { SessionLifecycleService } from '../app/services/session-lifecycle.service';
@@ -171,6 +173,19 @@ export const playgroundConfig: ApplicationConfig = {
     },
     { provide: ProfileRepository, useExisting: PlaygroundProfiles },
     { provide: UserService, useExisting: PlaygroundUserService },
+    {
+      provide: SessionStateService,
+      deps: [PlaygroundSocialState],
+      useFactory: (social: PlaygroundSocialState) => {
+        const session = new SessionStateService();
+        session.admit({
+          userId: social.self.id,
+          account: social.self.account,
+          namespaceId: social.self.namespaceId,
+        });
+        return session;
+      },
+    },
     provideTransloco({
       config: {
         availableLangs: [

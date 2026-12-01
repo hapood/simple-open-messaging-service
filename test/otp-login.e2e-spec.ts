@@ -92,19 +92,34 @@ describe('OTP login e2e', () => {
     return r.body.code === 0;
   }
 
-  it('issues a code, logs in to an `app` session, and the session authenticates a guarded route', async () => {
-    const userId = await seedOtpAccount('otphappy');
-    const { code } = await otp.issueCode(userId, userId); // issuedBy is a plain audit Int (no FK)
+  it.each([false, true])(
+    'returns canonical OTP identity (mustChangePassword=%s) and an authenticated session',
+    async (mustChangePassword) => {
+      const userId = await seedOtpAccount('otphappy');
+      await database.db
+        .update(user)
+        .set({ mustChangePassword })
+        .where(eq(user.id, userId));
+      const { code } = await otp.issueCode(userId, userId); // issuedBy is a plain audit Int (no FK)
 
-    const login = await request(app.getHttpServer())
-      .post('/api/v1/auth/otp/login')
-      .send({ account: 'otphappy', code });
-    expect(login.body.code).toBe(0);
-    const token: string = login.body.data.session_token;
-    expect(token).toBeTruthy();
+      const login = await request(app.getHttpServer())
+        .post('/api/v1/auth/otp/login')
+        .send({ account: 'OTPHAPPY', code });
+      expect(login.body.code).toBe(0);
+      expect(login.body.data.account).toEqual({
+        userId,
+        account: 'otphappy',
+        namespaceId: 0,
+      });
+      expect(login.body.data.mustChangePassword).toBe(
+        mustChangePassword ? true : undefined,
+      );
+      const token: string = login.body.data.session_token;
+      expect(token).toBeTruthy();
 
-    expect(await guardedOk(token)).toBe(true);
-  });
+      if (!mustChangePassword) expect(await guardedOk(token)).toBe(true);
+    },
+  );
 
   it('a second OTP login leaves the prior app session intact (multiple trusted devices coexist)', async () => {
     const userId = await seedOtpAccount('otpreplace');

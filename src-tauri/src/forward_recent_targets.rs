@@ -112,7 +112,7 @@ mod tests {
         app_state::ensure_schema(&conn).unwrap();
         SessionStore::initialize(&conn, true).unwrap();
         let id = LoginSessionId::new();
-        SessionStore::activate(&mut conn, &id).unwrap();
+        SessionStore::activate(&mut conn, &id, &crate::login_session_store::SessionAccount::fixture()).unwrap();
         (conn, id)
     }
 
@@ -167,7 +167,7 @@ mod tests {
             .is_empty());
         assert!(app_state::get(&conn, RECENT_TARGETS_KEY).unwrap().is_none());
         let successor = LoginSessionId::new();
-        SessionStore::activate(&mut conn, &successor).unwrap();
+        SessionStore::activate(&mut conn, &successor, &crate::login_session_store::SessionAccount::fixture()).unwrap();
         remember(&mut conn, &successor, &json!([10])).unwrap();
         assert!(remember(&mut conn, &captured, &json!([11]))
             .unwrap()
@@ -198,7 +198,7 @@ mod tests {
         app_state::ensure_schema(&conn).unwrap();
         SessionStore::initialize(&conn, true).unwrap();
         let id = LoginSessionId::new();
-        SessionStore::activate(&mut conn, &id).unwrap();
+        SessionStore::activate(&mut conn, &id, &crate::login_session_store::SessionAccount::fixture()).unwrap();
         // Pause inside the INSERT, after the UUID was checked under the write reservation.
         let (admitted_tx, admitted_rx) = mpsc::channel();
         let (resume_tx, resume_rx) = mpsc::channel();
@@ -253,7 +253,7 @@ mod tests {
         app_state::ensure_schema(&conn).unwrap();
         SessionStore::initialize(&conn, true).unwrap();
         let id = LoginSessionId::new();
-        SessionStore::activate(&mut conn, &id).unwrap();
+        SessionStore::activate(&mut conn, &id, &crate::login_session_store::SessionAccount::fixture()).unwrap();
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
         let workers: Vec<_> = (1..=2)
             .map(|target| {

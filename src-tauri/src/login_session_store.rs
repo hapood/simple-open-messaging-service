@@ -99,11 +99,48 @@ impl LifecycleState {
     }
 }
 
+/// Canonical identity returned by authenticated account metadata, never display-profile bytes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SessionAccount {
+    pub(crate) user_id: i64,
+    pub(crate) account: String,
+    pub(crate) namespace_id: i64,
+}
+
+impl SessionAccount {
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self { user_id: 1, account: "alice".into(), namespace_id: 0 }
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+        if !(1..=MAX_SAFE_INTEGER).contains(&self.user_id)
+            || self.namespace_id != 0
+            || self.account.trim().is_empty()
+            || self.account.trim() != self.account
+        {
+            return Err("invalid native session account".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionSnapshot {
+    pub(crate) session_uuid: LoginSessionId,
+    pub(crate) account: SessionAccount,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct LoginRecord {
     pub(crate) state: LifecycleState,
     /// The login an active or cleaning lifecycle belongs to.
     pub(crate) session: Option<LoginSessionId>,
+    /// Present exactly while the lifecycle owns a login.
+    pub(crate) account: Option<SessionAccount>,
 }
 
 impl LoginRecord {
@@ -176,7 +213,20 @@ impl SessionStore {
         if session.is_some() != state.owns_a_login() {
             return Err("app lifecycle state and login identity disagree".into());
         }
-        Ok(LoginRecord { state, session })
+        let account = app_state::get(conn, app_state::SESSION_ACCOUNT_KEY)?
+            .map(|raw| serde_json::from_str::<SessionAccount>(&raw)
+                .map_err(|e| format!("decode native session account: {e}")))
+            .transpose()?;
+        if state.owns_a_login() && account.is_none() {
+            return Err("native session account is required".into());
+        }
+        if account.is_some() != state.owns_a_login() {
+            return Err("app lifecycle state and account disagree".into());
+        }
+        if let Some(account) = &account {
+            account.validate()?;
+        }
+        Ok(LoginRecord { state, session, account })
     }
 
     /// Records a completed login. The state and its identity are one write, so a restart never
@@ -184,16 +234,24 @@ impl SessionStore {
     pub(crate) fn activate(
         conn: &mut Connection,
         id: &LoginSessionId,
+        account: &SessionAccount,
     ) -> Result<LoginRecord, String> {
+        account.validate()?;
         Self::mutate(conn, |record| {
             match record.state {
-                LifecycleState::Active if record.session.as_ref() == Some(id) => Ok(()),
+                LifecycleState::Active if record.session.as_ref() == Some(id) => {
+                    if record.account.as_ref() != Some(account) {
+                        return Err("native session account mismatch".into());
+                    }
+                    Ok(())
+                },
                 LifecycleState::Active | LifecycleState::Cleaning => {
                     Err("app lifecycle does not admit a login".into())
                 }
                 _ => {
                     record.state = LifecycleState::Active;
                     record.session = Some(id.clone());
+                    record.account = Some(account.clone());
                     Ok(())
                 }
             }
@@ -228,6 +286,7 @@ impl SessionStore {
             }
             record.state = LifecycleState::SignedOut;
             record.session = None;
+            record.account = None;
             Ok(())
         })
     }
@@ -262,6 +321,11 @@ impl SessionStore {
         match &record.session {
             Some(id) => app_state::put(&tx, SESSION_UUID_KEY, &json(&id.to_string()))?,
             None => app_state::remove(&tx, SESSION_UUID_KEY)?,
+        }
+        match &record.account {
+            Some(account) => app_state::put(&tx, app_state::SESSION_ACCOUNT_KEY,
+                &serde_json::to_string(account).map_err(|e| e.to_string())?)?,
+            None => app_state::remove(&tx, app_state::SESSION_ACCOUNT_KEY)?,
         }
         if record.state == LifecycleState::SignedOut {
             app_state::remove(&tx, "forwardRecentThreads")?;
@@ -300,14 +364,14 @@ mod tests {
         SessionStore::initialize(&mut conn, false).unwrap();
         assert_eq!(
             SessionStore::read(&conn).unwrap(),
-            LoginRecord { state: LifecycleState::Unconfigured, session: None }
+            LoginRecord { state: LifecycleState::Unconfigured, session: None, account: None }
         );
         // Committing a server configuration completes setup; later starts keep the record.
         SessionStore::initialize(&mut conn, true).unwrap();
         SessionStore::initialize(&mut conn, false).unwrap();
         assert_eq!(
             SessionStore::read(&conn).unwrap(),
-            LoginRecord { state: LifecycleState::SignedOut, session: None }
+            LoginRecord { state: LifecycleState::SignedOut, session: None, account: None }
         );
     }
 
@@ -318,12 +382,12 @@ mod tests {
         let mut conn = signed_out(&path);
         let id = LoginSessionId::new();
         assert_eq!(SessionStore::restore(&conn, &id.to_string()).unwrap(), None);
-        let active = SessionStore::activate(&mut conn, &id).unwrap();
+        let active = SessionStore::activate(&mut conn, &id, &SessionAccount::fixture()).unwrap();
         assert_eq!(active.active_session(), Some(&id));
         // Repeating the completion of the same login changes nothing.
-        assert_eq!(SessionStore::activate(&mut conn, &id).unwrap(), active);
+        assert_eq!(SessionStore::activate(&mut conn, &id, &SessionAccount::fixture()).unwrap(), active);
         let other = LoginSessionId::new();
-        assert!(SessionStore::activate(&mut conn, &other).is_err());
+        assert!(SessionStore::activate(&mut conn, &other, &SessionAccount::fixture()).is_err());
         assert_eq!(SessionStore::read(&conn).unwrap(), active);
         drop(conn);
 
@@ -343,18 +407,18 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(keys, ["lifecycleState", "sessionUuid"]);
+        assert_eq!(keys, ["lifecycleState", "sessionAccount", "sessionUuid"]);
     }
 
     #[test]
     fn an_unfinished_decision_leaves_the_login_active() {
         let mut stale = signed_out(Path::new(":memory:"));
         let id = LoginSessionId::new();
-        SessionStore::activate(&mut stale, &id).unwrap();
+        SessionStore::activate(&mut stale, &id, &SessionAccount::fixture()).unwrap();
         let successor = LoginSessionId::new();
         // A stale reader can neither end the login nor activate another one over it.
         assert!(SessionStore::begin_cleaning(&mut stale, &successor).is_err());
-        assert!(SessionStore::activate(&mut stale, &successor).is_err());
+        assert!(SessionStore::activate(&mut stale, &successor, &SessionAccount::fixture()).is_err());
         assert!(SessionStore::finish_cleaning(&mut stale).is_err());
         assert_eq!(SessionStore::read(&stale).unwrap().active_session(), Some(&id));
     }
@@ -365,13 +429,13 @@ mod tests {
         let path = directory.path().join("preferences.sqlite");
         let mut conn = signed_out(&path);
         let id = LoginSessionId::new();
-        SessionStore::activate(&mut conn, &id).unwrap();
+        SessionStore::activate(&mut conn, &id, &SessionAccount::fixture()).unwrap();
         let cleaning = SessionStore::begin_cleaning(&mut conn, &id).unwrap();
         assert_eq!(cleaning.state, LifecycleState::Cleaning);
         assert_eq!(cleaning.cleaning_session(), Some(&id));
         assert!(cleaning.active_session().is_none());
         assert_eq!(SessionStore::begin_cleaning(&mut conn, &id).unwrap(), cleaning);
-        assert!(SessionStore::activate(&mut conn, &LoginSessionId::new()).is_err());
+        assert!(SessionStore::activate(&mut conn, &LoginSessionId::new(), &SessionAccount::fixture()).is_err());
         drop(conn);
 
         // The process dies after deletion was decided: no work is admitted and the identity
@@ -379,15 +443,15 @@ mod tests {
         let mut conn = open(&path);
         assert_eq!(SessionStore::read(&conn).unwrap(), cleaning);
         assert_eq!(SessionStore::restore(&conn, &id.to_string()).unwrap(), None);
-        assert!(SessionStore::activate(&mut conn, &LoginSessionId::new()).is_err());
+        assert!(SessionStore::activate(&mut conn, &LoginSessionId::new(), &SessionAccount::fixture()).is_err());
         assert_eq!(
             SessionStore::finish_cleaning(&mut conn).unwrap(),
-            LoginRecord { state: LifecycleState::SignedOut, session: None }
+            LoginRecord { state: LifecycleState::SignedOut, session: None, account: None }
         );
         assert!(SessionStore::finish_cleaning(&mut conn).is_err());
         let fresh = LoginSessionId::new();
         assert_eq!(
-            SessionStore::activate(&mut conn, &fresh).unwrap().active_session(),
+            SessionStore::activate(&mut conn, &fresh, &SessionAccount::fixture()).unwrap().active_session(),
             Some(&fresh)
         );
     }
@@ -406,7 +470,7 @@ mod tests {
             app_state::put(&conn, key, value).unwrap();
         }
         let id = LoginSessionId::new();
-        SessionStore::activate(&mut conn, &id).unwrap();
+        SessionStore::activate(&mut conn, &id, &SessionAccount::fixture()).unwrap();
         SessionStore::begin_cleaning(&mut conn, &id).unwrap();
         SessionStore::finish_cleaning(&mut conn).unwrap();
         assert!(app_state::get(&conn, "forwardRecentThreads").unwrap().is_none());
@@ -425,15 +489,66 @@ mod tests {
              BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END;",
         )
         .unwrap();
-        assert!(SessionStore::activate(&mut conn, &id).is_err());
+        assert!(SessionStore::activate(&mut conn, &id, &SessionAccount::fixture()).is_err());
         assert_eq!(SessionStore::read(&conn).unwrap().state, LifecycleState::SignedOut);
         assert_eq!(SessionStore::restore(&conn, &id.to_string()).unwrap(), None);
         conn.execute_batch("DROP TRIGGER fail_lifecycle_write;").unwrap();
-        SessionStore::activate(&mut conn, &id).unwrap();
+        SessionStore::activate(&mut conn, &id, &SessionAccount::fixture()).unwrap();
         assert_eq!(
             SessionStore::restore(&conn, &id.to_string()).unwrap(),
             Some(id)
         );
+    }
+
+    #[test]
+    fn snapshot_contains_only_generation_and_canonical_account() {
+        let id = LoginSessionId::new();
+        let snapshot = SessionSnapshot { session_uuid: id.clone(), account: SessionAccount::fixture() };
+        assert_eq!(serde_json::to_value(snapshot).unwrap(), serde_json::json!({
+            "sessionUuid": id.to_string(),
+            "account": { "userId": 1, "account": "alice", "namespaceId": 0 },
+        }));
+    }
+
+    #[test]
+    fn account_is_bound_to_generation_and_removed_with_cleanup() {
+        let mut conn = signed_out(Path::new(":memory:"));
+        let id = LoginSessionId::new();
+        let account = SessionAccount::fixture();
+        let active = SessionStore::activate(&mut conn, &id, &account).unwrap();
+        assert_eq!(active.account, Some(account.clone()));
+        let other = SessionAccount { user_id: 2, account: "bob".into(), namespace_id: 0 };
+        assert!(SessionStore::activate(&mut conn, &id, &other).is_err());
+        assert_eq!(SessionStore::read(&conn).unwrap(), active);
+        SessionStore::begin_cleaning(&mut conn, &id).unwrap();
+        SessionStore::finish_cleaning(&mut conn).unwrap();
+        assert!(app_state::get(&conn, app_state::SESSION_ACCOUNT_KEY).unwrap().is_none());
+    }
+
+    #[test]
+    fn missing_account_rejects_read_restore_and_activation_without_mutation() {
+        let mut conn = signed_out(Path::new(":memory:"));
+        let id = LoginSessionId::new();
+        app_state::put(&conn, LIFECYCLE_STATE_KEY, &json("active")).unwrap();
+        app_state::put(&conn, SESSION_UUID_KEY, &json(&id.to_string())).unwrap();
+        assert_eq!(SessionStore::read(&conn).unwrap_err(), "native session account is required");
+        assert!(SessionStore::restore(&conn, &id.to_string()).is_err());
+        assert!(SessionStore::activate(&mut conn, &id, &SessionAccount::fixture()).is_err());
+        assert_eq!(app_state::get(&conn, SESSION_UUID_KEY).unwrap(), Some(json(&id.to_string())));
+        assert_eq!(app_state::get(&conn, LIFECYCLE_STATE_KEY).unwrap(), Some(json("active")));
+        assert!(app_state::get(&conn, app_state::SESSION_ACCOUNT_KEY).unwrap().is_none());
+    }
+
+    #[test]
+    fn account_write_failure_rolls_back_generation_and_state() {
+        let mut conn = signed_out(Path::new(":memory:"));
+        conn.execute_batch("CREATE TRIGGER fail_account BEFORE INSERT ON app_state
+            WHEN NEW.key='sessionAccount' BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+        assert!(SessionStore::activate(&mut conn, &LoginSessionId::new(), &SessionAccount::fixture()).is_err());
+        let record = SessionStore::read(&conn).unwrap();
+        assert_eq!(record.state, LifecycleState::SignedOut);
+        assert_eq!(record.session, None);
+        assert_eq!(record.account, None);
     }
 
     #[test]
@@ -447,7 +562,7 @@ mod tests {
         }
         let mut conn = signed_out(Path::new(":memory:"));
         let id = LoginSessionId::new();
-        SessionStore::activate(&mut conn, &id).unwrap();
+        SessionStore::activate(&mut conn, &id, &SessionAccount::fixture()).unwrap();
         for (key, value) in [
             (SESSION_UUID_KEY, json("not-a-uuid")),
             (LIFECYCLE_STATE_KEY, json("revoking")),

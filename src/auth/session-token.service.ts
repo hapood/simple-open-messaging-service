@@ -47,6 +47,21 @@ function encodeCacheEntry(entry: SessionCacheEntry): string {
  *  client value does not affect the session lifetime policy. */
 export type SessionClient = 'app' | 'web' | 'desktop';
 
+export interface SessionAccount {
+  userId: number;
+  account: string;
+  namespaceId: number;
+}
+
+interface SessionIssueOptions {
+  device?: string;
+  userAgent?: string;
+  ip?: string;
+  expectedPasswordHash?: string | null;
+  disallowAdmin?: boolean;
+  authorizingSessionId?: number;
+}
+
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
@@ -104,22 +119,27 @@ export class SessionTokenService {
   async issue(
     userId: number,
     client: SessionClient,
-    opts: {
-      device?: string;
-      userAgent?: string;
-      ip?: string;
-      expectedPasswordHash?: string | null;
-      disallowAdmin?: boolean;
-      authorizingSessionId?: number;
-    } = {},
+    opts: SessionIssueOptions = {},
   ): Promise<string> {
+    return (await this.issueWithAccount(userId, client, opts)).token;
+  }
+
+  /** Return the canonical account captured under the same lock as session issuance.
+   * Login responses must not derive identity from submitted account spelling. */
+  async issueWithAccount(
+    userId: number,
+    client: SessionClient,
+    opts: SessionIssueOptions = {},
+  ): Promise<{ token: string; account: SessionAccount }> {
     const plaintext = randomBytes(32).toString('hex');
     const tokenHash = hashToken(plaintext);
     try {
-      await this.database.db.transaction(async (tx) => {
+      const identity = await this.database.db.transaction(async (tx) => {
         const [locked] = await tx
           .select({
             id: account.id,
+            account: account.account,
+            namespaceId: account.namespaceId,
             hashPwd: account.hashPwd,
             disabledAt: account.disabledAt,
             availability: account.availability,
@@ -219,13 +239,18 @@ export class SessionTokenService {
             expiresAt.getTime(),
           )
           .catch(() => {});
+        return {
+          userId: locked.id,
+          account: locked.account,
+          namespaceId: locked.namespaceId,
+        };
       });
+      return { token: plaintext, account: identity };
     } catch (error) {
       // A failed commit must not leave an authoritative cache entry behind.
       await this.kvStore.delPersistent(`${CACHE_PREFIX}${tokenHash}`);
       throw error;
     }
-    return plaintext;
   }
 
   /**

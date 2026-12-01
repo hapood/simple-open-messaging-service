@@ -1,3 +1,4 @@
+import { SessionStateService } from '../../services/session-state.service';
 import { RequestProjectionStatus, type RequestProjectionStatusValue } from '../../../../../shared/request-projection-status';
 import type { RequestRecord } from '../../../../../shared/relationship-request';
 import { parseRequestSnapshot, type RequestSnapshot } from '../../../../../shared/request-snapshot';
@@ -7,6 +8,7 @@ import {
   computed,
   effect,
   input,
+  inject,
   signal,
   untracked,
   viewChild,
@@ -86,6 +88,7 @@ type RelationshipState =
   styleUrl: './friend-requests.component.scss',
 })
 export class FriendRequestsComponent implements OnDestroy {
+  private readonly sessionState = inject(SessionStateService);
   readonly RequestProjectionStatus = RequestProjectionStatus;
   readonly searchText = signal('');
   readonly lookup = new IdentitySearch();
@@ -305,7 +308,7 @@ export class FriendRequestsComponent implements OnDestroy {
   }
 
   isSelf(user: Pick<User, 'account' | 'namespaceId'>): boolean {
-    const self = this.userService.sessionProfile();
+    const self = this.sessionState.account();
     return (
       !!self &&
       self.account === user.account &&

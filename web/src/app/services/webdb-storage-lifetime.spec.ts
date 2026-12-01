@@ -95,13 +95,10 @@ describe('WebdbStorage terminal lifetime', () => {
     expect(storage.ready()).toBe(false);
   });
 
-  it('rejects new business work, cached-self restoration, raw acquisition and worker ports', async () => {
+  it('rejects new business work, raw acquisition and worker ports', async () => {
     lifetime.abort();
     await expect(storage.getThreads()).rejects.toThrow('lifetime ended');
     await expect(storage.countCachedMessages()).rejects.toThrow(
-      'lifetime ended',
-    );
-    await expect(storage.readCachedSelfProfile()).rejects.toThrow(
       'lifetime ended',
     );
     await expect(storage.db()).rejects.toThrow('lifetime ended');

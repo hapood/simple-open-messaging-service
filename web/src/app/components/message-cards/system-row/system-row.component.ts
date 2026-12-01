@@ -15,7 +15,7 @@ import {
   unevidencedProfileDemand,
   type ProfileDemand,
 } from '../../../../../../shared/profile-demand';
-import { UserService } from '../../../services/user.service';
+import { SessionStateService } from '../../../services/session-state.service';
 import { displayUserAccount } from '../../../services/model';
 import {
   Component,
@@ -108,7 +108,7 @@ export class SystemRowComponent {
   private readonly webdb = inject(WebdbService);
   private readonly conversations = inject(ConversationListService);
   private readonly namespaces = inject(ProfileNamespaceRepository);
-  private readonly users = inject(UserService);
+  private readonly sessionState = inject(SessionStateService);
   private readonly profileNames = signal<Readonly<Record<string, string>>>({});
   private readonly namespaceDomains = signal<
     Readonly<Record<string, string | null>>
@@ -125,7 +125,7 @@ export class SystemRowComponent {
       const event = this.event();
       if (!event) return undefined;
       if ('participants' in event) {
-        const self = this.users.sessionProfile();
+        const self = this.sessionState.account();
         return event.participants.find(
           (participant) =>
             participant.account !== self?.account ||
@@ -338,7 +338,7 @@ export class SystemRowComponent {
   }
 
   private isCurrentUser(identity: SystemEventAddress): boolean {
-    const self = this.users.sessionProfile();
+    const self = this.sessionState.account();
     return (
       !!self &&
       identity.account === self.account &&

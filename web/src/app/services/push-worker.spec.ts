@@ -40,7 +40,11 @@ describe('Push Service Worker entry', () => {
     const sessionStore = new SessionStore();
     await sessionStore.initialize();
     await sessionStore.configure({ primary: location.origin });
-    await sessionStore.activate(cache.id);
+    await sessionStore.activate(cache.id, {
+      userId,
+      account: 'me',
+      namespaceId: 0,
+    });
     await sessionStore.bindIdentity(cache.id, {
       userId,
       serverSessionId: sessionId,

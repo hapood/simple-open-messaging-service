@@ -97,13 +97,17 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
     return vi
       .fn()
       .mockName('invoke')
-      .mockImplementation((cmd: string) => {
+      .mockImplementation((cmd: string, args?: { sessionUuid?: string; account?: { userId: number; account: string; namespaceId: number } }) => {
         if (cmd === 'native_db_begin_login')
           return Promise.resolve('11111111-2222-4d9e-af01-234567890abc');
         if (cmd === 'login_session_for_token')
           return Promise.resolve(
-            keyringToken ? '22222222-3333-4444-8555-666666666666' : null,
+            keyringToken ? { sessionUuid: '22222222-3333-4444-8555-666666666666', account: { userId: 1, account: 'alice', namespaceId: 0 } } : null,
           );
+        if (cmd === 'set_session_token') {
+          if (!args?.account) return Promise.reject('missing required key account');
+          return Promise.resolve({ sessionUuid: args.sessionUuid, account: args.account });
+        }
         if (cmd === 'try_logout') return Promise.resolve({ status: 'revoked' });
         if (cmd === 'logout_status')
           return Promise.resolve('awaitingRevocation');
@@ -285,12 +289,6 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
               .mockImplementation(async () =>
                 TestBed.inject(SessionLifecycleService).invalidateSession(),
               ),
-            prepareFreshCache: vi
-              .fn()
-              .mockName('prepareFreshCache')
-              .mockImplementation(() =>
-                TestBed.inject(SessionLifecycleService).invalidateSession(),
-              ),
             restoreWebdb: vi
               .fn()
               .mockName('restoreWebdb')
@@ -321,7 +319,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
     (await loginRequest()).flush({
       code: 0,
       message: 'ok',
-      data: { session_token: token },
+      data: { session_token: token, account: { userId: 1, account: 'alice', namespaceId: 0 } },
     });
     await done;
   }
@@ -388,10 +386,10 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       oldRequest.flush({
         code: 0,
         message: 'ok',
-        data: { session_token: 'old-token' },
+        data: { session_token: 'old-token', account: { userId: 1, account: 'alice', namespaceId: 0 } },
       });
       expect(await oldOutcome).toBeInstanceOf(SessionSupersededError);
-      expect(invokeSpy).not.toHaveBeenCalledWith('set_session_token', {
+      expect(invokeSpy).not.toHaveBeenCalledWith('set_session_token', { account: { userId: 1, account: 'alice', namespaceId: 0 },
         token: 'old-token',
         sessionUuid: nextId,
       });
@@ -400,7 +398,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
           ([command]) => command === 'set_session_token',
         ),
       ).toEqual([
-        ['set_session_token', { token: 'next-token', sessionUuid: nextId }],
+        ['set_session_token', { account: { userId: 1, account: 'alice', namespaceId: 0 }, token: 'next-token', sessionUuid: nextId }],
       ]);
       expect(TestBed.inject(SessionLifecycleService).capture().sessionId).toBe(
         nextId,
@@ -436,10 +434,10 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       (await loginRequest()).flush({
         code: 0,
         message: 'ok',
-        data: { session_token: 'old-token' },
+        data: { session_token: 'old-token', account: { userId: 1, account: 'alice', namespaceId: 0 } },
       });
       await vi.waitFor(() =>
-        expect(invokeSpy).toHaveBeenCalledWith('set_session_token', {
+        expect(invokeSpy).toHaveBeenCalledWith('set_session_token', { account: { userId: 1, account: 'alice', namespaceId: 0 },
           token: 'old-token',
           sessionUuid: firstId,
         }),
@@ -518,7 +516,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       invokeSpy.mockImplementation(
         (command: string, args?: Record<string, unknown>) => {
           if (command === 'login_session_for_token')
-            return Promise.resolve(firstId);
+            return Promise.resolve({ sessionUuid: firstId, account: { userId: 1, account: 'alice', namespaceId: 0 } });
           if (command === 'native_db_validate_cache') return pending;
           return invoke(command, args);
         },
@@ -645,7 +643,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
         ),
       ).toHaveLength(1);
       // Always under Tauri: set_session_token (ProxyState.token, so api_request injects the Bearer).
-      expect(invokeSpy).toHaveBeenCalledWith('set_session_token', {
+      expect(invokeSpy).toHaveBeenCalledWith('set_session_token', { account: { userId: 1, account: 'alice', namespaceId: 0 },
         token: 'st-trusted',
         sessionUuid: '11111111-2222-4d9e-af01-234567890abc',
       });
@@ -660,7 +658,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       desktopGlobals();
       await passwordLogin('st-mem');
       expect(svc.loggedIn()).toBe(true);
-      expect(invokeSpy).toHaveBeenCalledWith('set_session_token', {
+      expect(invokeSpy).toHaveBeenCalledWith('set_session_token', { account: { userId: 1, account: 'alice', namespaceId: 0 },
         token: 'st-mem',
         sessionUuid: '11111111-2222-4d9e-af01-234567890abc',
       });
@@ -684,11 +682,11 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       (await loginRequest()).flush({
         code: 0,
         message: 'ok',
-        data: { session_token: 'st-keep' },
+        data: { session_token: 'st-keep', account: { userId: 1, account: 'alice', namespaceId: 0 } },
       });
       await done;
       expect(svc.loggedIn()).toBe(true);
-      expect(invokeSpy).toHaveBeenCalledWith('set_session_token', {
+      expect(invokeSpy).toHaveBeenCalledWith('set_session_token', { account: { userId: 1, account: 'alice', namespaceId: 0 },
         token: 'st-keep',
         sessionUuid: '11111111-2222-4d9e-af01-234567890abc',
       });
@@ -758,7 +756,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       (await loginRequest()).flush({
         code: 0,
         message: 'ok',
-        data: { session_token: 'st-keep' },
+        data: { session_token: 'st-keep', account: { userId: 1, account: 'alice', namespaceId: 0 } },
       });
       // The rejecting keyring write is caught inside activateSession (warn → toast), so login
       // still emits — `done` covers the whole failure-handling path too.
@@ -772,24 +770,50 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       expect(toastWarn).toHaveBeenCalledWith('auth.notice.keepPersistFailed');
     });
 
+    it('rejects unclassified pre-admission failure without clearing credentials or publishing login', async () => {
+      desktopGlobals({ keyringToken: 'st-restored' });
+      const invoke = invokeSpy.getMockImplementation()!;
+      invokeSpy.mockImplementation((command: string, args?: Record<string, unknown>) => {
+        if (command === 'set_session_token') return Promise.reject('activation unavailable');
+        return invoke(command, args);
+      });
+      await expect(svc.restoreSession()).rejects.toBe('activation unavailable');
+      expect(svc.loggedIn()).toBe(false);
+      expect(TestBed.inject(UserService).restoreWebdb).not.toHaveBeenCalled();
+      expect(invokeSpy.mock.calls.some(([command]) => command === 'clear_session_token' || command === 'secure_clear_token')).toBe(false);
+    });
+
+    it('retires the Rust owner when renderer storage fails before UI admission', async () => {
+      desktopGlobals({ keyringToken: 'st-restored' });
+      vi.mocked(TestBed.inject(UserService).restoreWebdb).mockRejectedValueOnce(new Error('storage unavailable'));
+      await svc.restoreSession();
+      expect(svc.loggedIn()).toBe(false);
+      expect(invokeSpy).toHaveBeenCalledWith('clear_session_token', {
+        sessionUuid: '22222222-3333-4444-8555-666666666666',
+      });
+      expect(TestBed.inject(SessionLifecycleService).capture().sessionId).toBeNull();
+    });
+
     it('restoreSession admits the Rust owner before cache reads and publishes login afterward', async () => {
       desktopGlobals({ keyringToken: 'st-restored' });
       vi.mocked(TestBed.inject(UserService).restoreWebdb).mockImplementation(
         async () => {
           expect(invokeSpy).toHaveBeenCalledWith('set_session_token', {
+            account: { userId: 1, account: 'alice', namespaceId: 0 },
             token: 'st-restored',
             sessionUuid: '22222222-3333-4444-8555-666666666666',
           });
           expect(svc.loggedIn()).toBe(false);
           expect(
             TestBed.inject(SessionLifecycleService).capture().sessionId,
-          ).toBe('22222222-3333-4444-8555-666666666666');
+          ).toBeNull();
         },
       );
       await svc.restoreSession();
       expect(svc.loggedIn()).toBe(true);
       expect(svc.isLoggedIn()).toBe(true);
       expect(invokeSpy).toHaveBeenCalledWith('set_session_token', {
+        account: { userId: 1, account: 'alice', namespaceId: 0 },
         token: 'st-restored',
         sessionUuid: '22222222-3333-4444-8555-666666666666',
       });
@@ -916,7 +940,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       deleted('11111111-2222-4d9e-af01-234567890abc');
       (await loginRequest()).flush({
         code: 0,
-        data: { session_token: 'next-token' },
+        data: { session_token: 'next-token', account: { userId: 1, account: 'alice', namespaceId: 0 } },
       });
       await signingIn;
       expect(svc.loggedIn()).toBe(true);
@@ -929,9 +953,9 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       expect(svc.isLoggedIn()).toBe(false);
     });
 
-    it('restoreSession with an UNREACHABLE keyring preserves local storage and stays logged out', async () => {
+    it('keeps the startup gate closed when the keyring is unreachable and preserves storage', async () => {
       desktopGlobals({ secureGetOk: false });
-      await svc.restoreSession();
+      await expect(svc.restoreSession()).rejects.toThrow('no secret service');
       expect(
         invokeSpy.mock.calls.some(
           ([command]) => command === 'native_reset_frontend_storage',
@@ -952,7 +976,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       );
       expect(clear).toHaveBeenCalledExactlyOnceWith();
       // Android now ALSO reaches set_session_token (ProxyState.token) — api_request runs on Android too.
-      expect(invokeSpy).toHaveBeenCalledWith('set_session_token', {
+      expect(invokeSpy).toHaveBeenCalledWith('set_session_token', { account: { userId: 1, account: 'alice', namespaceId: 0 },
         token: 'st-android',
         sessionUuid: '11111111-2222-4d9e-af01-234567890abc',
       });
@@ -969,7 +993,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
             )
           : Promise.resolve(undefined),
       );
-      await svc.restoreSession();
+      await expect(svc.restoreSession()).rejects.toThrow('native session revocation requires an explicit decision');
       expect(discard).not.toHaveBeenCalled();
       expect(set).not.toHaveBeenCalled();
       expect(svc.loggedIn()).toBe(false);
@@ -1051,17 +1075,16 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       expect(svc.isLoggedIn()).toBe(false);
     });
 
-    it('restoreSession survives a missing SomsFcm bridge (no APP_INITIALIZER rejection, canTrust false)', async () => {
-      // The Android branch must not reject if the @JavascriptInterface wasn't injected (a shell wiring bug
-      // or a renderer reclaim) — a rejection aborts bootstrap → a blank webview with no recovery.
+    it('keeps the startup gate closed when the Android credential bridge is missing', async () => {
+      // The existing startup service catches rejection and retains the splash screen.
+      // Do not expose login: starting authentication could delete the retained login cache.
       androidGlobals('st'); // sets UA Android + __TAURI_INTERNALS__
       delete (
         window as unknown as {
           SomsFcm?: unknown;
         }
       ).SomsFcm; // bridge missing
-      // Awaiting must not throw — a rejection aborts the APP_INITIALIZER → a blank webview.
-      await svc.restoreSession();
+      await expect(svc.restoreSession()).rejects.toThrow();
       expect(svc.loggedIn()).toBe(false);
     });
 

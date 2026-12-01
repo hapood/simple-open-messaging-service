@@ -1,7 +1,6 @@
 import { BusinessCode } from './biz-code';
 import { DatabaseOperationGate } from '../lib/database-operation-gate';
 export { DatabaseOperationLifetimeEndedError } from '../lib/database-operation-gate';
-import { SessionStore } from './session/session-store';
 import {
   advanceThreadResourceTargets,
   type ThreadResourceTargets,
@@ -2053,94 +2052,6 @@ export class WebdbStorage implements AccountStateStorage {
         throw new Error('missing account state');
       }
     });
-  }
-
-  /** Discover cached self facts before binding a user. Never creates or repairs a cache. */
-  async readCachedSelfProfile(): Promise<AccountSelfProfile | null> {
-    const epoch = this.cacheEpoch;
-    const descriptor = isTauri() ? null : this.requireSessionCache();
-    // Restoration runs after close/initialization, while ordinary account admission
-    // stays shut. Only this read may enter, and never during an unfinished transition.
-    if (
-      this.cacheBindingOperations !== 0 ||
-      this.accountResetPromise ||
-      this.messageResetPromise
-    )
-      throw new Error('account cache lifetime expired');
-    const assertCurrent = async () => {
-      if (descriptor) {
-        const session = await new SessionStore().read();
-        if (
-          session.lifecycleState !== 'active' ||
-          session.session?.id !== descriptor.id ||
-          this.sessionCache?.id !== descriptor.id
-        )
-          throw new Error('webdb: cached self session expired');
-      }
-      if (epoch !== this.cacheEpoch)
-        throw new Error('account cache lifetime expired');
-    };
-    this.cacheBindingOperations++;
-    try {
-      return await this.trackAccountOperation(async () => {
-        await assertCurrent();
-        let profile: AccountSelfProfile | null = null;
-        if (!descriptor) {
-          profile = await invokeAccountState(
-            'native_db_read_cached_self_profile',
-            {},
-          );
-        } else if (!idbAvailable()) {
-          throw new LocalCacheUnavailableError('IndexedDB unavailable');
-        } else if (await this.databaseExists(descriptor.indexedDbName)) {
-          // Abort creation if deletion raced enumeration; restoration is existing-only.
-          let creationRefused = false;
-          let db: IDBPDatabase<WebdbSchema>;
-          try {
-            db = await openPreservingFormat(
-              descriptor.indexedDbName,
-              () => {
-                creationRefused = true;
-              },
-              {
-                blocking(_currentVersion, _blockedVersion, event) {
-                  (event.target as IDBDatabase).close();
-                },
-              },
-            );
-          } catch (error) {
-            // Only a backend that cannot read the cache is corruption; every other
-            // open failure keeps its original identity.
-            if (isUnreadableCache(error, creationRefused))
-              throw unreadableCache(descriptor.indexedDbName, error);
-            throw error;
-          }
-          try {
-            if (db.version !== IDB_FORMAT_VERSION)
-              throw new LocalCacheVersionMismatchError(db.name);
-            if (!(await this.isCurrentSchema(db))) throw invalidCache(db.name);
-            const tx = db.transaction('accountState', 'readonly');
-            const state = await tx.store.get('account');
-            await tx.done;
-            if (!state)
-              throw new LocalCacheUnavailableError(
-                `missing account state: ${db.name}`,
-              );
-            profile = state.selfProfile;
-            if (profile && state.selfIdentity?.account !== profile.account)
-              throw new Error('webdb: cached self identity mismatch');
-          } finally {
-            db.close();
-          }
-        }
-        if (profile && (!Number.isSafeInteger(profile.id) || profile.id <= 0))
-          throw new Error('webdb: invalid cached self owner');
-        await assertCurrent();
-        return profile;
-      });
-    } finally {
-      this.cacheBindingOperations--;
-    }
   }
 
   /** Read the fixed account record, without generic key access. */

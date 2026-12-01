@@ -3,7 +3,9 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { NEVER, Observable, Subject, of } from 'rxjs';
 import { ThreadRepository } from './thread-store.service';
 import { WebdbService } from './webdb.service';
-import { UserService, type SelfProfileView } from './user.service';
+import { UserService } from './user.service';
+import { SessionStateService } from './session-state.service';
+import type { SessionAccount } from './session/session-store';
 import { WebsocketService } from './websocket.service';
 import { MessageRepository } from './message-repository.service';
 import { MemberProfileRepository } from './member-profile-store.service';
@@ -88,15 +90,10 @@ function state(
   };
 }
 
-const selfProfile: SelfProfileView = {
-  id: 1,
+const selfAccount: SessionAccount = {
+  userId: 1,
   account: 'self',
   namespaceId: 0,
-  isGroup: false,
-  isDeleted: false,
-  profileRev: 0,
-  name: 'Self',
-  bio: '',
 };
 
 function setup() {
@@ -134,7 +131,6 @@ function setup() {
   } satisfies Partial<WebdbService>;
   const user = {
     sessionUserId: signal<number | null>(1),
-    sessionProfile: signal<SelfProfileView | undefined>(selfProfile),
     establishSession: vi
       .fn<UserService['establishSession']>()
       .mockResolvedValue(undefined),
@@ -144,7 +140,6 @@ function setup() {
   } satisfies Pick<
     UserService,
     | 'sessionUserId'
-    | 'sessionProfile'
     | 'establishSession'
     | 'refreshCommittedStateFeed'
   >;
@@ -179,6 +174,7 @@ function setup() {
       { provide: WebdbService, useValue: webdb },
       { provide: ActiveThreadPresentation, useValue: presentation },
       { provide: UserService, useValue: user },
+      { provide: SessionStateService, useValue: { account: signal(selfAccount) } },
       { provide: WebsocketService, useValue: ws },
       { provide: MessageRepository, useValue: messages },
       { provide: ProfileRepository, useValue: profiles },

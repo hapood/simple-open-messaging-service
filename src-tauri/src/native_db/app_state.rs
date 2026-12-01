@@ -9,6 +9,7 @@ pub(crate) const SCHEMA_VERSION_KEY: &str = "schemaVersion";
 pub(crate) const SCHEMA_VERSION: u8 = 1;
 pub(crate) const LIFECYCLE_STATE_KEY: &str = "lifecycleState";
 pub(crate) const SESSION_UUID_KEY: &str = "sessionUuid";
+pub(crate) const SESSION_ACCOUNT_KEY: &str = "sessionAccount";
 
 pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
@@ -51,6 +52,7 @@ fn ensure_renderer_writable(key: &str) -> Result<(), String> {
         SCHEMA_VERSION_KEY
             | LIFECYCLE_STATE_KEY
             | SESSION_UUID_KEY
+            | SESSION_ACCOUNT_KEY
             | crate::forward_recent_targets::RECENT_TARGETS_KEY
     ) {
         return Err(format!("app state key {key} is owned by Rust"));
@@ -109,6 +111,7 @@ mod tests {
         assert!(
             ensure_renderer_writable(crate::forward_recent_targets::RECENT_TARGETS_KEY).is_err()
         );
+        assert!(ensure_renderer_writable(SESSION_ACCOUNT_KEY).is_err());
         assert!(ensure_renderer_writable("pushDeviceId").is_ok());
     }
 }

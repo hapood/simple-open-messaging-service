@@ -7,6 +7,7 @@ import { TauriWebdbStorage } from './tauri-webdb-storage';
 import { SseLifecycleService } from './sse-lifecycle.service';
 import { WebsocketService } from './websocket.service';
 import { SessionStateService } from './session-state.service';
+import { SessionStartupService } from './session-startup.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { parseLoginSessionId } from './session/session-identity';
 import { UserService } from './user.service';
@@ -17,6 +18,14 @@ describe.each(['browser', 'desktop', 'android'] as const)(
   '%s session bootstrap provider graph',
   (platform) => {
     const originalAgent = navigator.userAgent;
+
+    async function waitForStartup(): Promise<void> {
+      await TestBed.inject(ApplicationInitStatus).donePromise;
+      const startup = TestBed.inject(SessionStartupService);
+      // The initializer launches restoration without blocking Angular bootstrap.
+      await vi.waitFor(() => expect(startup.restoring()).toBe(false));
+      expect(startup.failed()).toBe(false);
+    }
 
     beforeEach(() => {
       if (platform === 'browser') {
@@ -29,6 +38,7 @@ describe.each(['browser', 'desktop', 'android'] as const)(
         );
         vi.stubGlobal('SomsFcm', {
           getSessionToken: () => null,
+          getLoginSessionId: () => null,
           pickActiveOrigin: () => 'http://localhost:3101',
         });
       }
@@ -51,6 +61,9 @@ describe.each(['browser', 'desktop', 'android'] as const)(
                 intentRequestReadId: null,
                 intentRequestOptimisticReadId: null,
               };
+            }
+            if (command === 'native_thread_feed_changes') {
+              return { states: [], cursor: 0 };
             }
             if (
               command === 'native_db_threads' ||
@@ -77,21 +90,18 @@ describe.each(['browser', 'desktop', 'android'] as const)(
       );
       expect(TestBed.inject(SseLifecycleService)).toBeDefined();
       const init = TestBed.inject(ApplicationInitStatus);
-      await init.donePromise;
+      await waitForStartup();
       expect(init.done).toBe(true);
       expect(auth.loggedIn()).toBe(false);
     });
 
     if (platform === 'android') {
       it('receives synchronous cached HELLO after login before any home route mounts', async () => {
-        const init = TestBed.inject(ApplicationInitStatus);
-        await init.donePromise;
+        await waitForStartup();
         const storage = TestBed.inject(WebdbService);
         const establish = vi
           .spyOn(TestBed.inject(UserService), 'establishSession')
-          .mockImplementation(async () => {
-            await storage.openExistingForUser('42');
-          });
+          .mockResolvedValue(undefined);
         const loginSessionId = parseLoginSessionId(
           'd91f007f-10c4-410f-a837-65ba4edff6b5',
         );
@@ -113,7 +123,13 @@ describe.each(['browser', 'desktop', 'android'] as const)(
               },
             }),
         });
-        TestBed.inject(SessionStateService).setAuthenticated(true);
+        // Account storage belongs to admission, not the synchronous HELLO consumer.
+        await storage.openExistingForUser('42');
+        TestBed.inject(SessionStateService).admit({
+          userId: 42,
+          account: 'me',
+          namespaceId: 0,
+        });
         TestBed.tick();
         expect(establish).toHaveBeenCalledWith(42, 0, 1);
         await vi.waitFor(() =>

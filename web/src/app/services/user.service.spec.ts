@@ -29,6 +29,7 @@ import { User } from './model';
 import { AppStateStorage } from './preference-storage';
 import { ThreadSendOutbox } from './thread-send-outbox.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
+import { SessionStateService } from './session-state.service';
 
 /** Match the POST /user/my-profile request regardless of the runtime apiOrigin (empty same-origin in
  *  the browser, absolute under Tauri). */
@@ -290,6 +291,54 @@ describe('UserService profile refresh', () => {
     expect(TestBed.inject(ProfileRepository).resolve).not.toHaveBeenCalled();
   });
 
+  it('reads admitted identity independently of display resolution', async () => {
+    const display = new Subject<ResolvedProfile>();
+    vi.mocked(TestBed.inject(ProfileRepository).resolve).mockReturnValue(display);
+    const profileReady = firstValueFrom(svc.ensureProfile());
+    const account = {
+      id: 3,
+      account: 'qifaio1',
+      namespaceId: 0,
+      profileRev: 1,
+      isGroup: false,
+      isDeleted: false,
+    };
+    TestBed.inject(SessionStateService).admit({ userId: account.id, account: account.account, namespaceId: account.namespaceId });
+    httpMock.expectOne(isMyProfile).flush({ code: 0, data: account });
+    expect(TestBed.inject(SessionStateService).account()).toEqual({ userId: 3, account: 'qifaio1', namespaceId: 0 });
+    expect(svc.sessionProfile()).toBeUndefined();
+    display.next({
+      publisherNamespaceId: 0,
+      namespaceId: 0,
+      account: account.account,
+      rev: 1,
+      name: 'Me',
+      bio: '',
+      avatarDigest: null,
+      avatarBlob: null,
+    });
+    expect(await profileReady).toEqual({ ...account, name: 'Me', bio: '' });
+    display.complete();
+  });
+
+  it('rejects a retained profile request after session invalidation', async () => {
+    const retained = svc.ensureProfile();
+    TestBed.inject(SessionLifecycleService).invalidateSession();
+    await expect(firstValueFrom(retained)).rejects.toBeInstanceOf(SessionSupersededError);
+    httpMock.expectNone(isMyProfile);
+  });
+
+  it('retries and shares display resolution after a failed profile request', async () => {
+    const first = firstValueFrom(svc.ensureProfile());
+    const rejected = expect(first).rejects.toThrow('temporarily unavailable');
+    httpMock.expectOne(isMyProfile).flush({ code: 1, message: 'temporarily unavailable' });
+    await rejected;
+    const display = firstValueFrom(svc.ensureProfile());
+    const shared = firstValueFrom(svc.ensureProfile());
+    httpMock.expectOne(isMyProfile).flush(profile({ profileRev: 0 }));
+    expect(await display).toEqual(await shared);
+  });
+
   it('resolves the first published revision after a revision-zero account', async () => {
     const account = {
       id: 3,
@@ -546,7 +595,6 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
     recreateForUser: Mock;
     closeAndDelete: Mock;
     readAccountState: Mock;
-    readCachedSelfProfile: Mock;
     recreateSessionCache: Mock;
     writeSelfProfile: Mock;
     writeComposerDrafts: Mock;
@@ -652,10 +700,8 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
     svc = TestBed.inject(UserService);
     httpMock = TestBed.inject(HttpTestingController);
     webdb = TestBed.inject(WebdbService) as unknown as typeof webdb;
-    webdb.readCachedSelfProfile = vi.fn(
-      async () => (await webdb.readAccountState()).selfProfile,
-    );
     webdb.recreateSessionCache = vi.fn().mockResolvedValue(undefined);
+    TestBed.inject(SessionStateService).admit({ userId: 1, account: 'me', namespaceId: 0 });
   });
 
   afterEach(() => {
@@ -665,12 +711,13 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
   it('establishSession binds the session cache to the HELLO user and session IDs', async () => {
     await svc.establishSession(1, 0, 11);
     expect(svc.sessionId()).toBe(11);
-    expect(webdb.openExistingForUser).toHaveBeenCalledWith('1');
+    expect(webdb.openExistingForUser).not.toHaveBeenCalled();
     expect(svc.sessionUserId()).toBe(1);
   });
 
   it('loads and caches a fresh revision-zero account after HELLO without resolving a profile', async () => {
     webdb.readAccountState.mockResolvedValue(accountStateBase());
+    TestBed.inject(SessionStateService).admit({ userId: 3, account: 'qifaai2', namespaceId: 0 });
     await svc.establishSession(3, 0, 13);
     const account = {
       id: 3,
@@ -698,6 +745,32 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
     await vi.waitFor(() => expect(svc.sessionProfile()).toEqual(expected));
     httpMock.expectNone(isMyProfile);
     expect(TestBed.inject(ProfileRepository).resolve).not.toHaveBeenCalled();
+  });
+
+  it('exposes cached account identity when HELLO returns while display hydration is pending', async () => {
+    const account = profile({ account: 'qifaio1', profileRev: 1 }).data;
+    webdb.readAccountState.mockResolvedValue({
+      ...accountStateBase(),
+      selfProfile: account,
+    });
+    const display = new Subject<ResolvedProfile>();
+    vi.mocked(TestBed.inject(ProfileRepository).resolve).mockReturnValue(display);
+    await svc.establishSession(1, 1, 11);
+    expect(TestBed.inject(SessionStateService).account()).toEqual({ userId: 1, account: 'me', namespaceId: 0 });
+    expect(svc.sessionProfile()).toBeUndefined();
+    TestBed.inject(SessionLifecycleService).invalidateSession();
+    display.next({
+      publisherNamespaceId: 0,
+      namespaceId: 0,
+      account: account.account,
+      rev: 1,
+      name: 'Me',
+      bio: '',
+      avatarDigest: null,
+      avatarBlob: null,
+    });
+    display.complete();
+    expect(svc.sessionProfile()).toBeUndefined();
   });
 
   it('establishes a session without scheduling any local request garbage collection', async () => {
@@ -794,56 +867,6 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
     );
   });
 
-  it('does not rebuild the database for an invalidated HELLO after an open failure', async () => {
-    let rejectOpen!: (error: Error) => void;
-    webdb.openExistingForUser.mockImplementationOnce(
-      () =>
-        new Promise((_, reject) => {
-          rejectOpen = reject;
-        }),
-    );
-    const opening = svc.establishSession(1, 0, 11);
-    const rejected = expect(opening).rejects.toThrow(
-      'account session expired during HELLO',
-    );
-    TestBed.inject(SessionLifecycleService).invalidateSession();
-    rejectOpen(new Error('closed during logout'));
-    await rejected;
-    expect(webdb.recreateForUser).not.toHaveBeenCalled();
-    expect(svc.sessionUserId()).toBeNull();
-  });
-
-  it('fresh login drops and initializes the cache before strictly opening it', async () => {
-    svc.prepareFreshCache();
-
-    await svc.establishSession(1, 0, 11);
-
-    expect(webdb.recreateForUser).toHaveBeenCalledTimes(1);
-
-    expect(webdb.recreateForUser).toHaveBeenCalledWith('1');
-    expect(webdb.openExistingForUser).toHaveBeenCalledTimes(1);
-    expect(webdb.openExistingForUser).toHaveBeenCalledWith('1');
-  });
-
-  it('does not rebuild a corrupted cache discovered when HELLO establishes the session', async () => {
-    const failure = new LocalCacheCorruptionError(
-      'unreadable local cache: soms-session',
-    );
-    webdb.openExistingForUser.mockRejectedValueOnce(failure);
-    await expect(svc.establishSession(1, 0, 11)).rejects.toEqual(
-      new DatabaseRestorationError(failure),
-    );
-    expect(webdb.recreateForUser).not.toHaveBeenCalled();
-    expect(svc.sessionUserId()).toBeNull();
-  });
-
-  it('does not rebuild the cache when HELLO session open fails for a non-corruption reason', async () => {
-    const failure = new Error('storage blocked');
-    webdb.openExistingForUser.mockRejectedValue(failure);
-    await expect(svc.establishSession(1, 0, 11)).rejects.toBe(failure);
-    expect(webdb.recreateForUser).not.toHaveBeenCalled();
-  });
-
   it('establishSession is idempotent for the same user on reconnect', async () => {
     await svc.establishSession(1, 0, 11);
     webdb.openExistingForUser.mockClear();
@@ -853,21 +876,10 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
     expect(svc.sessionUserId()).toBe(1);
   });
 
-  it('establishSession on an account switch closes the previous DB + opens the new one', async () => {
-    await svc.establishSession(1, 0, 11);
-    webdb.closeAndDelete.mockClear();
-    webdb.openExistingForUser.mockClear();
-
-    // Switch to user 2: gateSelfProfile cache-misses (cached id:1 ≠ 2) → flush its my-profile fetch.
-    const done = svc.establishSession(2, 0, 12);
-    (await vi.waitFor(() => httpMock.expectOne(isMyProfile))).flush(
-      profile({ id: 2 }),
-    );
-    await done;
-
-    expect(webdb.closeAndDelete).toHaveBeenCalledWith('1'); // previous user's DB torn down
-    expect(webdb.openExistingForUser).toHaveBeenCalledWith('2'); // new user's DB opened
-    expect(svc.sessionUserId()).toBe(2);
+  it('rejects HELLO for another account without touching storage', async () => {
+    await expect(svc.establishSession(2, 0, 12)).rejects.toThrow('HELLO does not match');
+    expect(webdb.closeAndDelete).not.toHaveBeenCalled();
+    expect(webdb.openExistingForUser).not.toHaveBeenCalled();
   });
 
   it('resetSessionState clears in-memory identity and announces completion without deleting the cache', async () => {
@@ -897,235 +909,42 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
     subscription.unsubscribe();
   });
 
-  it('invalidates old work synchronously when a fresh login replaces credentials', () => {
-    const lifecycle = TestBed.inject(SessionLifecycleService);
-    const previous = lifecycle.capture();
-    const ended = vi.fn();
-    const subscription = lifecycle.ended$.subscribe(ended);
-
-    svc.prepareFreshCache();
-
-    expect(lifecycle.isCurrent(previous)).toBe(false);
-    expect(ended).not.toHaveBeenCalled();
-    subscription.unsubscribe();
-  });
-
-  it('restoreWebdb opens the local cache without resolving profiles over the network', async () => {
-    const cached = {
-      id: 7,
-      account: 'alice',
-      namespaceId: 0,
-      profileRev: 1,
-      isGroup: false,
-      isDeleted: false,
-    };
-    webdb.readAccountState.mockResolvedValue({
-      ...accountStateBase(),
-      selfProfile: cached,
-    });
-    await svc.restoreWebdb(new AbortController().signal);
-    expect(webdb.openExistingForUser).toHaveBeenCalledWith('7');
-    expect(svc.sessionProfile()).toBeUndefined();
-    expect(TestBed.inject(ProfileRepository).resolve).not.toHaveBeenCalled();
-    expect(
-      TestBed.inject(ThreadSendOutbox).restore,
-    ).toHaveBeenCalledExactlyOnceWith();
-    expect(webdb.recreateForUser).not.toHaveBeenCalled();
-    expect(webdb.recreateSessionCache).not.toHaveBeenCalled();
-    // sessionUserId is NOT set by restoreWebdb — it stays HELLO-driven (establishSession owns it on HELLO).
-    expect(svc.sessionUserId()).toBeNull();
-  });
-
-  it('restoration and HELLO bind the same real owner without deleting its cache', async () => {
-    await svc.restoreWebdb(new AbortController().signal);
-    expect(svc.sessionUserId()).toBeNull();
-    expect(svc.sessionId()).toBeNull();
-    expect(webdb.openExistingForUser).toHaveBeenCalledExactlyOnceWith('1');
-    await svc.establishSession(1, 0, 11);
-    expect(webdb.openExistingForUser.mock.calls).toEqual([['1'], ['1']]);
-    expect(webdb.closeAndDelete).not.toHaveBeenCalled();
-    expect(svc.sessionUserId()).toBe(1);
-    expect(svc.sessionId()).toBe(11);
-  });
-
-  it('restores native storage using only the real cached numeric owner', async () => {
-    const nativeWindow = window as unknown as {
-      __TAURI_INTERNALS__?: unknown;
-      __TAURI__?: unknown;
-    };
-    const internals = nativeWindow.__TAURI_INTERNALS__;
-    const tauri = nativeWindow.__TAURI__;
-    const invoke = vi
-      .fn()
-      .mockRejectedValue(new Error('unexpected native command'));
-    nativeWindow.__TAURI_INTERNALS__ = {};
-    nativeWindow.__TAURI__ = { core: { invoke } };
-    vi.spyOn(AppStateStorage.prototype, 'get').mockResolvedValue(undefined);
-    webdb.readCachedSelfProfile.mockResolvedValue(
-      profile({ id: 42, profileRev: 0 }).data,
-    );
-    try {
-      await svc.restoreWebdb(new AbortController().signal);
-      expect(webdb.openExistingForUser).toHaveBeenCalledExactlyOnceWith('42');
-      expect(webdb.writeSelfProfile).not.toHaveBeenCalled();
-      expect(TestBed.inject(ProfileRepository).resolve).not.toHaveBeenCalled();
-      expect(svc.sessionProfile()).toBeUndefined();
-      expect(svc.sessionUserId()).toBeNull();
-      expect(invoke).not.toHaveBeenCalled();
-    } finally {
-      if (internals === undefined) delete nativeWindow.__TAURI_INTERNALS__;
-      else nativeWindow.__TAURI_INTERNALS__ = internals;
-      if (tauri === undefined) delete nativeWindow.__TAURI__;
-      else nativeWindow.__TAURI__ = tauri;
-    }
-  });
-
-  it('rejects cancellation while discovering cached identity without opening or rebuilding', async () => {
-    let finish!: (value: unknown) => void;
-    webdb.readCachedSelfProfile.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
-    );
-    const controller = new AbortController();
-    const restoring = svc.restoreWebdb(controller.signal);
-    const rejected = expect(restoring).rejects.toThrow(
-      'The local login session is no longer active',
-    );
-    await vi.waitFor(() =>
-      expect(webdb.readCachedSelfProfile).toHaveBeenCalled(),
-    );
-    controller.abort();
-    finish(profile({ id: 7 }).data);
-    await rejected;
-    expect(webdb.openExistingForUser).not.toHaveBeenCalled();
-    expect(webdb.recreateSessionCache).not.toHaveBeenCalled();
-    expect(svc.sessionProfile()).toBeUndefined();
-  });
-
-  it('does not resolve profiles while restoring a cancelled session', async () => {
-    webdb.readCachedSelfProfile.mockResolvedValue(profile({ id: 7 }).data);
-    const controller = new AbortController();
-    controller.abort();
-    await expect(svc.restoreWebdb(controller.signal)).rejects.toBeInstanceOf(
-      SessionSupersededError,
-    );
-    expect(TestBed.inject(ProfileRepository).resolve).not.toHaveBeenCalled();
-    expect(webdb.writeSelfProfile).not.toHaveBeenCalled();
-    expect(webdb.openExistingForUser).not.toHaveBeenCalled();
-  });
-
-  it('rejects restoration when the session is invalidated without aborting the signal', async () => {
-    webdb.readCachedSelfProfile.mockImplementationOnce(async () => {
-      TestBed.inject(SessionLifecycleService).invalidateSession();
-      return profile({ id: 7 }).data;
-    });
-    await expect(
-      svc.restoreWebdb(new AbortController().signal),
-    ).rejects.toBeInstanceOf(SessionSupersededError);
-    expect(webdb.openExistingForUser).not.toHaveBeenCalled();
-    expect(webdb.recreateSessionCache).not.toHaveBeenCalled();
-    expect(svc.sessionProfile()).toBeUndefined();
-  });
-
-  it('tags an invalid cache for owner recovery without inventing an account identity', async () => {
-    const failure = new LocalCacheVersionMismatchError('soms-session');
-    webdb.readCachedSelfProfile.mockRejectedValue(failure);
-    await expect(
-      svc.restoreWebdb(new AbortController().signal),
-    ).rejects.toEqual(new DatabaseRestorationError(failure));
-    expect(webdb.recreateSessionCache).not.toHaveBeenCalled();
-    expect(webdb.recreateForUser).not.toHaveBeenCalled();
-    expect(webdb.openExistingForUser).not.toHaveBeenCalled();
-    expect(svc.sessionUserId()).toBeNull();
-  });
-
-  it('does not authorize deletion for an unclassified cache open failure', async () => {
-    const failure = new Error('unreadable cache');
-    webdb.openExistingForUser.mockRejectedValue(failure);
-    await expect(
-      svc.restoreWebdb(new AbortController().signal),
-    ).rejects.toBe(failure);
-    expect(webdb.recreateForUser).not.toHaveBeenCalled();
-    expect(webdb.recreateSessionCache).not.toHaveBeenCalled();
-    expect(TestBed.inject(ThreadSendOutbox).restore).not.toHaveBeenCalled();
-    expect(svc.sessionUserId()).toBeNull();
-  });
-
-  it.each([0, -1, NaN, 1.5])(
-    'restoreWebdb never binds an invalid cached numeric identity %s',
-    async (id) => {
-      webdb.readCachedSelfProfile.mockResolvedValue(profile({ id }).data);
-      await expect(
-        svc.restoreWebdb(new AbortController().signal),
-      ).rejects.toBeInstanceOf(DatabaseRestorationError);
-      expect(svc.sessionProfile()).toBeUndefined();
-      expect(webdb.openExistingForUser).not.toHaveBeenCalled();
-      expect(webdb.recreateForUser).not.toHaveBeenCalled();
-      expect(webdb.recreateSessionCache).not.toHaveBeenCalled();
-    },
-  );
-
-  it('restoreWebdb leaves an empty cache unbound until HELLO identifies the user', async () => {
-    webdb.readCachedSelfProfile.mockResolvedValue(null);
-    await svc.restoreWebdb(new AbortController().signal);
-    expect(webdb.openExistingForUser).not.toHaveBeenCalled();
-    expect(webdb.recreateForUser).not.toHaveBeenCalled();
-    expect(TestBed.inject(ThreadSendOutbox).restore).not.toHaveBeenCalled();
-    expect(svc.sessionProfile()).toBeUndefined();
-    expect(svc.sessionId()).toBeNull();
-    await svc.establishSession(1, 0, 11);
-    expect(webdb.openExistingForUser).toHaveBeenCalledExactlyOnceWith('1');
-    expect(svc.sessionId()).toBe(11);
-  });
-
-  it('does not rebuild when HELLO arrives after an unclassified open failure', async () => {
-    const failure = new Error('database still unavailable');
-    webdb.openExistingForUser.mockRejectedValue(failure);
-    await expect(
-      svc.restoreWebdb(new AbortController().signal),
-    ).rejects.toBe(failure);
-    await expect(svc.establishSession(7, 0, 17)).rejects.toBe(failure);
-    expect(webdb.recreateForUser).not.toHaveBeenCalled();
-    expect(svc.sessionUserId()).toBeNull();
-  });
-
-  it.each(['cached profile', 'outbox'])(
-    'leaves %s storage failures unchanged without recreating the cache',
-    async (stage) => {
-      const failure = new Error('storage unavailable');
-      if (stage === 'cached profile')
-        webdb.readCachedSelfProfile.mockRejectedValueOnce(failure);
-      else
-        vi.mocked(
-          TestBed.inject(ThreadSendOutbox).restore,
-        ).mockRejectedValueOnce(failure);
-      await expect(
-        svc.restoreWebdb(new AbortController().signal),
-      ).rejects.toBe(failure);
-      expect(webdb.recreateSessionCache).not.toHaveBeenCalled();
-      expect(webdb.recreateForUser).not.toHaveBeenCalled();
-    },
-  );
-
-  it('does not start profile resolution during local restoration', async () => {
-    webdb.readCachedSelfProfile.mockResolvedValue(profile({ id: 7 }).data);
-    await svc.restoreWebdb(new AbortController().signal);
-    expect(TestBed.inject(ProfileRepository).resolve).not.toHaveBeenCalled();
-    expect(webdb.writeSelfProfile).not.toHaveBeenCalled();
-    expect(webdb.openExistingForUser).toHaveBeenCalledWith('7');
+  it('binds account storage before admission even without cached self display', async () => {
+    TestBed.inject(SessionStateService).clear();
+    webdb.readAccountState.mockResolvedValue(accountStateBase());
+    await svc.restoreWebdb(new AbortController().signal, { userId: 7, account: 'alice', namespaceId: 0 });
+    expect(webdb.openExistingForUser).toHaveBeenCalledExactlyOnceWith('7');
     expect(TestBed.inject(ThreadSendOutbox).restore).toHaveBeenCalledOnce();
+    expect(TestBed.inject(SessionStateService).loggedIn()).toBe(false);
     expect(svc.sessionProfile()).toBeUndefined();
+    httpMock.expectNone(isMyProfile);
   });
 
-  it('rejects an already-aborted restoration before reading storage', async () => {
+  it('does not reopen account storage when HELLO arrives', async () => {
+    await svc.restoreWebdb(new AbortController().signal, { userId: 1, account: 'me', namespaceId: 0 });
+    await svc.establishSession(1, 0, 11);
+    expect(webdb.openExistingForUser).toHaveBeenCalledExactlyOnceWith('1');
+    expect(webdb.closeAndDelete).not.toHaveBeenCalled();
+  });
+
+  it('rejects stale pre-admission work without publishing or deleting data', async () => {
+    let finish!: () => void;
+    webdb.openExistingForUser.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
     const controller = new AbortController();
+    const pending = svc.restoreWebdb(controller.signal, { userId: 1, account: 'me', namespaceId: 0 });
+    const rejected = expect(pending).rejects.toBeInstanceOf(SessionSupersededError);
     controller.abort();
-    await expect(svc.restoreWebdb(controller.signal)).rejects.toBeInstanceOf(
-      SessionSupersededError,
-    );
-    expect(webdb.readCachedSelfProfile).not.toHaveBeenCalled();
-    expect(webdb.recreateSessionCache).not.toHaveBeenCalled();
+    finish();
+    await rejected;
+    expect(TestBed.inject(ThreadSendOutbox).restore).not.toHaveBeenCalled();
+    expect(webdb.closeAndDelete).not.toHaveBeenCalled();
+  });
+
+  it('preserves data when pre-admission storage fails', async () => {
+    const failure = new Error('storage unavailable');
+    webdb.openExistingForUser.mockRejectedValueOnce(failure);
+    await expect(svc.restoreWebdb(new AbortController().signal, { userId: 1, account: 'me', namespaceId: 0 })).rejects.toBe(failure);
+    expect(webdb.recreateForUser).not.toHaveBeenCalled();
+    expect(webdb.closeAndDelete).not.toHaveBeenCalled();
   });
 });

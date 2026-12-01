@@ -37,21 +37,26 @@ describe('calculatePublisherReservationOffset', () => {
     expect(() => calculatePublisherReservationOffset(params)).toThrow();
   });
 
-  it('preserves publisher coordinates when its cursor leads the local tail', () => {
-    const offset = calculatePublisherReservationOffset({
-      firstOriginSeq: 101,
-      curSeq: 50,
-    });
-    expect(offset).toBe(0);
-    expect(
-      mapFederationOriginSequence(101, {
-        kind: 'MAP_ORIGIN',
-        beforeSeq: 103,
-        throughSeq: 101,
-        messageSeqOffset: offset,
-      }),
-    ).toBe(101);
-  });
+  it.each([
+    { firstOriginSeq: 101, curSeq: 50 },
+    // An echoed local send can advance the peer cursor without growing the
+    // local tail. The peer's next authored message must still be reservable.
+    { firstOriginSeq: 9, curSeq: 7 },
+  ])(
+    'preserves publisher coordinates when its cursor leads the local tail: %j',
+    (params) => {
+      const offset = calculatePublisherReservationOffset(params);
+      expect(offset).toBe(0);
+      expect(
+        mapFederationOriginSequence(params.firstOriginSeq, {
+          kind: 'MAP_ORIGIN',
+          beforeSeq: params.firstOriginSeq + 2,
+          throughSeq: params.firstOriginSeq,
+          messageSeqOffset: offset,
+        }),
+      ).toBe(params.firstOriginSeq);
+    },
+  );
 });
 
 describe('mapFederationOriginSequence', () => {

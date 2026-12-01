@@ -18,6 +18,7 @@ import {
 } from '@jsverse/transloco';
 import { CspSafeIcuTranspiler } from '../../i18n/csp-safe-icu.transpiler';
 import { ThreadListComponent } from './thread-list.component';
+import { SessionStateService } from '../../services/session-state.service';
 import { UserService } from '../../services/user.service';
 import { RouteService, PopupType } from '../../services/route.service';
 import { ConversationListService } from '../../services/conversation-list.service';
@@ -105,9 +106,12 @@ describe('ThreadListComponent', () => {
           },
         },
         {
+          provide: SessionStateService,
+          useValue: { account: () => undefined },
+        },
+        {
           provide: UserService,
           useValue: {
-            sessionProfile: () => undefined,
             sessionUserId: signal(null),
           },
         },

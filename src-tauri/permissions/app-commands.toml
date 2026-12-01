@@ -240,7 +240,6 @@ commands.allow = [
   "native_db_advance_intent_request_read",
   "native_db_initialize_account_state",
   "native_db_read_account_state",
-  "native_db_read_cached_self_profile",
   "forward_recent_targets_read",
   "forward_recent_targets_remember",
   "native_db_write_self_profile",

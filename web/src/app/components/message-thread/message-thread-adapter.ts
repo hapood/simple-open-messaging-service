@@ -13,7 +13,7 @@ import type {
   StandardResponse,
 } from '../../services/model';
 import { MessageRepository } from '../../services/message-repository.service';
-import { UserService } from '../../services/user.service';
+import { SessionStateService } from '../../services/session-state.service';
 import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
 import { ProfileRepository } from '../../services/profile-store.service';
 import { MsgService } from '../../services/message.service';
@@ -187,7 +187,7 @@ class ProductionMessageThreadAdapter extends MessageThreadAdapter {
     return this.repository.getMessageDeletions(threadId, seqs);
   }
 
-  private readonly users = inject(UserService);
+  private readonly users = inject(SessionStateService);
   private readonly outbox = inject(ThreadSendOutbox);
   private readonly profiles = inject(ProfileRepository);
   private readonly messages = inject(MsgService);

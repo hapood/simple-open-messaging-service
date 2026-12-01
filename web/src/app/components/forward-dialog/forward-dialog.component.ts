@@ -19,6 +19,7 @@ import {
 } from '../../services/model';
 import { RouteService } from '../../services/route.service';
 import { UserService } from '../../services/user.service';
+import { SessionStateService } from '../../services/session-state.service';
 import {
   conversationAvatarAccount,
   conversationAvatarNamespaceId,
@@ -110,6 +111,7 @@ export class ForwardDialogComponent implements OnDestroy {
   private readonly threadAdapter = inject(MESSAGE_THREAD_ADAPTER);
   private readonly route = inject(RouteService);
   private readonly user = inject(UserService);
+  private readonly sessionState = inject(SessionStateService);
   private readonly recentTargets = inject(ForwardRecentTargetsService);
   private readonly lifecycle = inject(SessionLifecycleService);
   private readonly recentScope = this.lifecycle.capture();
@@ -183,12 +185,12 @@ export class ForwardDialogComponent implements OnDestroy {
     const original = this.messages()[0]?.original;
     if (!original) return null;
     if (original.type === 'system') return original;
-    const self = this.user.sessionProfile();
+    const self = this.sessionState.account();
     if (!self) return null;
     return {
       ...original,
       isSelf: true,
-      name: self.name || self.account,
+      name: this.user.sessionProfile()?.name || self.account,
       quote: undefined,
     };
   });
@@ -196,6 +198,7 @@ export class ForwardDialogComponent implements OnDestroy {
     Math.max(0, this.messages().length - 1),
   );
   readonly selfProfile = this.user.sessionProfile.asReadonly();
+  readonly selfAccount = this.sessionState.account;
 
   readonly selectedForwardModeLabel = computed(() =>
     this.transloco.translate(
@@ -331,7 +334,7 @@ export class ForwardDialogComponent implements OnDestroy {
       msgId: 0,
       creator: this.selfCreatorKey(),
       isSelf: true,
-      name: this.user.sessionProfile()?.account ?? '',
+      name: this.sessionState.account()?.account ?? '',
       text: JSON.stringify(content),
       time: '',
       contentType: 'LINK',
@@ -342,8 +345,8 @@ export class ForwardDialogComponent implements OnDestroy {
   }
 
   private selfCreatorKey(): string {
-    const self = this.user.sessionProfile();
-    if (!self) throw new Error('session profile is required to forward');
+    const self = this.sessionState.account();
+    if (!self) throw new Error('session account is required to forward');
     return messageCreatorKey({
       account: self.account,
       namespaceId: self.namespaceId,

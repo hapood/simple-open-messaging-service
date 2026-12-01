@@ -15,6 +15,7 @@ import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { TranslocoService, TranslocoPipe } from '@jsverse/transloco';
 import { UserService } from '../../services/user.service';
+import { SessionStateService } from '../../services/session-state.service';
 import { LocalDomainService } from '../../services/local-domain.service';
 import { ToastService } from '../../services/toast.service';
 import { translateBizResult } from '../../services/biz-code';
@@ -61,6 +62,7 @@ import {
 })
 export class ProfileEditorComponent {
   private readonly userService = inject(UserService);
+  private readonly sessionState = inject(SessionStateService);
   private readonly localDomain = inject(LocalDomainService);
   private readonly transloco = inject(TranslocoService);
   private readonly toast = inject(ToastService);
@@ -95,9 +97,9 @@ export class ProfileEditorComponent {
   private accountCopiedTimer?: ReturnType<typeof setTimeout>;
 
   readonly accountAddress = computed(() => {
-    const profile = this.sessionProfile();
+    const account = this.sessionState.account()?.account;
     const domain = this.localDomain.domain();
-    return profile?.account && domain ? `${profile.account}@${domain}` : '';
+    return account && domain ? `${account}@${domain}` : '';
   });
 
   nameLength(): number {

@@ -1,7 +1,4 @@
-import {
-  DatabaseRestorationError,
-  restoringDatabase,
-} from './session/database-restoration-error';
+import { restoringDatabase } from './session/database-restoration-error';
 import type { SseFrame } from '../../../../shared/sse-client';
 import { consumeAppSse } from './sse-client';
 import { ThreadSendOutbox } from './thread-send-outbox.service';
@@ -17,6 +14,8 @@ import {
   switchMap,
   shareReplay,
   firstValueFrom,
+  defer,
+  finalize,
 } from 'rxjs';
 import { apiPrefix } from './constants';
 import {
@@ -26,7 +25,7 @@ import {
   StandardResponse,
   PersonalQuotaState,
 } from './model';
-import { LocalCacheCorruptionError, WebdbService } from './webdb.service';
+import { WebdbService } from './webdb.service';
 import {
   ProfileRepository,
   type ResolvedProfile,
@@ -34,6 +33,8 @@ import {
 
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { SessionSupersededError } from './session/session-identity';
+import { SessionStateService } from './session-state.service';
+import { type SessionAccount, parseSessionAccount } from './session/session-store';
 import {
   parseIncomingRequestHead,
   type IncomingRequestHead,
@@ -108,6 +109,7 @@ export type SelfProfileView = SelfAccount &
 export class UserService {
   /** Self display hydrated from the revision-keyed profile store, never a persisted display copy. */
   sessionProfile = signal<SelfProfileView | undefined>(undefined);
+  private readonly sessionState = inject(SessionStateService);
   /** Authenticated user identity comes only from HELLO. Cached self identity can open the fixed
    * session cache for offline presentation, but never authenticates the account. Lifecycle invalidation
    * separately announces logout even when HELLO has not populated this signal yet. */
@@ -148,23 +150,13 @@ export class UserService {
   private readonly sendOutbox = inject(ThreadSendOutbox);
   private readonly profileRepo = inject(ProfileRepository);
   private readonly sessionLifecycle = inject(SessionLifecycleService);
-  /** The user key whose DB is currently open (or null); cleared by {@link resetSessionState}. */
-  private webdbUserKey: string | null = null;
-  /** Set only by a real credential/OTP/QR login. Cold-start restore and reconnect never set it. */
-  private freshCachePending = false;
 
   constructor(private http: HttpClient) {
-    this.sessionLifecycle.invalidated$.subscribe(() =>
-      this.sessionId.set(null),
-    );
-  }
-
-  /** Mark the next HELLO-established session cache for clean initialization. */
-  prepareFreshCache(): void {
-    // Credential replacement is a login boundary even without a preceding logout.
-    // Reject old requests and callbacks before initializing the successor cache.
-    this.sessionLifecycle.invalidateSession();
-    this.freshCachePending = true;
+    this.sessionLifecycle.invalidated$.subscribe(() => {
+      this.sessionId.set(null);
+      this.sessionProfile.set(undefined);
+      this.profileFetch = undefined;
+    });
   }
 
   /** Release the renderer's native-session resources without deleting retained account data. */
@@ -176,8 +168,6 @@ export class UserService {
 
   /** In-memory only. The session owner handles invalidation, connections and physical deletion. */
   resetSessionState(): void {
-    this.webdbUserKey = null;
-    this.freshCachePending = false;
     this.sessionId.set(null);
     this.sessionUserId.set(null);
     this.sessionProfile.set(undefined);
@@ -188,13 +178,8 @@ export class UserService {
     this.sessionLifecycle.endSession();
   }
 
-  /** Establish the session from the HELLO connect handshake — the cold-start / login entry point. Opens
-   *  the fixed session cache with its real `userId` and
-   *  returns once it is open, so the caller (the threadlist) can read IDB without waiting on the profile.
-   *  The profile gate ({@link gateSelfProfile}) runs async: if the IDB-cached self profile's `profileRev`
-   *  matches HELLO's, the cached profile is fresh and the fetch is skipped; otherwise (first boot / stale)
-   *  the full profile is fetched + cached. Friend-request notification state is restored from this device's
-   *  per-account database and subsequently advanced by the unified state delta. */
+  /** Apply HELLO protocol state to the already-admitted account. Storage is opened by
+   * the host owner before admission; display hydration remains asynchronous. */
   async establishSession(
     userId: number,
     profileRev: number,
@@ -207,36 +192,12 @@ export class UserService {
       if (!this.sessionLifecycle.isCurrent(scope))
         throw new Error('account session expired during HELLO');
     };
-    if (this.freshCachePending) {
-      await this.webdb.recreateForUser(String(userId));
-      checkSession();
-      await this.sendOutbox.restore(true);
-      checkSession();
-      this.freshCachePending = false;
-      this.webdbUserKey = null;
-    }
+    if (this.sessionState.account()?.userId !== userId)
+      throw new Error('HELLO does not match the admitted account');
     if (this.sessionUserId() === userId) {
       this.sessionId.set(sessionId);
       return;
     }
-    // Account switch without a logout (defensive): tear down the previous user's DB first.
-    if (this.webdbUserKey !== null && this.webdbUserKey !== String(userId)) {
-      await this.webdb.closeAndDelete(this.webdbUserKey);
-      checkSession();
-    }
-    this.webdbUserKey = String(userId);
-    try {
-      await this.webdb.openExistingForUser(String(userId)); // strict read on the normal path
-    } catch (error) {
-      checkSession();
-      if (!(error instanceof LocalCacheCorruptionError)) throw error;
-      // HELLO retries transport failures. Structural damage is a restoration choice, not a reload.
-      console.error('[session] unrecoverable local database', error);
-      throw new DatabaseRestorationError(error);
-    }
-    checkSession();
-    await this.sendOutbox.restore();
-    checkSession();
     const state = await this.webdb.readAccountState();
     checkSession();
     this.sessionUserId.set(userId);
@@ -270,16 +231,16 @@ export class UserService {
     userId: number,
     profileRev: number,
   ): Promise<void> {
+    const scope = this.sessionLifecycle.capture();
     const cached = (await this.webdb.readAccountState()).selfProfile;
+    if (!this.sessionLifecycle.isCurrent(scope))
+      throw new SessionSupersededError();
     if (cached && cached.id === userId && cached.profileRev === profileRev) {
       await firstValueFrom(this.publishSelfProfile(cached));
       return;
     }
     try {
-      const res = await firstValueFrom(this.getMyProfile());
-      if (res.code === 0 && res.data) {
-        await firstValueFrom(this.publishSelfProfile(res.data));
-      }
+      await firstValueFrom(this.ensureProfile({ force: true }));
     } catch {
       /* best-effort — sessionProfile stays undefined; the UI holds a placeholder until a retry */
     }
@@ -332,10 +293,9 @@ export class UserService {
     this.applyRelationshipRequestHead(res.data);
   }
 
-  /** Restore presentation from the admitted login cache before HELLO, without duplicating its
-   * identity in settings. Only HELLO publishes authenticated user/session IDs. An empty cache stays
-   * unbound until HELLO supplies the real numeric owner required by native storage. */
-  async restoreWebdb(signal: AbortSignal): Promise<void> {
+  /** Host-owned pre-admission storage binding. Never infer identity from cached display data. */
+  async restoreWebdb(signal: AbortSignal, value: SessionAccount): Promise<void> {
+    const account = parseSessionAccount(value);
     const scope = this.sessionLifecycle.capture();
     const check = () => {
       if (signal.aborted || !this.sessionLifecycle.isCurrent(scope))
@@ -343,18 +303,8 @@ export class UserService {
     };
     try {
       check();
-      const cached = await restoringDatabase(() =>
-        this.webdb.readCachedSelfProfile(),
-      );
-      check();
-      if (!cached) return;
-      if (!Number.isSafeInteger(cached.id) || cached.id <= 0)
-        throw new DatabaseRestorationError(
-          new Error('invalid cached self identity'),
-        );
-      this.webdbUserKey = String(cached.id);
       await restoringDatabase(() =>
-        this.webdb.openExistingForUser(String(cached.id)),
+        this.webdb.openExistingForUser(String(account.userId)),
       );
       check();
       // Profile resolution can reach the network. HELLO owns that flow and its existing retry.
@@ -379,19 +329,36 @@ export class UserService {
    *  re-fetches for live refresh (the friend-request state delta and post-edit re-read).
    *  The state-feed cursor is NOT seeded here — HELLO owns the sole feed-end source now. */
   ensureProfile(opts?: { force?: boolean }): Observable<SelfProfileView> {
+    const scope = this.sessionLifecycle.capture();
+    return defer(() => {
+      if (!this.sessionLifecycle.isCurrent(scope))
+        throw new SessionSupersededError();
+      return this.loadSessionProfile(opts);
+    });
+  }
+
+  private loadSessionProfile(opts?: { force?: boolean }): Observable<SelfProfileView> {
     if (!opts?.force && this.sessionProfile() !== undefined) {
       return of(this.sessionProfile() as SelfProfileView);
     }
     if (!opts?.force && this.profileFetch) {
       return this.profileFetch;
     }
-    const fetch = this.getMyProfile().pipe(
+    const scope = this.sessionLifecycle.capture();
+    const fetch = defer(() => {
+      this.sessionLifecycle.assertCurrent(scope);
+      return this.getMyProfile();
+    }).pipe(
       switchMap((res) => {
+        this.sessionLifecycle.assertCurrent(scope);
         if (res.code !== 0 || !res.data)
           throw new Error(res.message || 'missing self account');
         return this.publishSelfProfile(res.data);
       }),
-      shareReplay(1),
+      finalize(() => {
+        if (this.profileFetch === fetch) this.profileFetch = undefined;
+      }),
+      shareReplay({ bufferSize: 1, refCount: true }),
     );
     if (!opts?.force) this.profileFetch = fetch;
     return fetch;
@@ -400,7 +367,6 @@ export class UserService {
   /** The self endpoint owns account metadata; only the runtime resolves profile bytes. */
   private publishSelfProfile(
     user: SelfAccount,
-    signal?: AbortSignal,
   ): Observable<SelfProfileView> {
     const scope = this.sessionLifecycle.capture();
     // Revision zero is an account without a published profile, not a resolver demand.
@@ -428,7 +394,7 @@ export class UserService {
           name: profile.name,
           bio: profile.bio,
         };
-        if (!signal?.aborted && this.sessionLifecycle.isCurrent(scope)) {
+        if (this.sessionLifecycle.isCurrent(scope)) {
           await restoringDatabase(() =>
             this.webdb.writeSelfProfile({
               id: user.id,
@@ -439,7 +405,7 @@ export class UserService {
               isDeleted: user.isDeleted,
             }),
           );
-          if (!signal?.aborted && this.sessionLifecycle.isCurrent(scope))
+          if (this.sessionLifecycle.isCurrent(scope))
             this.sessionProfile.set(resolved);
         }
         return resolved;

@@ -8,7 +8,7 @@ import {
 import { WebdbService } from './webdb.service';
 import { WebsocketService } from './websocket.service';
 import { MsgService } from './message.service';
-import { UserService } from './user.service';
+import { SessionStateService } from './session-state.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import type { Message } from './model';
 
@@ -71,8 +71,8 @@ describe('mounted history intervals', () => {
         { provide: WebsocketService, useValue: { reconnect$: new Subject() } },
         { provide: MsgService, useValue: { queryMessageHistoryPage: query } },
         {
-          provide: UserService,
-          useValue: { sessionProfile: signal({ id: 1 }) },
+          provide: SessionStateService,
+          useValue: { account: signal({ userId: 1 }) },
         },
       ],
     });

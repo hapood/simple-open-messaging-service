@@ -245,10 +245,17 @@ pub(crate) fn restore_login_credential(
         crate::login_session_store::SessionStore::restore(conn, session_uuid)
     })?;
     let Some(id) = id else { return Ok(None) };
+    let account = preferences_connection()?.with_database(|conn| {
+        crate::login_session_store::SessionStore::read(conn)?.account
+            .ok_or_else(|| "native session account is required".to_string())
+    })?;
     if let Some(owner) = login_connections::LOGIN_CONNECTIONS.current()? {
         if owner.id() != &id {
             return Err("native login superseded".into());
         }
+        owner.with_initialization_database(|conn| {
+            account_state::prepare_session_account(conn, &account)
+        }).map_err(|e| format!("SESSION_DATABASE_ERROR: {e}"))?;
         if owner.credential().ok().as_deref() != Some(token) {
             owner
                 .begin_activation()
@@ -269,8 +276,12 @@ pub(crate) fn reconcile_cold_start_credential(
     credential: Option<(&str, &str)>,
 ) -> Result<Option<std::sync::Arc<crate::login_connection::LoginConnection>>, String> {
     if let Some((token, session_uuid)) = credential.filter(|(t, u)| !t.is_empty() && !u.is_empty()) {
-        if restore_login_credential(token, session_uuid)?.is_some() {
-            return current_login();
+        match restore_login_credential(token, session_uuid) {
+            Ok(Some(_)) => return current_login(),
+            Ok(None) => {},
+            // A missing/damaged cache awaits explicit repair without admitting business work.
+            Err(error) if error.starts_with("SESSION_DATABASE_ERROR:") => return Ok(None),
+            Err(error) => return Err(error),
         }
     }
     let owned = preferences_connection()?.with_database(|conn| {
@@ -1003,33 +1014,16 @@ fn reset_frontend_storage_owned(
     })
 }
 
-/// The original restore command may recover an ownerless damaged journal only while retaining
-/// the same auth admission that observed the database error. This is not a public reset permit.
+/// Restoration is read-only. An invalid or incomplete record is an explicit error, never
+/// permission to guess an identity or delete the journal and cache.
 pub(crate) fn restore_session_journal(
     session_uuid: &str,
-    guard: &crate::auth_lifecycle::TransitionGuard,
+    _guard: &crate::auth_lifecycle::TransitionGuard,
 ) -> Result<Option<String>, String> {
-    let _replacement = lifetime::CACHE_LIFETIME.invalidate()?;
-    let owner = login_connections::LOGIN_CONNECTIONS.current()?;
-    let preferences = preferences_connection()?;
-    // Only the database operation's error reaches recovery. Admission/slot/transport errors above
-    // propagate unchanged; a healthy journal rejecting a stale credential never deletes anything.
-    let restored = preferences.with_database(|conn| {
-        Ok(crate::login_session_store::SessionStore::restore(conn, session_uuid))
-    })?;
-    match restored {
-        Ok(id) => Ok(id.map(String::from)),
-        Err(_database_error) => {
-            if owner.is_some() {
-                let expected = crate::login_session_store::LoginSessionId::try_from(session_uuid.to_owned())?;
-                validate_recovery_owner(Some(&expected), owner.as_deref())?;
-            }
-            // The fence spans both the observation and cleanup. No owner can be installed between
-            // an ownerless corruption check and deletion of the fixed cache filename.
-            reset_frontend_storage_owned(owner, guard)?;
-            Ok(None)
-        }
-    }
+    preferences_connection()?.with_database(|conn| {
+        crate::login_session_store::SessionStore::restore(conn, session_uuid)
+            .map(|id| id.map(String::from))
+    })
 }
 
 fn validate_recovery_owner(
@@ -1137,7 +1131,7 @@ mod login_cache_tests {
     }
 
     #[test]
-    fn original_restore_recovers_corruption_without_authorizing_stale_credentials() {
+    fn restore_rejects_incomplete_records_without_deleting_data_or_admitting_owner() {
         let _filesystem = FILESYSTEM_TEST_LOCK.lock().unwrap();
         let directory = shared_test_location();
         assert!(current_login().unwrap().is_none());
@@ -1162,26 +1156,26 @@ mod login_cache_tests {
         assert!(cache.exists());
         preferences.with_database(|conn| app_state::put(conn, "lifecycleState", "\"damaged\"")).unwrap();
         let guard = lifecycle.enter(crate::auth_lifecycle::Phase::Login).unwrap();
-        assert!(restore_session_journal(&stale.to_string(), &guard).unwrap().is_none());
-        assert!(!cache.exists());
-        preferences.with_database(|conn| {
-            assert_eq!(SessionStore::read(conn)?.state, crate::login_session_store::LifecycleState::SignedOut);
-            assert_eq!(app_state::get(conn, app_state::SCHEMA_VERSION_KEY)?, Some(app_state::SCHEMA_VERSION.to_string()));
-            assert!(app_state::get(conn, "serverConfig")?.is_some());
-            Ok(())
-        }).unwrap();
-        let id = LoginSessionId::try_from(prepare_fresh_login(preferences, &guard).unwrap()).unwrap();
-        let owner = current_login().unwrap().unwrap();
-        preferences.with_database(|conn| app_state::put(conn, "lifecycleState", "\"damaged\"")).unwrap();
-        // The failed original credential cannot reset a different prepared owner.
         assert!(restore_session_journal(&stale.to_string(), &guard).is_err());
-        assert!(!owner.cancellation().is_cancelled());
-        assert!(cache.exists());
-        assert!(restore_session_journal(&id.to_string(), &guard).unwrap().is_none());
-        assert!(owner.cancellation().is_cancelled());
+        assert_eq!(std::fs::read(&cache).unwrap(), b"old cache");
+        preferences.with_database(|conn| {
+            app_state::put(conn, "lifecycleState", "\"active\"")?;
+            app_state::put(conn, "sessionUuid", &serde_json::to_string(&stale.to_string()).unwrap())
+        }).unwrap();
+        assert_eq!(restore_session_journal(&stale.to_string(), &guard).unwrap_err(), "native session account is required");
+        assert!(reconcile_cold_start_credential(Some(("token", &stale.to_string()))).is_err());
         assert!(current_login().unwrap().is_none());
-        assert!(!cache.exists());
-        preferences.with_database(|conn| app_state::remove(conn, "serverConfig")).unwrap();
+        assert_eq!(std::fs::read(&cache).unwrap(), b"old cache");
+        preferences.with_database(|conn| {
+            assert_eq!(app_state::get(conn, "lifecycleState")?.as_deref(), Some("\"active\""));
+            assert!(app_state::get(conn, "sessionUuid")?.is_some());
+            assert!(app_state::get(conn, "serverConfig")?.is_some());
+            // Explicit test-fixture teardown, not a restoration operation.
+            conn.execute_batch("DELETE FROM app_state;").map_err(|e| e.to_string())?;
+            app_state::put(conn, app_state::SCHEMA_VERSION_KEY, &app_state::SCHEMA_VERSION.to_string())?;
+            SessionStore::initialize(conn, true)
+        }).unwrap();
+        std::fs::remove_file(cache).unwrap();
     }
 
     #[test]
@@ -1289,7 +1283,7 @@ mod login_cache_tests {
             .unwrap();
         preferences_connection()
             .unwrap()
-            .with_database(|conn| SessionStore::activate(conn, &first))
+            .with_database(|conn| SessionStore::activate(conn, &first, &crate::login_session_store::SessionAccount { user_id: 42, ..crate::login_session_store::SessionAccount::fixture() }))
             .unwrap();
         tauri::async_runtime::block_on(native_db_validate_cache()).unwrap();
         tauri::async_runtime::block_on(native_db_recreate_cache()).unwrap();
@@ -1333,7 +1327,7 @@ mod login_cache_tests {
                     [],
                 )
                 .unwrap();
-                SessionStore::activate(conn, &first).unwrap();
+                SessionStore::activate(conn, &first, &crate::login_session_store::SessionAccount { user_id: 42, ..crate::login_session_store::SessionAccount::fixture() }).unwrap();
                 Ok(())
             })
             .unwrap();
@@ -1410,18 +1404,19 @@ mod login_cache_tests {
         }
         initialize_login_cache().unwrap();
         assert!(!first_file.exists());
-        let first_owner = reconcile_cold_start_credential(Some((
+        assert!(reconcile_cold_start_credential(Some((
             "secret-one",
             &first.to_string(),
-        )))
-        .unwrap()
-        .unwrap();
-        assert!(first_owner.assert_active().is_ok());
+        ))).unwrap().is_none());
+        let first_owner = current_login().unwrap().unwrap();
+        assert!(first_owner.assert_active().is_err());
         assert_eq!(first_owner.id(), &first);
-        assert_eq!(first_owner.credential().unwrap(), "secret-one");
+        assert!(first_owner.credential().is_err());
         assert!(capture_database_work().is_err());
         assert!(tauri::async_runtime::block_on(native_db_validate_cache()).is_err());
         tauri::async_runtime::block_on(native_db_recreate_cache()).unwrap();
+        assert_eq!(restore_login_credential("secret-one", &first.to_string()).unwrap(), Some(first.to_string()));
+        assert_eq!(first_owner.credential().unwrap(), "secret-one");
         assert!(std::sync::Arc::ptr_eq(
             &first_owner,
             &active_login().unwrap()
@@ -1569,7 +1564,7 @@ mod login_cache_tests {
             .unwrap();
         preferences
             .with_database(|conn| {
-                SessionStore::activate(conn, &second).unwrap();
+                SessionStore::activate(conn, &second, &crate::login_session_store::SessionAccount::fixture()).unwrap();
                 Ok(())
             })
             .unwrap();
@@ -1609,7 +1604,7 @@ mod login_cache_tests {
                 drop(guard);
                 let owner = login_connection(&id).unwrap();
                 preferences
-                    .with_database(|conn| SessionStore::activate(conn, &id))
+                    .with_database(|conn| SessionStore::activate(conn, &id, &crate::login_session_store::SessionAccount::fixture()))
                     .unwrap();
                 owner.end().unwrap();
                 release_login_connection(&owner).unwrap();
@@ -1672,7 +1667,7 @@ mod login_cache_tests {
         drop(guard);
         let owner = login_connection(&id).unwrap();
         preferences
-            .with_database(|conn| SessionStore::activate(conn, &id))
+            .with_database(|conn| SessionStore::activate(conn, &id, &crate::login_session_store::SessionAccount::fixture()))
             .unwrap();
         owner.end().unwrap();
         release_login_connection(&owner).unwrap();
@@ -1759,7 +1754,7 @@ mod login_cache_tests {
         let owner = login_connection(&id).unwrap();
         preferences_connection()
             .unwrap()
-            .with_database(|conn| SessionStore::activate(conn, &id))
+            .with_database(|conn| SessionStore::activate(conn, &id, &crate::login_session_store::SessionAccount::fixture()))
             .unwrap();
         owner
             .begin_activation()
@@ -1800,7 +1795,7 @@ mod login_cache_tests {
         let successor_owner = login_connection(&successor).unwrap();
         preferences_connection()
             .unwrap()
-            .with_database(|conn| SessionStore::activate(conn, &successor))
+            .with_database(|conn| SessionStore::activate(conn, &successor, &crate::login_session_store::SessionAccount::fixture()))
             .unwrap();
         successor_owner
             .begin_activation()

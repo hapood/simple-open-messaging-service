@@ -70,7 +70,7 @@ export class AuthQrController {
     });
     if (r.sessionToken) setSessionCookies(reply, r.sessionToken);
     return r.sessionToken
-      ? { status: r.status, session_token: r.sessionToken }
+      ? { status: r.status, session_token: r.sessionToken, account: r.account }
       : { status: r.status };
   }
 

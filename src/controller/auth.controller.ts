@@ -87,24 +87,22 @@ export class AuthController {
     const authInfo = req.user;
     if (authInfo.status === 0) {
       // status 0 (success) implies userId is set — see LocalStrategy.validate. Issue the single
-      // long-lived session credential. Lifetime is decided by `trusted` (see SessionTokenService.issue):
-      // trusted → permanent (the native app, or an opted-in desktop); untrusted → sliding 14-day.
+      // long-lived session credential and canonical account under the same transaction.
+      // The user's inactivity policy determines lifetime; client is informational metadata.
       const client: SessionClient = body.client ?? 'web';
-      const session_token = await this.sessionTokens.issue(
-        authInfo.userId!,
-        client,
-        {
+      const { token: session_token, account } =
+        await this.sessionTokens.issueWithAccount(authInfo.userId!, client, {
           device: body.device,
           userAgent,
           ip,
           expectedPasswordHash: authInfo.passwordHash,
-        },
-      );
+        });
       setSessionCookies(reply, session_token);
       // mustChangePassword flags an admin-generated INITIAL password the user must change before the
       // app is usable — the client forces the set-password screen.
       return {
         session_token,
+        account,
         ...(authInfo.mustChangePassword ? { mustChangePassword: true } : {}),
       };
     }

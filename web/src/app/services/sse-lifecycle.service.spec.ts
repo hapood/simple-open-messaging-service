@@ -1,4 +1,5 @@
-import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { provideZonelessChangeDetection, type Signal } from '@angular/core';
+import { SessionStateService } from './session-state.service';
 import { TestBed } from '@angular/core/testing';
 import { Subject } from 'rxjs';
 import { AuthService } from './auth.service';
@@ -14,7 +15,7 @@ import { apiOrigin } from './runtime';
 describe('SseLifecycleService application orchestration', () => {
   const originalOrigin = apiOrigin();
   let auth: {
-    loggedIn: ReturnType<typeof signal<boolean>>;
+    loggedIn: Signal<boolean>;
     isLoggedIn: () => boolean;
     redoLoginAuth: ReturnType<typeof vi.fn>;
     restoreSession: ReturnType<typeof vi.fn>;
@@ -26,13 +27,18 @@ describe('SseLifecycleService application orchestration', () => {
     eventSubject: Subject<any>;
   };
   let onEvent: ReturnType<typeof vi.fn>;
-  let browserOwner: { currentSession: ReturnType<typeof createSessionCacheDescriptor> | null; bindIdentity: ReturnType<typeof vi.fn> };
+  let browserOwner: {
+    currentSession: ReturnType<typeof createSessionCacheDescriptor> | null;
+    bindIdentity: ReturnType<typeof vi.fn>;
+  };
+
+  let session: SessionStateService;
 
   beforeEach(() => {
-    const loggedIn = signal(false);
+    session = new SessionStateService();
     auth = {
-      loggedIn,
-      isLoggedIn: () => loggedIn(),
+      loggedIn: session.loggedIn,
+      isLoggedIn: () => session.isLoggedIn(),
       redoLoginAuth: vi.fn(),
       restoreSession: vi.fn(async () => {}),
     };
@@ -43,12 +49,16 @@ describe('SseLifecycleService application orchestration', () => {
       eventSubject: new Subject(),
     };
     onEvent = vi.fn();
-    browserOwner = { currentSession: null, bindIdentity: vi.fn().mockResolvedValue(undefined) };
+    browserOwner = {
+      currentSession: null,
+      bindIdentity: vi.fn().mockResolvedValue(undefined),
+    };
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         { provide: BROWSER_SESSION, useValue: browserOwner },
         { provide: AuthService, useValue: auth },
+        { provide: SessionStateService, useValue: session },
         { provide: ThreadRepository, useValue: {} },
         { provide: WebsocketService, useValue: ws },
         { provide: PushRegistrationService, useValue: { onEvent } },
@@ -61,14 +71,17 @@ describe('SseLifecycleService application orchestration', () => {
   afterEach(() => {
     TestBed.resetTestingModule();
     apiOrigin.set(originalOrigin);
+    document.cookie = 'logged_in=; Max-Age=0; Path=/';
   });
 
-  it('owns login/logout and origin changes without starting a logged-out stream', () => {
+  it('owns admission, clearing, and origin changes without trusting a cookie hint', () => {
+    document.cookie = 'logged_in=1; Path=/';
+    expect(session.hasBrowserSessionHint()).toBe(true);
     expect(ws.connect).not.toHaveBeenCalled();
     apiOrigin.set('http://localhost:4101');
     TestBed.tick();
     expect(ws.connect).not.toHaveBeenCalled();
-    auth.loggedIn.set(true);
+    session.admit({ userId: 42, account: 'me', namespaceId: 0 });
     TestBed.tick();
     expect(ws.connect).toHaveBeenCalledOnce();
     ws.disconnect.mockClear();
@@ -76,9 +89,13 @@ describe('SseLifecycleService application orchestration', () => {
     TestBed.tick();
     expect(ws.disconnect).toHaveBeenCalledOnce();
     expect(ws.connect).toHaveBeenCalledTimes(2);
-    auth.loggedIn.set(false);
+    session.clear();
     TestBed.tick();
     expect(ws.disconnect).toHaveBeenCalledTimes(2);
+    expect(session.hasBrowserSessionHint()).toBe(true);
+    apiOrigin.set('http://localhost:4103');
+    TestBed.tick();
+    expect(ws.connect).toHaveBeenCalledTimes(2);
   });
 
   it('subscribes before restoration and routes forced logout and HELLO to their owners', async () => {
@@ -86,12 +103,21 @@ describe('SseLifecycleService application orchestration', () => {
     browserOwner.currentSession = session;
     TestBed.inject(SessionLifecycleService).bindSession(session.id);
     auth.restoreSession.mockImplementation(async () => {
-      ws.eventSubject.next({ event: 'HELLO', data: { userId: 42, sessionId: 11 } });
+      ws.eventSubject.next({
+        event: 'HELLO',
+        data: { userId: 42, sessionId: 11 },
+      });
       ws.forcedLogout$.next('device_revoke');
     });
     await TestBed.inject(SseLifecycleService).restoreSession();
-    expect(browserOwner.bindIdentity).toHaveBeenCalledWith({ userId: 42, serverSessionId: 11 });
-    expect(onEvent).toHaveBeenCalledWith('HELLO', { userId: 42, sessionId: 11 });
+    expect(browserOwner.bindIdentity).toHaveBeenCalledWith({
+      userId: 42,
+      serverSessionId: 11,
+    });
+    expect(onEvent).toHaveBeenCalledWith('HELLO', {
+      userId: 42,
+      sessionId: 11,
+    });
     expect(auth.redoLoginAuth).toHaveBeenCalledExactlyOnceWith();
     TestBed.resetTestingModule();
     ws.forcedLogout$.next('late');

@@ -25,8 +25,8 @@ import {
  * so `globalThis.Worker` is swapped for {@link FakeWorker} before each test. The fake records itself as the
  * "live" worker so a test can `emit(...)` the exact `ToMain` messages the real worker posts (`state`,
  * `reconnect-in`) and assert what the facade did with them — driving the same sink path the production
- * transport uses, not a mock of it. Credential-free session state and its presence cookie are set
- * authenticated so the connect-on-boot guard fires and the transport actually starts).
+ * transport uses, not a mock of it. A credential-free account is admitted before the explicit
+ * connect call; a browser presence cookie alone must never authorize the transport.
  */
 
 /** A drop-in `Worker` stub: captures the instance so a test can push worker→main messages into the
@@ -59,7 +59,7 @@ let liveWorker: FakeWorker | undefined;
 describe('WebsocketService (reconnect countdown clock)', () => {
   let ws: WebsocketService;
 
-  function createRuntime(sessionId?: LoginSessionId): void {
+  function createRuntime(sessionId?: LoginSessionId, admit = true): void {
     TestBed.configureTestingModule({
       providers: [
         { provide: PushRegistrationService, useValue: { onEvent: vi.fn() } },
@@ -67,11 +67,16 @@ describe('WebsocketService (reconnect countdown clock)', () => {
         WebsocketService,
       ],
     });
-    document.cookie = 'logged_in=1; Path=/';
     if (sessionId) {
       TestBed.inject(SessionLifecycleService).bindSession(sessionId);
     }
-    TestBed.inject(SessionStateService).setAuthenticated(true);
+    if (admit) {
+      TestBed.inject(SessionStateService).admit({
+        userId: 42,
+        account: 'me',
+        namespaceId: 0,
+      });
+    }
     ws = TestBed.inject(WebsocketService);
     ws.connect();
     // Transport mechanics are driven explicitly; application lifecycle is tested separately.
@@ -93,6 +98,30 @@ describe('WebsocketService (reconnect countdown clock)', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     vi.unstubAllGlobals();
     liveWorker = undefined;
+  });
+
+  it('requires admission to connect even when the browser presence cookie survives clearing', () => {
+    TestBed.resetTestingModule();
+    liveWorker = undefined;
+    document.cookie = 'logged_in=1; Path=/';
+    createRuntime(undefined, false);
+    const session = TestBed.inject(SessionStateService);
+    expect(session.hasBrowserSessionHint()).toBe(true);
+    expect(liveWorker).toBeUndefined();
+    expect(ws.state()).toBe('closed');
+
+    session.admit({ userId: 42, account: 'me', namespaceId: 0 });
+    ws.connect();
+    expect(liveWorker).toBeInstanceOf(FakeWorker);
+    expect(ws.state()).toBe('connecting');
+
+    ws.disconnect();
+    session.clear();
+    liveWorker = undefined;
+    ws.connect();
+    expect(session.hasBrowserSessionHint()).toBe(true);
+    expect(liveWorker).toBeUndefined();
+    expect(ws.state()).toBe('closed');
   });
 
   it('ignores callbacks from an invalidated connection after a new connection starts', () => {

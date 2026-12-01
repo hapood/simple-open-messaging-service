@@ -15,7 +15,7 @@ import {
   type MessageQueryCursorData,
   type MessageQueryPage,
 } from './message.service';
-import { UserService } from './user.service';
+import { SessionStateService } from './session-state.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { Message, MediaStatus } from './model';
 import { isTauri, tauriInvoke } from './runtime';
@@ -123,7 +123,7 @@ export class MessageRepository {
   private readonly webdb = inject(WebdbService);
   private readonly ws = inject(WebsocketService);
   private readonly msg = inject(MsgService);
-  private readonly userService = inject(UserService);
+  private readonly sessionState = inject(SessionStateService);
 
   /**
    * Fires `{threadId, seq}` after a durable thread content head advances. Each {@link HttpItemSource}
@@ -172,7 +172,7 @@ export class MessageRepository {
   private readonly maxSeenSeq = new Map<number, number>();
   /** Shared finite upper bound for a newer walk. Reconnect clears it because frames may be missing. */
   private readonly newerTruncateSeq = new Map<number, number>();
-  /** Previous sessionProfile id seen by the session-end effect (null = no logged-in user). */
+  /** Previous admitted account id seen by the session-end effect (null = no session). */
   private prevSessionId: number | null = null;
 
   /**
@@ -188,7 +188,7 @@ export class MessageRepository {
     const scope = this.sessionLifecycle.capture();
     if (!isTauri())
       throw new Error('native message history requested outside Tauri');
-    const userId = this.userService.sessionUserId();
+    const userId = this.sessionState.account()?.userId ?? null;
     if (userId === null)
       throw new Error('native message history requested without a session');
     const liveHead = Math.max(
@@ -430,7 +430,7 @@ export class MessageRepository {
     signal?: AbortSignal,
   ): Promise<ProjectedWindowItem<Message>[]> {
     if (isTauri()) {
-      const userId = this.userService.sessionUserId();
+      const userId = this.sessionState.account()?.userId ?? null;
       if (userId === null) throw new Error('missing session user id');
       signal?.throwIfAborted();
       const result = await tauriInvoke<ProjectedWindowItem<Message>[]>(
@@ -486,7 +486,7 @@ export class MessageRepository {
     signal?: AbortSignal,
   ): Promise<EntrySeamEvaluation> {
     if (isTauri()) {
-      const userId = this.userService.sessionUserId();
+      const userId = this.sessionState.account()?.userId ?? null;
       if (userId === null) throw new Error('missing session user id');
       signal?.throwIfAborted();
       const result = await tauriInvoke<EntrySeamEvaluation>(
@@ -558,7 +558,7 @@ export class MessageRepository {
         return;
       }
       if (isTauri()) {
-        const userId = this.userService.sessionUserId();
+        const userId = this.sessionState.account()?.userId ?? null;
         if (userId === null) {
           scope.cancel();
           return;
@@ -1141,9 +1141,9 @@ export class MessageRepository {
     // backend-probe each session", so it must not survive an account switch (a stale ceiling from the
     // previous user could make getNewer falsely report the cache reached its ceiling). The IDB messages
     // store is per-user and wiped by WebdbService; this clears the in-memory ceiling. Driven by the same
-    // sessionProfile signal the other session-scoped caches watch.
+    // admitted account signal the other session-scoped caches watch.
     effect(() => {
-      const id = this.userService.sessionProfile()?.id ?? null;
+      const id = this.sessionState.account()?.userId ?? null;
       if (id === this.prevSessionId) return;
       this.prevSessionId = id;
       if (id === null) this.reset();

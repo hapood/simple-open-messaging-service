@@ -1,5 +1,6 @@
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { TestBed } from '@angular/core/testing';
+import type { StoredDownloadRecord } from './download-history-storage';
 import { WebdbService } from './webdb.service';
 import { BrowserDownloadAdapter, DOWNLOAD_ADAPTER, DownloadService, type DownloadAdapter, type DownloadTaskEvent } from './download.service';
 
@@ -7,6 +8,43 @@ const request = { threadId: 10, path: '/uploads/file.bin', filename: 'file.bin',
 
 describe('browser download delegation', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['invalidate', 'resolve'],
+    ['invalidate', 'reject'],
+    ['destroy', 'resolve'],
+    ['destroy', 'reject'],
+  ] as const)('does not publish late history after %s (%s)', async (ending, outcome) => {
+    let resolve!: (rows: StoredDownloadRecord[]) => void;
+    let reject!: (error: Error) => void;
+    const downloadRecords = vi.fn(() => new Promise<StoredDownloadRecord[]>((yes, no) => {
+      resolve = yes;
+      reject = no;
+    }));
+    TestBed.configureTestingModule({ providers: [
+      { provide: WebdbService, useValue: { downloadRecords } },
+    ] });
+    const service = TestBed.inject(DownloadService);
+    const events: DownloadTaskEvent[] = [];
+    service.watchAll().subscribe(event => events.push(event));
+    if (ending === 'invalidate') TestBed.inject(SessionLifecycleService).invalidateSession();
+    else TestBed.resetTestingModule();
+    if (outcome === 'resolve') resolve([{ ...request, id: 'old', phase: 'completed', error: null, destination: null, loaded: 1, total: 1 }]);
+    else reject(new Error('account cache lifetime expired'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(events).toEqual([{ type: 'snapshot', tasks: [] }]);
+  });
+
+  it('reports real history read errors rather than leaving an unhandled rejection', async () => {
+    const failure = new Error('history read failed');
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    TestBed.configureTestingModule({ providers: [
+      { provide: WebdbService, useValue: { downloadRecords: vi.fn().mockRejectedValue(failure) } },
+    ] });
+    TestBed.inject(DownloadService);
+    TestBed.tick();
+    await vi.waitFor(() => expect(warning).toHaveBeenCalledWith('[download] history restoration failed', failure));
+  });
 
   it('clicks synchronously without fetching a Blob and removes its anchor', async () => {
     const fetchSpy = vi.spyOn(window, 'fetch');

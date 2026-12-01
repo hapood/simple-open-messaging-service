@@ -58,6 +58,7 @@ describe('WebPushService device ID', () => {
     lifecycle.bindSession(session.id);
     vi.spyOn(SessionStore.prototype, 'read').mockResolvedValue({
       lifecycleState: 'active',
+      account: { userId: 1, account: 'me', namespaceId: 0 },
       session,
       identity: null,
     });
@@ -85,6 +86,7 @@ describe('WebPushService device ID', () => {
         createRuntime(successor.id);
         return {
           lifecycleState: 'active',
+      account: { userId: 1, account: 'me', namespaceId: 0 },
           session,
           identity: { userId: 1, serverSessionId: 2 },
         };
@@ -96,6 +98,7 @@ describe('WebPushService device ID', () => {
     expect(read).toHaveBeenCalledTimes(1);
     read.mockResolvedValue({
       lifecycleState: 'active',
+      account: { userId: 1, account: 'me', namespaceId: 0 },
       session: successor,
       identity: { userId: 1, serverSessionId: 3 },
     });

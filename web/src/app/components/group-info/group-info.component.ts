@@ -36,7 +36,7 @@ import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { FormsModule } from '@angular/forms';
 import { TranslocoService, TranslocoPipe } from '@jsverse/transloco';
 import { GroupService } from '../../services/group.service';
-import { UserService } from '../../services/user.service';
+import { SessionStateService } from '../../services/session-state.service';
 import { ConversationListService } from '../../services/conversation-list.service';
 import { ConversationItem } from '../../services/model';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
@@ -112,7 +112,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
   private readonly nav = inject(NavStateMachineService);
   private readonly groupService = inject(GroupService);
   private readonly memberProfiles = inject(MemberProfileRepository);
-  private readonly userService = inject(UserService);
+  private readonly sessionState = inject(SessionStateService);
   private readonly convList = inject(ConversationListService);
   private readonly routeService = inject(RouteService);
   private readonly http = inject(HttpClient);
@@ -198,9 +198,9 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     this.descEdit.set(limitUnicodeCodePoints(value, this.DESC_MAX));
   }
 
-  readonly myUserId = computed(() => this.userService.sessionProfile()?.id);
+  readonly myUserId = computed(() => this.sessionState.account()?.userId);
   readonly sessionAccount = computed(
-    () => this.userService.sessionProfile()?.account,
+    () => this.sessionState.account()?.account,
   );
   /** The caller's role is the current user's thread-feed projection. */
   readonly myRole = computed<Role | null>(() => {
@@ -449,7 +449,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
 
   /** Whether the caller has any action available on this member row. */
   canActOn(m: ResolvedMemberProfile): boolean {
-    const me = this.userService.sessionProfile();
+    const me = this.sessionState.account();
     if (
       me !== undefined &&
       m.account === me.account &&

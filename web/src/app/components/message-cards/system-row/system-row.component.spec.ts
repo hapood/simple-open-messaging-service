@@ -20,7 +20,7 @@ import { ProfileRepository } from '../../../services/profile-store.service';
 import { ProfileNamespaceRepository } from '../../../services/profile-namespace-store.service';
 import { WebdbService } from '../../../services/webdb.service';
 import { ConversationListService } from '../../../services/conversation-list.service';
-import { UserService } from '../../../services/user.service';
+import { SessionStateService } from '../../../services/session-state.service';
 import type { SystemMessageItem } from '../chat-item';
 import { SystemRowComponent } from './system-row.component';
 
@@ -87,9 +87,9 @@ describe('SystemRowComponent', () => {
       providers: [
         provideZonelessChangeDetection(),
         {
-          provide: UserService,
+          provide: SessionStateService,
           useValue: {
-            sessionProfile: signal({
+            account: signal({
               account: 'me',
               namespaceId: 0,
               profileRev: 0,

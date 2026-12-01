@@ -6,6 +6,7 @@ import { namespaceDisplayDomain } from './profile-namespace-domain';
 import { ProfileNamespaceRepository } from './profile-namespace-store.service';
 import { MsgService } from './message.service';
 import { UserService } from './user.service';
+import { SessionStateService } from './session-state.service';
 import { PopupType, RouteService } from './route.service';
 import { ToastService } from './toast.service';
 import type { ChatMsgData } from '../components/message-cards/chat-item';
@@ -17,20 +18,21 @@ import { uuid } from '../lib/uuid';
 export class ContactCardShareService {
   private readonly messages = inject(MsgService);
   private readonly users = inject(UserService);
+  private readonly sessionState = inject(SessionStateService);
   private readonly route = inject(RouteService);
   private readonly toast = inject(ToastService);
   private readonly transloco = inject(TranslocoService);
   private readonly profileNamespaces = inject(ProfileNamespaceRepository);
 
   open(chat: ConversationItem): void {
-    const self = this.users.sessionProfile();
+    const self = this.sessionState.account();
     if (!self) return;
     void this.openResolved(chat, self);
   }
 
   private async openResolved(
     chat: ConversationItem,
-    self: ReturnType<UserService['sessionProfile']>,
+    self: ReturnType<SessionStateService['account']>,
   ): Promise<void> {
     if (!self) return;
     const isGroup = chat.type === 'GROUP';
@@ -64,7 +66,7 @@ export class ContactCardShareService {
         namespaceId: self.namespaceId,
       }),
       isSelf: true,
-      name: self.name,
+      name: this.users.sessionProfile()?.name || self.account,
       text: content,
       time: '',
       contentType: 'CONTACT_CARD',

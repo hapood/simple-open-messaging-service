@@ -4,7 +4,10 @@ import argon2 from 'argon2';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service.js';
 import { account as accountTable, loginCode } from '../database/schema.js';
-import { SessionTokenService } from './session-token.service.js';
+import {
+  SessionTokenService,
+  type SessionAccount,
+} from './session-token.service.js';
 import { SettingsService } from '../settings/settings.service.js';
 import {
   BruteForceService,
@@ -164,7 +167,11 @@ export class OtpLoginService {
       ip?: string;
       client?: 'app' | 'web' | 'desktop';
     },
-  ): Promise<{ token: string; mustChangePassword: boolean }> {
+  ): Promise<{
+    token: string;
+    account: SessionAccount;
+    mustChangePassword: boolean;
+  }> {
     const acct = normalizeAccount(account);
     // Account-dimension brute-force lock (the IP dimension is the OTP rate-limit policy). A locked account is
     // rejected before any code lookup — RATE_LIMITED surfaces it so a legitimate user knows to wait / get a
@@ -266,13 +273,14 @@ export class OtpLoginService {
     }
 
     const client = opts.client ?? 'app';
-    const token = await this.sessionTokens.issue(user.id, client, {
-      expectedPasswordHash: user.hashPwd,
-      disallowAdmin: true,
-      device: opts.device,
-      userAgent: opts.userAgent,
-      ip: opts.ip,
-    });
+    const { token, account: identity } =
+      await this.sessionTokens.issueWithAccount(user.id, client, {
+        expectedPasswordHash: user.hashPwd,
+        disallowAdmin: true,
+        device: opts.device,
+        userAgent: opts.userAgent,
+        ip: opts.ip,
+      });
     // Record the produced session id on the code for audit (best-effort link; never the token value).
     const sessionId = await this.sessionTokens.idOfToken(token);
     if (sessionId !== null) {
@@ -283,7 +291,11 @@ export class OtpLoginService {
         .catch(() => {});
     }
     this.bruteForce.clearFailures(BAN_DIM_OTP, acct); // success clears the account's OTP failure history
-    return { token, mustChangePassword: user.mustChangePassword };
+    return {
+      token,
+      account: identity,
+      mustChangePassword: user.mustChangePassword,
+    };
   }
 
   /** Audit list of a user's login codes — never the codeHash or token value; producedSessionId links into

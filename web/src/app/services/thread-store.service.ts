@@ -27,6 +27,7 @@ import {
 } from '../../../../shared/profile-demand';
 import { ProfileRepository } from './profile-store.service';
 import { UserService } from './user.service';
+import { SessionStateService } from './session-state.service';
 import { WebsocketService } from './websocket.service';
 import { MessageRepository } from './message-repository.service';
 import {
@@ -80,6 +81,7 @@ export class ThreadRepository {
   private readonly webdb = inject(WebdbService);
   private readonly profiles = inject(ProfileRepository);
   private readonly userService = inject(UserService);
+  private readonly sessionState = inject(SessionStateService);
   private readonly ws = inject(WebsocketService);
   private readonly messageRepo = inject(MessageRepository);
   private readonly memberProfiles = inject(MemberProfileRepository);
@@ -99,7 +101,7 @@ export class ThreadRepository {
     ThreadAttentionProjection
   >({
     read: async (threadId) => {
-      const me = this.userService.sessionProfile();
+      const me = this.sessionState.account();
       if (!this.threadStates.has(threadId) || !me) return;
       return this.webdb.projectThreadAttention(threadId, {
         account: me.account,
@@ -342,7 +344,7 @@ export class ThreadRepository {
     // Later login admission requires a new app; this effect never reactivates one.
     effect(() => {
       if (this.appData.signal.aborted) return;
-      if (this.userService.sessionProfile())
+      if (this.sessionState.account())
         for (const threadId of this.threadStates.keys())
           void this.projectThreadAttention(threadId);
     });

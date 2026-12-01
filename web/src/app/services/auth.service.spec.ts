@@ -138,7 +138,6 @@ describe('AuthService (session-token contract, browser path)', () => {
         {
           provide: UserService,
           useValue: {
-            prepareFreshCache: vi.fn().mockName('prepareFreshCache'),
             sessionProfile: () => undefined,
             resetSessionState: vi.fn(),
             restoreWebdb: vi
@@ -195,14 +194,14 @@ describe('AuthService (session-token contract, browser path)', () => {
     expect(typeof req.request.body.device).toBe('string');
     expect(req.request.body.device.length).toBeGreaterThan(0);
 
-    req.flush({ code: 0, message: 'ok', data: { session_token: 'st-1' } });
+    req.flush({ code: 0, message: 'ok', data: { session_token: 'st-1', account: { userId: 1, account: 'alice', namespaceId: 0 } } });
     await done;
     expect(closeNotification).toHaveBeenCalledTimes(1);
     // Pure-httpOnly browser: the token lives in the (JS-unreadable) httpOnly cookie the backend set — JS
     // NEVER holds it (there is no sessionToken surface at all). Login state rides the non-httpOnly
     // `logged_in` presence cookie, which HttpTestingController doesn't set, so isLoggedIn() stays false
     // until we simulate the backend setting it.
-    expect(svc.isLoggedIn()).toBe(false);
+    expect(svc.isLoggedIn()).toBe(true);
     document.cookie = 'logged_in=1; Path=/';
     expect(svc.isLoggedIn()).toBe(true);
   });
@@ -275,10 +274,10 @@ describe('AuthService (session-token contract, browser path)', () => {
     // Simulate a logged-in browser: the backend set the `logged_in` presence cookie at login; the session
     // token is JS-unreadable (httpOnly), so logout identifies the session via the cookie, not a JS-held token.
     document.cookie = 'logged_in=1; Path=/';
-    expect(svc.isLoggedIn()).toBe(true);
+    expect(svc.isLoggedIn()).toBe(false);
 
     await TestBed.inject(BROWSER_SESSION)!.authenticate((signal) =>
-      TestBed.inject(BROWSER_SESSION)!.activate(signal),
+      TestBed.inject(BROWSER_SESSION)!.activate(signal, { userId: 1, account: 'alice', namespaceId: 0 }),
     );
     const done = firstValueFrom(svc.logout());
     expect(TestBed.inject(AppDataLifetime).signal.aborted).toBe(true);
@@ -302,7 +301,7 @@ describe('AuthService (session-token contract, browser path)', () => {
 
   it('waits for explicit local-only consent after HTTP failure before unsubscribing', async () => {
     const browser = TestBed.inject(BROWSER_SESSION)!;
-    await browser.authenticate((signal) => browser.activate(signal));
+    await browser.authenticate((signal) => browser.activate(signal, { userId: 1, account: 'alice', namespaceId: 0 }));
     document.cookie = 'logged_in=1; Path=/';
     let decide!: (choice: 'localOnly') => void;
     const decision = vi
@@ -334,7 +333,7 @@ describe('AuthService (session-token contract, browser path)', () => {
 
   it('sends another revocation only after an explicit retry decision', async () => {
     const browser = TestBed.inject(BROWSER_SESSION)!;
-    await browser.authenticate((signal) => browser.activate(signal));
+    await browser.authenticate((signal) => browser.activate(signal, { userId: 1, account: 'alice', namespaceId: 0 }));
     document.cookie = 'logged_in=1; Path=/';
     let decide!: (choice: 'retry') => void;
     const decision = vi
@@ -367,7 +366,7 @@ describe('AuthService (session-token contract, browser path)', () => {
   it('waits for local handles to close before remote logout', async () => {
     document.cookie = 'logged_in=1; Path=/';
     await TestBed.inject(BROWSER_SESSION)!.authenticate((signal) =>
-      TestBed.inject(BROWSER_SESSION)!.activate(signal),
+      TestBed.inject(BROWSER_SESSION)!.activate(signal, { userId: 1, account: 'alice', namespaceId: 0 }),
     );
     let finishCacheClear!: () => void;
     const cacheClear = new Promise<void>((resolve) => {
@@ -395,7 +394,7 @@ describe('AuthService (session-token contract, browser path)', () => {
   it('stays signed out and reports local resource release failure', async () => {
     document.cookie = 'logged_in=1; Path=/';
     await TestBed.inject(BROWSER_SESSION)!.authenticate((signal) =>
-      TestBed.inject(BROWSER_SESSION)!.activate(signal),
+      TestBed.inject(BROWSER_SESSION)!.activate(signal, { userId: 1, account: 'alice', namespaceId: 0 }),
     );
     vi.spyOn(TestBed.inject(WebdbService), 'close').mockRejectedValueOnce(
       new Error('cache busy'),
@@ -460,7 +459,7 @@ describe('AuthService (session-token contract, browser path)', () => {
           httpMock.expectOne((r) => /auth\/login$/.test(r.url)),
         );
         document.cookie = 'logged_in=1; Path=/';
-        req.flush({ code: 0, data: { session_token: 'next-token' } });
+        req.flush({ code: 0, data: { session_token: 'next-token', account: { userId: 1, account: 'alice', namespaceId: 0 } } });
       }
       await next;
       expect(svc.isLoggedIn()).toBe(action === 'login');

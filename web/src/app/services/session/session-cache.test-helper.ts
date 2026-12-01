@@ -15,7 +15,7 @@ export async function prepareTestSessionCache(): Promise<SessionCacheDescriptor>
     await store.initialize();
     await store.configure({ primary: location.origin });
     const cache = createSessionCacheDescriptor();
-    await store.activate(cache.id);
+    await store.activate(cache.id, { userId: 1, account: 'me', namespaceId: 0 });
     return cache;
   } finally {
     await new PreferenceStorage().close();

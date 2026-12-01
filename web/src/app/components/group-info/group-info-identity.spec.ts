@@ -7,7 +7,7 @@ import { GroupInfoComponent } from './group-info.component';
 import { NavStateMachineService } from '../../services/nav-state.service';
 import { GroupService } from '../../services/group.service';
 import { MemberProfileRepository } from '../../services/member-profile-store.service';
-import { UserService } from '../../services/user.service';
+import { SessionStateService } from '../../services/session-state.service';
 import { ConversationListService } from '../../services/conversation-list.service';
 import { RouteService } from '../../services/route.service';
 import { ToastService } from '../../services/toast.service';
@@ -64,7 +64,7 @@ describe('GroupInfoComponent reactive display identity', () => {
           NavStateMachineService,
           GroupService,
           MemberProfileRepository,
-          UserService,
+          SessionStateService,
           RouteService,
           HttpClient,
           TranslocoService,
@@ -72,12 +72,27 @@ describe('GroupInfoComponent reactive display identity', () => {
           MESSAGE_THREAD_ADAPTER,
           ContactCardShareService,
         ].map((provide) => ({ provide, useValue: {} })),
+        {
+          provide: SessionStateService,
+          useValue: {
+            account: signal({ userId: 1, account: 'me', namespaceId: 0 }),
+          },
+        },
         { provide: ConversationListService, useValue: { items, activeThreadId } },
         { provide: ProfileNamespaceRepository, useValue: { resolve } },
       ],
     });
     component = TestBed.runInInjectionContext(() => new GroupInfoComponent());
     TestBed.tick();
+  });
+
+  it('identifies self before display hydration and excludes self from member actions', () => {
+    expect(component.myUserId()).toBe(1);
+    expect(component.sessionAccount()).toBe('me');
+    vi.spyOn(component, 'myRole').mockReturnValue('OWNER');
+    const member = { account: 'me', namespaceId: 0, role: 'MEMBER' } as Parameters<GroupInfoComponent['canActOn']>[0];
+    expect(component.canActOn(member)).toBe(false);
+    expect(component.canActOn({ ...member, namespaceId: 7 })).toBe(true);
   });
 
   it('resolves the home-view pair and follows domain rebinds and archival', () => {

@@ -8,6 +8,8 @@ import { MemorySessionStorage as MemoryStorage } from './session-store.test-help
 import { DatabaseRestorationError } from './database-restoration-error';
 import { SessionSupersededError } from './session-identity';
 
+const account = { userId: 1, account: 'me', namespaceId: 0 };
+
 function setup(storage = new MemoryStorage()) {
   const resources = {
     close: vi.fn(async () => {}),
@@ -15,6 +17,7 @@ function setup(storage = new MemoryStorage()) {
     restore: vi.fn(
       async (
         _session: import('./session-identity').SessionCacheDescriptor,
+        _account: typeof account,
         _signal: AbortSignal,
       ) => {},
     ),
@@ -42,16 +45,51 @@ function deferred() {
   return { promise, resolve };
 }
 async function login(owner: BrowserSessionOwner) {
-  await owner.authenticate((signal) => owner.activate(signal));
+  await owner.authenticate((signal) => owner.activate(signal, account));
   return owner.currentSession!;
 }
 afterEach(() => vi.useRealTimers());
 
 describe('browser app-state owner', () => {
+  it('rejects login without confirmed identity before initializing or publishing', async () => {
+    const { owner, resources, publish } = setup();
+    await expect(owner.authenticate((signal) => owner.activate(signal, undefined as never)))
+      .rejects.toThrow('Invalid session account');
+    expect(resources.initialize).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('publishes fresh identity only after account storage is ready', async () => {
+    const { owner, resources, publish, sessionStore } = setup();
+    const ready = deferred();
+    resources.initialize.mockReturnValueOnce(ready.promise);
+    const pending = login(owner);
+    await vi.waitFor(() => expect(resources.initialize).toHaveBeenCalledOnce());
+    expect(publish).not.toHaveBeenCalled();
+    expect(owner.currentSession).toBeNull();
+    expect((await sessionStore.read()).lifecycleState).toBe('signed-out');
+    ready.resolve();
+    const session = await pending;
+    expect(publish).toHaveBeenCalledExactlyOnceWith(session, account);
+    expect((await sessionStore.read()).account).toEqual(account);
+  });
+
+  it('rejects an active record without account identity without deleting its cache', async () => {
+    const original = setup();
+    await login(original.owner);
+    original.storage.state.delete('sessionAccount');
+    const restored = setup(original.storage);
+    const before = structuredClone(original.storage.state);
+    await expect(restored.owner.restore(true)).rejects.toBeInstanceOf(DatabaseRestorationError);
+    expect(restored.publish).not.toHaveBeenCalled();
+    expect(restored.resources.delete).not.toHaveBeenCalled();
+    expect(restored.storage.state).toEqual(before);
+  });
+
   it('invalidates once and deletes the fixed cache on explicit local logout', async () => {
     const { owner, resources, invalidate, sessionStore } = setup();
     const session = await login(owner);
-    expect(resources.initialize).toHaveBeenCalledExactlyOnceWith(session);
+    expect(resources.initialize).toHaveBeenCalledExactlyOnceWith(session, account, expect.any(AbortSignal));
     resources.delete.mockClear();
     await owner.end();
     expect(owner.currentSession).toBeNull();
@@ -72,7 +110,7 @@ describe('browser app-state owner', () => {
     resources.delete.mockClear();
     await owner.authenticate(async (signal) => {
       expect(resources.delete).toHaveBeenCalledOnce();
-      await owner.activate(signal);
+      await owner.activate(signal, account);
     });
     expect(owner.currentSession).not.toBeNull();
   });
@@ -98,7 +136,7 @@ describe('browser app-state owner', () => {
       expect(restarted.resources.delete).toHaveBeenCalledOnce(),
     );
     const request = vi.fn(async (signal: AbortSignal) =>
-      restarted.owner.activate(signal),
+      restarted.owner.activate(signal, account),
     );
     const signingIn = restarted.owner.authenticate(request);
     expect(request).not.toHaveBeenCalled();
@@ -136,7 +174,7 @@ describe('browser app-state owner', () => {
     const { owner, resources } = setup(original.storage);
     const read = deferred();
     const deletion = deferred();
-    resources.restore.mockImplementationOnce(async (_session, signal) => {
+    resources.restore.mockImplementationOnce(async (_session, _account, signal) => {
       await read.promise;
       expect(signal.aborted).toBe(true);
     });
@@ -200,6 +238,7 @@ describe('browser app-state owner', () => {
     expect(restored.resources.delete).not.toHaveBeenCalled();
     expect(restored.resources.restore).toHaveBeenCalledWith(
       session,
+      account,
       expect.any(AbortSignal),
     );
   });
@@ -303,7 +342,7 @@ describe('browser app-state owner', () => {
     await entered.promise;
     const ending = owner.end();
     const request = vi.fn(async (signal: AbortSignal) =>
-      owner.activate(signal),
+      owner.activate(signal, account),
     );
     const signingIn = owner.authenticate(request);
     expect(request).not.toHaveBeenCalled();
@@ -326,7 +365,7 @@ describe('browser app-state owner', () => {
     expect(owner.end()).toBe(ending);
     await entered.promise;
     const request = vi.fn(async (signal: AbortSignal) =>
-      owner.activate(signal),
+      owner.activate(signal, account),
     );
     const signingIn = owner.authenticate(request);
     await Promise.resolve();
@@ -426,7 +465,7 @@ describe('browser app-state owner', () => {
     const signingIn = owner.authenticate(async (signal) => {
       entered.resolve();
       await response.promise;
-      await owner.activate(signal);
+      await owner.activate(signal, account);
     });
     const rejected = expect(signingIn).rejects.toThrow(SessionSupersededError);
     await entered.promise;
@@ -440,7 +479,7 @@ describe('browser app-state owner', () => {
     const { owner } = setup();
     const first = login(owner);
     const rejected = expect(
-      owner.authenticate((signal) => owner.activate(signal)),
+      owner.authenticate((signal) => owner.activate(signal, account)),
     ).rejects.toThrow(SessionSupersededError);
     const session = await first;
     await rejected;

@@ -49,7 +49,7 @@ import {
   type NativeMessageHistoryDemand,
   type NativeMessageHistoryResult,
 } from '../../services/message-repository.service';
-import { UserService } from '../../services/user.service';
+import { SessionStateService } from '../../services/session-state.service';
 import { failedMatchingIntentIds, ThreadSendOutbox } from '../../services/thread-send-outbox.service';
 import { ProfileRepository } from '../../services/profile-store.service';
 import { messageAuthorAvatarProfile } from '../../services/avatar-profile-ref';
@@ -141,7 +141,6 @@ export class HttpItemSource implements CbSource<ChatItemData> {
     {
       name: string;
       account: string;
-      isSelf: boolean;
       avatarIdentityId?: string;
     }
   >();
@@ -156,7 +155,6 @@ export class HttpItemSource implements CbSource<ChatItemData> {
     {
       name: string;
       account: string;
-      isSelf: boolean;
       avatarIdentityId: string;
     }
   >();
@@ -192,7 +190,7 @@ export class HttpItemSource implements CbSource<ChatItemData> {
     private readonly conv: ConversationItem,
     private readonly entryReadSeq: number,
     private readonly repo: MessageRepository,
-    private readonly userService: UserService,
+    private readonly sessionState: SessionStateService,
     private readonly outbox: ThreadSendOutbox,
     private readonly live: HttpItemSourceLiveOpts,
     private readonly messages: MsgService,
@@ -1019,12 +1017,9 @@ export class HttpItemSource implements CbSource<ChatItemData> {
   }
 
   private isSelfAddress(account: string, namespaceId: number): boolean {
-    const self = this.userService.sessionProfile();
-    return (
-      self !== undefined &&
-      self.account === account &&
-      namespaceId === self.namespaceId
-    );
+    const self = this.sessionState.account();
+    if (!self) throw new Error('Message presentation requires an admitted account');
+    return self.account === account && namespaceId === self.namespaceId;
   }
 
   private creatorKey(creator: Message['creator']): string {
@@ -1068,7 +1063,7 @@ export class HttpItemSource implements CbSource<ChatItemData> {
         body,
         selfMentionIdentity(
           this.conv,
-          this.userService.sessionProfile()?.account,
+          this.sessionState.account()?.account,
         ),
       );
       textFields = {
@@ -1084,7 +1079,10 @@ export class HttpItemSource implements CbSource<ChatItemData> {
       msgId: m.seq,
       threadId: m.threadId,
       creator: creatorKey,
-      isSelf: p.isSelf,
+      isSelf: this.isSelfAddress(
+        creatorIdentity.account,
+        creatorIdentity.namespaceId,
+      ),
       isGroupConversation: this.conv.type === 'GROUP',
       senderDisplayContext: this.conv.type === 'GROUP' ? 'group' : 'direct',
       name: p.name,
@@ -1168,7 +1166,6 @@ export class HttpItemSource implements CbSource<ChatItemData> {
             'profile',
             message.profileRev,
           ]),
-          isSelf: this.isSelfAddress(identity.account, identity.namespaceId),
         };
         if (cached) this.profilesBySeq.set(message.seq, presentation);
         if (!this.profiles.has(key))

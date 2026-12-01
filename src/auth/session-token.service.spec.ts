@@ -43,7 +43,14 @@ describe('SessionTokenService', () => {
         const row = created
           ? await created
           : { user: { mustChangePassword: false } };
-        return [{ mustChangePassword: row.user?.mustChangePassword ?? false }];
+        return [
+          {
+            id: 7,
+            account: 'canonical',
+            namespaceId: 0,
+            mustChangePassword: row.user?.mustChangePassword ?? false,
+          },
+        ];
       }
       if (table === userPreference) return [];
       const rows = await store.sessionToken.findMany();
@@ -147,6 +154,31 @@ describe('SessionTokenService', () => {
   });
 
   describe('issue', () => {
+    it('returns only the canonical identity captured during session issuance', async () => {
+      const result = await svc.issueWithAccount(7, 'web');
+      expect(result).toEqual({
+        token: expect.stringMatching(/^[0-9a-f]{64}$/),
+        account: { userId: 7, account: 'canonical', namespaceId: 0 },
+      });
+      expect(select).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: account.id,
+          account: account.account,
+          namespaceId: account.namespaceId,
+        }),
+      );
+    });
+
+    it('does not publish a token or identity if the issuance transaction fails to commit', async () => {
+      transaction.mockImplementationOnce(async (callback) => {
+        await callback(db);
+        throw new Error('commit failed');
+      });
+      await expect(svc.issueWithAccount(7, 'web')).rejects.toThrow(
+        'commit failed',
+      );
+      expect(kv.delPersistent).toHaveBeenCalledOnce();
+    });
     it('uses the default 180-day inactivity deadline for every client', async () => {
       const plaintext = await svc.issue(7, 'app', {
         device: 'pixel',

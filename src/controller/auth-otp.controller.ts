@@ -48,7 +48,7 @@ export class AuthOtpController {
   ) {
     // verifyAndLogin throws BusinessException(OTP_INVALID | OTP_EXPIRED | OTP_CONSUMED) on failure → the
     // global filter renders it as HTTP 200 + business code (consistent with the rest of the auth surface).
-    const { token, mustChangePassword } =
+    const { token, account, mustChangePassword } =
       await this.otpLoginService.verifyAndLogin(dto.account, dto.code, {
         device: dto.device,
         userAgent,
@@ -58,6 +58,7 @@ export class AuthOtpController {
     setSessionCookies(reply, token);
     return {
       session_token: token,
+      account,
       ...(mustChangePassword ? { mustChangePassword: true } : {}),
     };
   }

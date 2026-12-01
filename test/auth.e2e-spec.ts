@@ -6,6 +6,7 @@ import { and, eq, isNotNull } from 'drizzle-orm';
 import { DatabaseService } from '../src/database/database.service';
 import { sessionToken, account as user } from '../src/database/schema';
 import { BusinessCode } from '../src/common/business-code';
+import { PUBLIC_CONFIG } from '../src/config/public-config';
 import { seedUser, seedSession } from './seed';
 import { createTestApp } from './support/app';
 import { truncateTablesForTest } from './support/truncate';
@@ -247,6 +248,48 @@ describe('Session management + login-policy e2e', () => {
       .limit(1);
     expect(exists).toBeUndefined();
   });
+
+  it.each([false, true])(
+    'returns canonical password-login identity (mustChangePassword=%s)',
+    async (mustChangePassword) => {
+      const seeded = await seedUser(app, 'canonicalpw', {
+        password: 'Pass1234',
+      });
+      await database.db
+        .update(user)
+        .set({ mustChangePassword })
+        .where(eq(user.id, seeded.id));
+      const method = PUBLIC_CONFIG.loginMethods.find(
+        (entry) => entry.key === 'password',
+      )!;
+      const wasDisabled = method.disabled;
+      method.disabled = false;
+      try {
+        const login = await request(app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .send({ account: 'CANONICALPW', password: 'Pass1234' });
+        expect(login.body.code).toBe(0);
+        expect(login.body.data).toEqual({
+          session_token: expect.any(String),
+          account: {
+            userId: seeded.id,
+            account: 'canonicalpw',
+            namespaceId: 0,
+          },
+          ...(mustChangePassword ? { mustChangePassword: true } : {}),
+        });
+        expect(login.headers['set-cookie']).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining(
+              `media_token=${login.body.data.session_token}`,
+            ),
+          ]),
+        );
+      } finally {
+        method.disabled = wasDisabled;
+      }
+    },
+  );
 
   it('rejects password login with LOGIN_METHOD_DISABLED when password is not in loginMethods', async () => {
     // Seed a user WITH a password so the only thing that can fail is the methods gate (not PASSWORD_NOT_SET).
