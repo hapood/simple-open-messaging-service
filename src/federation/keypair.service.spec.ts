@@ -4,6 +4,7 @@ import { BusinessException } from '../common/business.exception.js';
 import type { DatabaseService } from '../database/database.service.js';
 import {
   account,
+  encryptedSecret,
   identityNamespace,
   localFederationRoot,
   localFederationSigningKey,
@@ -14,6 +15,10 @@ import {
   isValidRootKeyEntry,
   verifySigningCertificate,
 } from './federation-certificate.js';
+import {
+  decryptSettingValue,
+  isEncryptedSettingEnvelope,
+} from '../common/settings-secret/settings-secret.js';
 import { KeypairService } from './keypair.service.js';
 
 // Injected collaborators for the (0, 0) announcement path: the change store
@@ -29,7 +34,6 @@ const sse = { notifyProfileNamespaceChange: vi.fn() };
 interface FakeRootRow {
   id: number;
   rootPublicKey: string;
-  rootPrivateKey: string;
   notBefore: Date;
   notAfter: Date;
   claimable: boolean;
@@ -41,7 +45,6 @@ interface FakeSigningKeyRow {
   rootId: number;
   keyName: string;
   publicKey: string;
-  privateKey: string;
   createdAt: Date;
   notBefore: Date;
   notAfter: Date;
@@ -59,6 +62,7 @@ interface FakeHandle {
   database: DatabaseService;
   getRoots: () => FakeRootRow[];
   getKeys: () => FakeSigningKeyRow[];
+  getSecrets: () => Map<string, string>;
   getState: () => FakeSigningStateRow | undefined;
   setKeys: (rows: FakeSigningKeyRow[]) => void;
   setDomain: (domain: string) => void;
@@ -109,11 +113,19 @@ function fakeRootsById(condition: unknown): number[] {
 function fakeDatabase(options: { hasHistory?: boolean } = {}): FakeHandle {
   let roots: FakeRootRow[] = [];
   let keys: FakeSigningKeyRow[] = [];
+  const secrets = new Map<string, string>();
   let state: FakeSigningStateRow | undefined;
-  let localNamespace: { id: number; domain: string } | undefined;
+  let localNamespace: { id: number; domain: string | null } | undefined = {
+    id: 0,
+    domain: 'node-a.example',
+  };
 
   const db = {
     query: {
+      encryptedSecret: {
+        findMany: async () =>
+          [...secrets.entries()].map(([key, envelope]) => ({ key, envelope })),
+      },
       identityNamespace: {
         findFirst: async () =>
           localNamespace ? { ...localNamespace } : undefined,
@@ -155,6 +167,13 @@ function fakeDatabase(options: { hasHistory?: boolean } = {}): FakeHandle {
         if (table === localFederationSigningState) {
           state = values as FakeSigningStateRow;
           return Promise.resolve();
+        }
+        if (table === encryptedSecret) {
+          const row = values as { key: string; envelope: string };
+          secrets.set(row.key, row.envelope);
+          return {
+            onConflictDoUpdate: async () => undefined,
+          };
         }
         if (table === identityNamespace) {
           localNamespace = values as { id: number; domain: string };
@@ -199,6 +218,7 @@ function fakeDatabase(options: { hasHistory?: boolean } = {}): FakeHandle {
     database: { db } as never,
     getRoots: () => roots,
     getKeys: () => keys,
+    getSecrets: () => secrets,
     getState: () => state,
     setKeys: (rows) => {
       keys = rows;
@@ -262,7 +282,11 @@ describe('KeypairService database-backed identity', () => {
     expect(root).not.toHaveProperty('domain');
     expect(service.getIdentityDomain()).toBe('node-a.example');
     expect(root?.rootPublicKey).toMatch(/^[A-Za-z0-9+/]{43}=$/);
-    expect(root?.rootPrivateKey).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+    const rootSecret = fake
+      .getSecrets()
+      .get(`local-federation-root:${root!.rootPublicKey}`);
+    expect(rootSecret).toBeDefined();
+    expect(isEncryptedSettingEnvelope(JSON.parse(rootSecret!))).toBe(true);
     expect(root?.claimable).toBe(true);
     expect(key?.rootId).toBe(root?.id);
     expect(key?.keyName).toMatch(/^k-[A-Za-z0-9_-]{20}$/);
@@ -350,9 +374,7 @@ describe('KeypairService database-backed identity', () => {
     expect(() => service.getKeyId()).toThrow(BusinessException);
   });
 
-  it('re-binds a changed SOMS_DOMAIN without changing keys or validity', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(1_700_000_000_000);
+  it('does not rename the identity when SOMS_DOMAIN changes', async () => {
     const fake = fakeDatabase();
     const service = new KeypairService(
       fake.database,
@@ -360,61 +382,19 @@ describe('KeypairService database-backed identity', () => {
       sse as never,
     );
     await service.initialize();
-    const rootPublicKey = service.getRootPublicKeyB64();
-    const previousKeyId = service.getKeyId();
-    const rootsBefore = structuredClone(fake.getRoots());
-    const keysBefore = structuredClone(fake.getKeys());
-    const stateBefore = structuredClone(fake.getState());
-    const certificateBefore = service.getSigningKeyCertificates()[0]!;
+    const keyId = service.getKeyId();
     service.onModuleDestroy();
-    vi.clearAllMocks();
     process.env.SOMS_DOMAIN = 'node-b.example';
-
-    const changed = new KeypairService(
+    const reloaded = new KeypairService(
       fake.database,
       changes as never,
       sse as never,
     );
-    await changed.initialize();
-
-    expect(changed.getStatus()).toEqual({ available: true });
-    expect(changed.getIdentityDomain()).toBe('node-b.example');
-    expect(changed.getRootPublicKeyB64()).toBe(rootPublicKey);
-    expect(changed.getKeyId()).toMatch(/^node-b\.example\/k-/);
-    expect(changed.getKeyId()).not.toBe(previousKeyId);
-    expect(changed.getSigningKeyCertificates()).toHaveLength(1);
-    expect(fake.getRoots()).toEqual(rootsBefore);
-    expect(fake.getKeys()).toEqual(keysBefore);
-    expect(fake.getState()).toEqual(stateBefore);
-    const certificateAfter = changed.getSigningKeyCertificates()[0]!;
-    expect(certificateAfter).toEqual({
-      ...certificateBefore,
-      keyId: `node-b.example/${keysBefore[0]!.keyName}`,
-      authorizationSignature: expect.any(String),
-    });
-    expect(certificateAfter.authorizationSignature).not.toBe(
-      certificateBefore.authorizationSignature,
-    );
-    expect(verifySigningCertificate(certificateAfter, rootPublicKey)).toBe(
-      true,
-    );
-    expect(
-      verifySigningCertificate(
-        {
-          ...certificateAfter,
-          authorizationSignature: certificateBefore.authorizationSignature,
-        },
-        rootPublicKey,
-      ),
-    ).toBe(false);
-    // Identity re-binding no longer publishes on the s2s namespace feed;
-    // remote adoption follows the verified identity exchange.
-    expect(changes.recordNamespaceChangeInTx).not.toHaveBeenCalled();
-    expect(changes.recordClientChangeInTx).toHaveBeenCalledWith(
-      expect.anything(),
-      { publisherNamespaceId: 0, profileNamespaceId: 0 },
-    );
-    expect(sse.notifyProfileNamespaceChange).not.toHaveBeenCalled();
+    await reloaded.initialize();
+    expect(reloaded.getIdentityDomain()).toBe('node-a.example');
+    expect(reloaded.getKeyId()).toBe(keyId);
+    expect(changes.recordClientChangeInTx).not.toHaveBeenCalled();
+    reloaded.onModuleDestroy();
   });
 
   it('preserves a prepublished successor and switches on the original schedule after renaming', async () => {
@@ -436,7 +416,7 @@ describe('KeypairService database-backed identity', () => {
     expect(stateBefore?.plannedSuccessorKeyName).not.toBeNull();
     first.onModuleDestroy();
 
-    process.env.SOMS_DOMAIN = 'node-b.example';
+    fake.setDomain('node-b.example');
     const renamed = new KeypairService(
       fake.database,
       changes as never,
@@ -494,13 +474,11 @@ describe('KeypairService database-backed identity', () => {
     expect(changes.recordClientChangeInTx).not.toHaveBeenCalled();
 
     process.env.SOMS_DOMAIN = 'node-b.example';
-    await boot();
-    process.env.SOMS_DOMAIN = 'node-a.example';
-    const restored = await boot();
-    expect(restored.getSigningKeyCertificates()).toEqual(certificateBefore);
+    const unchanged = await boot();
+    expect(unchanged.getIdentityDomain()).toBe('node-a.example');
+    expect(unchanged.getSigningKeyCertificates()).toEqual(certificateBefore);
     expect(fake.getKeys()).toEqual(keysBefore);
-    expect(changes.recordNamespaceChangeInTx).not.toHaveBeenCalled();
-    expect(changes.recordClientChangeInTx).toHaveBeenCalledTimes(2);
+    expect(changes.recordClientChangeInTx).not.toHaveBeenCalled();
   });
 
   it('reloads the namespace-0 domain rather than using configuration during maintenance', async () => {
@@ -538,9 +516,7 @@ describe('KeypairService database-backed identity', () => {
       domain: 'node-a.example',
       rootPublicKey: fake.getRoots()[0]!.rootPublicKey,
     });
-    expect(JSON.stringify(roots)).not.toContain(
-      fake.getRoots()[0]!.rootPrivateKey,
-    );
+    expect(JSON.stringify(roots)).not.toMatch(/privateKey/i);
     service.onModuleDestroy();
   });
 
@@ -700,9 +676,14 @@ describe('KeypairService database-backed identity', () => {
 
     // All keys ever generated are retained, including under the old root.
     expect(fake.getKeys().length).toBe(oldRootKeyCount + 1);
-    expect(fake.getKeys().every((key) => key.privateKey.length === 44)).toBe(
-      true,
-    );
+    expect(
+      fake.getKeys().every((key) => {
+        const stored = fake
+          .getSecrets()
+          .get(`local-federation-signing-key:${key.keyName}`);
+        return Boolean(stored && isEncryptedSettingEnvelope(JSON.parse(stored)));
+      }),
+    ).toBe(true);
 
     // The published group still contains the predecessor; the published
     // certificates are only successor-authorized — removal is the revocation.
@@ -727,14 +708,36 @@ describe('KeypairService database-backed identity', () => {
     // private key is resolvable by public key for both roots.
     expect(service.isRetainedPublicKey(previousRootKey)).toBe(true);
     expect(service.isRetainedPublicKey(result.newRootPublicKey)).toBe(true);
+    const previousRootSecret = fake
+      .getSecrets()
+      .get(`local-federation-root:${previousRootKey}`)!;
     expect(service.getRetainedPrivateKey(previousRootKey)).toEqual(
-      Uint8Array.from(Buffer.from(previousRootPrivate, 'base64')),
+      Uint8Array.from(
+        Buffer.from(
+          decryptSettingValue(
+            JSON.parse(previousRootSecret),
+            `local-federation-root:${previousRootKey}`,
+          ),
+          'base64',
+        ),
+      ),
     );
     const retiredSigningKey = fake
       .getKeys()
       .find((key) => key.rootId === previousRoot.id)!;
+    const retiredSigningSecret = fake
+      .getSecrets()
+      .get(`local-federation-signing-key:${retiredSigningKey.keyName}`)!;
     expect(service.getRetainedPrivateKey(retiredSigningKey.publicKey)).toEqual(
-      Uint8Array.from(Buffer.from(retiredSigningKey.privateKey, 'base64')),
+      Uint8Array.from(
+        Buffer.from(
+          decryptSettingValue(
+            JSON.parse(retiredSigningSecret),
+            `local-federation-signing-key:${retiredSigningKey.keyName}`,
+          ),
+          'base64',
+        ),
+      ),
     );
     expect(service.isRetainedPublicKey('A'.repeat(43) + '=')).toBe(false);
   }, 20_000);

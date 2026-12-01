@@ -55,6 +55,8 @@ describe('SettingsService — Firebase client config (file-based, boot-loaded)',
       databaseStub,
       {
         getIdentityDomain: () => 'settings.test',
+        initialize: async () => undefined,
+        getStatus: () => ({ available: true }),
         waitUntilInitialized: async () => undefined,
       } as never,
       join(dir, 'vapid-key.json'),

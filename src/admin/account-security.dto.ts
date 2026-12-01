@@ -55,6 +55,10 @@ export class AdminChangePasswordDto extends SecurityProofDto {
   @Matches(/^[a-zA-Z0-9.@!#$%^&*()]{6,20}$/)
   newPassword!: string;
 }
+export class AdminSetInitialPasswordDto {
+  @Matches(/^[a-zA-Z0-9.@!#$%^&*()]{6,20}$/)
+  newPassword!: string;
+}
 export class SecurityEnrollmentDto extends SecurityProofDto {
   @IsOptional()
   @IsString()

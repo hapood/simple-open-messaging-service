@@ -47,66 +47,68 @@ describe('ClientCompatService.compat', () => {
     }),
   );
 
-  it('reports the server version (the shell decides compatibility, not the server)', () => {
+  it('reports the server version (the shell decides compatibility, not the server)', async () => {
     process.env.SOMS_DOMAIN = 'soms.example.com';
     delete process.env.SOMS_LAN_DOMAIN;
-    const r = svc.compat();
+    const r = await svc.compat();
     expect(r.serverVersion).toBe(pkgVersion);
     expect(r.apiVersion).toBe(1);
   });
 
-  it('folds in the public login policy (registrationOpen + loginMethods + default) from PUBLIC_CONFIG', () => {
+  it('folds in the public login policy (registrationOpen + loginMethods + default) from PUBLIC_CONFIG', async () => {
     process.env.SOMS_DOMAIN = 'soms.example.com';
     delete process.env.SOMS_LAN_DOMAIN;
-    const r = svc.compat();
+    const r = await svc.compat();
     expect(r.registrationOpen).toBe(PUBLIC_CONFIG.registrationOpen);
     expect(r.loginMethods).toBe(PUBLIC_CONFIG.loginMethods);
     expect(r.defaultLoginMethod).toBe(PUBLIC_CONFIG.defaultLoginMethod);
   });
 
-  it('carries no compatibility-decision fields — the shell owns that decision', () => {
+  it('carries no compatibility-decision fields — the shell owns that decision', async () => {
     process.env.SOMS_DOMAIN = 'soms.example.com';
     delete process.env.SOMS_LAN_DOMAIN;
-    const r = svc.compat();
+    const r = await svc.compat();
     expect(r).not.toHaveProperty('compatible');
   });
 
-  it('derives primaryOrigin from SOMS_DOMAIN + SOMS_TLS_MODE (single-port → https :7667)', () => {
+  it('derives primaryOrigin from SOMS_DOMAIN + SOMS_TLS_MODE (single-port → https :7667)', async () => {
     process.env.SOMS_DOMAIN = 'soms.example.com';
     process.env.SOMS_TLS_MODE = 'single-port';
     delete process.env.SOMS_LAN_DOMAIN;
-    const r = svc.compat();
+    const r = await svc.compat();
     expect(r.primaryOrigin).toBe('https://soms.example.com:7667');
     expect(r).not.toHaveProperty('lanOrigin'); // no LAN domain configured
   });
 
-  it('derives primaryOrigin under standard mode (port implicit)', () => {
+  it('derives primaryOrigin under standard mode (port implicit)', async () => {
     process.env.SOMS_DOMAIN = 'soms.example.com';
     process.env.SOMS_TLS_MODE = 'standard';
     delete process.env.SOMS_LAN_DOMAIN;
-    expect(svc.compat().primaryOrigin).toBe('https://soms.example.com');
+    expect((await svc.compat()).primaryOrigin).toBe('https://soms.example.com');
   });
 
-  it('uses SOMS_WEB_DOMAIN for primaryOrigin without changing the identity domain', () => {
+  it('uses SOMS_WEB_DOMAIN for primaryOrigin without changing the identity domain', async () => {
     identityDomain = 'example.com';
     process.env.SOMS_WEB_DOMAIN = 'soms.example.com';
     process.env.SOMS_TLS_MODE = 'single-port';
-    expect(svc.compat().primaryOrigin).toBe('https://soms.example.com:7667');
+    expect((await svc.compat()).primaryOrigin).toBe(
+      'https://soms.example.com:7667',
+    );
   });
 
-  it('includes lanOrigin only when SOMS_LAN_DOMAIN is set (same backend, derived origin)', () => {
+  it('includes lanOrigin only when SOMS_LAN_DOMAIN is set (same backend, derived origin)', async () => {
     process.env.SOMS_DOMAIN = 'soms.example.com';
     process.env.SOMS_LAN_DOMAIN = 'soms-lan.example.com';
     process.env.SOMS_TLS_MODE = 'single-port';
-    const r = svc.compat();
+    const r = await svc.compat();
     expect(r.primaryOrigin).toBe('https://soms.example.com:7667');
     expect(r.lanOrigin).toBe('https://soms-lan.example.com:7667');
   });
 
-  it('omits both origins when SOMS_DOMAIN is unset', () => {
+  it('omits both origins when SOMS_DOMAIN is unset', async () => {
     identityDomain = '';
     delete process.env.SOMS_LAN_DOMAIN;
-    const r = svc.compat();
+    const r = await svc.compat();
     expect(r).not.toHaveProperty('primaryOrigin');
     expect(r).not.toHaveProperty('lanOrigin');
   });

@@ -71,6 +71,7 @@ export class AdminBootstrapService implements OnApplicationBootstrap {
           account: 'admin',
           namespaceId: 0,
           hashPwd: hash,
+          mustChangePassword: true,
           defaultProfileRev: 0,
         })
         .onConflictDoNothing({ target: accountTable.account })

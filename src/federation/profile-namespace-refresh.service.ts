@@ -238,7 +238,7 @@ export class ProfileNamespaceRefreshService {
       .from(identityNamespace)
       .where(eq(identityNamespace.id, publisherNamespaceId))
       .limit(1);
-    if (!publisher)
+    if (!publisher || !publisher.domain)
       throw new Error(`publisher namespace ${publisherNamespaceId} is unknown`);
     const context = await this.threadAccess.capturePeerResponseToken(
       publisher.domain,

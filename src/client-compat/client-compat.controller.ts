@@ -19,7 +19,7 @@ export class ClientCompatController {
     summary:
       'Client API version, server version and public client configuration.',
   })
-  compat(): ClientCompatDto {
+  compat(): Promise<ClientCompatDto> {
     return this.clientCompat.compat();
   }
 }

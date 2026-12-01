@@ -42,6 +42,7 @@
     "diagnostics.delete": "Delete diagnostic report",
     "logs.output_level.set": "Change log output level",
     "admin.change_password": "Change administrator password",
+    "admin.set_initial_password": "Set initial administrator password",
     "admin.grant_viewer": "Grant viewer access",
     "admin.disable": "Disable administrator",
     "admin.enable": "Enable administrator",

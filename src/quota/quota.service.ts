@@ -94,7 +94,7 @@ export class QuotaService extends QuotaRuntime {
     });
     return Promise.all(
       peers
-        .filter((p) => p.id > 0 && p.active)
+        .filter((p): p is typeof p & { domain: string } => p.id > 0 && p.active && p.domain !== null)
         .map(async (p) => ({
           domain: p.domain,
           namespaceId: p.id,

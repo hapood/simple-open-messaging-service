@@ -11,18 +11,21 @@ import { eq, sql } from 'drizzle-orm';
 import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
 import {
+  getEncryptedSecretsByPrefix,
+  putEncryptedSecret,
+} from '../common/settings-secret/encrypted-secret.store.js';
+import {
   DatabaseService,
   type DatabaseTransaction,
 } from '../database/database.service.js';
 import {
-  account,
   identityNamespace,
   localFederationRoot,
   localFederationSigningKey,
   localFederationSigningState,
 } from '../database/schema.js';
 import {
-  loadFederationConfig,
+  loadFederationRuntimeConfig,
   type SigningKeyLifecycleConfig,
   type RootKeyLifecycleConfig,
 } from './federation.config.js';
@@ -37,14 +40,13 @@ import { openSealedBox } from './sealed-box.js';
 import { SseService } from '../gateway/sse.service.js';
 
 type KeypairConfig = {
-  domain: string;
   signingKey: SigningKeyLifecycleConfig;
   rootKey: RootKeyLifecycleConfig;
 };
 
 export type LocalFederationIdentityStatus =
   | { available: true }
-  | { available: false; reason: string };
+  | { available: false; reason: string; unbound?: boolean };
 
 /** In-memory view of one local signing-key row (epoch milliseconds everywhere). */
 interface LocalSigningKeyRow {
@@ -93,7 +95,7 @@ export interface RootRotationResult {
 
 /** Immutable snapshot of the database-backed local identity, cached for the synchronous getters. */
 interface LocalKeySnapshot {
-  identityDomain: string;
+  identityDomain: string | null;
   roots: Map<number, LocalRootRow>;
   claimableRootId: number;
   keys: Map<string, LocalSigningKeyRow>;
@@ -119,6 +121,14 @@ const isValidAt = (
   now: number,
 ): boolean => key.notBefore <= now && now < key.notAfter;
 
+const ROOT_SECRET_PREFIX = 'local-federation-root:';
+const SIGNING_SECRET_PREFIX = 'local-federation-signing-key:';
+
+const rootPrivateKeySecretKey = (rootPublicKey: string): string =>
+  `${ROOT_SECRET_PREFIX}${rootPublicKey}`;
+const signingPrivateKeySecretKey = (keyName: string): string =>
+  `${SIGNING_SECRET_PREFIX}${keyName}`;
+
 /**
  * Owns this installation's root-identity epochs, their signing-key sets, and the
  * database-backed rotation lifecycle. Exactly one key is selected for new outbound
@@ -126,8 +136,7 @@ const isValidAt = (
  * published and valid for verification until its advertised notAfter. Root epochs
  * and signing keys — private material included — are retained forever: sealed
  * challenges under retired keys must stay openable (Transport and Security 1.5).
- * Private key material is stored unencrypted: database access control is the
- * secret boundary.
+ * Private key material is encrypted at rest using the file-backed settings key.
  *
  * A root rotation switches claim to a successor epoch immediately; predecessor-
  * authorized certificates are removed from the published set in the same commit,
@@ -144,7 +153,13 @@ const isValidAt = (
 @Injectable()
 export class KeypairService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(KeypairService.name);
-  private readonly config: KeypairConfig = loadFederationConfig();
+  private readonly config: KeypairConfig = (() => {
+    const runtime = loadFederationRuntimeConfig();
+    return {
+      signingKey: runtime.signingKey,
+      rootKey: runtime.rootKey,
+    };
+  })();
   private snapshot: LocalKeySnapshot | undefined;
   private status: LocalFederationIdentityStatus = {
     available: false,
@@ -205,6 +220,18 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
           `S2S signing-key maintenance failed: ${(error as Error).message}`,
         );
       }
+      if (!this.snapshot?.identityDomain) {
+        this.status = {
+          available: false,
+          unbound: true,
+          reason: 'deployment identity domain is not configured',
+        };
+        this.scheduleNextMaintenance();
+        this.logger.warn(
+          `Loaded S2S keys under root ${this.claimableRoot().rootPublicKey.slice(0, 12)}… (identity domain unbound; federation endpoints will return 503 until bound)`,
+        );
+        return;
+      }
       this.status = { available: true };
       this.scheduleNextMaintenance();
       this.logger.log(
@@ -226,7 +253,9 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
   assertAvailable(): void {
     if (!this.status.available) {
       throw new BusinessException(
-        BusinessCode.FEDERATION_LOCAL_IDENTITY_LOST,
+        this.status.unbound
+          ? BusinessCode.IDENTITY_NOT_CONFIGURED
+          : BusinessCode.FEDERATION_LOCAL_IDENTITY_LOST,
         this.status.reason,
         HttpStatus.SERVICE_UNAVAILABLE,
       );
@@ -236,6 +265,13 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
   /** Runtime local domain loaded from IdentityNamespace(0), never re-read from configuration. */
   getIdentityDomain(): string {
     this.assertAvailable();
+    if (!this.snapshot!.identityDomain) {
+      throw new BusinessException(
+        BusinessCode.IDENTITY_NOT_CONFIGURED,
+        'deployment identity domain is not configured',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
     return this.snapshot!.identityDomain;
   }
 
@@ -299,7 +335,7 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
           notAfter: root.notAfter,
           claimable: root.claimable,
           unpublishedAt: root.unpublishedAt,
-          domain: snapshot.identityDomain,
+          domain: snapshot.identityDomain!,
           signingKeyCount: keys.length,
           claimableKeyCount: keys.filter(
             (key) =>
@@ -429,13 +465,17 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
         .insert(localFederationRoot)
         .values({
           rootPublicKey: rootPublicKeyB64,
-          rootPrivateKey: b64(rootPrivateKey),
           notBefore: new Date(now),
           notAfter: new Date(rootNotAfter),
           claimable: true,
         })
         .returning({ id: localFederationRoot.id });
       if (!insertedRoot) throw new Error('root epoch insert returned no row');
+      await putEncryptedSecret(
+        tx,
+        rootPrivateKeySecretKey(rootPublicKeyB64),
+        b64(rootPrivateKey),
+      );
       const initial = this.generateSigningKey(
         insertedRoot.id,
         now,
@@ -575,9 +615,8 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
    * replacing a pinned identity.
    */
   private async bootstrapOrLoad(): Promise<boolean> {
-    // Configuration is only the startup input. Once this transaction commits,
-    // namespace 0 is the authoritative local-domain record for runtime reads.
-    const domain = this.config.domain;
+    // IdentityNamespace(0).domain is written only by DeploymentIdentityService.
+    // This path loads keys and must not rename the installation from SOMS_DOMAIN.
     const loaded = await this.database.db.transaction(async (tx) => {
       await tx.execute(KEY_LIFECYCLE_LOCK);
       const localNamespace = await tx.query.identityNamespace.findFirst({
@@ -587,13 +626,11 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
       if (!localNamespace) {
         await tx.insert(identityNamespace).values({
           id: 0,
-          domain,
+          domain: null,
           rootPublicKey: null,
           identityPinnedAt: null,
           signingKeyCreatedAt: 0,
         });
-      } else {
-        await this.rebindLocalDomainInTx(tx, domain);
       }
       const snapshot = await this.reloadSnapshot(tx);
       if (snapshot) return snapshot;
@@ -615,39 +652,6 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
     return true;
   }
 
-  /**
-   * Changes only the local namespace binding and its announcements. Key material,
-   * validity intervals, and rotation plans are independent of domain changes.
-   * Wire KeyIds and root authorization signatures use the current namespace domain.
-   */
-  private async rebindLocalDomainInTx(
-    tx: DatabaseTransaction,
-    nextDomain: string,
-  ): Promise<void> {
-    const localNamespace = await tx.query.identityNamespace.findFirst({
-      where: eq(identityNamespace.id, 0),
-      columns: { domain: true },
-    });
-    if (!localNamespace) throw new Error('local namespace is missing');
-    if (localNamespace.domain === nextDomain) return;
-
-    await tx
-      .update(identityNamespace)
-      .set({ domain: nextDomain })
-      .where(eq(identityNamespace.id, 0));
-    await tx
-      .update(account)
-      .set({ updatedAt: new Date() })
-      .where(eq(account.namespaceId, 0));
-    await this.changes.recordClientChangeInTx(tx, {
-      publisherNamespaceId: 0,
-      profileNamespaceId: 0,
-    });
-    this.logger.warn(
-      `Re-bound local federation domain ${localNamespace.domain} -> ${nextDomain}; peers must confirm the new domain through Recognize and Health`,
-    );
-  }
-
   /** Reload every root epoch and signing-key row; null when the tables are empty. */
   private async reloadSnapshot(
     tx: DatabaseTransaction,
@@ -662,13 +666,26 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
     const state = await tx.query.localFederationSigningState.findFirst({
       where: eq(localFederationSigningState.id, 0),
     });
+    const rootSecrets = await getEncryptedSecretsByPrefix(
+      tx,
+      ROOT_SECRET_PREFIX,
+    );
+    const signingSecrets = await getEncryptedSecretsByPrefix(
+      tx,
+      SIGNING_SECRET_PREFIX,
+    );
     const rootRows = new Map<number, LocalRootRow>();
     let claimableRootId: number | null = null;
     for (const row of roots) {
+      const secretKey = rootPrivateKeySecretKey(row.rootPublicKey);
+      const rootPrivateKey = rootSecrets.get(secretKey);
+      if (!rootPrivateKey) {
+        throw new Error(`encrypted root private key missing for '${secretKey}'`);
+      }
       rootRows.set(row.id, {
         id: row.id,
         rootPublicKey: row.rootPublicKey,
-        rootPrivateKey: row.rootPrivateKey,
+        rootPrivateKey,
         notBefore: row.notBefore.getTime(),
         notAfter: row.notAfter.getTime(),
         claimable: row.claimable,
@@ -691,11 +708,18 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
     const keyRows = new Map<string, LocalSigningKeyRow>();
     for (const row of keys) {
       if (!rootRows.has(row.rootId)) continue;
+      const secretKey = signingPrivateKeySecretKey(row.keyName);
+      const privateKey = signingSecrets.get(secretKey);
+      if (!privateKey) {
+        throw new Error(
+          `encrypted signing private key missing for '${secretKey}'`,
+        );
+      }
       keyRows.set(row.keyName, {
         keyName: row.keyName,
         rootId: row.rootId,
         publicKey: row.publicKey,
-        privateKey: row.privateKey,
+        privateKey,
         createdAt: row.createdAt.getTime(),
         notBefore: row.notBefore.getTime(),
         notAfter: row.notAfter.getTime(),
@@ -749,13 +773,17 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
       .insert(localFederationRoot)
       .values({
         rootPublicKey: rootPublicKeyB64,
-        rootPrivateKey: b64(rootPrivateKey),
         notBefore: new Date(now),
         notAfter: new Date(rootNotAfter),
         claimable: true,
       })
       .returning({ id: localFederationRoot.id });
     if (!insertedRoot) throw new Error('root epoch insert returned no row');
+    await putEncryptedSecret(
+      tx,
+      rootPrivateKeySecretKey(rootPublicKeyB64),
+      b64(rootPrivateKey),
+    );
 
     const initial = this.generateSigningKey(
       insertedRoot.id,
@@ -947,11 +975,15 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
       rootId: key.rootId,
       keyName: key.keyName,
       publicKey: key.publicKey,
-      privateKey: key.privateKey,
       createdAt: new Date(key.createdAt),
       notBefore: new Date(key.notBefore),
       notAfter: new Date(key.notAfter),
     });
+    await putEncryptedSecret(
+      tx,
+      signingPrivateKeySecretKey(key.keyName),
+      key.privateKey,
+    );
   }
 
   private generateSigningKey(

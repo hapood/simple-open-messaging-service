@@ -117,7 +117,12 @@ export class FederationPeerLifecycle {
         eq(tables.identityNamespace.active, true),
       ),
     });
-    if (!peer || namespaceId <= 0 || peer.trustLevel === 'halted')
+    if (
+      !peer ||
+      !peer.domain ||
+      namespaceId <= 0 ||
+      peer.trustLevel === 'halted'
+    )
       throw new BusinessException(
         BusinessCode.VALIDATION_FAILED,
         'peer is not eligible for Health',
@@ -283,7 +288,9 @@ export class FederationPeerLifecycle {
       ),
       columns: { domain: true },
     });
-    return rows.map((r) => r.domain);
+    return rows
+      .map((r) => r.domain)
+      .filter((d): d is string => d !== null);
   }
 
   /** Fully recognized peers participating in startup reconciliation. */
@@ -296,7 +303,9 @@ export class FederationPeerLifecycle {
       ),
       columns: { domain: true },
     });
-    return rows.map((row) => row.domain);
+    return rows
+      .map((row) => row.domain)
+      .filter((d): d is string => d !== null);
   }
 
   async list(opts: {

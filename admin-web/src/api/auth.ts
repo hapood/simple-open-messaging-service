@@ -1,4 +1,5 @@
 import i18n from '@/i18n'
+import { request } from '@/api/client'
 import { API_BASE, CODE } from '@/lib/constants'
 import { ApiError } from '@/lib/api-error'
 import type { ApiResult, Authenticated, ChallengeRequired, WebAuthnLoginBegin } from '@/types/api'
@@ -56,6 +57,13 @@ export function webAuthnLoginFinish(
     challengeToken,
     pendingToken,
     assertionResponse,
+  })
+}
+
+/** Replace a one-time bootstrap administrator password on first login. */
+export function adminSetInitialPassword(newPassword: string): Promise<void> {
+  return request<void>('/admin/account/set-initial-password', {
+    body: { newPassword },
   })
 }
 

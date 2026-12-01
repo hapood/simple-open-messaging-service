@@ -2,7 +2,7 @@ import { accountProfileFields } from '../user/account-profile.js';
 import { Injectable, HttpStatus, OnModuleInit } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createHash, createHmac, randomBytes } from 'crypto';
-import { and, count, desc, eq, gt, isNull, like } from 'drizzle-orm';
+import { and, count, desc, eq, gt, isNull, like, ne } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service.js';
 import {
   admin,
@@ -793,6 +793,7 @@ export class AdminAuthService implements OnModuleInit {
     adminId: number;
     role: AdminRole;
     sessionId: number;
+    mustChangePassword: boolean;
   } | null> {
     const rec = await this.database.db.query.adminSession.findFirst({
       where: eq(adminSession.tokenHash, hashToken(token)),
@@ -807,7 +808,13 @@ export class AdminAuthService implements OnModuleInit {
         admin: {
           columns: { userId: true, enabled: true, role: true },
           with: {
-            account: { columns: { disabledAt: true, availability: true } },
+            account: {
+              columns: {
+                disabledAt: true,
+                availability: true,
+                mustChangePassword: true,
+              },
+            },
           },
         },
       },
@@ -856,6 +863,7 @@ export class AdminAuthService implements OnModuleInit {
       adminId: rec.adminId,
       role: rec.admin.role,
       sessionId: Number(rec.id),
+      mustChangePassword: rec.admin.account.mustChangePassword,
     };
   }
 
@@ -966,15 +974,69 @@ export class AdminAuthService implements OnModuleInit {
   }
 
   /** Current admin identity for the console header + role gating. null when the profile is gone. */
-  async me(
+  async setInitialPassword(
     adminId: number,
-  ): Promise<{ account: string; name: string; role: AdminRole } | null> {
+    currentSessionId: number,
+    newPassword: string,
+  ): Promise<void> {
+    const hash = await this.passwordHasher.hash(newPassword);
+    await this.database.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select({
+          userId: user.id,
+          mustChangePassword: user.mustChangePassword,
+        })
+        .from(admin)
+        .innerJoin(user, eq(user.id, admin.userId))
+        .where(eq(admin.id, adminId))
+        .for('no key update')
+        .limit(1);
+      if (!row) {
+        throw new BusinessException(
+          BusinessCode.UNAUTHENTICATED,
+          'no admin profile',
+        );
+      }
+      if (!row.mustChangePassword) {
+        throw new BusinessException(
+          BusinessCode.FORBIDDEN,
+          'password has already been initialized; use change password instead',
+          HttpStatus.FORBIDDEN,
+        );
+      }
+      await tx
+        .update(user)
+        .set({
+          hashPwd: hash,
+          mustChangePassword: false,
+          updatedAt: new Date(),
+        })
+        .where(eq(user.id, row.userId));
+      await tx
+        .update(adminSession)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(adminSession.adminId, adminId),
+            ne(adminSession.id, BigInt(currentSessionId)),
+            isNull(adminSession.revokedAt),
+          ),
+        );
+    });
+  }
+
+  async me(adminId: number): Promise<{
+    account: string;
+    name: string;
+    role: AdminRole;
+    mustChangePassword: boolean;
+  } | null> {
     const adminRow = await this.database.db.query.admin.findFirst({
       where: eq(admin.id, adminId),
       columns: { role: true },
       with: {
         account: {
-          columns: { account: true },
+          columns: { account: true, mustChangePassword: true },
           extras: { name: accountProfileFields().name.as('name') },
         },
       },
@@ -984,6 +1046,7 @@ export class AdminAuthService implements OnModuleInit {
       account: adminRow.account.account,
       name: adminRow.account.name,
       role: adminRow.role,
+      mustChangePassword: adminRow.account.mustChangePassword,
     };
   }
 }

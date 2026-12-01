@@ -128,7 +128,7 @@ export class FederationHealthSchedulerService
       } else {
         this.scanCursor = rows.at(-1)!.domain;
         for (const row of rows) {
-          if (row.id != null)
+          if (row.id != null && row.domain != null)
             this.pending.push({
               domain: row.domain,
               namespaceId: row.id,

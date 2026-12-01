@@ -512,6 +512,11 @@ export class ProfileResolutionCoordinatorService {
         'profile namespace is unavailable',
       );
     const publisherDomain = namespace.domain;
+    if (!publisherDomain)
+      throw new BusinessException(
+        BusinessCode.NOT_FOUND,
+        'profile namespace is unavailable',
+      );
     if (demand.lookup === ProfileLookup.ACCOUNT_PROFILE)
       return {
         profile: await this.profiles.fetchExactAccountProfile(

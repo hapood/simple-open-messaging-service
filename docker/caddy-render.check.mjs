@@ -182,8 +182,8 @@ try {
     encoding: 'utf8',
   });
   check(
-    'cli exits non-zero on misconfiguration',
-    cliBad.status !== 0 && /init: ERROR —/u.test(cliBad.stderr),
+    'cli stays up on misconfiguration and logs insecure HTTP',
+    cliBad.status === 0 && /init: INSECURE —/u.test(cliBad.stderr),
     cliBad.stderr.trim(),
   );
 } finally {

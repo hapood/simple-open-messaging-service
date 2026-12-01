@@ -84,7 +84,7 @@ export class S2sRecognitionController {
       const claimedRoot = parseRootKeyHeader(headers['s2s-root-key']);
       if (!claimedRoot) return this.unavailableHealth();
       const context = await this.resolveHealthSigner(claimedRoot);
-      if (!context) return this.unavailableHealth();
+      if (!context || !context.domain) return this.unavailableHealth();
       const publicKey = await this.discovery.getCachedPublicKey(
         context.domain,
         context.namespaceId,

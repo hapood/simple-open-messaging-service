@@ -442,6 +442,8 @@ export interface MeResult {
   account: string;
   name: string;
   role: AdminRole;
+  /** True when the administrator must replace a one-time bootstrap password before continuing. */
+  mustChangePassword?: boolean;
   /** This node's home domain (sidebar tag). Null only in the degraded local-identity state. */
   somsDomain: string | null;
 }

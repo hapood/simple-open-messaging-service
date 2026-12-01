@@ -2,6 +2,7 @@ import { Navigate, Outlet, createBrowserRouter } from 'react-router-dom';
 import { AuthProvider } from '@/auth/auth-context';
 import { ProtectedRoute } from '@/components/route/protected-route';
 import { LoginPage } from '@/routes/login/login-page';
+import { SetPasswordPage } from '@/routes/login/set-password-page';
 import { NotFoundPage } from '@/routes/not-found-page';
 import { RouteErrorPage } from '@/routes/route-error-page';
 import { SessionsLayout } from '@/routes/sessions/sessions-layout';
@@ -43,6 +44,7 @@ export const router = createBrowserRouter(
       errorElement: <RouteErrorPage />,
       children: [
         { path: '/login', element: <LoginPage /> },
+        { path: '/set-password', element: <SetPasswordPage /> },
         {
           element: <ProtectedRoute />,
           children: [

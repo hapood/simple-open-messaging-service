@@ -627,7 +627,7 @@ export class FederationRecognitionService {
             domain: normalized,
             claimedRoot,
             namespaceId: peer.id,
-            namespaceDomain: peer.domain,
+            namespaceDomain: peer.domain ?? normalized,
             namespaceRoot: peer.rootPublicKey,
             code: BusinessCode.FEDERATION_IDENTITY_MISMATCH,
             reason,
@@ -1045,7 +1045,7 @@ export class FederationRecognitionService {
       matchedNamespaceId: number;
       previousPin: string;
     } | null = null;
-    if (rootEpoch && rootEpoch.domain !== domain) {
+    if (rootEpoch && rootEpoch.domain && rootEpoch.domain !== domain) {
       // Root pinned under another domain: a re-binding arrival proposing to
       // move the existing relationship. The origin pin is where the root is
       // pinned now.
@@ -1064,8 +1064,14 @@ export class FederationRecognitionService {
       };
     }
     return {
-      domainEpoch: domainEpoch ?? null,
-      rootEpoch: rootEpoch ?? null,
+      domainEpoch:
+        domainEpoch && domainEpoch.domain
+          ? { ...domainEpoch, domain: domainEpoch.domain }
+          : null,
+      rootEpoch:
+        rootEpoch && rootEpoch.domain
+          ? { ...rootEpoch, domain: rootEpoch.domain }
+          : null,
       proposal,
     };
   }
@@ -1245,7 +1251,7 @@ export class FederationRecognitionService {
           domain: normalized,
           claimedRoot: rootPublicKey,
           namespaceId: peer.id,
-          namespaceDomain: peer.domain,
+          namespaceDomain: peer.domain ?? normalized,
           namespaceRoot: peer.rootPublicKey!,
           code: BusinessCode.FEDERATION_IDENTITY_MISMATCH,
           reason: 'peer presented a root different from the pinned identity',

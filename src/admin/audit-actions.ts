@@ -17,6 +17,7 @@ const continueFields = [
 
 export const AUDIT_ACTIONS = {
   'admin.change_password': [],
+  'admin.set_initial_password': [],
   'admin.grant_viewer': [],
   'admin.disable': [],
   'admin.enable': [],

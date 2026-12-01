@@ -21,7 +21,7 @@ export async function localIdentityDomain(
     where: eq(identityNamespace.id, LOCAL_NAMESPACE_ID),
     columns: { domain: true },
   });
-  if (!row || !isValidSomfpDomain(row.domain)) {
+  if (!row || !row.domain || !isValidSomfpDomain(row.domain)) {
     throw new Error('local identity namespace is missing or malformed');
   }
   return row.domain;

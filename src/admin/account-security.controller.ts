@@ -7,12 +7,17 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
-import { Public } from '../common/public.decorator.js';
+import {
+  MustChangePasswordEscapeHatch,
+  Public,
+} from '../common/public.decorator.js';
 import { Throttle, ThrottleGuard } from '../rate-limit/throttle.guard.js';
 import { AdminAuthGuard } from './admin-auth.guard.js';
+import { AdminAuthService } from './admin-auth.service.js';
 import { AccountSecurityService } from './account-security.service.js';
 import {
   AdminChangePasswordDto,
+  AdminSetInitialPasswordDto,
   SecurityAssertionDto,
 } from './account-security.dto.js';
 import { Audit } from './audit.decorator.js';
@@ -22,7 +27,10 @@ import { Audit } from './audit.decorator.js';
 @Throttle('admin.two-factor')
 @Controller('admin/account')
 export class AccountSecurityController {
-  constructor(private readonly security: AccountSecurityService) {}
+  constructor(
+    private readonly security: AccountSecurityService,
+    private readonly adminAuth: AdminAuthService,
+  ) {}
   @Post('current')
   @HttpCode(200)
   current(@Req() req: FastifyRequest) {
@@ -52,6 +60,20 @@ export class AccountSecurityController {
       req.user.sessionId!,
       'password',
       dto,
+      dto.newPassword,
+    );
+  }
+  @MustChangePasswordEscapeHatch()
+  @Audit('admin.set_initial_password', { targetType: 'admin' })
+  @Post('set-initial-password')
+  @HttpCode(200)
+  setInitialPassword(
+    @Req() req: FastifyRequest,
+    @Body() dto: AdminSetInitialPasswordDto,
+  ) {
+    return this.adminAuth.setInitialPassword(
+      req.user.adminId!,
+      req.user.sessionId!,
       dto.newPassword,
     );
   }

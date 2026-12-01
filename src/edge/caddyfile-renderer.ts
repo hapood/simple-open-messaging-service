@@ -393,6 +393,36 @@ function handlers(config: EdgeConfig, upstream: string): string[] {
  * mode. SOMS_EDGE_PORT rewrites the published edge port in single-port/disabled mode;
  * standard mode always serves 443 (+ 7667 for federation without a backend socket).
  */
+/**
+ * Plain HTTP edge used when {@link parseEdgeConfig} rejects the environment.
+ * Startup continues so an operator can fix the domain, DNS token, or the
+ * TLS-ALPN-01 / port 443 combination without the container crash-looping.
+ */
+export function renderInsecureCaddyfile(env: NodeJS.ProcessEnv): string {
+  const rawPort = env.SOMS_EDGE_PORT ?? '7667';
+  const parsed = /^[0-9]+$/.test(rawPort) ? Number.parseInt(rawPort, 10) : 0;
+  const port = parsed >= 1 && parsed <= 65535 ? parsed : 7667;
+  const socket = env.SOMS_BACKEND_SOCKET ?? '';
+  const upstream =
+    socket && /^\/[A-Za-z0-9/_.-]+$/.test(socket)
+      ? `unix/${socket}`
+      : '127.0.0.1:3000';
+  return [
+    '{',
+    '\tauto_https off',
+    '\tadmin off',
+    '\tstorage file_system {',
+    '\t\troot /app/data/caddy',
+    '\t}',
+    '}',
+    `:${port} {`,
+    '\tencode zstd gzip',
+    `\treverse_proxy ${upstream}`,
+    '}',
+    '',
+  ].join('\n');
+}
+
 export function renderCaddyfile(config: EdgeConfig): string {
   const upstream = config.backendSocket
     ? `unix/${config.backendSocket}`

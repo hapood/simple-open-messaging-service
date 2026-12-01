@@ -156,7 +156,7 @@ export const identityNamespace = pgTable(
       .notNull()
       .$onUpdate(() => sql`CURRENT_TIMESTAMP`),
     id: serial().primaryKey().notNull(),
-    domain: varchar({ length: 63 }).notNull(),
+    domain: varchar({ length: 63 }),
     rootPublicKey: varchar({ length: 44 }),
     identityPinnedAt: timestamp({
       precision: 3,
@@ -1749,6 +1749,22 @@ export const relationshipRequest = pgTable(
   ],
 );
 
+export const encryptedSecret = pgTable('EncryptedSecret', {
+  key: varchar({ length: 128 }).primaryKey().notNull(),
+  envelope: text().notNull(),
+  createdAt: timestamp({ precision: 3, withTimezone: true, mode: 'date' })
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+  updatedAt: timestamp({
+    precision: 3,
+    withTimezone: true,
+    mode: 'date',
+  })
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+    .$onUpdate(() => sql`CURRENT_TIMESTAMP`),
+});
+
 export const systemSetting = pgTable('SystemSetting', {
   createdAt: timestamp({ precision: 3, withTimezone: true, mode: 'date' })
     .default(sql`CURRENT_TIMESTAMP`)
@@ -1765,13 +1781,11 @@ export const systemSetting = pgTable('SystemSetting', {
     .$onUpdate(() => sql`CURRENT_TIMESTAMP`),
 });
 
-/** This installation's immutable federation identity plus its root key material. Private keys are
- * stored here unencrypted: database access control is the secret boundary. */
 /** Local root-identity epochs. Every epoch ever generated is retained forever —
- *  private key material included — because sealed challenges under retired roots
- *  must stay openable (Transport and Security 1.5). Exactly one local row is
- *  claimable: the root that authorizes new signing certificates and claims
- *  S2S-Root-Key right now. A rotated-out predecessor keeps its row and stays in
+ *  private key material included, encrypted at rest with the file-backed settings key —
+ *  because sealed challenges under retired roots must stay openable (Transport and Security 1.5).
+ *  Exactly one local row is claimable: the root that authorizes new signing certificates and
+ *  claims S2S-Root-Key right now. A rotated-out predecessor keeps its row and stays in
  *  the published roots group until unpublishedAt is set by an operator, after
  *  every recognized peer adopted the rotation or the rotation was abandoned;
  *  rotation itself never cleans up. */
@@ -1784,7 +1798,6 @@ export const localFederationRoot = pgTable(
       .$onUpdate(() => sql`CURRENT_TIMESTAMP`),
     id: serial().primaryKey().notNull(),
     rootPublicKey: varchar({ length: 44 }).notNull().unique(),
-    rootPrivateKey: varchar({ length: 44 }).notNull(),
     notBefore: timestamp({
       precision: 3,
       withTimezone: true,
@@ -1836,7 +1849,6 @@ export const localFederationSigningKey = pgTable(
       .references(() => localFederationRoot.id, { onDelete: 'restrict' }),
     keyName: varchar({ length: 64 }).primaryKey().notNull(),
     publicKey: varchar({ length: 44 }).notNull(),
-    privateKey: varchar({ length: 44 }).notNull(),
     createdAt: timestamp({ precision: 3, withTimezone: true, mode: 'date' })
       .default(sql`CURRENT_TIMESTAMP`)
       .notNull(),

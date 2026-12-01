@@ -1,4 +1,7 @@
-import { Public } from '../common/public.decorator.js';
+import {
+  MustChangePasswordEscapeHatch,
+  Public,
+} from '../common/public.decorator.js';
 import { LoginRestrictionService } from './login-restriction.service.js';
 import {
   Controller,
@@ -184,6 +187,7 @@ export class AdminController {
   }
 
   @UseGuards(AdminAuthGuard)
+  @MustChangePasswordEscapeHatch()
   @HttpCode(HttpStatus.OK)
   @Post('admin/logout')
   @ApiOperation({ summary: 'Admin logout' })
@@ -197,6 +201,7 @@ export class AdminController {
   }
 
   @UseGuards(AdminAuthGuard)
+  @MustChangePasswordEscapeHatch()
   @HttpCode(HttpStatus.OK)
   @Post('admin/me')
   @ApiOperation({

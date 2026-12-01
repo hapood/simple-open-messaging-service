@@ -71,7 +71,10 @@ export class FederationNamespaceService {
       .from(identityNamespace)
       .where(eq(identityNamespace.id, namespaceId))
       .limit(1);
-    return peer?.active && peer.retiredAt === null && peer.rootPublicKey
+    return peer?.active &&
+      peer.retiredAt === null &&
+      peer.rootPublicKey &&
+      peer.domain
       ? { domain: peer.domain, publicKey: peer.rootPublicKey }
       : null;
   }
@@ -114,6 +117,7 @@ export class FederationNamespaceService {
       !row ||
       row.retiredAt !== null ||
       !row.active ||
+      row.domain === null ||
       row.peerAssignedLocalNamespaceId === null ||
       row.rootPublicKey === null
     )
@@ -121,6 +125,7 @@ export class FederationNamespaceService {
     const { active: _active, retiredAt: _retiredAt, ...context } = row;
     return {
       ...context,
+      domain: context.domain!,
       peerAssignedLocalNamespaceId: context.peerAssignedLocalNamespaceId!,
       rootPublicKey: context.rootPublicKey!,
     };
@@ -147,7 +152,8 @@ export class FederationNamespaceService {
       .select({ domain: identityNamespace.domain })
       .from(identityNamespace)
       .where(eq(identityNamespace.id, 0));
-    if (!row) throw new Error('local identity namespace row is missing');
+    if (!row || !row.domain)
+      throw new Error('local identity namespace domain is not configured');
     return row.domain.trim().toLowerCase();
   }
 
@@ -172,7 +178,8 @@ export class FederationNamespaceService {
         ),
       )
       .limit(1);
-    if (!row || row.rootPublicKey === null) this.unavailable(domain);
+    if (!row || !row.domain || row.rootPublicKey === null)
+      this.unavailable(domain);
     return {
       domain: row.domain,
       namespaceId: row.namespaceId,

@@ -82,6 +82,13 @@ export class FederationAdminMessageProvenanceService {
       row.groupAccount,
       row.publisherNamespaceId,
     );
+    if (!peer.domain) {
+      throw new BusinessException(
+        BusinessCode.NOT_FOUND,
+        'peer namespace has no domain',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
     const response = await this.peerHttp.postJson<ProvenanceResponse>(
       '/somfp/v1/message-provenance',
       JSON.stringify({

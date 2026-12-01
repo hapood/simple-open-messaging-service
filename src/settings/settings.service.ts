@@ -1,4 +1,6 @@
-import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
+import { BusinessCode } from '../common/business-code.js';
+import { BusinessException } from '../common/business.exception.js';
 import {
   existsSync,
   mkdirSync,
@@ -52,7 +54,7 @@ const FEDERATION_CHUNK_DIGEST_KEY = 'federation:media:chunkDigestEnabled';
 @Injectable()
 export class SettingsService implements OnModuleInit {
   private readonly logger = new Logger(SettingsService.name);
-  private vapid!: VapidConfig;
+  private vapid: VapidConfig | undefined;
   /** Lazily-loaded Firebase client config from disk (see loadFirebaseClientConfig). `undefined` = not yet
    *  read; `null` = read but unconfigured (no/invalid google-services.json); a config = configured. Cached
    *  for the process lifetime — restart to pick up a changed file. */
@@ -70,29 +72,36 @@ export class SettingsService implements OnModuleInit {
   }
 
   async onModuleInit(): Promise<void> {
-    // The persisted federation identity must be loaded before any init-phase read of the
-    // local domain: Nest runs every module's onModuleInit concurrently, and VAPID generation
-    // (fresh data roots generate on first boot) builds its subject from the identity domain.
-    // waitUntilInitialized joins the singleton startup lifecycle KeypairService itself started.
-    await this.keypair.waitUntilInitialized();
-    this.vapid = this.loadOrCreateVapid();
-    // Eager-load the Firebase client config from disk at boot (not lazily on first request) so the one
-    // (tiny) sync read happens here, at startup — the admin status + public serve paths then never touch
-    // the filesystem. A missing/malformed file logs + leaves FCM unconfigured (see loadFirebaseClientConfig).
+    await this.keypair.initialize();
+    if (this.keypair.getStatus().available) {
+      this.vapid = this.loadOrCreateVapid();
+    } else {
+      this.logger.warn(
+        'Deployment identity domain is unbound; Web Push VAPID initialization deferred until domain binding',
+      );
+    }
     this.fbFile = this.loadFirebaseClientConfig();
   }
 
   getVapid(): VapidConfig {
+    if (!this.vapid) {
+      throw new BusinessException(
+        BusinessCode.IDENTITY_NOT_CONFIGURED,
+        'Web Push VAPID is unavailable until deployment identity domain is bound',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
     return this.vapid;
   }
 
   get isWebPushConfigured(): boolean {
-    return true;
+    return this.vapid !== undefined;
   }
 
-  /** This server's public domain — read-only from the persisted federation identity snapshot. Surfaced on
-   *  the admin Settings page for visibility; not editable (it is a deploy-time identity). */
+  /** This server's public domain — read-only from the persisted federation identity snapshot.
+   *  Returns empty string while deployment identity is unbound. */
   get somsDomain(): string {
+    if (!this.keypair.getStatus().available) return '';
     return this.keypair.getIdentityDomain();
   }
 
@@ -226,6 +235,9 @@ export class SettingsService implements OnModuleInit {
     publicKey?: string;
     updatedAt?: Date;
   } {
+    if (!this.vapid) {
+      return { configured: false };
+    }
     const stat = statSync(this.vapidPath);
     return {
       configured: true,
@@ -236,6 +248,13 @@ export class SettingsService implements OnModuleInit {
   }
 
   getVapidKeyStatus() {
+    if (!this.vapid) {
+      return {
+        filePath: this.vapidPath,
+        configured: false,
+        valid: false,
+      };
+    }
     const stat = statSync(this.vapidPath);
     return {
       filePath: this.vapidPath,
@@ -253,18 +272,29 @@ export class SettingsService implements OnModuleInit {
 
   private loadOrCreateVapid(): VapidConfig {
     const path = this.vapidPath;
+    const expectedSubject = `https://${this.somsDomain}`;
     if (existsSync(path)) {
       const parsed = this.parseVapid(readFileSync(path, 'utf8'));
       if (!parsed) throw new Error(`invalid managed VAPID key file: ${path}`);
       const report = this.validateVapid(parsed, false);
       if (!report.webPushConfigured) throw new Error(report.errors.join('; '));
+      if (parsed.subject !== expectedSubject) {
+        const updated = { ...parsed, subject: expectedSubject };
+        writeFileSync(path, `${JSON.stringify(updated, null, 2)}\n`, {
+          mode: 0o600,
+        });
+        this.logger.log(
+          `Updated VAPID subject to ${expectedSubject} while preserving existing keypair`,
+        );
+        return updated;
+      }
       return parsed;
     }
     const { publicKey, privateKey } = webpush.generateVAPIDKeys();
     const config = {
       publicKey,
       privateKey,
-      subject: `https://${this.somsDomain}`,
+      subject: expectedSubject,
     };
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, {

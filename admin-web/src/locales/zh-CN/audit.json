@@ -38,6 +38,7 @@
     "diagnostics.delete": "删除诊断报告",
     "logs.output_level.set": "修改日志输出级别",
     "admin.change_password": "修改管理员密码",
+    "admin.set_initial_password": "设置管理员初始密码",
     "admin.grant_viewer": "授予只读管理员权限",
     "admin.disable": "禁用管理员",
     "admin.enable": "启用管理员",

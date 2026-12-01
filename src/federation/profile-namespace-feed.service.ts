@@ -290,7 +290,7 @@ export class ProfileNamespaceFeedService {
           .from(identityNamespace)
           .where(eq(identityNamespace.id, nsid))
           .limit(1);
-        if (!row || !row.rootPublicKey) {
+        if (!row || !row.domain || !row.rootPublicKey) {
           throw new BusinessException(
             BusinessCode.NOT_FOUND,
             'namespace id is not bound to a servable identity',

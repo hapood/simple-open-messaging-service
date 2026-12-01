@@ -60,7 +60,11 @@ async function resolveMediaContext(
     )
     .where(eq(tables.messageThread.id, threadId))
     .limit(1);
-  if (thread?.type === MessageThreadType.GROUP && thread.group) {
+  if (
+    thread?.type === MessageThreadType.GROUP &&
+    thread.group &&
+    thread.group.authorityDomain
+  ) {
     return {
       toAccount: thread.group.account,
       peerDomain: thread.group.authorityDomain,
