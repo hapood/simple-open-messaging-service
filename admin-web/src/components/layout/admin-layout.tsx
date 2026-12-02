@@ -249,8 +249,12 @@ function NavEntry({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
             ? 'lg:size-9 lg:p-0 lg:justify-center lg:mx-auto'
             : 'h-9 w-full justify-start',
           isActive
-            ? 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold shadow-2xs'
-            : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground',
+            ? item.highlight
+              ? 'border border-primary/50 bg-primary text-primary-foreground font-semibold shadow-sm'
+              : 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold shadow-2xs'
+            : item.highlight
+              ? 'border border-primary/35 bg-primary/10 text-primary font-semibold hover:bg-primary/15'
+              : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground',
         )
       }
     >

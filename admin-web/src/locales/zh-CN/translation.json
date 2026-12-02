@@ -65,6 +65,7 @@
   },
   "nav": {
     "dashboard": "仪表盘",
+    "deployment": "部署与域名配置",
     "users": "用户管理",
     "groups": "群组",
     "sessions": "登录会话",

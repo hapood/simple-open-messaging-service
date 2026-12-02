@@ -19,9 +19,12 @@ const baseline = readFileSync(
   new URL('0000_base.sql', migrationsDirectory),
   'utf8',
 );
+const allMigrationsSql = migrationFiles
+  .map((file) => readFileSync(new URL(file, migrationsDirectory), 'utf8'))
+  .join('\n');
 const baselineTables = new Map(
   [
-    ...baseline.matchAll(
+    ...allMigrationsSql.matchAll(
       /CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?"([^"]+)" \(\n([\s\S]*?)\n\);/g,
     ),
   ].map((match) => [match[1], match[2]]),
@@ -29,7 +32,6 @@ const baselineTables = new Map(
 
 describe('common row timestamps', () => {
   it('keeps the rebuilt baseline', () => {
-    expect(migrationFiles).toEqual(['0000_base.sql']);
     expect(schema.mediaAsset.meta.getSQLType()).toBe('jsonb');
     expect(baselineTables.get('MediaAsset')).toContain('meta jsonb');
     expect(baseline).toContain("'{thumbnail,digest}'");

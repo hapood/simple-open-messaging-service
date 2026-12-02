@@ -65,6 +65,7 @@
   },
   "nav": {
     "dashboard": "Dashboard",
+    "deployment": "Deployment & Edge",
     "users": "User Management",
     "groups": "Groups",
     "sessions": "Login Sessions",

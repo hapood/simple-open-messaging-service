@@ -1374,6 +1374,13 @@ CREATE TABLE public."GroupMetaMemberFeed" (
 );
 
 
+CREATE TABLE public."EncryptedSecret" (
+    key character varying(128) PRIMARY KEY NOT NULL,
+    envelope text NOT NULL,
+    "createdAt" timestamp(3) with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    "updatedAt" timestamp(3) with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+
 --
 -- Name: IdentityNamespace; Type: TABLE; Schema: public; Owner: -
 --
@@ -1381,7 +1388,7 @@ CREATE TABLE public."GroupMetaMemberFeed" (
 CREATE TABLE public."IdentityNamespace" (
     "updatedAt" timestamp(3) with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     id integer NOT NULL,
-    domain character varying(63) NOT NULL,
+    domain character varying(63),
     "rootPublicKey" character varying(44),
     "identityPinnedAt" timestamp(3) with time zone,
     "peerAssignedLocalNamespaceId" integer,
@@ -1438,7 +1445,6 @@ CREATE TABLE public."LocalFederationRoot" (
     "updatedAt" timestamp(3) with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     id integer NOT NULL,
     "rootPublicKey" character varying(44) NOT NULL,
-    "rootPrivateKey" character varying(44) NOT NULL,
     "notBefore" timestamp(3) with time zone NOT NULL,
     "notAfter" timestamp(3) with time zone NOT NULL,
     claimable boolean DEFAULT false NOT NULL,
@@ -1477,7 +1483,6 @@ CREATE TABLE public."LocalFederationSigningKey" (
     "updatedAt" timestamp(3) with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     "keyName" character varying(64) NOT NULL,
     "publicKey" character varying(44) NOT NULL,
-    "privateKey" character varying(44) NOT NULL,
     "createdAt" timestamp(3) with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     "notBefore" timestamp(3) with time zone NOT NULL,
     "notAfter" timestamp(3) with time zone NOT NULL,

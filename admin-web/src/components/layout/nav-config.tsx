@@ -10,6 +10,7 @@ import {
   Monitor,
   Network,
   Radio,
+  Rocket,
   ScrollText,
   Settings,
   ShieldBan,
@@ -20,6 +21,7 @@ import {
 
 type NavKey =
   | 'dashboard'
+  | 'deployment'
   | 'users'
   | 'groups'
   | 'sessions'
@@ -53,6 +55,7 @@ export interface NavItem {
   key: NavKey;
   icon: LucideIcon;
   end?: boolean;
+  highlight?: boolean;
 }
 
 export interface NavGroup {
@@ -67,6 +70,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     items: [
       { to: '/dashboard', key: 'dashboard', icon: LayoutDashboard, end: true },
+      { to: '/deployment', key: 'deployment', icon: Rocket, highlight: true },
     ],
   },
   {
