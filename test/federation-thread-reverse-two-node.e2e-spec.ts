@@ -200,7 +200,7 @@ describe('federation reverse thread rounds (two nodes)', () => {
     const source = await appA.database.query.message.findFirst({
       where: and(
         eq(message.threadId, threadId),
-        eq(message.seq, sent.body.data.seq),
+        eq(message.seq, sent.body.data.message.seq),
       ),
     });
     expect(source).toBeDefined();
@@ -363,7 +363,7 @@ describe('federation reverse thread rounds (two nodes)', () => {
             clientMessageId: randomUUID(),
           });
         expect(source.body.code).toBe(BusinessCode.OK);
-        sourceSeq = source.body.data.seq;
+        sourceSeq = source.body.data.message.seq;
         const reply = await request(appA.baseUrl)
           .post('/api/v1/send-message')
           .set('Authorization', `Bearer ${tokenA}`)
@@ -371,7 +371,7 @@ describe('federation reverse thread rounds (two nodes)', () => {
             threadId,
             content: JSON.stringify({
               text: 'late-join-quote',
-              quote: { seq: source.body.data.seq },
+              quote: { seq: source.body.data.message.seq },
             }),
             contentType: ContentType.PURE_TEXT,
             clientMessageId: randomUUID(),
@@ -380,7 +380,7 @@ describe('federation reverse thread rounds (two nodes)', () => {
         const withdrawn = await request(appA.baseUrl)
           .post('/api/v1/withdraw-message')
           .set('Authorization', `Bearer ${tokenA}`)
-          .send({ threadId, seq: source.body.data.seq });
+          .send({ threadId, seq: source.body.data.message.seq });
         expect(withdrawn.body.code).toBe(BusinessCode.OK);
       },
     );
@@ -566,14 +566,14 @@ describe('federation reverse thread rounds (two nodes)', () => {
       },
       { timeout: 20_000, interval: 100 },
     );
-    expect(origin.seq).not.toBe(sent.body.data.seq);
-    expect(origin.originSeq).toBe(sent.body.data.seq);
+    expect(origin.seq).not.toBe(sent.body.data.message.seq);
+    expect(origin.originSeq).toBe(sent.body.data.message.seq);
     await vi.waitFor(
       async () => {
         const source = await appB.database.query.message.findFirst({
           where: and(
             eq(message.threadId, mirrorThreadId),
-            eq(message.seq, sent.body.data.seq),
+            eq(message.seq, sent.body.data.message.seq),
           ),
         });
         const state =
@@ -581,7 +581,7 @@ describe('federation reverse thread rounds (two nodes)', () => {
             where: eq(federationThreadSyncState.threadId, mirrorThreadId),
           });
         expect(source, JSON.stringify({ state, mirrorGroup })).toMatchObject({
-          seq: sent.body.data.seq,
+          seq: sent.body.data.message.seq,
           originSeq: origin.seq,
           originServerTime: origin.createdAt,
         });
@@ -596,17 +596,14 @@ describe('federation reverse thread rounds (two nodes)', () => {
         threadId: mirrorThreadId,
         content: '{"text":"remote-member-withdrawal-source"}',
         contentType: ContentType.PURE_TEXT,
-        clientMessageId: sent.body.data.clientMessageId,
+        clientMessageId: sent.body.data.message.clientMessageId,
       });
     expect(retried.body.code).toBe(BusinessCode.OK);
-    expect(retried.body.data).toMatchObject({
-      seq: sent.body.data.seq,
-      originSeq: origin.seq,
-    });
+    expect(retried.body.data.message).toEqual(sent.body.data.message);
     const withdrawn = await request(appB.baseUrl)
       .post('/api/v1/withdraw-message')
       .set('Authorization', `Bearer ${tokenB}`)
-      .send({ threadId: mirrorThreadId, seq: sent.body.data.seq });
+      .send({ threadId: mirrorThreadId, seq: sent.body.data.message.seq });
     expect(withdrawn.body.code).toBe(BusinessCode.OK);
     await vi.waitFor(
       async () => {
@@ -616,7 +613,7 @@ describe('federation reverse thread rounds (two nodes)', () => {
           }),
         ).toMatchObject({
           isDeleted: true,
-          originSeq: sent.body.data.seq,
+          originSeq: sent.body.data.message.seq,
         });
         expect(
           await appA.database.query.deletedMessage.findFirst({
@@ -675,7 +672,7 @@ describe('federation reverse thread rounds (two nodes)', () => {
     const withdrawn = await request(appA.baseUrl)
       .post('/api/v1/withdraw-message')
       .set('Authorization', `Bearer ${tokenA}`)
-      .send({ threadId: originThreadId, seq: sent.body.data.seq });
+      .send({ threadId: originThreadId, seq: sent.body.data.message.seq });
     expect(withdrawn.body.code).toBe(BusinessCode.OK);
 
     await vi.waitFor(

@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { and, eq, sql } from 'drizzle-orm';
 import { DatabaseService } from '../src/database/database.service';
@@ -174,6 +175,7 @@ describe('First message after friend-add is delivered (single instance)', () => 
         .send({
           threadId,
           content: '{"text":"first!"}',
+          clientMessageId: randomUUID(),
           contentType: 'PURE_TEXT',
         });
       expect(send.status).toBe(200);

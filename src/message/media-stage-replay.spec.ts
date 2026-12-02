@@ -22,6 +22,7 @@ async function fixture(existing: boolean) {
     originDomain: null,
     expectedAuthorizationEpoch: null,
   };
+  const messageLookup = vi.fn().mockResolvedValue(undefined);
   const update = vi.fn();
   const insert = vi.fn();
   const values = vi.fn(async () => {});
@@ -39,7 +40,7 @@ async function fixture(existing: boolean) {
               account: {
                 findFirst: async () => ({ account: 'alice', namespaceId: 0 }),
               },
-              message: { findFirst: async () => undefined },
+              message: { findFirst: messageLookup },
               pendingMedia: {
                 findFirst: async () => (existing ? stage : undefined),
               },
@@ -56,15 +57,62 @@ async function fixture(existing: boolean) {
     ],
   }).compile();
   onTestFinished(() => module.close());
-  return { service: module.get(MessageService), update, insert, values, stage };
+  return {
+    service: module.get(MessageService),
+    update,
+    insert,
+    values,
+    stage,
+    messageLookup,
+  };
 }
 
 describe('media stage admission without retry flags', () => {
+  it('returns a publication receipt when the stage already committed', async () => {
+    const s = await fixture(false);
+    const receipt = { threadId: 2, seq: 17, clientMessageId: 'client-key' };
+    s.messageLookup.mockResolvedValue({
+      ...receipt,
+      creatorAccount: 'alice',
+      profileNamespaceId: 0,
+      contentType: 'IMAGE',
+    });
+    // A FILE intent may have been detected and promoted to IMAGE.
+    await expect(
+      s.service.stageMedia(1, 2, ContentType.FILE, 'client-key'),
+    ).resolves.toEqual({
+      status: 'PUBLISHED',
+      clientMessageId: 'client-key',
+      message: receipt,
+    });
+    expect(s.insert).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { threadId: 3 },
+    { creatorAccount: 'other' },
+    { contentType: 'PURE_TEXT' },
+  ])('rejects a conflicting published identity: %j', async (conflict) => {
+    const s = await fixture(false);
+    s.messageLookup.mockResolvedValue({
+      threadId: 2,
+      seq: 17,
+      clientMessageId: 'client-key',
+      creatorAccount: 'alice',
+      profileNamespaceId: 0,
+      contentType: 'FILE',
+      ...conflict,
+    });
+    await expect(
+      s.service.stageMedia(1, 2, ContentType.FILE, 'client-key'),
+    ).rejects.toThrow('invalid clientMessageId');
+    expect(s.insert).not.toHaveBeenCalled();
+  });
   it('reuses an existing stage without resetting state or rewriting its quote', async () => {
     const s = await fixture(true);
     await expect(
       s.service.stageMedia(1, 2, ContentType.FILE, 'client-key', 1, 9),
-    ).resolves.toEqual({ clientMessageId: 'client-key' });
+    ).resolves.toEqual({ status: 'STAGED', clientMessageId: 'client-key' });
     expect(s.update).not.toHaveBeenCalled();
     expect(s.insert).not.toHaveBeenCalled();
     expect(s.stage.content).toBe('{"_quoteTargetSeq":7}');

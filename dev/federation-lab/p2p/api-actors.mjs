@@ -279,7 +279,7 @@ export class LabUserActor {
   }
 
   async sendText(threadId, content, clientMessageId) {
-    return this.post(
+    const published = await this.post(
       '/send-message',
       {
         threadId,
@@ -289,15 +289,18 @@ export class LabUserActor {
       },
       `send message ${clientMessageId}`,
     );
+    return published.message;
   }
 
   async sendMedia({ threadId, clientMessageId, parts }) {
     const contentType = parts.length === 1 ? 'FILE' : 'GALLERY';
-    await this.post(
+    const staged = await this.post(
       '/send-media',
       { threadId, clientMessageId, contentType, fileCnt: parts.length },
       `stage ${contentType} message ${clientMessageId}`,
     );
+    if (staged.status === 'PUBLISHED') return staged.message;
+    let receipt;
     for (const [position, part] of parts.entries()) {
       const initialized = await this.post(
         '/uploads/resumable/init',
@@ -312,8 +315,15 @@ export class LabUserActor {
         },
         `initialize attachment ${part.partId}`,
       );
-      const { uploadId, chunkSize, offset } = initialized;
-      for (let start = offset; start < part.bytes.length; start += chunkSize) {
+      if (initialized.status === 'COMPLETED') return initialized.message;
+      const { id: uploadId, chunkSize, offset } = initialized;
+      const uploadOffset =
+        initialized.phase === 'COMPLETING' ? part.bytes.length : offset;
+      for (
+        let start = uploadOffset;
+        start < part.bytes.length;
+        start += chunkSize
+      ) {
         const end = Math.min(start + chunkSize, part.bytes.length);
         const response = await fetch(
           `${this.node.backendBaseUrl}${API_PREFIX}/uploads/resumable/${uploadId}`,
@@ -329,58 +339,19 @@ export class LabUserActor {
         );
         await readEnvelope(response, `upload attachment chunk ${part.partId}`);
       }
-      await this.post(
+      const completed = await this.post(
         `/uploads/resumable/${uploadId}/complete`,
         {},
         `complete attachment ${part.partId}`,
       );
+      if (completed.status === 'COMPLETED') receipt = completed.message;
     }
-    return this.findMessageByClientMessageId(threadId, clientMessageId);
-  }
-
-  async findMessageByClientMessageId(threadId, clientMessageId) {
-    let before;
-    try {
-      await this.post('/query-messages', { threadId }, 'initialize history');
-      throw new LabApiError('message history unexpectedly returned no cursor', {
+    if (!receipt)
+      throw new LabApiError('media upload did not publish a message', {
         threadId,
+        clientMessageId,
       });
-    } catch (error) {
-      const resumeBefore = error?.details?.data?.resumeBefore;
-      if (
-        !(error instanceof LabApiError) ||
-        error.details?.code !== 30006 ||
-        !Number.isInteger(resumeBefore)
-      )
-        throw error;
-      before = resumeBefore;
-    }
-    for (;;) {
-      const page = await this.post(
-        '/query-messages',
-        { threadId, before, take: 50 },
-        `resolve media message ${clientMessageId}`,
-      );
-      const found = page.messages?.find(
-        (message) => message.clientMessageId === clientMessageId,
-      );
-      if (found) return found;
-      if (!page.hasMore) break;
-      if (
-        !Number.isInteger(page.scannedThrough) ||
-        page.scannedThrough >= before
-      )
-        throw new LabApiError('message history cursor did not retreat', {
-          threadId,
-          before,
-          scannedThrough: page.scannedThrough,
-        });
-      before = page.scannedThrough;
-    }
-    throw new LabApiError('promoted media message was not found in history', {
-      threadId,
-      clientMessageId,
-    });
+    return receipt;
   }
 
   async withdrawMessage(threadId, seq) {

@@ -83,8 +83,11 @@ pub(crate) async fn upload_stream_file(
     client_message_id: Option<String>,
     progress: tauri::ipc::Channel<UploadProgress>,
 ) -> Result<serde_json::Value, String> {
+    let owner = crate::native_db::current_login()?.ok_or_else(|| "upload requires an active login".to_string())?;
+    owner.assert_active().map_err(|error| error.to_string())?;
     upload_stream_path_core(
         proxy.inner().clone(),
+        owner,
         path,
         filename,
         mime,
@@ -98,6 +101,7 @@ pub(crate) async fn upload_stream_file(
 
 async fn upload_stream_path_core(
     proxy: ServerSessionState,
+    owner: Arc<crate::login_connection::LoginConnection>,
     path: String,
     filename: String,
     mime: String,
@@ -135,6 +139,7 @@ async fn upload_stream_path_core(
     }
     upload_stream_open_file_core(
         proxy,
+        owner,
         file,
         filename,
         mime,
@@ -154,6 +159,7 @@ async fn upload_stream_path_core(
 /// makes normal Rust ownership close the descriptor on success, error, or cancellation.
 async fn upload_stream_open_file_core(
     proxy: ServerSessionState,
+    owner: Arc<crate::login_connection::LoginConnection>,
     mut file: tokio::fs::File,
     filename: String,
     mime: String,
@@ -172,7 +178,7 @@ async fn upload_stream_open_file_core(
     if metadata.is_file() && metadata.len() != size {
         return Err(format!("file changed after selection (selected {size} bytes, now {} bytes)", metadata.len()));
     }
-    upload_resumable_open_file(proxy, &mut file, filename, mime, size, cid, part, progress).await
+    upload_resumable_open_file(proxy, owner, &mut file, filename, mime, size, cid, part, progress).await
 }
 
 struct ResumablePart {
@@ -199,11 +205,26 @@ impl ResumablePart {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MessagePublicationReceipt {
+    thread_id: u64,
+    seq: u64,
+    client_message_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "status", rename_all = "SCREAMING_SNAKE_CASE")]
+enum UploadPartResult {
+    Prepared { result: serde_json::Value },
+    Published { result: serde_json::Value, message: MessagePublicationReceipt },
+}
+
 #[derive(Debug, PartialEq)]
 enum ResumableState {
     Uploading { offset: u64, chunk_size: usize },
     Completing,
-    Completed(serde_json::Value),
+    Completed(UploadPartResult),
     RetryRequired,
 }
 
@@ -229,6 +250,9 @@ fn parse_resumable_state(
     if status != Some("PENDING") && phase.is_some() {
         return Err("invalid upload phase".into());
     }
+    if status != Some("COMPLETED") && value.pointer("/data/message").is_some() {
+        return Err("unpublished upload included receipt".into());
+    }
     match status {
         Some("PENDING") => match phase.and_then(|v| v.as_str()) {
             Some("UPLOADING") => Ok(ResumableState::Uploading {
@@ -243,19 +267,29 @@ fn parse_resumable_state(
             Some("COMPLETING") => Ok(ResumableState::Completing),
             _ => Err("invalid upload phase".into()),
         },
-        Some("COMPLETED") => value
-            .pointer("/data/result")
-            .filter(|result| result.is_object())
-            .cloned()
-            .map(ResumableState::Completed)
-            .ok_or_else(|| "completed upload omitted result".to_string()),
+        Some("COMPLETED") => {
+            let result = value.pointer("/data/result").filter(|result| result.is_object())
+                .cloned().ok_or_else(|| "completed upload omitted result".to_string())?;
+            let message: MessagePublicationReceipt = serde_json::from_value(
+                value.pointer("/data/message").cloned().ok_or_else(|| "completed upload omitted receipt".to_string())?
+            ).map_err(|_| "invalid message publication receipt".to_string())?;
+            if message.thread_id == 0 || message.seq == 0 || message.thread_id > 9_007_199_254_740_991 || message.seq > 9_007_199_254_740_991 || message.client_message_id.is_empty() {
+                return Err("invalid message publication receipt".into());
+            }
+            Ok(ResumableState::Completed(UploadPartResult::Published { result, message }))
+        },
         Some("FAILED") => Ok(ResumableState::RetryRequired),
         _ => Err("invalid upload status".into()),
     }
 }
 
-fn upload_result(result: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({ "code": 0, "message": "success", "data": result })
+fn upload_result(result: UploadPartResult, client_message_id: &str) -> Result<serde_json::Value, String> {
+    if let UploadPartResult::Published { message, .. } = &result {
+        if message.client_message_id != client_message_id {
+            return Err("upload publication identity mismatch".into());
+        }
+    }
+    Ok(serde_json::json!({ "code": 0, "message": "success", "data": result }))
 }
 
 /// Each invocation is a user-started attempt for the same part identity, including explicit retry.
@@ -263,6 +297,7 @@ fn upload_result(result: serde_json::Value) -> serde_json::Value {
 /// progress never permits seeking or writing, and completing tasks need no source seek.
 async fn upload_resumable_open_file(
     proxy: ServerSessionState,
+    owner: Arc<crate::login_connection::LoginConnection>,
     file: &mut tokio::fs::File,
     filename: String,
     mime: String,
@@ -271,6 +306,8 @@ async fn upload_resumable_open_file(
     part: ResumablePart,
     progress: tauri::ipc::Channel<UploadProgress>,
 ) -> Result<serde_json::Value, String> {
+    let token = owner.credential().map_err(|error| error.to_string())?;
+    let session_cancel = owner.cancellation();
     let cancel = proxy
         .upload_cancels
         .lock()
@@ -279,14 +316,7 @@ async fn upload_resumable_open_file(
     let transfer = async {
     let origin = proxy.routes.snapshot().active.clone();
     let client = proxy.api_client(&origin);
-    let token = proxy.session_token();
-    let auth = |request: reqwest::RequestBuilder| {
-        if let Some(value) = token.as_ref() {
-            request.header("authorization", format!("Bearer {value}"))
-        } else {
-            request
-        }
-    };
+    let auth = |request: reqwest::RequestBuilder| request.header("authorization", format!("Bearer {token}"));
     let init_url = format!("{origin}/api/v1/uploads/resumable/init");
     let init_value = timed_upload_json(
         auth(client.post(init_url).json(&serde_json::json!({
@@ -317,7 +347,7 @@ async fn upload_resumable_open_file(
     }
     if let ResumableState::Completed(result) = parse_resumable_state(&init_value, &task_id, size)?
     {
-        return Ok(upload_result(result));
+        return upload_result(result, client_message_id);
     }
     let status_url = format!("{origin}/api/v1/uploads/resumable/{task_id}");
     let status = timed_upload_json(auth(client.get(&status_url)), "upload status").await?;
@@ -341,7 +371,7 @@ async fn upload_resumable_open_file(
         state = parse_resumable_state(&retried, &task_id, size)?;
     }
     match &state {
-        ResumableState::Completed(result) => return Ok(upload_result(result.clone())),
+        ResumableState::Completed(result) => return upload_result(result.clone(), client_message_id),
         ResumableState::RetryRequired => return Err("upload remains failed or stopped".into()),
         ResumableState::Uploading { offset, .. } => {
             file.seek(std::io::SeekFrom::Start(*offset))
@@ -403,7 +433,7 @@ async fn upload_resumable_open_file(
                     }
 
                 }
-                ResumableState::Completed(result) => return Ok(upload_result(result.clone())),
+                ResumableState::Completed(result) => return upload_result(result.clone(), client_message_id),
                 ResumableState::RetryRequired => return Err("upload failed or stopped".into()),
                 ResumableState::Completing => {}
             }
@@ -421,20 +451,25 @@ async fn upload_resumable_open_file(
             return Ok(completed);
         }
         match parse_resumable_state(&completed, &task_id, size)? {
-            ResumableState::Completed(result) => Ok(upload_result(result)),
-            ResumableState::Completing => completed
-                .pointer("/data/result")
-                .filter(|result| result.is_object())
-                .cloned()
-                .map(upload_result)
-                .ok_or_else(|| "upload complete omitted result".to_string()),
+            ResumableState::Completed(result) => upload_result(result, client_message_id),
+            ResumableState::Completing => {
+                let result = completed.pointer("/data/result").filter(|result| result.is_object())
+                    .cloned().ok_or_else(|| "upload complete omitted result".to_string())?;
+                upload_result(UploadPartResult::Prepared { result }, client_message_id)
+            },
             _ => Err("invalid upload complete status".into()),
         }
     };
     let result = tokio::select! {
         biased;
         _ = cancel.cancelled() => Err("upload cancelled".to_string()),
-        value = transfer => value,
+        _ = session_cancel.cancelled() => Err("upload session ended".to_string()),
+        value = transfer => {
+            let current = crate::native_db::current_login().ok().flatten();
+            if session_cancel.is_cancelled() || !current.as_ref().is_some_and(|current| Arc::ptr_eq(current, &owner)) {
+                Err("upload session ended".to_string())
+            } else { value }
+        },
     };
     proxy
         .upload_cancels
@@ -548,10 +583,15 @@ mod resumable_part_tests {
         assert!(parse_resumable_state(&missing, "task", 4).is_err());
         missing["data"]["status"] = serde_json::json!("COMPLETED");
         missing["data"]["result"] = serde_json::json!({"digest": "done"});
-        assert_eq!(
-            parse_resumable_state(&missing, "task", 4).unwrap(),
-            ResumableState::Completed(serde_json::json!({"digest": "done"}))
-        );
+        assert!(parse_resumable_state(&missing, "task", 4).is_err());
+        missing["data"]["message"] = serde_json::json!({"threadId": 7, "seq": 9, "clientMessageId": "cid"});
+        let ResumableState::Completed(result) = parse_resumable_state(&missing, "task", 4).unwrap() else { panic!("expected publication"); };
+        assert_eq!(upload_result(result.clone(), "cid").unwrap()["data"], serde_json::json!({
+            "status": "PUBLISHED", "result": {"digest": "done"},
+            "message": {"threadId": 7, "seq": 9, "clientMessageId": "cid"}
+        }));
+        assert!(upload_result(result, "other").is_err());
+        assert_eq!(upload_result(UploadPartResult::Prepared { result: serde_json::json!({"digest": "part"}) }, "cid").unwrap()["data"], serde_json::json!({"status": "PREPARED", "result": {"digest": "part"}}));
         for status in ["COMPLETED", "FAILED"] {
             missing["data"]["status"] = serde_json::json!(status);
             for phase in [serde_json::Value::Null, serde_json::json!("UPLOADING")] {

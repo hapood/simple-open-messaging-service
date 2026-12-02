@@ -10,6 +10,7 @@ import {
   vi,
 } from 'vitest';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { BusinessCode } from '../src/common/business-code.js';
@@ -180,10 +181,11 @@ describe('group membership re-entry and ownership transfer', () => {
       .set('Authorization', `Bearer ${owner.token}`)
       .send({
         threadId: groupId,
+        clientMessageId: randomUUID(),
         content: JSON.stringify({ text: 'before-exit' }),
       });
     expect(oldMessage.body.code).toBe(BusinessCode.OK);
-    const oldSeq = oldMessage.body.data.seq as number;
+    const oldSeq = oldMessage.body.data.message.seq as number;
 
     const kicked = await request(app.getHttpServer())
       .post('/api/v1/group/kick')
@@ -224,6 +226,7 @@ describe('group membership re-entry and ownership transfer', () => {
       .set('Authorization', `Bearer ${member.token}`)
       .send({
         threadId: groupId,
+        clientMessageId: randomUUID(),
         content: JSON.stringify({ text: 'after-rejoin' }),
         contentType: 'PURE_TEXT',
       });

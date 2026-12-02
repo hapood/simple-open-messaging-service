@@ -27,6 +27,15 @@ import {
 import { MediaProgressService } from '../message/media-progress.service.js';
 import { FederationDownloadScheduler } from '../federation/federation-download-scheduler.js';
 import { MessageService } from '../message/message.service.js';
+import { messagePublicationReceipt } from '../message/message-publication.js';
+import {
+  SendMessageResponseDto,
+  ApiStageMediaResponse,
+} from '../dto/message-publication.dto.js';
+import type {
+  SendMessageResponse,
+  StageMediaResponse,
+} from '../../shared/message-publication.js';
 import { ContactCardProfileService } from '../message/contact-card/contact-card-profile.service.js';
 import { assertContactCardTargetVisible } from '../message/contact-card/contact-card-target.js';
 import { ContentType, GroupRole } from '../database/enums.js';
@@ -40,7 +49,6 @@ import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
 import {
   MessageQueryPageDto,
-  MessageResponseDto,
   MessageTombstoneQueryPageDto,
   ThreadFeedPageDto,
   ThreadAliasResultDto,
@@ -245,11 +253,11 @@ export class MessageController {
   @HttpCode(HttpStatus.OK)
   @Post('send-message')
   @ApiOperation({ summary: 'Send a message (unified for P2P and group)' })
-  @ApiResultResponse(MessageResponseDto)
+  @ApiResultResponse(SendMessageResponseDto)
   async sendMessage(
     @Request() req: FastifyRequest,
     @Body() dto: SendMessageDto,
-  ) {
+  ): Promise<SendMessageResponse> {
     let generationId: string | undefined;
     if (
       req.threadAccess.threadType === 'P2P' &&
@@ -276,25 +284,23 @@ export class MessageController {
     }
     // A successful LINK send deletes its short-lived generation immediately. Resolve an HTTP retry by
     // clientMessageId before looking up that generation, so a lost 200 response remains idempotent.
-    if (dto.clientMessageId) {
-      const prior = await this.messageService.findByClientMessageId(
-        dto.clientMessageId,
-      );
-      if (prior) {
-        if (
-          !(await this.messageService.isAuthoredBy(
-            prior.creator,
-            req.user.userId,
-          )) ||
-          prior.threadId !== dto.threadId
-        ) {
-          throw new BusinessException(
-            BusinessCode.VALIDATION_FAILED,
-            'invalid clientMessageId',
-          );
-        }
-        return prior;
+    const prior = await this.messageService.findByClientMessageId(
+      dto.clientMessageId,
+    );
+    if (prior) {
+      if (
+        !(await this.messageService.isAuthoredBy(
+          prior.creator,
+          req.user.userId,
+        )) ||
+        prior.threadId !== dto.threadId
+      ) {
+        throw new BusinessException(
+          BusinessCode.VALIDATION_FAILED,
+          'invalid clientMessageId',
+        );
       }
+      return { message: messagePublicationReceipt(prior) };
     }
     const contentType = dto.contentType ?? ContentType.PURE_TEXT;
     let contentQuote: ReturnType<typeof readMessageContentQuote>;
@@ -413,7 +419,7 @@ export class MessageController {
     if (generationId && !dto.retainLinkGeneration) {
       this.linkPreview.finishGeneration(req.user.userId, generationId);
     }
-    return data;
+    return { message: messagePublicationReceipt(data) };
   }
 
   @UseGuards(ThrottleGuard, ThreadAccessGuard)
@@ -423,11 +429,11 @@ export class MessageController {
   @HttpCode(HttpStatus.OK)
   @Post('send-contact-card')
   @ApiOperation({ summary: 'Share an immutable user contact snapshot' })
-  @ApiResultResponse(MessageResponseDto)
+  @ApiResultResponse(SendMessageResponseDto)
   async sendContactCard(
     @Request() req: FastifyRequest,
     @Body() dto: SendContactCardDto,
-  ) {
+  ): Promise<SendMessageResponse> {
     const prior = await this.messageService.findByClientMessageId(
       dto.clientMessageId,
     );
@@ -445,7 +451,7 @@ export class MessageController {
           'invalid clientMessageId',
         );
       }
-      return prior;
+      return { message: messagePublicationReceipt(prior) };
     }
     if (
       (req.threadAccess.threadType === 'P2P' &&
@@ -525,7 +531,7 @@ export class MessageController {
       undefined,
       dto.quoteTargetSeq,
     );
-    return data;
+    return { message: messagePublicationReceipt(data) };
   }
 
   @UseGuards(ThrottleGuard, ThreadAccessGuard)
@@ -537,11 +543,11 @@ export class MessageController {
   @ApiOperation({
     summary: 'Directly re-send one message or send a chat-record bundle',
   })
-  @ApiResultResponse(MessageResponseDto)
+  @ApiResultResponse(SendMessageResponseDto)
   async sendForward(
     @Request() req: FastifyRequest,
     @Body() dto: SendForwardDto,
-  ) {
+  ): Promise<SendMessageResponse> {
     if (
       req.threadAccess.threadType === 'P2P' &&
       !req.threadAccess.friendshipActive
@@ -568,7 +574,21 @@ export class MessageController {
     const prior = await this.messageService.findByClientMessageId(
       dto.clientMessageId,
     );
-    if (prior) return prior;
+    if (prior) {
+      if (
+        !(await this.messageService.isAuthoredBy(
+          prior.creator,
+          req.user.userId,
+        )) ||
+        prior.threadId !== dto.threadId
+      ) {
+        throw new BusinessException(
+          BusinessCode.VALIDATION_FAILED,
+          'invalid clientMessageId',
+        );
+      }
+      return { message: messagePublicationReceipt(prior) };
+    }
     if (dto.mode === ForwardMode.DIRECT) {
       if (dto.sourceMessages.length !== 1) {
         throw new BusinessException(
@@ -594,7 +614,7 @@ export class MessageController {
         undefined,
         dto.quoteTargetSeq,
       );
-      return data;
+      return { message: messagePublicationReceipt(data) };
     }
     const bundle = await this.forwardBundles.prepareFromMessages(
       req.user.userId,
@@ -621,7 +641,7 @@ export class MessageController {
         }
       },
     );
-    return data;
+    return { message: messagePublicationReceipt(data) };
   }
 
   @ApiBearerAuth()
@@ -745,8 +765,11 @@ export class MessageController {
   @ApiOperation({
     summary: 'Stage a media message (before upload); promoted on POST /upload*',
   })
-  @ApiResultResponse(MessageResponseDto)
-  async sendMedia(@Request() req: FastifyRequest, @Body() dto: SendMediaDto) {
+  @ApiStageMediaResponse()
+  async sendMedia(
+    @Request() req: FastifyRequest,
+    @Body() dto: SendMediaDto,
+  ): Promise<StageMediaResponse> {
     if (!req.threadAccess.membershipActive) {
       throw new BusinessException(
         req.threadAccess.threadType === 'P2P'
@@ -770,7 +793,7 @@ export class MessageController {
     // rides with each upload part; the daily file cnt + byte quota is charged at upload admission
     // (UploadController.admitUpload), where the real byte size is known — not here.
     await this.userQuota.assertCanSend(req.user.userId);
-    await this.messageService.stageMedia(
+    return this.messageService.stageMedia(
       req.user.userId,
       dto.threadId,
       dto.contentType,
@@ -778,7 +801,6 @@ export class MessageController {
       dto.fileCnt ?? 1,
       dto.quoteTargetSeq,
     );
-    return { clientMessageId: dto.clientMessageId };
   }
 
   @UseGuards(ThreadAccessGuard)

@@ -20,6 +20,11 @@ import { message, pendingMedia, uploadSession } from '../database/schema.js';
 import type { InitResumableUploadDto } from '../dto/resumable-upload.dto.js';
 import type { PublicMessage } from '../message/message.service.js';
 import { MessageService } from '../message/message.service.js';
+import { messagePublicationReceipt } from '../message/message-publication.js';
+import type {
+  SendCompletedResponse,
+  UploadSessionView as SharedUploadSessionView,
+} from '../../shared/message-publication.js';
 import { requireOutboundPendingMedia } from '../message/pending-media-row.js';
 import { UserQuotaService } from '../quota/user-quota.service.js';
 import { MAX_FILE_NAME_LEN, type OutboundFilePayload } from './file-content.js';
@@ -38,20 +43,7 @@ import { uploadBodyActivity } from './upload-activity.transport.js';
 
 export const RESUMABLE_CHUNK_SIZE = MEDIA_UPLOAD_CHUNK_BYTES;
 
-export interface UploadSessionView {
-  id: string;
-  partId: string;
-  position: number;
-  originalName: string;
-  mimeType: string;
-  totalBytes: number;
-  offset: number | null;
-  chunkSize: number;
-  status: 'PENDING' | 'COMPLETED' | 'FAILED';
-  phase?: 'UPLOADING' | 'COMPLETING';
-  errorReason?: string;
-  result?: OutboundFilePayload;
-}
+export type UploadSessionView = SharedUploadSessionView<OutboundFilePayload>;
 
 /**
  * Resumable client uploads under the batch-commit model.
@@ -974,7 +966,10 @@ export class ResumableUploadService {
   }
 
   /** Commit ready parts and retain stopped unfinished parts for inspection. */
-  async sendCompleted(userId: number, clientMessageId: string) {
+  async sendCompleted(
+    userId: number,
+    clientMessageId: string,
+  ): Promise<SendCompletedResponse> {
     return this.runBatchExecution(clientMessageId, async (pendingMediaId) => {
       const stageRow =
         pendingMediaId === null
@@ -1046,27 +1041,33 @@ export class ResumableUploadService {
         .update(pendingMedia)
         .set({ fileCnt: completed.length, updatedAt: new Date() })
         .where(eq(pendingMedia.id, stage.id));
-      await this.commitSelectedBatch(stage.id, userId, completed).catch(
-        async (error: unknown) => {
-          // Keep the original batch retryable if selected publication did not commit.
-          await this.database.db
-            .update(pendingMedia)
-            .set({ fileCnt: stage.fileCnt, updatedAt: new Date() })
-            .where(eq(pendingMedia.id, stage.id));
-          for (const session of completed)
-            await this.failSession(session.id, this.errorMessage(error));
-          throw error;
-        },
-      );
+      const committed = await this.commitSelectedBatch(
+        stage.id,
+        userId,
+        completed,
+      ).catch(async (error: unknown) => {
+        // Keep the original batch retryable if selected publication did not commit.
+        await this.database.db
+          .update(pendingMedia)
+          .set({ fileCnt: stage.fileCnt, updatedAt: new Date() })
+          .where(eq(pendingMedia.id, stage.id));
+        for (const session of completed)
+          await this.failSession(session.id, this.errorMessage(error));
+        throw error;
+      });
       return {
         clientMessageId,
         sent: true,
         completed: completed.length,
+        message: messagePublicationReceipt(committed.message),
       };
     });
   }
 
-  private async replayCompletedBatch(userId: number, clientMessageId: string) {
+  private async replayCompletedBatch(
+    userId: number,
+    clientMessageId: string,
+  ): Promise<SendCompletedResponse> {
     // Resolve the send idempotency key once, then follow direct task ownership.
     // Digest usage and detached task history cannot establish a batch result.
     const committed = await this.database.db.query.message.findFirst({
@@ -1107,7 +1108,12 @@ export class ResumableUploadService {
       return this.invalid(
         'committed upload task ownership or outcome is invalid',
       );
-    return { clientMessageId, sent: true, completed: tasks.length };
+    return {
+      clientMessageId,
+      sent: true,
+      completed: tasks.length,
+      message: messagePublicationReceipt(committed),
+    };
   }
 
   private async commitSelectedBatch(
@@ -1239,7 +1245,7 @@ export class ResumableUploadService {
         : await this.readSidecarOffset(session).catch(() => null);
     const result = stored?.payload ? { ...stored.payload } : undefined;
     if (result) delete result.localMeta;
-    return {
+    const fields = {
       id: session.id.toString(),
       partId: session.partId,
       position: session.position,
@@ -1248,18 +1254,51 @@ export class ResumableUploadService {
       totalBytes: Number(session.totalBytes),
       offset: offset === null ? null : Number(offset),
       chunkSize: RESUMABLE_CHUNK_SIZE,
-      ...(session.status === 'PENDING'
-        ? {
-            status: session.status,
-            phase:
-              offset === session.totalBytes ||
-              (session.digest && stored?.payload)
-                ? ('COMPLETING' as const)
-                : ('UPLOADING' as const),
-          }
-        : { status: session.status }),
       ...(session.errorReason ? { errorReason: session.errorReason } : {}),
       ...(result ? { result } : {}),
+    };
+    if (session.status === 'COMPLETED') {
+      // Physical message deletion clears this FK. Historical tasks cannot establish a
+      // publication receipt without the linked message; never report a receiptless success.
+      const published =
+        session.messageId === null
+          ? undefined
+          : await this.database.db.query.message.findFirst({
+              where: eq(message.id, session.messageId),
+            });
+      if (!published) {
+        throw new BusinessException(
+          BusinessCode.NOT_FOUND,
+          'published upload message is no longer available',
+          404,
+        );
+      }
+      if (
+        published.creatorAccount === null ||
+        !(await this.messages.isAuthoredBy(
+          {
+            account: published.creatorAccount,
+            namespaceId: published.publisherNamespaceId,
+          },
+          session.creatorId,
+        ))
+      ) {
+        return this.invalid('committed upload message owner is invalid');
+      }
+      return {
+        ...fields,
+        status: 'COMPLETED',
+        message: messagePublicationReceipt(published),
+      };
+    }
+    if (session.status === 'FAILED') return { ...fields, status: 'FAILED' };
+    return {
+      ...fields,
+      status: 'PENDING',
+      phase:
+        offset === session.totalBytes || (session.digest && stored?.payload)
+          ? 'COMPLETING'
+          : 'UPLOADING',
     };
   }
 

@@ -226,20 +226,24 @@ export async function executeForwardRelayScenario({
       },
     );
   };
-  const send = (actor, threadId, text) =>
-    record(actor, '/send-message', {
-      threadId,
-      clientMessageId: randomUUID(),
-      contentType: 'PURE_TEXT',
-      content: JSON.stringify({ text }),
-    });
-  const forward = (actor, threadId, sourceMessages, mode = 'HISTORY') =>
-    record(actor, '/send-forward', {
-      threadId,
-      sourceMessages,
-      mode,
-      clientMessageId: randomUUID(),
-    });
+  const send = async (actor, threadId, text) =>
+    (
+      await record(actor, '/send-message', {
+        threadId,
+        clientMessageId: randomUUID(),
+        contentType: 'PURE_TEXT',
+        content: JSON.stringify({ text }),
+      })
+    ).message;
+  const forward = async (actor, threadId, sourceMessages, mode = 'HISTORY') =>
+    (
+      await record(actor, '/send-forward', {
+        threadId,
+        sourceMessages,
+        mode,
+        clientMessageId: randomUUID(),
+      })
+    ).message;
   const view = readForwardRelayBundle;
   try {
     const [a, b, c, outsider] = users;

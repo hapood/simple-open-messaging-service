@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { withMessageDigest } from './support/message-fixture.js';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import request from 'supertest';
+import { queryPublishedMessage } from './support/message-history.js';
 import { uploadMessagePart } from './support/upload';
 import http from 'node:http';
 import { randomUUID, createHash } from 'node:crypto';
@@ -371,7 +372,12 @@ describe('Fastify adapter surfaces (docs / upload / SSE)', () => {
       });
     expect(forwarded.status).toBe(200);
     expect(forwarded.body.code).toBe(0);
-    const card = JSON.parse(forwarded.body.data.content);
+    const forwardedMessage = await queryPublishedMessage(
+      app.getHttpServer(),
+      token,
+      forwarded.body.data.message,
+    );
+    const card = JSON.parse(forwardedMessage.content);
     const closure = await request(app.getHttpServer())
       .get(`/api/v1/forward-bundles/${card.bundleId}`)
       .set('Authorization', `Bearer ${token}`);

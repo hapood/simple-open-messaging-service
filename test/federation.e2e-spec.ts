@@ -19,6 +19,7 @@ import {
   vi,
 } from 'vitest';
 import request from 'supertest';
+import { queryPublishedMessage } from './support/message-history.js';
 import { uploadMessagePart } from './support/upload';
 import { Pool } from 'pg';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -985,6 +986,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
           threadId: await alicesThreadIdOnA(),
           content: '{"text":"hi from alice"}',
           contentType: 'PURE_TEXT',
+          clientMessageId: randomUUID(),
         });
       expect(res.status).toBe(200);
       expect(res.body.code).toBe(BusinessCode.OK);
@@ -1052,6 +1054,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
         threadId: await alicesThreadIdOnA(),
         content: JSON.stringify({ text: marker }),
         contentType: 'PURE_TEXT',
+        clientMessageId: randomUUID(),
       });
     expect(sent.body.code).toBe(BusinessCode.OK);
     const threadB = await findActiveP2pParticipant(appB, aliceAddressOnB);
@@ -1091,6 +1094,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
         threadId: await alicesThreadIdOnA(),
         content: JSON.stringify({ text: marker }),
         contentType: 'PURE_TEXT',
+        clientMessageId: randomUUID(),
       });
     expect(original.body.code).toBe(BusinessCode.OK);
     const quotedOnB = await vi.waitFor(
@@ -1122,6 +1126,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
           quote: { seq: quotedOnB.seq },
         }),
         contentType: 'PURE_TEXT',
+        clientMessageId: randomUUID(),
       });
     expect(sent.status).toBe(200);
     expect(sent.body.code).toBe(BusinessCode.OK);
@@ -1144,7 +1149,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
         expect(JSON.parse(reply!.content)).toMatchObject({
           text: 'reply from bob',
           quote: {
-            originSeq: original.body.data.seq,
+            originSeq: original.body.data.message.seq,
             digest: expect.stringMatching(/^[0-9a-f]{64}$/),
           },
         });
@@ -1457,8 +1462,13 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
         clientMessageId: innerId,
       });
     expect(inner.body.code, JSON.stringify(inner.body)).toBe(BusinessCode.OK);
-    expect(inner.body.data.contentType).toBe(ContentType.FORWARD);
-    const innerSeq = inner.body.data.seq as number;
+    const innerMessage = await queryPublishedMessage(
+      appA.baseUrl,
+      tokenA,
+      inner.body.data.message,
+    );
+    expect(innerMessage.contentType).toBe(ContentType.FORWARD);
+    const innerSeq = inner.body.data.message.seq as number;
 
     const forwardQuoteId = randomUUID();
     const forwardQuote = await request(appA.baseUrl)
@@ -1481,7 +1491,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
       .send({
         threadId: sourceThread.id,
         after: 0,
-        through: forwardQuote.body.data.seq,
+        through: forwardQuote.body.data.message.seq,
         take: 50,
       });
     const forwardQuoteRow = allQuoted.body.data.messages.find(
@@ -1522,11 +1532,14 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
           clientMessageId: randomUUID(),
         });
       expect(direct.body.code).toBe(BusinessCode.OK);
-      expect(direct.body.data.contentType).toBe(source.contentType);
+      const directMessage = await queryPublishedMessage(
+        appA.baseUrl,
+        tokenA,
+        direct.body.data.message,
+      );
+      expect(directMessage.contentType).toBe(source.contentType);
       if (source.stripsQuote) {
-        expect(JSON.parse(direct.body.data.content)).not.toHaveProperty(
-          'quote',
-        );
+        expect(JSON.parse(directMessage.content)).not.toHaveProperty('quote');
       }
     }
 
@@ -1558,7 +1571,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
       .post('/api/v1/send-forward')
       .set('Authorization', `Bearer ${tokenA}`)
       .send(outerPayload);
-    expect(retry.body.data.seq).toBe(outer.body.data.seq);
+    expect(retry.body.data.message).toEqual(outer.body.data.message);
     expect(
       await countMessages(
         appA,
@@ -2448,6 +2461,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
           threadId: groupThreadA,
           content: '{"text":"hello group"}',
           contentType: 'PURE_TEXT',
+          clientMessageId: randomUUID(),
         });
       expect(send.status).toBe(200);
       expect(send.body.code).toBe(BusinessCode.OK);
@@ -2821,6 +2835,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
         threadId: firstGroupThreadA,
         content: '{"text":"open-recover-1"}',
         contentType: 'PURE_TEXT',
+        clientMessageId: randomUUID(),
       });
     await request(appA.baseUrl)
       .post('/api/v1/send-message')
@@ -2829,6 +2844,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
         threadId: firstGroupThreadA,
         content: '{"text":"open-recover-2"}',
         contentType: 'PURE_TEXT',
+        clientMessageId: randomUUID(),
       });
     await vi.waitFor(
       async () => {
@@ -3182,6 +3198,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
           threadId: firstGroupThreadA,
           content: '{"text":"hi both"}',
           contentType: 'PURE_TEXT',
+          clientMessageId: randomUUID(),
         });
       expect(sharedSend.body.code, JSON.stringify(sharedSend.body)).toBe(
         BusinessCode.OK,
@@ -3196,7 +3213,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
             ),
           });
           expect(head?.body).toMatchObject({
-            messageEndSeq: sharedSend.body.data.seq,
+            messageEndSeq: sharedSend.body.data.message.seq,
           });
         },
         { timeout: 5000, interval: 100 },
@@ -3456,7 +3473,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
           ),
         });
         expect(head?.body).toMatchObject({
-          messageEndSeq: duringDaveGap.body.data.seq,
+          messageEndSeq: duringDaveGap.body.data.message.seq,
         });
       },
       { timeout: 5000, interval: 100 },
@@ -4243,7 +4260,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
         ),
       });
       expect(head?.body).toMatchObject({
-        messageEndSeq: lastBeforeDelete.body.data.seq,
+        messageEndSeq: lastBeforeDelete.body.data.message.seq,
         tombstoneEndSeq: expect.any(Number),
       });
     });
@@ -4353,7 +4370,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
     ]);
     expect(resumedAudience).toBeDefined();
     expect(resumedAudience!.messageAccessAfterSeq).toBeGreaterThanOrEqual(
-      lastBeforeDelete.body.data.seq,
+      lastBeforeDelete.body.data.message.seq,
     );
     expect(peerBeforeContinue?.trustLevel).toBe('available');
 
@@ -4377,7 +4394,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
         ),
       });
       expect(head?.body).toMatchObject({
-        messageEndSeq: continued.body.data.seq,
+        messageEndSeq: continued.body.data.message.seq,
       });
     });
     await vi.waitFor(

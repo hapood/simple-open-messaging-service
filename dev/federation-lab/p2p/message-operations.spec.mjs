@@ -29,7 +29,13 @@ test('retries one immutable request without creating a second logical send', asy
       {
         async post(path, body) {
           requests.push({ path, body });
-          return { id: '14', seq: 12, originSeq: 8 };
+          return {
+            message: {
+              threadId: 31,
+              seq: 12,
+              clientMessageId: body.clientMessageId,
+            },
+          };
         },
       },
     );
@@ -59,8 +65,14 @@ test('captures a complete quote author reference before its profile binding arri
       },
     },
     {
-      async post() {
-        return { seq: 18 };
+      async post(_path, body) {
+        return {
+          message: {
+            threadId: 31,
+            seq: 18,
+            clientMessageId: body.clientMessageId,
+          },
+        };
       },
     },
   );
@@ -78,19 +90,17 @@ test('rejects duplicate submissions returning different business identities', as
   let id = 0;
   await assert.rejects(
     submitMessage(
-      async () => ({ id: ++id, seq: id, originSeq: id }),
+      async () => ({ threadId: 7, seq: ++id, clientMessageId: 'same-request' }),
       'CONCURRENT',
     ),
     /different message identities/,
   );
 });
 
-test('permits a group confirmation between idempotent attempts without changing local identity', async () => {
-  let calls = 0;
+test('compares only the stable publication receipt across idempotent attempts', async () => {
   const result = await submitMessage(
     async () => ({
       seq: 8,
-      originSeq: ++calls === 1 ? 8 : 10,
       threadId: 7,
       clientMessageId: 'same-request',
     }),
@@ -107,7 +117,7 @@ test('awaits both concurrent attempts and records a failed transport', async () 
       if (++calls === 1) throw new Error('transport');
       await new Promise((resolve) => setTimeout(resolve, 5));
       completed = true;
-      return { id: 1, seq: 1, originSeq: 1 };
+      return { threadId: 7, seq: 1, clientMessageId: 'same-request' };
     }, 'CONCURRENT'),
     (error) => {
       assert.equal(completed, true);

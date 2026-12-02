@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { and, eq, or } from 'drizzle-orm';
 import type { PersonalRequestPage } from '../shared/relationship-request.js';
@@ -45,6 +46,7 @@ describe('group creation authorization', () => {
       .set('Authorization', authorization)
       .send({
         threadId: created.body.data.threadId,
+        clientMessageId: randomUUID(),
         contentType: 'PURE_TEXT',
         content: '{"text":"owner message"}',
       });
@@ -288,6 +290,7 @@ describe('group creation authorization', () => {
       .set('Authorization', authorization)
       .send({
         threadId,
+        clientMessageId: randomUUID(),
         contentType: 'PURE_TEXT',
         content: '{"text":"pair remains authoritative"}',
       });
@@ -304,6 +307,7 @@ describe('group creation authorization', () => {
       .set('Authorization', authorization)
       .send({
         threadId,
+        clientMessageId: randomUUID(),
         contentType: 'PURE_TEXT',
         content: '{"text":"must be rejected"}',
       });

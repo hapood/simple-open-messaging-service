@@ -913,7 +913,7 @@ function p2pWithdrawalFixture() {
       p2pPair: pair,
       actor: alice,
       request: { body: { clientMessageId: 'p2p-message' } },
-      result: { seq: 1, originSeq: 1 },
+      result: { threadId: 7, seq: 1, clientMessageId: 'p2p-message' },
     },
     {
       id: 'p2p-withdraw',

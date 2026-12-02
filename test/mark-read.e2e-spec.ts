@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { withMessageDigest } from './support/message-fixture.js';
 import { ThreadFeedHeadWriter } from '../src/message/thread-feed-head.writer.js';
 import { DurableTaskSchedulerService } from '../src/durable-task/durable-task-scheduler.service.js';
+import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { and, eq } from 'drizzle-orm';
@@ -124,6 +125,7 @@ describe('POST /thread/mark-read authoritative state', () => {
       .send({
         threadId,
         content: '{"text":"reply without marking history read"}',
+        clientMessageId: randomUUID(),
         contentType: 'PURE_TEXT',
       });
     expect(sent.body.code).toBe(0);

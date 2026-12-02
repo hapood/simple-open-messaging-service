@@ -23,6 +23,10 @@ import { BusinessException } from '../common/business.exception.js';
 import { UploadService } from './upload.service.js';
 import { InitResumableUploadDto } from '../dto/resumable-upload.dto.js';
 import { ResumableUploadService } from './resumable-upload.service.js';
+import {
+  ApiUploadSessionResponse,
+  ApiSendCompletedResponse,
+} from '../dto/message-publication.dto.js';
 
 /** Message attachments use sequential sessions; only avatars use multipart transport. */
 @ApiTags('upload')
@@ -39,6 +43,7 @@ export class UploadController {
   @ApiOperation({
     summary: 'Initialize or recover a sequential upload session',
   })
+  @ApiUploadSessionResponse()
   initResumable(
     @Request() req: FastifyRequest,
     @Body() dto: InitResumableUploadDto,
@@ -49,6 +54,7 @@ export class UploadController {
   @ApiBearerAuth()
   @Get('uploads/resumable/:id')
   @ApiOperation({ summary: 'Get the authoritative resumable upload offset' })
+  @ApiUploadSessionResponse()
   resumableStatus(@Request() req: FastifyRequest, @Param('id') id: string) {
     return this.resumable.status(req.user.userId, id);
   }
@@ -57,6 +63,7 @@ export class UploadController {
   @Put('uploads/resumable/:id')
   @ApiConsumes('application/octet-stream')
   @ApiOperation({ summary: 'Append one ordered upload chunk' })
+  @ApiUploadSessionResponse()
   appendResumable(
     @Request() req: FastifyRequest,
     @Param('id') id: string,
@@ -75,6 +82,7 @@ export class UploadController {
   @HttpCode(HttpStatus.OK)
   @Post('uploads/resumable/:id/complete')
   @ApiOperation({ summary: 'Validate, publish and promote a completed upload' })
+  @ApiUploadSessionResponse()
   completeResumable(@Request() req: FastifyRequest, @Param('id') id: string) {
     return this.resumable.complete(req.user.userId, id);
   }
@@ -86,6 +94,7 @@ export class UploadController {
     summary:
       'Reactivate a failed upload using its retained checkpoint when available',
   })
+  @ApiUploadSessionResponse()
   retryResumable(@Request() req: FastifyRequest, @Param('id') id: string) {
     return this.resumable.retry(req.user.userId, id);
   }
@@ -96,6 +105,7 @@ export class UploadController {
   @ApiOperation({
     summary: 'Cancel one uncommitted upload and delete its temporary files',
   })
+  @ApiUploadSessionResponse()
   cancelResumable(@Request() req: FastifyRequest, @Param('id') id: string) {
     return this.resumable.cancel(req.user.userId, id);
   }
@@ -120,6 +130,7 @@ export class UploadController {
   @ApiOperation({
     summary: 'Send completed files and discard unfinished files',
   })
+  @ApiSendCompletedResponse()
   sendCompletedResumableBatch(
     @Request() req: FastifyRequest,
     @Param('clientMessageId', new ParseUUIDPipe()) clientMessageId: string,

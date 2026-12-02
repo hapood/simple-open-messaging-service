@@ -51,6 +51,9 @@ async function fixture(
   const predicates: SQL[] = [];
   const messageLookup = vi.fn(async () => ({
     id: 91n,
+    threadId: 1,
+    seq: 13,
+    clientMessageId: 'request',
     creatorAccount: options.missingAuthor ? null : 'alice',
     publisherNamespaceId: 0,
   }));
@@ -126,6 +129,7 @@ describe('partial-send database task ownership', () => {
       clientMessageId: 'request',
       sent: true,
       completed: 1,
+      message: { threadId: 1, seq: 13, clientMessageId: 'request' },
     });
     const query = new PgDialect().sqlToQuery(s.predicates[0]);
     expect(query.sql).toContain('"UploadSession"."messageId"');

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { desc, eq, sql } from 'drizzle-orm';
 import { DatabaseService } from '../src/database/database.service';
@@ -104,6 +105,7 @@ describe('LINK message send (single instance)', () => {
       .send({
         threadId,
         content: 'https://example.com/page',
+        clientMessageId: randomUUID(),
         contentType: 'LINK',
       });
     expect(send.status).toBe(200);
@@ -163,6 +165,7 @@ describe('LINK message send (single instance)', () => {
       .send({
         threadId,
         content: 'https://example.com/bare',
+        clientMessageId: randomUUID(),
         contentType: 'LINK',
       });
     expect(send.body.code).toBe(0);

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { queryPublishedMessage } from './support/message-history.js';
 import { BusinessCode } from '../src/common/business-code.js';
 import {
   message,
@@ -86,7 +87,7 @@ describe('federated history-forward reply references', () => {
     expect(response.body.code, JSON.stringify(response.body)).toBe(
       BusinessCode.OK,
     );
-    return response.body.data as { seq: number };
+    return response.body.data.message as { seq: number };
   }
 
   async function mirroredText(text: string) {
@@ -117,7 +118,12 @@ describe('federated history-forward reply references', () => {
         sourceMessages: seqs.map((seq) => ({ threadId: threadA, seq })),
       });
     expect(sent.body.code, JSON.stringify(sent.body)).toBe(BusinessCode.OK);
-    const bundleId = JSON.parse(sent.body.data.content).bundleId;
+    const published = await queryPublishedMessage(
+      appA.baseUrl,
+      tokenA,
+      sent.body.data.message,
+    );
+    const bundleId = JSON.parse(published.content).bundleId;
     const local = await appA.database.query.forwardBundle.findFirst({
       where: (row, { eq }) => eq(row.sourceBundleId, bundleId),
     });
@@ -127,7 +133,7 @@ describe('federated history-forward reply references', () => {
         const row = await appB.database.query.message.findFirst({
           where: and(
             eq(message.threadId, threadB),
-            eq(message.originSeq, sent.body.data.seq),
+            eq(message.originSeq, sent.body.data.message.seq),
             eq(message.contentType, 'FORWARD'),
           ),
         });
@@ -213,13 +219,18 @@ describe('federated history-forward reply references', () => {
           clientMessageId: randomUUID(),
         });
       expect(sent.body.code, JSON.stringify(sent.body)).toBe(BusinessCode.OK);
-      const wireId = JSON.parse(sent.body.data.content).bundleId;
+      const published = await queryPublishedMessage(
+        sender.baseUrl,
+        senderToken,
+        sent.body.data.message,
+      );
+      const wireId = JSON.parse(published.content).bundleId;
       const carrier = await vi.waitFor(
         async () => {
           const row = await receiver.database.query.message.findFirst({
             where: and(
               eq(message.threadId, receiverThread),
-              eq(message.originSeq, sent.body.data.seq),
+              eq(message.originSeq, sent.body.data.message.seq),
               eq(message.contentType, 'FORWARD'),
               eq(
                 message.creatorAccount,
@@ -306,8 +317,13 @@ describe('federated history-forward reply references', () => {
         clientMessageId: randomUUID(),
       });
     expect(direct.body.code, JSON.stringify(direct.body)).toBe(BusinessCode.OK);
-    expect(direct.body.data.contentType).toBe('FORWARD');
-    expect(direct.body.data.content).toBe(source!.content);
+    const directMessage = await queryPublishedMessage(
+      appB.baseUrl,
+      tokenB,
+      direct.body.data.message,
+    );
+    expect(directMessage.contentType).toBe('FORWARD');
+    expect(directMessage.content).toBe(source!.content);
     const after = await appB.database.query.forwardBundle.findMany({
       columns: { id: true },
     });
@@ -315,7 +331,7 @@ describe('federated history-forward reply references', () => {
     const directRow = await appB.database.query.message.findFirst({
       where: and(
         eq(message.threadId, threadB),
-        eq(message.seq, direct.body.data.seq),
+        eq(message.seq, direct.body.data.message.seq),
       ),
     });
     const directBinding = await appB.database.query.forwardMessage.findFirst({
@@ -327,7 +343,7 @@ describe('federated history-forward reply references', () => {
         const row = await appA.database.query.message.findFirst({
           where: and(
             eq(message.threadId, threadA),
-            eq(message.originSeq, direct.body.data.seq),
+            eq(message.originSeq, direct.body.data.message.seq),
             eq(message.creatorAccount, 'bundlebob'),
             eq(message.contentType, 'FORWARD'),
           ),

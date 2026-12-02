@@ -65,14 +65,13 @@ export class SendMessageDto {
   quoteTargetSeq?: number;
 
   @ApiProperty({
-    required: false,
+    format: 'uuid',
     example: 'b3f4a1e2-1c2d-4e3f-8a9b-0c1d2e3f4a5b',
     description:
-      'Client-generated UUID for send idempotency. Retrying a send with the same clientMessageId returns the original Message instead of creating a duplicate. Omit when retry identity is not required.',
+      'Required client-generated send-idempotency UUID. Retries return the original publication receipt.',
   })
-  @IsOptional()
   @IsUUID()
-  clientMessageId?: string;
+  clientMessageId!: string;
 
   @ApiProperty({
     required: false,

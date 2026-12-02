@@ -293,10 +293,23 @@ under `/group/*` because the group, rather than the current user, authors that d
 
 > Controller: [src/controller/message.controller.ts](../../src/controller/message.controller.ts) · DTO: [src/dto/message.dto.ts](../../src/dto/message.dto.ts)
 
+### Publication receipts
+
+All direct message sends (`/send-message`, `/send-contact-card`, `/send-forward`)
+require a UUID `clientMessageId` and return `data: { message: { threadId, seq,
+clientMessageId } }`, not a full message body. The receipt identifies a committed
+local publication; `seq` is the local per-thread coordinate, not `originSeq` or
+`threadFeedId`. Idempotent retries return the same receipt. Read canonical message
+content through history synchronization. A receipt does not mean that the client's
+preview or timeline has already caught up.
+
+This is a breaking contract: old full-message send responses and requests without
+an idempotency key are not supported. Client and server must be deployed together.
+
 ### POST `/send-message` — Send message
 
-- **Body**: `{ threadId: number, content: string, contentType?: 'PURE_TEXT'|'LINK', clientMessageId?: UUID }`. Media messages use `/send-media` followed by the sequential `/uploads/resumable/*` protocol.
-- **Behavior**: `ThreadAccessGuard` checks membership; allocates a per-thread `seq` atomically from `curSeq`; `MessageFanoutService` publishes each recipient's compacted `THREAD_CONTENT_HEAD`, wakes live clients through `STATE_FEED_UPDATED`, and notifies offline recipients through Push. `clientMessageId` is the send-idempotency key (a retry returns the original message).
+- **Body**: `{ threadId: number, content: string, contentType?: 'PURE_TEXT'|'LINK', clientMessageId: UUID }`. Media messages use `/send-media` followed by the sequential `/uploads/resumable/*` protocol.
+- **Behavior**: `ThreadAccessGuard` checks membership; allocates a per-thread `seq` atomically from `curSeq`; `MessageFanoutService` publishes each recipient's compacted `THREAD_CONTENT_HEAD`, wakes live clients through `STATE_FEED_UPDATED`, and notifies offline recipients through Push. `clientMessageId` is the send-idempotency key (a retry returns the original publication receipt).
 - **Replies**: PURE_TEXT content is `{ "text": "...", "quote": { "seq": n } }`. `n` must be a positive sequence identifying a visible message in the same local thread when sending; zero is invalid. Replies received through federation retain their positive source coordinate and digest even if the target body has not arrived. Ordinary text omits `quote`. Internal federation namespaces are not client navigation coordinates.
 - **Errors**: `30001` empty · `30002` not approved · `30003` thread not found.
 
@@ -307,7 +320,9 @@ under `/group/*` because the group, rather than the current user, authors that d
 
 ### POST `/send-media` — Send media (staged)
 
-- **Body**: `{ threadId, contentType: 'IMAGE'|'FILE'|'VIDEO'|'AUDIO', clientMessageId, ...display meta }`. Stages a `PendingMedia` row; the bytes land via `/uploads/resumable/*` and are promoted to a `Message` once confirmed. Client upload retries use the owner-authenticated `/uploads/resumable/:id/retry` endpoint and retained checkpoints. The client does not query failed stages after restarting. `/media-status` reports attachment availability for existing messages; `/relocalize-media` retries server-side retrieval of unavailable federated media.
+- **Body**: `{ threadId, contentType: 'IMAGE'|'FILE'|'VIDEO'|'AUDIO'|'GALLERY', clientMessageId: UUID, fileCnt?: number, quoteTargetSeq?: number }`. `fileCnt` defaults to one; multi-part messages use `GALLERY`. Display metadata is derived from each uploaded file, not supplied to this endpoint.
+- **Response**: `{ status: 'STAGED', clientMessageId }` or `{ status: 'PUBLISHED', clientMessageId, message: { threadId, seq, clientMessageId } }`. The union's published branch requires a receipt; the staged branch has no `message` property and no allocated message sequence.
+- **Behavior**: stages a `PendingMedia` row; bytes arrive via `/uploads/resumable/*` and the whole selection is promoted to one message. Replaying an already published intent returns `PUBLISHED`, allowing recovery without re-uploading unavailable local files. Client upload retries use the owner-authenticated `/uploads/resumable/:id/retry` endpoint and retained checkpoints. `/media-status` reports attachment availability for existing messages; `/relocalize-media` retries server-side retrieval of unavailable federated media.
 
 ### POST `/link-preview/generations` · GET `/link-preview/generations/:generationId`
 
@@ -639,7 +654,18 @@ client bootstrap can register again. Provider-reported expiry uses revision-base
   `clientMessageId`, `partId`, `position`, `intent`, `originalName`, `mimeType`, and `totalBytes`.
   Object-size admission and the full file count/byte charge occur before any attachment bytes arrive.
 - Completion derives digest, family and display metadata, then publishes the staged message when all
-  parts are complete. `data.result` contains the per-part payload. Stage messages using `/send-media` first.
+  parts are complete. `data.result` contains the per-part payload and may already exist while the
+  session is still `PENDING / COMPLETING`; it does not prove publication. Stage messages using
+  `/send-media` first.
+- Upload responses are a status-discriminated union. `PENDING` requires `phase`; `FAILED` has no
+  publication receipt; `COMPLETED` requires `message: { threadId, seq, clientMessageId }`. All selected
+  parts in a gallery refer to the same publication. Repeated completion and status reads resolve the
+  receipt from the persisted message association. A historical completed session whose message is
+  no longer available returns 404 rather than a receiptless success.
+- `POST /uploads/resumable/batch/:clientMessageId/send-completed` publishes prepared parts only.
+  It returns `{ clientMessageId, sent: false, completed: 0 }` when none are ready, or
+  `{ clientMessageId, sent: true, completed: number, message: { threadId, seq, clientMessageId } }`.
+  `sent: true` always carries the receipt, including idempotent replay.
 - Legacy message multipart routes are removed. Only `/upload/avatar` accepts multipart files.
 
 ### Authenticated upload resources

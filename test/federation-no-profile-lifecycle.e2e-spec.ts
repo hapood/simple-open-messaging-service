@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { and, eq, sql } from 'drizzle-orm';
 import {
@@ -84,6 +85,7 @@ describe('federated no-profile account lifecycle', () => {
   ) {
     await post(sender, token, 'send-message', {
       threadId: senderThread,
+      clientMessageId: randomUUID(),
       contentType: 'PURE_TEXT',
       content: JSON.stringify({ text }),
     });

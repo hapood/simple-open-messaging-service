@@ -269,36 +269,146 @@ test('coalesces concurrent administrator session renewal', async () => {
   }
 });
 
+test('returns the text publication receipt without a history read', async () => {
+  const receipt = {
+    threadId: 7,
+    seq: 12,
+    clientMessageId: '11111111-1111-4111-8111-111111111111',
+  };
+  const actor = new LabUserActor({
+    node: {},
+    account: 'alice',
+    token: 'token',
+  });
+  const calls = [];
+  actor.post = async (path, body) => {
+    calls.push({ path, body });
+    return { message: receipt };
+  };
+  assert.deepEqual(
+    await actor.sendText(7, 'hello', receipt.clientMessageId),
+    receipt,
+  );
+  assert.deepEqual(calls, [
+    {
+      path: '/send-message',
+      body: {
+        threadId: 7,
+        content: '{"text":"hello"}',
+        contentType: 'PURE_TEXT',
+        clientMessageId: receipt.clientMessageId,
+      },
+    },
+  ]);
+});
+
+for (const alreadyPublishedAt of ['stage', 'init']) {
+  test(`returns an existing media receipt at ${alreadyPublishedAt} without uploading again`, async () => {
+    const receipt = {
+      threadId: 7,
+      seq: 12,
+      clientMessageId: '11111111-1111-4111-8111-111111111111',
+    };
+    const actor = new LabUserActor({
+      node: {},
+      account: 'alice',
+      token: 'token',
+    });
+    const calls = [];
+    actor.post = async (path) => {
+      calls.push(path);
+      if (path === '/send-media')
+        return alreadyPublishedAt === 'stage'
+          ? {
+              status: 'PUBLISHED',
+              clientMessageId: receipt.clientMessageId,
+              message: receipt,
+            }
+          : { status: 'STAGED', clientMessageId: receipt.clientMessageId };
+      assert.equal(path, '/uploads/resumable/init');
+      return { status: 'COMPLETED', message: receipt };
+    };
+    assert.deepEqual(
+      await actor.sendMedia({
+        threadId: 7,
+        clientMessageId: receipt.clientMessageId,
+        parts: [
+          {
+            partId: '22222222-2222-4222-8222-222222222222',
+            filename: 'one.txt',
+            bytes: Buffer.from('one'),
+          },
+        ],
+      }),
+      receipt,
+    );
+    assert.equal(calls.length, alreadyPublishedAt === 'stage' ? 1 : 2);
+  });
+}
+
+test('resumes completion without reuploading already received bytes', async () => {
+  const receipt = {
+    threadId: 7,
+    seq: 12,
+    clientMessageId: '11111111-1111-4111-8111-111111111111',
+  };
+  const actor = new LabUserActor({
+    node: {},
+    account: 'alice',
+    token: 'token',
+  });
+  const calls = [];
+  actor.post = async (path) => {
+    calls.push(path);
+    if (path === '/send-media')
+      return { status: 'STAGED', clientMessageId: receipt.clientMessageId };
+    if (path === '/uploads/resumable/init')
+      return {
+        id: 'upload',
+        status: 'PENDING',
+        phase: 'COMPLETING',
+        offset: null,
+        chunkSize: 4,
+      };
+    assert.equal(path, '/uploads/resumable/upload/complete');
+    return { status: 'COMPLETED', message: receipt };
+  };
+  assert.deepEqual(
+    await actor.sendMedia({
+      threadId: 7,
+      clientMessageId: receipt.clientMessageId,
+      parts: [
+        {
+          partId: '22222222-2222-4222-8222-222222222222',
+          filename: 'one.txt',
+          bytes: Buffer.from('one'),
+        },
+      ],
+    }),
+    receipt,
+  );
+  assert.equal(calls.length, 3);
+});
+
 test('stages and uploads every gallery part with stable identities', async () => {
   const calls = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (...args) => {
     calls.push(args);
-    if (calls.length === 8)
-      return new Response(
-        JSON.stringify({
-          code: 30006,
-          message: 'initialize cursor',
-          data: { resumeAfter: 0, resumeBefore: 8 },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
-    if (calls.length === 9)
+    if (calls.length === 7)
       return response({
-        messages: [
-          {
-            seq: 7,
-            originSeq: 7,
-            clientMessageId: '11111111-1111-4111-8111-111111111111',
-          },
-        ],
-        gaps: [],
-        scannedThrough: 1,
-        hasMore: false,
+        status: 'COMPLETED',
+        message: {
+          threadId: 7,
+          seq: 7,
+          clientMessageId: '11111111-1111-4111-8111-111111111111',
+        },
       });
     if (String(args[0]).endsWith('/uploads/resumable/init')) {
       return response({
-        uploadId: `upload-${calls.length}`,
+        id: `upload-${calls.length}`,
+        status: 'PENDING',
+        phase: 'UPLOADING',
         chunkSize: 4,
         offset: 0,
       });
@@ -332,8 +442,12 @@ test('stages and uploads every gallery part with stable identities', async () =>
         },
       ],
     });
-    assert.equal(message.originSeq, 7);
-    assert.equal(calls.length, 9);
+    assert.deepEqual(message, {
+      threadId: 7,
+      seq: 7,
+      clientMessageId: '11111111-1111-4111-8111-111111111111',
+    });
+    assert.equal(calls.length, 7);
     assert.match(calls[0][0], /send-media$/);
     assert.equal(JSON.parse(calls[0][1].body).contentType, 'GALLERY');
     for (const index of [1, 4]) {
@@ -349,12 +463,10 @@ test('stages and uploads every gallery part with stable identities', async () =>
       assert.equal(calls[index + 1][1].headers['content-range'], 'bytes 0-2/3');
       assert.match(calls[index + 2][0], /\/complete$/);
     }
-    assert.match(calls[7][0], /query-messages$/);
-    assert.deepEqual(JSON.parse(calls[8][1].body), {
-      threadId: 7,
-      before: 8,
-      take: 50,
-    });
+    assert.equal(
+      calls.some(([url]) => /query-messages$/.test(url)),
+      false,
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -677,7 +677,7 @@ export function compareFederationSnapshot({
         (entry) =>
           entry.status === 'SUCCEEDED' &&
           entry.p2pPair === pair &&
-          entry.result?.originSeq,
+          entry.result?.seq,
       )) {
         if (!operation.request?.body?.clientMessageId) continue;
         const withdrawn = log.operations.some(
@@ -691,7 +691,7 @@ export function compareFederationSnapshot({
           const thread = p2pMessages[nodeName].get(pair);
           const message = thread?.messages.find(
             (row) =>
-              row.originSeq === operation.result.originSeq &&
+              row.originSeq === operation.result.seq &&
               messageSignature(node, row).creator === operation.actor,
           );
           const absentWithdrawal =

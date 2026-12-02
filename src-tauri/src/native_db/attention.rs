@@ -1796,6 +1796,7 @@ pub(crate) struct ThreadAttentionProjection {
     last_read_seq: i32,
     unread_count: i32,
     mention_unread: Vec<&'static str>,
+    last_message_seq: Option<i32>,
     last_message_preview: Option<String>,
     last_message_at: Option<i64>,
     last_message_sender_account: Option<String>,
@@ -1852,6 +1853,7 @@ fn project_thread_attention(
         last_read_seq: effective_read_seq,
         unread_count: unread,
         mention_unread: if has_mention { vec!["me"] } else { vec![] },
+        last_message_seq: server.previews.last().map(|preview| preview.seq),
         last_message_preview: server.previews.last().map(|preview| match preview.status {
             ThreadPreviewStatus::Live => preview.text.clone().unwrap_or_default(),
             ThreadPreviewStatus::UserRetraction => "[Message retracted]".into(),
@@ -2018,6 +2020,55 @@ mod tests {
         page.has_more = false;
         page.thread_feed_end_id = 6;
         assert!(validate_sync_page(&page, 5, None).is_err());
+    }
+
+    #[test]
+    fn preview_coordinate_and_text_are_projected_together_independent_of_head() {
+        let mut conn = db();
+        let owner = MessageCountOwner {
+            account: "self".into(),
+            namespace_id: 0,
+        };
+        let mut next = snapshot(1, 0);
+        next.previews = vec![preview(4)];
+        merge_states(&mut conn, 1, vec![next.clone()], Some(1)).unwrap();
+        // A resource wake can advance beyond both the feed and its preview.
+        super::super::thread_resource_sync::advance(&conn, 1, 7, 300, 0, "0").unwrap();
+        for (feed, status, expected) in [
+            (2, ThreadPreviewStatus::Live, "message"),
+            (3, ThreadPreviewStatus::UserRetraction, "[Message retracted]"),
+            (
+                4,
+                ThreadPreviewStatus::ModerationRemoval,
+                "[Message removed by administrator]",
+            ),
+        ] {
+            next.thread_feed_id = feed;
+            next.previews[0].status = status;
+            merge_states(&mut conn, 1, vec![next.clone()], Some(feed)).unwrap();
+            let projected =
+                serde_json::to_value(project_attention(&mut conn, 1, 7, &owner).unwrap()).unwrap();
+            let restored = super::super::thread_store::read(&conn, 1, 7)
+                .unwrap()
+                .unwrap();
+            assert_eq!(restored["messageEndSeq"], 300);
+            for item in [&projected, &restored] {
+                assert_eq!(item["lastMessageSeq"], 4);
+                assert_eq!(item["lastMessagePreview"], expected);
+            }
+        }
+        next.thread_feed_id = 5;
+        next.previews.clear();
+        merge_states(&mut conn, 1, vec![next], Some(5)).unwrap();
+        let projected =
+            serde_json::to_value(project_attention(&mut conn, 1, 7, &owner).unwrap()).unwrap();
+        let restored = super::super::thread_store::read(&conn, 1, 7)
+            .unwrap()
+            .unwrap();
+        for item in [&projected, &restored] {
+            assert_eq!(item.get("lastMessageSeq"), Some(&serde_json::Value::Null));
+            assert_eq!(item.get("lastMessagePreview"), Some(&serde_json::Value::Null));
+        }
     }
 
     #[test]

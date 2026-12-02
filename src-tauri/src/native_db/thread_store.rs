@@ -196,6 +196,7 @@ pub(super) fn read(
            meta.announcement_created_at AS group_announcement_created_at,
            meta.announcement_origin_created_at AS group_announcement_origin_created_at,
            meta.recovery_through AS group_meta_recovery_through,
+           preview.seq AS preview_seq,
            preview.created_at AS preview_created_at,muted,pinned,pinned_at,
            CASE preview.status
              WHEN 'LIVE' THEN COALESCE(preview.text,'')
@@ -230,6 +231,7 @@ pub(super) fn read(
                     .as_deref().and_then(super::attention::preview_timestamp_millis),
                 "muted": row.get::<_, bool>("muted")?, "pinned": row.get::<_, bool>("pinned")?,
                 "pinnedAt": row.get::<_, Option<i64>>("pinned_at")?,
+                "lastMessageSeq": row.get::<_, Option<i64>>("preview_seq")?,
                 "lastMessagePreview": row.get::<_, Option<String>>("last_message_preview")?,
                 "lastMessageSenderAccount": row.get::<_, Option<String>>("last_message_sender_account")?,
                 "lastMessageSenderNamespaceId": row.get::<_, Option<i64>>("last_message_sender_namespace_id")?,
@@ -405,7 +407,7 @@ mod tests {
         assert_eq!(restored["unreadCount"], 0);
         assert!(restored["lastReadSeq"].is_null());
         assert_eq!(restored["localReadSeq"], 0);
-        assert!(restored.get("lastMessageSeq").is_none());
+        assert_eq!(restored.get("lastMessageSeq"), Some(&Value::Null));
         assert_eq!(restored["mentionUnread"], serde_json::json!([]));
         assert_eq!(restored["meta"]["announcementFeedId"], Value::Null);
         assert_eq!(restored["meta"]["recoveryAnnouncementFeedId"], Value::Null);

@@ -1,4 +1,6 @@
 import { hydrateAttachmentMetadata } from './attachment-metadata.js';
+import { messagePublicationReceipt } from './message-publication.js';
+import type { StageMediaResponse } from '../../shared/message-publication.js';
 import type { StoredMediaMetadata } from '../upload/stored-media-metadata.js';
 import { enqueueDepartureFanoutsInTx } from './account-thread-fanout-task.js';
 import { wirePayloadDigest } from '../federation/federated-message-content.js';
@@ -45,10 +47,7 @@ import {
   DatabaseService,
   type DatabaseTransaction,
 } from '../database/database.service.js';
-import {
-  ContentType,
-  MessageThreadType,
-} from '../database/enums.js';
+import { ContentType, MessageThreadType } from '../database/enums.js';
 
 import { rawDate } from '../database/raw-result.js';
 import { isUniqueViolation } from '../database/database-error.js';
@@ -323,6 +322,23 @@ export class MessageService {
     );
   }
 
+  private async requireSendOwner(
+    published: PublicMessage,
+    userId: number,
+    threadId: number,
+  ): Promise<PublicMessage> {
+    if (
+      published.threadId !== threadId ||
+      !(await this.isAuthoredBy(published.creator, userId))
+    ) {
+      throw new BusinessException(
+        BusinessCode.VALIDATION_FAILED,
+        'invalid clientMessageId',
+      );
+    }
+    return published;
+  }
+
   findByClientMessageId(clientMessageId: string) {
     return this.database.db.query.message
       .findFirst({ where: eq(message.clientMessageId, clientMessageId) })
@@ -368,7 +384,8 @@ export class MessageService {
   ): Promise<PublicMessage> {
     if (clientMessageId !== undefined) {
       const existing = await this.findByClientMessageId(clientMessageId);
-      if (existing !== null) return existing; // retry → return the original message (already dispatched)
+      if (existing !== null)
+        return this.requireSendOwner(existing, userId, threadId);
     }
     try {
       const created = await this.previews.commitMessage(
@@ -609,7 +626,8 @@ export class MessageService {
       // runs on the root client.)
       if (isUniqueViolation(e) && clientMessageId !== undefined) {
         const winner = await this.findByClientMessageId(clientMessageId);
-        if (winner !== null) return winner;
+        if (winner !== null)
+          return this.requireSendOwner(winner, userId, threadId);
       }
       throw e;
     }
@@ -743,7 +761,7 @@ export class MessageService {
     clientMessageId: string,
     fileCnt = 1,
     quoteTargetSeq?: number,
-  ): Promise<{ clientMessageId: string }> {
+  ): Promise<StageMediaResponse> {
     const author = await this.localAuthor(userId);
     const committed = await this.database.db.query.message.findFirst({
       where: eq(message.clientMessageId, clientMessageId),
@@ -751,19 +769,35 @@ export class MessageService {
         creatorAccount: true,
         profileNamespaceId: true,
         publisherNamespaceId: true,
+        threadId: true,
+        seq: true,
+        clientMessageId: true,
+        contentType: true,
       },
     });
     if (committed) {
       if (
         committed.creatorAccount !== author.account ||
-        committed.profileNamespaceId !== author.namespaceId
+        committed.profileNamespaceId !== author.namespaceId ||
+        committed.threadId !== threadId ||
+        !new Set<ContentType>([
+          ContentType.IMAGE,
+          ContentType.FILE,
+          ContentType.VIDEO,
+          ContentType.AUDIO,
+          ContentType.GALLERY,
+        ]).has(committed.contentType)
       ) {
         throw new BusinessException(
           BusinessCode.VALIDATION_FAILED,
           'invalid clientMessageId',
         );
       }
-      return { clientMessageId }; // already promoted — nothing to stage
+      return {
+        status: 'PUBLISHED',
+        clientMessageId,
+        message: messagePublicationReceipt(committed),
+      };
     }
     const existingRow = await this.database.db.query.pendingMedia.findFirst({
       where: eq(pendingMedia.clientMessageId, clientMessageId),
@@ -789,7 +823,7 @@ export class MessageService {
             updatedAt: new Date(),
           });
         });
-        return { clientMessageId };
+        return { status: 'STAGED', clientMessageId };
       } catch (error) {
         if (!isUniqueViolation(error)) throw error;
         const winnerRow = await this.database.db.query.pendingMedia.findFirst({
@@ -810,7 +844,7 @@ export class MessageService {
             'invalid clientMessageId',
           );
         }
-        return { clientMessageId };
+        return { status: 'STAGED', clientMessageId };
       }
     }
     if (
@@ -824,7 +858,7 @@ export class MessageService {
         'invalid clientMessageId',
       );
     }
-    return { clientMessageId };
+    return { status: 'STAGED', clientMessageId };
   }
 
   /** Align the staged message type with the detected attachment family, including FILE→media

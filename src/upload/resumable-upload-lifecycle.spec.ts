@@ -43,13 +43,25 @@ describe('resumable upload lifecycle (no database)', () => {
     resolveStagedPart: vi.fn(),
     landStagedPart: vi.fn(),
   };
-  const messages = {};
+  const receipt = {
+    threadId: 2,
+    seq: 17,
+    clientMessageId: 'd24a91f9-7865-40e8-94a1-1301ea07f0bc',
+  };
+  const publishedMessage = vi.fn();
+  const messages = { isAuthoredBy: vi.fn() };
   const quota = { assertCanSend: vi.fn(), assertFileSize: vi.fn() };
   const part = () => join(directory, 'stable-key.part');
   const sidecar = () => join(directory, 'stable-key.resume.json');
 
   beforeEach(async () => {
     vi.resetAllMocks();
+    publishedMessage.mockResolvedValue({
+      ...receipt,
+      creatorAccount: 'alice',
+      publisherNamespaceId: 0,
+    });
+    messages.isAuthoredBy.mockResolvedValue(true);
     directory = await mkdtemp(join(tmpdir(), 'upload-lifecycle-'));
     session = {
       id: 1n,
@@ -79,6 +91,7 @@ describe('resumable upload lifecycle (no database)', () => {
       db: {
         query: {
           uploadSession: { findFirst: vi.fn(async () => ({ ...session })) },
+          message: { findFirst: publishedMessage },
           pendingMedia: { findFirst: vi.fn(async () => ({ id: 41n })) },
         },
         update: vi.fn((table: unknown) => ({
@@ -135,15 +148,45 @@ describe('resumable upload lifecycle (no database)', () => {
     'reports no execution phase for a %s outcome',
     async (status) => {
       session.status = status;
+      if (status === 'COMPLETED') session.messageId = 91n;
       const view = await service.status(1, '1');
       expect(view.status).toBe(status);
       expect(view).not.toHaveProperty('phase');
       expect(view).not.toHaveProperty('clientMessageId');
+      if (status === 'COMPLETED')
+        expect(view).toHaveProperty('message', receipt);
+      else expect(view).not.toHaveProperty('message');
     },
   );
 
+  it.each(['unlinked', 'missing'] as const)(
+    'rejects historical completed uploads with %s messages instead of a receiptless success',
+    async (kind) => {
+      session.status = 'COMPLETED';
+      session.messageId = kind === 'unlinked' ? null : 91n;
+      publishedMessage.mockResolvedValue(undefined);
+      await expect(service.status(1, '1')).rejects.toMatchObject({
+        status: 404,
+      });
+      await expect(service.complete(1, '1')).rejects.toMatchObject({
+        status: 404,
+      });
+      expect(updates).toHaveLength(0);
+    },
+  );
+
+  it('rejects a completed upload linked to another author', async () => {
+    session.status = 'COMPLETED';
+    session.messageId = 91n;
+    messages.isAuthoredBy.mockResolvedValue(false);
+    await expect(service.status(1, '1')).rejects.toThrow(
+      'committed upload message owner is invalid',
+    );
+  });
+
   it('cleans crash leftovers when completing an already committed upload', async () => {
     session.status = 'COMPLETED';
+    session.messageId = 91n;
     await writeFile(`${sidecar()}.tmp`, 'unfinished metadata');
     await expect(service.complete(1, '1')).resolves.toMatchObject({
       status: 'COMPLETED',
@@ -159,6 +202,7 @@ describe('resumable upload lifecycle (no database)', () => {
 
   it('logs cleanup failure without changing a committed upload outcome', async () => {
     session.status = 'COMPLETED';
+    session.messageId = 91n;
     await unlink(part());
     await mkdir(part());
     const errorLog = vi
@@ -303,10 +347,9 @@ describe('resumable upload lifecycle (no database)', () => {
 
   it('rejects cancellation after message commit without deleting artifacts', async () => {
     session.status = 'COMPLETED';
+    session.messageId = 91n;
     session.messageId = 9n;
-    await expect(service.cancel(1, '1')).rejects.toThrow(
-      'cannot be cancelled',
-    );
+    await expect(service.cancel(1, '1')).rejects.toThrow('cannot be cancelled');
     expect(await readFile(part(), 'utf8')).toBe('abcd');
     expect(updates).toEqual([]);
   });
@@ -406,9 +449,7 @@ describe('resumable upload lifecycle (no database)', () => {
   it('rejects retry after detachment without recreating staging or changing bytes', async () => {
     session.status = 'FAILED';
     session.pendingMediaId = null;
-    await expect(service.retry(1, '1')).rejects.toThrow(
-      'no pending stage',
-    );
+    await expect(service.retry(1, '1')).rejects.toThrow('no pending stage');
     expect(internals.requireStageForPart).not.toHaveBeenCalled();
     expect(await readFile(part(), 'utf8')).toBe('abcd');
     expect(updates).toEqual([]);
@@ -473,9 +514,7 @@ describe('resumable upload lifecycle (no database)', () => {
       await expect(
         service.append(1, '1', 'bytes 4-7/8', Buffer.from('efgh')),
       ).rejects.toThrow('not a regular file');
-      await expect(service.retry(1, '1')).rejects.toThrow(
-        'not a regular file',
-      );
+      await expect(service.retry(1, '1')).rejects.toThrow('not a regular file');
       expect(await readFile(target, 'utf8')).toBe(bytes);
       const entry = await lstat(path);
       expect(
@@ -515,9 +554,7 @@ describe('resumable upload lifecycle (no database)', () => {
     upload.resolveStagedPart.mockRejectedValue(
       new InvalidUploadMediaError('invalid media'),
     );
-    await expect(service.complete(1, '1')).rejects.toThrow(
-      'invalid media',
-    );
+    await expect(service.complete(1, '1')).rejects.toThrow('invalid media');
     expect(session.status).toBe('FAILED');
     await expect(readFile(part())).rejects.toMatchObject({ code: 'ENOENT' });
     expect(stageUpdates).toEqual([]);
@@ -529,9 +566,7 @@ describe('resumable upload lifecycle (no database)', () => {
     upload.resolveStagedPart.mockRejectedValue(
       new InvalidUploadMediaError('invalid media'),
     );
-    await expect(service.complete(1, '1')).rejects.toThrow(
-      'invalid media',
-    );
+    await expect(service.complete(1, '1')).rejects.toThrow('invalid media');
     expect(session.result).toEqual({
       outcome: 'invalid-media',
       reason: 'invalid media',
@@ -684,12 +719,7 @@ describe('resumable upload lifecycle (no database)', () => {
         await write(key, offset);
       },
     );
-    const appending = service.append(
-      1,
-      '1',
-      'bytes 4-5/8',
-      Buffer.from('ef'),
-    );
+    const appending = service.append(1, '1', 'bytes 4-5/8', Buffer.from('ef'));
     await entered.promise;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(session.status).toBe('PENDING');
@@ -808,9 +838,7 @@ describe('resumable upload lifecycle (no database)', () => {
       const cancelling = service.cancelTemporaryUpload('stable-key');
       await invalidated.promise;
       expect(await readFile(part(), 'utf8')).toBe('abcdefgh');
-      await expect(service.retry(1, '1')).rejects.toThrow(
-        'execution is busy',
-      );
+      await expect(service.retry(1, '1')).rejects.toThrow('execution is busy');
       await expect(service.complete(1, '1')).rejects.toThrow(
         'execution is busy',
       );
@@ -895,18 +923,11 @@ describe('resumable upload lifecycle (no database)', () => {
         await originalWrite(key, offset);
       },
     );
-    const appending = service.append(
-      1,
-      '1',
-      'bytes 4-5/8',
-      Buffer.from('ef'),
-    );
+    const appending = service.append(1, '1', 'bytes 4-5/8', Buffer.from('ef'));
     const interrupted = expect(appending).rejects.toThrow('cancelled');
     await entered.promise;
     const stopping = service.stopForAdmin('1');
-    await expect(service.retry(1, '1')).rejects.toThrow(
-      'execution is busy',
-    );
+    await expect(service.retry(1, '1')).rejects.toThrow('execution is busy');
     await expect(
       service.append(1, '1', 'bytes 6-7/8', Buffer.from('gh')),
     ).rejects.toThrow('execution is busy');

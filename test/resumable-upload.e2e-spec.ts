@@ -214,9 +214,82 @@ describe('sequential resumable uploads', () => {
       .post(`/api/v1/uploads/resumable/${taskId}/complete`)
       .set('Authorization', `Bearer ${ownerToken}`)
       .send({});
+    const published = await database.db.query.message.findFirst({
+      where: eq(message.clientMessageId, clientMessageId),
+    });
+    const receipt = { threadId, seq: published!.seq, clientMessageId };
     expect(completed.body.data).toMatchObject({
       id: taskId,
       status: 'COMPLETED',
+      message: receipt,
+    });
+    expect(Object.keys(completed.body.data.message).sort()).toEqual([
+      'clientMessageId',
+      'seq',
+      'threadId',
+    ]);
+    const status = await request(server)
+      .get(`/api/v1/uploads/resumable/${taskId}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(status.body.data.message).toEqual(receipt);
+    const retry = await request(server)
+      .post(`/api/v1/uploads/resumable/${taskId}/complete`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({});
+    expect(retry.body.data.message).toEqual(receipt);
+    const stageReplay = await request(server)
+      .post('/api/v1/send-media')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ threadId, contentType: 'FILE', clientMessageId });
+    expect(stageReplay.body.data).toEqual({
+      status: 'PUBLISHED',
+      clientMessageId,
+      message: receipt,
+    });
+    const selectedReplay = await request(server)
+      .post(`/api/v1/uploads/resumable/batch/${clientMessageId}/send-completed`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({});
+    expect(selectedReplay.body.data).toEqual({
+      sent: true,
+      completed: 1,
+      clientMessageId,
+      message: receipt,
+    });
+  });
+
+  it('does not invent a receipt after a published upload loses its message link', async () => {
+    const clientMessageId = randomUUID();
+    await messages.stageMedia(
+      userId,
+      threadId,
+      ContentType.FILE,
+      clientMessageId,
+    );
+    const task = await uploads.init(userId, {
+      clientMessageId,
+      partId: randomUUID(),
+      position: 0,
+      intent: 'FILE',
+      originalName: 'historical.txt',
+      mimeType: 'text/plain',
+      totalBytes: 2,
+    });
+    await uploads.append(userId, task.id, 'bytes 0-1/2', Buffer.from('ok'));
+    expect(await uploads.complete(userId, task.id)).toMatchObject({
+      status: 'COMPLETED',
+      message: { clientMessageId },
+    });
+    // Physical deletion uses ON DELETE SET NULL. Reproduce that historical task state.
+    await database.db
+      .update(uploadSession)
+      .set({ messageId: null })
+      .where(eq(uploadSession.id, BigInt(task.id)));
+    await expect(uploads.status(userId, task.id)).rejects.toMatchObject({
+      status: 404,
+    });
+    await expect(uploads.complete(userId, task.id)).rejects.toMatchObject({
+      status: 404,
     });
   });
 
@@ -541,9 +614,10 @@ describe('sequential resumable uploads', () => {
       `bytes 0-${bytes.length - 1}/${bytes.length}`,
       bytes,
     );
-    expect((await uploads.complete(userId, initialized.id)).phase).toBe(
-      'COMPLETING',
-    );
+    expect(await uploads.complete(userId, initialized.id)).toMatchObject({
+      status: 'PENDING',
+      phase: 'COMPLETING',
+    });
     const row = (await database.db.query.uploadSession.findFirst({
       where: eq(uploadSession.id, BigInt(initialized.id)),
     }))!;
@@ -843,9 +917,9 @@ describe('sequential resumable uploads', () => {
       `bytes 0-${completedBytes.length - 1}/${completedBytes.length}`,
       completedBytes,
     );
-    expect((await uploads.complete(userId, completed.id)).phase).toBe(
-      'COMPLETING',
-    );
+    const ready = await uploads.complete(userId, completed.id);
+    expect(ready).toMatchObject({ status: 'PENDING', phase: 'COMPLETING' });
+    expect(ready).not.toHaveProperty('message');
     expect(
       await database.db.query.message.findFirst({
         where: eq(message.clientMessageId, clientMessageId),
@@ -856,6 +930,7 @@ describe('sequential resumable uploads', () => {
       clientMessageId,
       sent: true,
       completed: 1,
+      message: { threadId, seq: expect.any(Number), clientMessageId },
     });
     const committed = await database.db.query.message.findFirst({
       where: eq(message.clientMessageId, clientMessageId),
@@ -912,17 +987,25 @@ describe('sequential resumable uploads', () => {
       clientMessageId,
       sent: true,
       completed: 1,
+      message: { threadId, seq: expect.any(Number), clientMessageId },
     });
   });
 
   it('cancels a stage-only batch before any upload session exists', async () => {
     const clientMessageId = randomUUID();
-    await messages.stageMedia(
-      userId,
-      threadId,
-      'FILE' as never,
+    expect(
+      await messages.stageMedia(
+        userId,
+        threadId,
+        'FILE' as never,
+        clientMessageId,
+      ),
+    ).toEqual({ status: 'STAGED', clientMessageId });
+    expect(await uploads.sendCompleted(userId, clientMessageId)).toEqual({
       clientMessageId,
-    );
+      sent: false,
+      completed: 0,
+    });
 
     await expect(uploads.cancelBatch(userId, clientMessageId)).resolves.toEqual(
       { clientMessageId, cancelled: 0 },
@@ -1085,9 +1168,10 @@ describe('sequential resumable uploads', () => {
         `bytes 0-${firstBytes.length - 1}/${firstBytes.length}`,
         firstBytes,
       );
-      expect((await uploads.complete(userId, first.id)).phase).toBe(
-        'COMPLETING',
-      );
+      expect(await uploads.complete(userId, first.id)).toMatchObject({
+        status: 'PENDING',
+        phase: 'COMPLETING',
+      });
 
       const secondBytes = Buffer.from('second concurrent gallery file');
       const second = await uploads.init(userId, {

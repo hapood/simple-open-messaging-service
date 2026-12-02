@@ -14,7 +14,13 @@ const target = {
 function setup(
   profile: { displayName: string; bio: string; avatar: string } | null,
 ) {
-  const writeMsgToThread = vi.fn().mockResolvedValue({ id: 'sent' });
+  const writeMsgToThread = vi
+    .fn()
+    .mockResolvedValue({
+      threadId: 9,
+      seq: 12,
+      clientMessageId: 'd24a91f9-7865-40e8-94a1-1301ea07f0bc',
+    });
   const findProfile = vi.fn().mockResolvedValue(profile);
   const snapshotAvatarForMessage = vi
     .fn()

@@ -267,7 +267,7 @@ describe('three-node group wire convergence', () => {
       findText(appB, mirrorB, replyText),
       findText(appC, mirrorC, replyText),
     ]);
-    expect(replyB.seq).toBe(sent.data.seq);
+    expect(replyB.seq).toBe(sent.data.message.seq);
     await vi.waitFor(
       async () => {
         const accepted = await appB.database.query.message.findFirst({

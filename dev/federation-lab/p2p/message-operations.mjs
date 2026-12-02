@@ -31,9 +31,9 @@ export async function submitMessage(send, retryMode) {
       attempts[index] = {
         ...attempts[index],
         status: 'SUCCEEDED',
-        id: result.id,
+        threadId: result.threadId,
         seq: result.seq,
-        originSeq: result.originSeq,
+        clientMessageId: result.clientMessageId,
       };
       return result;
     } catch (error) {
@@ -55,7 +55,6 @@ export async function submitMessage(send, retryMode) {
   if (
     results.some(
       (item) =>
-        String(item.id) !== String(results[0].id) ||
         item.seq !== results[0].seq ||
         item.threadId !== results[0].threadId ||
         item.clientMessageId !== results[0].clientMessageId,
@@ -124,7 +123,8 @@ export async function admitMessageOperation(operation, actor) {
         ? { text: parseContent(operation.target.content)?.text }
         : {}),
     };
-    send = () => actor.post(endpoint, body, `forward ${operation.id}`);
+    send = async () =>
+      (await actor.post(endpoint, body, `forward ${operation.id}`)).message;
   } else {
     const text = `federation-lab ${operation.id}`;
     const content = {
@@ -168,17 +168,19 @@ export async function admitMessageOperation(operation, actor) {
     };
     send = ['SEND_GROUP_MESSAGE', 'SEND_P2P_MESSAGE'].includes(operation.type)
       ? () => actor.sendText(threadId, text, clientMessageId)
-      : () =>
-          actor.post(
-            endpoint,
-            {
-              threadId,
-              clientMessageId,
-              contentType: body.contentType,
-              content: body.content,
-            },
-            `quote ${operation.id}`,
-          );
+      : async () =>
+          (
+            await actor.post(
+              endpoint,
+              {
+                threadId,
+                clientMessageId,
+                contentType: body.contentType,
+                content: body.content,
+              },
+              `quote ${operation.id}`,
+            )
+          ).message;
   }
   const result = await submitMessage(send, operation.retryMode);
   return {
