@@ -11,6 +11,7 @@ const PUBLIC_PATHS = [
   '/admin/login/verify',
   '/admin/webauthn/login/begin',
   '/admin/webauthn/login/finish',
+  '/admin/deployment/edge/confirm',
 ]
 
 function isPublic(path: string): boolean {

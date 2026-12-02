@@ -56,6 +56,9 @@ import { MediaCatalogService } from '../media/media-catalog.service.js';
 import { MediaMaintenanceService } from '../media/media-maintenance.service.js';
 import { TemporaryGarbageService } from '../media/temporary-garbage.service.js';
 import { TemporaryGarbageAdminController } from './temporary-garbage-admin.controller.js';
+import { DeploymentController } from './deployment.controller.js';
+import { DeploymentIdentityModule } from '../deployment-identity/deployment-identity.module.js';
+import { EdgeModule } from '../edge/edge.module.js';
 
 @Module({
   imports: [
@@ -80,10 +83,13 @@ import { TemporaryGarbageAdminController } from './temporary-garbage-admin.contr
     AccountThreadStateModule,
     FederationModule,
     QuotaModule,
+    DeploymentIdentityModule,
+    EdgeModule,
   ],
   controllers: [
     AdminNetworkController,
     AccountSecurityController,
+    DeploymentController,
     AdminController,
     AdminSettingsController,
     AdminFederationController,

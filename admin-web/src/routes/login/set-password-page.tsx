@@ -4,6 +4,10 @@ import { toast } from 'sonner';
 import { Loader2 } from 'lucide-react';
 import { adminSetInitialPassword } from '@/api/auth';
 import { useAuth } from '@/auth/auth-context';
+import {
+  ADMIN_PASSWORD_REGEX,
+  PasswordStrengthField,
+} from '@/components/password-strength-field';
 import { formatApiError } from '@/lib/format-error';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -16,7 +20,7 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 
-const PASSWORD_PATTERN = /^[a-zA-Z0-9.@!#$%^&*()]{6,20}$/;
+const PASSWORD_PATTERN = ADMIN_PASSWORD_REGEX;
 
 export function SetPasswordPage() {
   const {
@@ -73,18 +77,13 @@ export function SetPasswordPage() {
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="new-password">New password</Label>
-              <Input
-                id="new-password"
-                type="password"
-                autoComplete="new-password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                disabled={submitting}
-                required
-              />
-            </div>
+            <PasswordStrengthField
+              id="new-password"
+              label="New password"
+              value={newPassword}
+              onChange={setNewPassword}
+              disabled={submitting}
+            />
             <div className="space-y-2">
               <Label htmlFor="confirm-password">Confirm new password</Label>
               <Input

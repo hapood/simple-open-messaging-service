@@ -40,6 +40,7 @@ import { CallsController } from './controller/calls.controller.js';
 import { ForwardBundleModule } from './forward/forward-bundle.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { DeploymentIdentityModule } from './deployment-identity/deployment-identity.module.js';
+import { EdgeModule } from './edge/edge.module.js';
 import { ThreadPreviewModule } from './message/thread-preview.module.js';
 import { RateLimitModule } from './rate-limit/rate-limit.module.js';
 import { DurableTaskModule } from './durable-task/durable-task.module.js';
@@ -75,6 +76,7 @@ import { HttpAdmissionService } from './http/http-admission.service.js';
     FederationModule,
     DatabaseModule,
     DeploymentIdentityModule,
+    EdgeModule,
     ThreadPreviewModule,
     SettingsModule,
     MessageFanoutModule,

@@ -3,6 +3,7 @@ import { AuthProvider } from '@/auth/auth-context';
 import { ProtectedRoute } from '@/components/route/protected-route';
 import { LoginPage } from '@/routes/login/login-page';
 import { SetPasswordPage } from '@/routes/login/set-password-page';
+import { ConfirmEdgePage } from '@/routes/deployment/confirm-edge-page';
 import { NotFoundPage } from '@/routes/not-found-page';
 import { RouteErrorPage } from '@/routes/route-error-page';
 import { SessionsLayout } from '@/routes/sessions/sessions-layout';
@@ -45,10 +46,18 @@ export const router = createBrowserRouter(
       children: [
         { path: '/login', element: <LoginPage /> },
         { path: '/set-password', element: <SetPasswordPage /> },
+        { path: '/confirm-edge', element: <ConfirmEdgePage /> },
         {
           element: <ProtectedRoute />,
           children: [
             { path: '/', element: <Navigate to="/dashboard" replace /> },
+            {
+              path: '/deployment',
+              lazy: () =>
+                import('@/routes/deployment/deployment-page').then((m) => ({
+                  Component: m.DeploymentPage,
+                })),
+            },
             {
               path: '/dashboard',
               lazy: () =>

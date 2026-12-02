@@ -66,6 +66,10 @@ export const AUDIT_ACTIONS = {
   'federation.peer.recognize': [],
   'federation.peer.block': ['note'],
   'federation.peer.unblock': [],
+  'deployment.bind_identity': ['domain', 'force'],
+  'deployment.apply_edge': ['config'],
+  'deployment.confirm_edge': ['applyId'],
+  'deployment.rollback_edge': [],
   'message_report.dismiss': ['threadId', 'seq'],
   'message.delete': ['threadId', 'seq'],
   'settings.federation-transport.save': [
