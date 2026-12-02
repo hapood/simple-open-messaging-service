@@ -775,7 +775,7 @@
     "openMediaAria": "Open media {{index}}"
   },
   "threadList": {
-    "draftPreview": "Draft: {{text}}",
+    "draft": "Draft",
     "couldNotLoad": "Couldn't load chats",
     "retry": "Retry",
     "noMatchTitle": "No matching chats",

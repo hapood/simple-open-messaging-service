@@ -619,6 +619,8 @@ export interface ThreadAttentionProjection {
   lastReadSeq: number;
   unreadCount: number;
   mentionUnread: Array<'all' | 'me'>;
+  /** Coordinate of this exact displayed preview, not the resource head. */
+  lastMessageSeq: number | null;
   lastMessagePreview: string | null;
   lastMessageAt: number | null;
   lastMessageSenderAccount: string | null;

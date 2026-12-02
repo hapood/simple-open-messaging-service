@@ -46,6 +46,32 @@ describe('PlaygroundSocialState live group activity', () => {
     expect(thread.messageEndSeq).toBe(before.messageEndSeq + 1);
   });
 
+  it('keeps preview coordinates exact even when the known head is ahead or an older echo arrives', () => {
+    const state = makeState();
+    state.initialize();
+    state.conversations.applyThreadMeta(PLAYGROUND_TEAM_THREAD_ID, {
+      messageEndSeq: 900,
+    });
+    const message = {
+      senderAccount: 'me',
+      senderNamespaceId: 0,
+      contentType: 'PURE_TEXT',
+      content: stringifyTextMessageContent({ text: 'Committed body' }),
+      isSelf: true,
+    };
+    state.commitMessage(PLAYGROUND_TEAM_THREAD_ID, { ...message, seq: 123 });
+    expect(teamThread(state).lastMessageSeq).toBe(123);
+    expect(teamThread(state).messageEndSeq).toBe(900);
+    state.commitMessage(PLAYGROUND_TEAM_THREAD_ID, {
+      ...message,
+      seq: 122,
+      content: stringifyTextMessageContent({ text: 'Delayed older body' }),
+    });
+    expect(teamThread(state).lastMessageSeq).toBe(123);
+    expect(teamThread(state).lastMessagePreview).toBe('Committed body');
+    expect(teamThread(state).messageEndSeq).toBe(900);
+  });
+
   it('derives previews from the persisted content shape, not raw bodies', () => {
     const state = makeState();
     state.initialize();

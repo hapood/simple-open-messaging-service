@@ -21,6 +21,7 @@ import {
 import {
   ChatSurfaceLifecycle,
   type ChatSurfaceState,
+  type ChatSurfaceBinding,
 } from './chat-surface-lifecycle';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import type { MessageWindowScenario } from './message-entry';
@@ -107,6 +108,7 @@ import {
 import {
   ChatInputComponent,
   type ChatSendIntent,
+  type ChatSendRequest,
 } from '../../lib/chat-input/chat-input.component';
 import { PastePanelComponent } from '../../lib/chat-input/paste-panel.component';
 import { KbdOffsetDirective } from '../../directives/kbd-offset.directive';
@@ -202,6 +204,7 @@ import { ThreadComposerController } from './thread-composer.controller';
 import { NativeComposerBoundsController } from './native-composer-bounds.controller';
 import { ThreadMessageSendController } from './thread-message-send.controller';
 import { NativeComposerDraftController } from './native-composer-draft.controller';
+import { ChatSurfacePresentation } from './chat-surface-presentation.service';
 
 let nativeComposerContextSequence = Date.now() * 1000;
 
@@ -226,6 +229,7 @@ let nativeComposerContextSequence = Date.now() * 1000;
 @Component({
   selector: 'app-message-thread',
   standalone: true,
+  providers: [ChatSurfacePresentation],
   imports: [
     MatButtonModule,
     MatIconModule,
@@ -340,30 +344,50 @@ export class MessageThreadComponent implements OnDestroy {
       nativeAttachment: task => this.transfers.executeNative(task),
     },
   );
+  private readonly quoteAdmissions = new WeakMap<{ seq?: number }, () => void>();
   private readonly messageSender = new ThreadMessageSendController(
     this.threadAdapter,
     {
-      threadId: () => this.threadId(),
-      consumeQuote: () => {
-        const quote = this.messageInteraction.consumeQuote();
-        return quote?.kind === 'jumpable' ? { seq: quote.seq } : null;
+      threadId: () => this.lifecycle.binding?.threadId,
+      captureQuote: () => {
+        const binding = this.lifecycle.binding;
+        const session = this.profileSession.capture();
+        const quote = this.messageInteraction.composingQuote();
+        if (quote?.kind !== 'jumpable') return null;
+        const snapshot = { seq: quote.seq };
+        this.quoteAdmissions.set(snapshot, () => {
+          if (
+            binding && !binding.signal.aborted &&
+            this.lifecycle.binding === binding &&
+            this.profileSession.isCurrent(session) &&
+            this.messageInteraction.composingQuote() === quote
+          ) this.messageInteraction.cancelQuote();
+        });
+        return snapshot;
+      },
+      acknowledgeQuote: (snapshot) => {
+        if (!snapshot) return;
+        const acknowledge = this.quoteAdmissions.get(snapshot);
+        this.quoteAdmissions.delete(snapshot);
+        acknowledge?.();
       },
       newClientMessageId: () => this.newClientMessageId(),
       surfaceFailure: (response) => this.surfaceSendFailure(response),
     },
     this.sendOutbox,
+    inject(SessionLifecycleService),
   );
   private readonly composer = new ThreadComposerController({
     text: (intent) => this.messageSender.text(intent.text),
     image: (intent) =>
-      void this.sendChosenWebAttachments(
+      this.sendChosenWebAttachments(
         Array.from(intent.files).filter((file) =>
           file.type.startsWith('image/'),
         ),
       ),
-    file: (intent) => void this.sendChosenWebAttachments(intent.files),
+    file: (intent) => this.sendChosenWebAttachments(intent.files),
     nativeFiles: (intent) =>
-      void this.sendChosenNativeAttachments(intent.files),
+      this.sendChosenNativeAttachments(intent.files),
     link: (intent) =>
       this.messageSender.link(intent.generationId),
     contact: (intent) => this.messageSender.contact(intent),
@@ -444,7 +468,8 @@ export class MessageThreadComponent implements OnDestroy {
   private source?: MessageThreadSource;
   readonly lifecycle = new ChatSurfaceLifecycle();
   private unbindOptions?: CbUnbindOptions;
-  private readonly presentationRetained = signal(false);
+  private readonly composerPlaceholder = viewChild<ElementRef<HTMLElement>>('composerPlaceholder');
+  readonly surfacePresentation = inject(ChatSurfacePresentation);
   private readonly presentation = signal<
     'unbound' | 'loading' | 'history' | 'blocked' | 'error'
   >('unbound');
@@ -569,16 +594,6 @@ export class MessageThreadComponent implements OnDestroy {
       ? this.chatboxDialogOpen() || this.nativeComposerOccluded()
       : this.dialogOpen() || this.nativeComposerOccluded(),
   );
-  /** Static gray silhouette that permanently occupies the composer slot beneath the real composer, so a
-   *  composer sliding out reveals it instead of an empty gap. Banner states and the selection bar own the
-   *  slot themselves. */
-  readonly composerPlaceholderVisible = computed(
-    () => !!this.composerBinding() && !this.selectionMode(),
-  );
-  /** Sending tasks live outside history and do not suppress its empty state. */
-  readonly threadEmpty = computed(() =>
-    !this.presentationRetained() && this.mountedMessageCount() === 0,
-  );
   /** Hero-card content for the empty-thread placeholder. P2P shows the peer; GROUP shows the group. The name
    *  reuses displayThreadName (alias-aware) and the avatar reuses the same IDB-backed identity the conversation
    *  list uses, so an alias / cached avatar renders identically here and in the list. */
@@ -617,6 +632,11 @@ export class MessageThreadComponent implements OnDestroy {
   private openedAnnouncementKey: string | null = null;
 
   constructor() {
+    this.surfacePresentation.connect(() => ({
+      header: this.userMsgTrd(),
+      composerVisible: !!this.composerBinding() && !this.selectionMode(),
+      empty: !this.initialLoading() && this.mountedMessageCount() === 0,
+    }));
     effect(() => {
       const threadId = this.threadId();
       this.unreadPresentation.report(
@@ -932,32 +952,24 @@ export class MessageThreadComponent implements OnDestroy {
     untracked(() => this.dispatchNativeComposerEvent(event));
   }
 
+  private nativeDraftRevision = 0;
+  private nativeAdmission?: {
+    binding: ChatSurfaceBinding;
+    contextId: number;
+    actionId?: number;
+    revision: number;
+    text: string;
+    savedDraft?: NonNullable<ReturnType<ComposerDraftService['get']>>;
+  };
+
   private dispatchNativeComposerEvent(event: NativeComposerEvent): void {
     switch (event.kind) {
       case 'interaction':
         if (this.chatboxDialogOpen()) this.route.closeDlg();
         return;
-      case 'sendText': {
-        const text = event.text.trim();
-        const accepted = text.length > 0;
-        if (accepted) {
-          const leadingTrim = event.text.length - event.text.trimStart().length;
-          const mentions = (event.mentions ?? []).map((mention) => ({
-            ...mention,
-            start: mention.start - leadingTrim,
-            end: mention.end - leadingTrim,
-          }));
-          const stored = serializeNativeComposerText(text, mentions);
-          this.onSendIntent({ kind: 'text', text: stored });
-        }
-        this.nativeComposer.acknowledge(event.actionId, accepted);
-        if (accepted) {
-          this.nativeDraft.set('');
-          this.nativeDraft.clearLink();
-          this.saveNativeComposerDraft();
-        }
+      case 'sendText':
+        void this.admitNativeText(event);
         return;
-      }
       case 'cancelQuote':
         this.cancelQuote();
         return;
@@ -968,6 +980,7 @@ export class MessageThreadComponent implements OnDestroy {
         this.appendNativePaste(event.files);
         return;
       case 'draft':
+        this.nativeDraftRevision++;
         this.nativeDraft.set(event.text);
         this.saveNativeComposerDraft();
         return;
@@ -975,6 +988,7 @@ export class MessageThreadComponent implements OnDestroy {
         this.openComposerLinkWebDialog(event.url, event.text);
         return;
       case 'linkMarkers':
+        if (this.nativeDraft.text() !== event.text) this.nativeDraftRevision++;
         this.nativeDraft.set(event.text);
         this.nativeDraft.selectLink(event.links[0]?.href ?? null);
         this.saveNativeComposerDraft();
@@ -989,12 +1003,85 @@ export class MessageThreadComponent implements OnDestroy {
     }
   }
 
+  private async admitNativeText(
+    event: Extract<NativeComposerEvent, { kind: 'sendText' }>,
+  ): Promise<void> {
+    const text = event.text.trim();
+    if (!text) {
+      this.nativeComposer.acknowledge(event.actionId, false);
+      return;
+    }
+    const leadingTrim = event.text.length - event.text.trimStart().length;
+    const mentions = (event.mentions ?? []).map((mention) => ({
+      ...mention,
+      start: mention.start - leadingTrim,
+      end: mention.end - leadingTrim,
+    }));
+    await this.admitNativeDraft(
+      { kind: 'text', text: serializeNativeComposerText(text, mentions) },
+      event.contextId,
+      event.actionId,
+    );
+  }
+
+  private async admitNativeDraft(
+    intent: Extract<ChatSendIntent, { kind: 'text' | 'link' }>,
+    contextId: number,
+    actionId?: number,
+  ): Promise<void> {
+    const binding = this.lifecycle.binding;
+    if (!binding || binding.signal.aborted || contextId !== this.nativeComposerContextId)
+      return;
+    if (this.nativeAdmission?.binding === binding && this.nativeAdmission.contextId === contextId) {
+      if (actionId !== undefined && actionId !== this.nativeAdmission.actionId)
+        this.nativeComposer.acknowledge(actionId, false);
+      return;
+    }
+    const revision = this.nativeDraftRevision;
+    const text = this.nativeDraft.text();
+    const pending: NonNullable<MessageThreadComponent['nativeAdmission']> = {
+      binding, contextId, actionId, revision, text,
+    };
+    this.nativeAdmission = pending;
+    const savedDraft = this.composerDrafts.get(binding.threadId);
+    if (savedDraft?.plainText === text) pending.savedDraft = savedDraft;
+    const session = this.profileSession.capture();
+    const current = () => !binding.signal.aborted &&
+      this.lifecycle.binding === binding &&
+      this.nativeComposerContextId === contextId &&
+      this.profileSession.isCurrent(session);
+    try {
+      await this.admitSendIntent(intent);
+      if (this.profileSession.isCurrent(session) && pending.savedDraft)
+        this.composerDrafts.clearIfCurrent(binding.threadId, pending.savedDraft);
+      if (!current()) return;
+      const unchanged = revision === this.nativeDraftRevision && this.nativeDraft.text() === text;
+      // Android's acknowledgment clears its current EditText unconditionally.
+      // Release the pending action without clearing if the user has edited meanwhile.
+      if (actionId !== undefined) this.nativeComposer.acknowledge(actionId, unchanged);
+      else if (unchanged) this.nativeComposer.update(contextId, { clearDraft: true });
+      if (unchanged) {
+        this.nativeDraft.set('');
+        this.nativeDraft.clearLink();
+        this.saveNativeComposerDraft();
+      }
+    } catch {
+      if (!current()) return;
+      if (actionId !== undefined) this.nativeComposer.acknowledge(actionId, false);
+      this.toast.warn(this.transloco.translate('transfer.messageFailed'));
+    } finally {
+      if (this.nativeAdmission === pending) this.nativeAdmission = undefined;
+    }
+  }
+
   /** Existing Web dialog opened by the native composer's link action. */
   private composerLinkWebDialog?: DlgRef;
 
   private openComposerLinkWebDialog(url: string, text: string): void {
     const binding = this.lifecycle.binding;
     if (!binding || !url || this.composerLinkWebDialog) return;
+    const contextId = this.nativeComposerContextId;
+    const revision = this.nativeDraftRevision;
     this.nativeDraft.set(text);
     this.nativeDraft.consumeLink(
       url,
@@ -1020,8 +1107,11 @@ export class MessageThreadComponent implements OnDestroy {
             if (result?.kind === 'retry') {
               this.nativeDraft.clearLink();
               this.openComposerLinkWebDialog(url, text);
-            } else if (result?.kind === 'link') {
-              this.onSendIntent(result);
+            } else if (
+              result?.kind === 'link' && contextId !== null &&
+              revision === this.nativeDraftRevision && this.nativeDraft.text() === text
+            ) {
+              void this.admitNativeDraft(result, contextId);
             }
           },
           { scopeThreadId: binding.threadId },
@@ -1144,6 +1234,7 @@ export class MessageThreadComponent implements OnDestroy {
         this.initialLoading.set(false);
         this.initialLoadFailed.set(false);
       },
+      () => { if (state.phase === 'destroyed') this.surfacePresentation.release(); },
       () => { if (state.phase === 'destroyed') this.scroller?.destroy(); },
     ]);
   }
@@ -2181,7 +2272,7 @@ export class MessageThreadComponent implements OnDestroy {
     const ct = this.contentRef()?.nativeElement;
     const scroller = this.scroller;
     if (!vp || !ct || !scroller) {
-      this.stickyOverlays()?.clear();
+      this.surfacePresentation.clearSticky();
       return;
     }
     this.stickyOverlays()?.refresh(
@@ -2235,10 +2326,22 @@ export class MessageThreadComponent implements OnDestroy {
 
   // ---------- ChatInputComponent intent → optimistic dispatch ----------
 
-  /** The composer emits one structured intent; route it to the matching optimistic-send path. */
-  onSendIntent(intent: ChatSendIntent): void {
-    if (!this.composerBinding() || !this.interactionActive()) return;
-    this.composer.dispatch(intent);
+  /** Acknowledge text/link only when the outbox owns the send durably. */
+  onSendIntent(request: ChatSendRequest): void {
+    const admission = this.admitSendIntent(request);
+    if (request.kind === 'text' || request.kind === 'link') {
+      request.admit(admission);
+    } else {
+      void admission.catch(() =>
+        this.toast.warn(this.transloco.translate('transfer.messageFailed')),
+      );
+    }
+  }
+
+  private async admitSendIntent(intent: ChatSendIntent): Promise<void> {
+    if (!this.composerBinding() || !this.interactionActive())
+      throw new Error('Composer is not bound and interactive');
+    await this.composer.dispatch(intent);
   }
 
   private async chooseCombinedSend(count: number): Promise<boolean | null> {
@@ -2611,7 +2714,7 @@ export class MessageThreadComponent implements OnDestroy {
       () => this.stableRead.flush(),
       () => this.stableRead.reset(),
       () => this.scrollState.reset(),
-      () => this.stickyOverlays()?.clear(),
+      () => this.surfacePresentation.clearSticky(),
       () => this.scroller?.unbind(options),
     ]);
   }
@@ -2622,10 +2725,14 @@ export class MessageThreadComponent implements OnDestroy {
     // Scope the option to this call so later reload/destroy cannot inherit it.
     const previous = this.unbindOptions;
     this.unbindOptions = options;
-    if (options?.retainPresentation && this.lifecycle.binding)
-      this.presentationRetained.set(true);
     try {
-      this.lifecycle.unbind();
+      disposeThreadResources([
+        () => {
+          if (options?.retainPresentation && this.lifecycle.binding)
+            this.surfacePresentation.beginExit(this.composerPlaceholder()?.nativeElement);
+        },
+        () => this.lifecycle.unbind(),
+      ]);
     } finally {
       this.unbindOptions = previous;
       if (!options?.retainPresentation) this.releasePresentation();
@@ -2634,8 +2741,10 @@ export class MessageThreadComponent implements OnDestroy {
 
   /** Called by the host only once the closing surface is fully hidden. */
   releasePresentation(): void {
-    this.presentationRetained.set(false);
-    this.scroller?.releasePresentation();
+    disposeThreadResources([
+      () => this.surfacePresentation.release(),
+      () => this.scroller?.releasePresentation(),
+    ]);
   }
 
   /** Persist while the native context still owns the text. hide() clears its EditText after releasing
@@ -2644,6 +2753,13 @@ export class MessageThreadComponent implements OnDestroy {
     const threadId = this.nativeComposerThreadId;
     if (!threadId) return;
     this.nativeDraft.save(threadId, escapeComposerText);
+    const pending = this.nativeAdmission;
+    if (
+      pending?.binding.threadId === threadId &&
+      pending.contextId === this.nativeComposerContextId &&
+      pending.revision === this.nativeDraftRevision &&
+      pending.text === this.nativeDraft.text()
+    ) pending.savedDraft = this.composerDrafts.get(threadId);
   }
 
   /** Only the host may create a binding; input updates never do so. */

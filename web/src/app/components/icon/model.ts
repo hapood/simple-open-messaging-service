@@ -49,4 +49,5 @@ export enum AppIconType {
   CHEVRON_DOWN,
   SHARE,
   DOWNLOAD,
+  PENCIL,
 }

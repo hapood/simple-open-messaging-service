@@ -189,7 +189,9 @@ type ConversationItemBase = {
   lastReadSeq?: number | null;
   announcementReadFeedId?: number;
   unreadCount: number;
-  // Latest-message preview state is derived from message catch-up and the local message cache.
+  // Preview fields are joined from one independent preview record.
+  /** Coordinate of the displayed preview; absent only on unprojected items. Never a message head. */
+  lastMessageSeq?: number | null;
   lastMessagePreview?: string | null;
   lastMessageSenderAccount?: string | null;
   lastMessageSenderNamespaceId?: number | null;
@@ -276,6 +278,7 @@ export function createP2PConversation(
     lastReadSeq: null,
     unreadCount: 0,
     mentionUnread: [],
+    lastMessageSeq: null,
     lastMessagePreview: null,
     lastMessageSenderAccount: null,
     lastMessageSenderNamespaceId: null,
@@ -323,6 +326,7 @@ export function createGroupConversation(
     lastReadSeq: null,
     unreadCount: 0,
     mentionUnread: [],
+    lastMessageSeq: null,
     lastMessagePreview: null,
     lastMessageSenderAccount: null,
     lastMessageSenderNamespaceId: null,

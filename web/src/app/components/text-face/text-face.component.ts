@@ -34,6 +34,8 @@ export class TextFaceComponent {
   readonly text = input('');
   readonly alternateActive = input(false);
   readonly identity = input<string | number>('');
+  /** Optional owner-provided completion gate; the animation does not interpret sequences. */
+  readonly reverseOnChange = input(true);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly first = viewChild.required<ElementRef<HTMLElement>>('first');
   private readonly second =
@@ -53,6 +55,7 @@ export class TextFaceComponent {
   private latest: Face = { kind: 'text', text: '' };
   private entity?: string | number;
   private currentTextSlot = 0;
+  private alternateEntryText = '';
   private busy = false;
   private disposed = false;
   private targetWidth = -1;
@@ -122,6 +125,7 @@ export class TextFaceComponent {
     this.paint(this.alternate().nativeElement, { kind: 'alternate' }, false);
     // The projected alternate is persistent: never replace its DOM when resetting.
     this.currentTextSlot = 0;
+    this.alternateEntryText = this.text();
     this.current = this.latest;
     this.paint(this.element(this.current), this.current, true);
   }
@@ -137,6 +141,16 @@ export class TextFaceComponent {
     )
       return;
     this.busy = true;
+    // Capture the visible text when entering the alternate, not live updates
+    // beneath it. Direction belongs to these frozen endpoints, just like text.
+    if (from.kind === 'text' && to.kind === 'alternate')
+      this.alternateEntryText = from.text;
+    const backwards =
+      this.reverseOnChange() &&
+      from.kind === 'alternate' &&
+      to.kind === 'text' &&
+      to.text !== this.alternateEntryText;
+    const angle = backwards ? -90 : 90;
     const nextSlot =
       to.kind === 'text' ? 1 - this.currentTextSlot : this.currentTextSlot;
     const oldElement = this.element(from);
@@ -145,7 +159,7 @@ export class TextFaceComponent {
       (from.kind === 'text' && !from.text.trim()) ||
       (to.kind === 'text' && !to.text.trim());
     this.paint(newElement, to, false);
-    newElement.style.transform = fadeOnly ? 'none' : 'rotateX(-90deg)';
+    newElement.style.transform = fadeOnly ? 'none' : `rotateX(${-angle}deg)`;
     newElement.setAttribute('aria-hidden', 'false');
     oldElement.setAttribute('aria-hidden', 'true');
     oldElement.style.pointerEvents = 'none';
@@ -154,7 +168,7 @@ export class TextFaceComponent {
       oldElement,
       {
         opacity: '0',
-        transform: fadeOnly ? 'none' : 'rotateX(90deg)',
+        transform: fadeOnly ? 'none' : `rotateX(${angle}deg)`,
       },
       { duration: 0.24 },
     );

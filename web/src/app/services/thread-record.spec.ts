@@ -132,11 +132,12 @@ describe('separate thread and group meta records', () => {
   ] as const)(
     'projects %s previews from the independent record',
     (status, text, expected) => {
-      const current = row();
+      const current = { ...row(), messageHead: 30 };
       const restored = restoreThread(
         current,
         {},
         {
+          seq: 4,
           createdAt: '2026-01-02T03:04:05Z',
           senderAccount: 'sender',
           senderProfileNamespaceId: 9,
@@ -146,12 +147,14 @@ describe('separate thread and group meta records', () => {
         { threadId: current.threadId, ...createGroupMeta() },
         {
           threadId: current.threadId,
-          messageEndSeq: 0,
+          messageEndSeq: 20,
           tombstoneEndSeq: 0,
           groupMetaFeedEndId: '8',
         },
       );
       expect(restored).toMatchObject({
+        messageEndSeq: 20,
+        lastMessageSeq: 4,
         lastMessagePreview: expected,
         lastMessageAt: Date.parse('2026-01-02T03:04:05Z'),
         lastMessageSenderAccount: 'sender',
@@ -173,6 +176,7 @@ describe('separate thread and group meta records', () => {
         groupMetaFeedEndId: '0',
       }),
     ).toMatchObject({
+      lastMessageSeq: null,
       lastMessagePreview: null,
       lastMessageAt: null,
       lastMessageSenderAccount: null,

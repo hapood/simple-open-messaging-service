@@ -15,7 +15,7 @@ describe('attachment execution over durable tasks', () => {
     remove = vi.fn().mockResolvedValue(undefined);
     TestBed.configureTestingModule({ providers: [
       provideHttpClient(),
-      { provide: MsgService, useValue: { cancelUploadBatch: vi.fn(() => of({ code: 0 })), sendCompletedUploadBatch: vi.fn(() => of({ code: 0, data: { sent: true } })) } },
+      { provide: MsgService, useValue: { cancelUploadBatch: vi.fn(() => of({ code: 0 })), sendCompletedUploadBatch: vi.fn((clientMessageId: string) => of({ code: 0, data: { sent: true, completed: 1, clientMessageId, message: { threadId: 1, seq: 12, clientMessageId } } })) } },
       { provide: WebdbService, useValue: {
       pendingSend: vi.fn(async (cid: string) => outbox.get(cid)?.task ?? null),
       enqueuePendingSend: vi.fn().mockResolvedValue(undefined),
@@ -47,14 +47,66 @@ describe('attachment execution over durable tasks', () => {
     expect(outbox.get('gallery')).toBeUndefined();
   });
 
-  it('does not mark accepted when the server has no completed parts to send', async () => {
+  async function enqueueEmptyGallery(): Promise<void> {
     await outbox.enqueue({ clientMessageId: 'empty-gallery', threadId: 1, item: { type: 'GALLERY', files: [
       { path: 'unavailable', partId: 'part', name: 'file', size: 4, mimeType: 'application/octet-stream', intent: 'FILE' },
     ] } });
     vi.mocked(TestBed.inject(MsgService).sendCompletedUploadBatch).mockReturnValue(of({ code: 0, message: 'ok', data: { clientMessageId: 'empty-gallery', sent: false, completed: 0 } }));
+  }
+
+  it('retires an empty selection without claiming message publication', async () => {
+    await enqueueEmptyGallery();
+    const order: string[] = [];
+    const stopLocal = vi.fn();
+    service.registerLocalStop('empty-gallery', stopLocal);
+    vi.mocked(TestBed.inject(MsgService).cancelUploadBatch).mockImplementation(() => {
+      order.push('cancel');
+      return of({ code: 0, message: 'ok', data: { clientMessageId: 'empty-gallery', cancelled: 1 } });
+    });
+    remove.mockImplementation(async () => { order.push('delete'); });
+    service.registerDiscard('empty-gallery', () => { order.push('release'); });
     await service.sendCompleted('empty-gallery');
-    expect(outbox.get('empty-gallery')?.execution.phase).toBe('failed');
+    expect(order).toEqual(['cancel', 'delete', 'release']);
+    expect(stopLocal).toHaveBeenCalledOnce();
+    expect(outbox.get('empty-gallery')).toBeUndefined();
+    expect(outbox.failures()).toEqual([]);
+    expect(outbox.published()).toEqual([]);
+    expect(service.canSendCompleted('empty-gallery')).toBe(false);
+  });
+
+  it('waits for empty-selection server cleanup before deleting the local intent', async () => {
+    await enqueueEmptyGallery();
+    let finish!: () => void;
+    vi.mocked(TestBed.inject(MsgService).cancelUploadBatch).mockReturnValue(from(new Promise<{ code: number; message: string; data: { clientMessageId: string; cancelled: number } }>(resolve => {
+      finish = () => resolve({ code: 0, message: 'ok', data: { clientMessageId: 'empty-gallery', cancelled: 1 } });
+    })));
+    const pending = service.sendCompleted('empty-gallery');
+    await vi.waitFor(() => expect(TestBed.inject(MsgService).cancelUploadBatch).toHaveBeenCalled());
     expect(remove).not.toHaveBeenCalled();
+    finish();
+    await pending;
+    expect(remove).toHaveBeenCalledWith('empty-gallery');
+  });
+
+  it('retains the empty intent and resources if server cleanup fails', async () => {
+    await enqueueEmptyGallery();
+    const release = vi.fn();
+    service.registerDiscard('empty-gallery', release);
+    vi.mocked(TestBed.inject(MsgService).cancelUploadBatch).mockReturnValue(of({ code: 1, message: 'cancel failed' }));
+    await expect(service.sendCompleted('empty-gallery')).rejects.toThrow('cancel failed');
+    expect(remove).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+    expect(outbox.get('empty-gallery')?.execution.phase).toBe('failed');
+  });
+
+  it('retains empty-selection resources if durable deletion fails', async () => {
+    await enqueueEmptyGallery();
+    const release = vi.fn();
+    service.registerDiscard('empty-gallery', release);
+    remove.mockRejectedValue(new Error('database busy'));
+    await expect(service.sendCompleted('empty-gallery')).rejects.toThrow('database busy');
+    expect(release).not.toHaveBeenCalled();
+    expect(outbox.get('empty-gallery')?.execution.phase).toBe('failed');
   });
 
   it('refuses to create an upload without a durable attachment intent', () => {

@@ -3,7 +3,6 @@ import {
   Component,
   inject,
   OnDestroy,
-  signal,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import {
@@ -26,6 +25,7 @@ import type { ScrollerApi } from '../../../lib/chat-box/chat-box-scroller';
 import type { ChatItemData } from '../chat-item';
 import { StickyAvatarOverlayComponent } from '../sticky-avatar-overlay/sticky-avatar-overlay.component';
 import { StickyDateOverlayComponent } from '../sticky-date-overlay/sticky-date-overlay.component';
+import { ChatSurfacePresentation } from '../../message-thread/chat-surface-presentation.service';
 
 export interface ChatboxStickyOverlayElements {
   readonly viewport: HTMLElement;
@@ -36,8 +36,8 @@ export interface ChatboxStickyOverlayElements {
 }
 
 /**
- * The single sticky-overlay controller used by every chatbox host. It owns both DOM measurements and both
- * paints, leaving production and playground responsible only for supplying their shell elements.
+ * Measures sticky-overlay geometry and coordinates source DOM handoff for every chatbox host.
+ * The surface presentation owns the overlay values and whether geometry can still update.
  */
 @Component({
   selector: 'app-chatbox-sticky-overlays',
@@ -45,14 +45,14 @@ export interface ChatboxStickyOverlayElements {
   imports: [StickyDateOverlayComponent, StickyAvatarOverlayComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <app-sticky-date-overlay [label]="date()" />
-    <app-sticky-avatar-overlay [avatar]="avatar()" />
+    <app-sticky-date-overlay [label]="presentation.date()" />
+    <app-sticky-avatar-overlay [avatar]="presentation.avatar()" />
   `,
 })
 export class ChatboxStickyOverlaysComponent implements OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
-  readonly date = signal<string | null>(null);
-  readonly avatar = signal<StickyAvatarView | null>(null);
+  public readonly presentation = inject(ChatSurfacePresentation);
+  private readonly unregisterPresentation: () => void;
   private content?: HTMLElement;
   private hiddenAvatarHead?: HTMLElement;
   private visibleAvatarTail?: HTMLElement;
@@ -63,91 +63,98 @@ export class ChatboxStickyOverlaysComponent implements OnDestroy {
     containerTop: number;
   };
   private readonly layoutObserver = new ResizeObserver(() => {
-    this.layout = undefined;
+    this.invalidateLayout();
   });
+
+  constructor() {
+    this.unregisterPresentation = this.presentation.register({
+      stop: () => this.layoutObserver.disconnect(),
+      clear: () => this.clearSource(),
+    });
+  }
 
   refresh(
     elements: ChatboxStickyOverlayElements,
     showSelfAvatar: boolean,
   ): void {
-    const { viewport, content, header, container, scroller } = elements;
-    this.content = content;
-    this.observeLayout(elements);
-    const { visibleTop, viewportTop, containerTop } =
-      this.layout ?? this.measureLayout(elements);
-    const rows: import('../../../lib/sticky-avatar').StickyAvatarMeasuredRow[] =
-      [];
-    const dates: Array<{
-      element: HTMLElement;
-      top: number;
-      label: string | null;
-    }> = [];
-    let unreadDividerInterval: { top: number; bottom: number } | null = null;
-    scroller.visitMountedGeometry((geometry) => {
-      const host = geometry.el;
-      const top = viewportTop + geometry.top;
-      const bottom = viewportTop + geometry.bottom;
-      const naturalAvatar = host.querySelector<HTMLElement>(
-        '.msg-has-avatar > .msg-avatar:not(.msg-avatar-tail)',
-      );
-      const tailAvatar = host.querySelector<HTMLElement>('.msg-avatar-tail');
-      const identity = readStickyAvatarIdentity(host);
-      if (host.dataset['messageCreator'] !== undefined && identity) {
-        const naturalOffset = Number(
-          host.dataset['messageNaturalAvatarOffset'] ?? '0',
+    this.presentation.update(() => {
+      const { viewport, content, header, container, scroller } = elements;
+      this.content = content;
+      this.observeLayout(elements);
+      const { visibleTop, viewportTop, containerTop } =
+        this.layout ?? this.measureLayout(elements);
+      const rows: import('../../../lib/sticky-avatar').StickyAvatarMeasuredRow[] =
+        [];
+      const dates: Array<{
+        element: HTMLElement;
+        top: number;
+        label: string | null;
+      }> = [];
+      let unreadDividerInterval: { top: number; bottom: number } | null = null;
+      scroller.visitMountedGeometry((geometry) => {
+        const host = geometry.el;
+        const top = viewportTop + geometry.top;
+        const bottom = viewportTop + geometry.bottom;
+        const naturalAvatar = host.querySelector<HTMLElement>(
+          '.msg-has-avatar > .msg-avatar:not(.msg-avatar-tail)',
         );
-        rows.push({
-          creator: host.dataset['messageCreator'] ?? '',
-          side: host.dataset['messageSide'] === 'self' ? 'self' : 'other',
-          top,
-          bottom,
-          hasNaturalAvatar: naturalAvatar !== null,
-          naturalAvatarTop: naturalAvatar ? top + naturalOffset : undefined,
-          naturalAvatar: naturalAvatar ?? undefined,
-          tailAvatar: tailAvatar ?? undefined,
-          ...identity,
-        });
+        const tailAvatar = host.querySelector<HTMLElement>('.msg-avatar-tail');
+        const identity = readStickyAvatarIdentity(host);
+        if (host.dataset['messageCreator'] !== undefined && identity) {
+          const naturalOffset = Number(
+            host.dataset['messageNaturalAvatarOffset'] ?? '0',
+          );
+          rows.push({
+            creator: host.dataset['messageCreator'] ?? '',
+            side: host.dataset['messageSide'] === 'self' ? 'self' : 'other',
+            top,
+            bottom,
+            hasNaturalAvatar: naturalAvatar !== null,
+            naturalAvatarTop: naturalAvatar ? top + naturalOffset : undefined,
+            naturalAvatar: naturalAvatar ?? undefined,
+            tailAvatar: tailAvatar ?? undefined,
+            ...identity,
+          });
+        }
+        const date = host.querySelector<HTMLElement>('.msg-date');
+        if (date)
+          dates.push({
+            element: date,
+            top:
+              top +
+              (host.classList.contains('cb-unread-entry')
+                ? UNREAD_DIVIDER_HEIGHT_PX
+                : 0) +
+              DATE_SEPARATOR_TOP_INSET_PX,
+            label: date.textContent?.trim() ?? null,
+          });
+        if (host.classList.contains('cb-unread-entry'))
+          unreadDividerInterval = {
+            top,
+            bottom: top + UNREAD_DIVIDER_HEIGHT_PX,
+          };
+      });
+      this.refreshDate(dates, visibleTop, unreadDividerInterval);
+      const resolution = resolveStickyAvatar(
+        rows,
+        visibleTop + 12,
+        containerTop,
+        showSelfAvatar,
+      );
+      const nextAvatar = resolution.view;
+      const currentAvatar = this.presentation.avatar();
+      if (!sameStickyAvatar(currentAvatar, nextAvatar)) {
+        this.presentation.setAvatar(nextAvatar);
+        // The natural head/tail classes below are direct, synchronous DOM writes. Commit the overlay input
+        // first as well; otherwise head→fixed hides the natural avatar one Angular render before the fixed
+        // copy appears (the reverse direction merely overlaps, which is why the bug was direction-specific).
+        this.cdr.detectChanges();
       }
-      const date = host.querySelector<HTMLElement>('.msg-date');
-      if (date)
-        dates.push({
-          element: date,
-          top:
-            top +
-            (host.classList.contains('cb-unread-entry')
-              ? UNREAD_DIVIDER_HEIGHT_PX
-              : 0) +
-            DATE_SEPARATOR_TOP_INSET_PX,
-          label: date.textContent?.trim() ?? null,
-        });
-      if (host.classList.contains('cb-unread-entry'))
-        unreadDividerInterval = {
-          top,
-          bottom: top + UNREAD_DIVIDER_HEIGHT_PX,
-        };
+      this.applyAvatarHandoff(resolution);
     });
-    this.refreshDate(dates, visibleTop, unreadDividerInterval);
-    const resolution = resolveStickyAvatar(
-      rows,
-      visibleTop + 12,
-      containerTop,
-      showSelfAvatar,
-    );
-    const nextAvatar = resolution.view;
-    const currentAvatar = this.avatar();
-    if (!sameStickyAvatar(currentAvatar, nextAvatar)) {
-      this.avatar.set(nextAvatar);
-      // The natural head/tail classes below are direct, synchronous DOM writes. Commit the overlay input
-      // first as well; otherwise head→fixed hides the natural avatar one Angular render before the fixed
-      // copy appears (the reverse direction merely overlaps, which is why the bug was direction-specific).
-      this.cdr.detectChanges();
-    }
-    this.applyAvatarHandoff(resolution);
   }
 
-  clear(): void {
-    this.date.set(null);
-    this.avatar.set(null);
+  private clearSource(): void {
     this.content
       ?.querySelectorAll<HTMLElement>('.msg-date')
       .forEach((element) => (element.style.opacity = '1'));
@@ -162,13 +169,14 @@ export class ChatboxStickyOverlaysComponent implements OnDestroy {
   }
 
   invalidateLayout(): void {
-    this.layout = undefined;
+    this.presentation.update(() => {
+      this.layout = undefined;
+    });
   }
 
   ngOnDestroy(): void {
-    this.hiddenAvatarHead?.classList.remove('cb-sticky-avatar-source');
-    this.visibleAvatarTail?.classList.remove('cb-sticky-avatar-tail-visible');
-    this.layoutObserver.disconnect();
+    this.unregisterPresentation();
+    this.clearSource();
   }
 
   private applyAvatarHandoff(resolution: StickyAvatarResolution): void {
@@ -229,7 +237,7 @@ export class ChatboxStickyOverlaysComponent implements OnDestroy {
     const current = obstructed
       ? null
       : pickStickyDateLabel(rows, visibleTop, STICKY_DATE_PICK_FUZZ_PX);
-    this.date.set(current);
+    this.presentation.setDate(current);
     const fadeLo = visibleTop + STICKY_DATE_COLLISION_TOP_PX;
     const fadeHi = visibleTop + STICKY_DATE_COLLISION_BOTTOM_PX;
     for (const { element, top } of rows) {

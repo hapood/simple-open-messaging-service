@@ -3,23 +3,17 @@ import { Observable, firstValueFrom, fromEvent, takeUntil, tap, filter, map } fr
 import { apiPrefix } from './constants';
 import { REPLAY_SAFE } from '../request-context';
 import type { StandardResponse } from './model';
-import type { UploadPartIdentity, UploadProgressHandler } from './upload-transport';
+import { assertPublicationReceipt } from './message-publication';
+import type { UploadPartIdentity, UploadProgressHandler, UploadPartResult } from './upload-transport';
+import type { UploadSessionView } from '../../../../shared/message-publication';
 
-interface UploadState {
-  id: string;
-  totalBytes: number;
-  offset: number | null;
-  chunkSize: number;
-  status: 'PENDING' | 'COMPLETED' | 'FAILED';
-  phase?: 'UPLOADING' | 'COMPLETING';
-  result?: Record<string, unknown>;
-}
+type UploadState = UploadSessionView<Record<string, unknown>>;
 
 /** Browser chunk transport. Displayed bytes never authorize a resumed write. */
 export class WebUploadTransport {
   constructor(private readonly http: HttpClient) {}
 
-  upload<T>(file: File, identity: UploadPartIdentity, progress?: UploadProgressHandler): Observable<StandardResponse<T>> {
+  upload<T>(file: File, identity: UploadPartIdentity, progress?: UploadProgressHandler): Observable<StandardResponse<UploadPartResult<T>>> {
     return new Observable(subscriber => {
       const abort = new AbortController();
       void this.run<T>(file, identity, abort.signal, (loaded, total) => {
@@ -29,7 +23,7 @@ export class WebUploadTransport {
     });
   }
 
-  private async run<T>(file: File, identity: UploadPartIdentity, signal: AbortSignal, progress: UploadProgressHandler): Promise<StandardResponse<T>> {
+  private async run<T>(file: File, identity: UploadPartIdentity, signal: AbortSignal, progress: UploadProgressHandler): Promise<StandardResponse<UploadPartResult<T>>> {
     const read = <R>(request: Observable<R>) => {
       if (signal.aborted) return Promise.reject(new Error('Upload cancelled'));
       return firstValueFrom(request.pipe(takeUntil(fromEvent(signal, 'abort'))));
@@ -50,14 +44,21 @@ export class WebUploadTransport {
         throw new Error('invalid upload state');
       if (value.offset != null && (!Number.isSafeInteger(value.offset) || value.offset < 0 || value.offset > file.size))
         throw new Error('invalid upload offset');
-      if (value.phase === 'UPLOADING' && (value.offset == null || !Number.isSafeInteger(value.chunkSize) || value.chunkSize <= 0))
+      if (value.status === 'PENDING' && value.phase === 'UPLOADING' && (value.offset == null || !Number.isSafeInteger(value.chunkSize) || value.chunkSize <= 0))
         throw new Error('upload progress unavailable');
-      if (value.status === 'COMPLETED' && !value.result) throw new Error('completed upload omitted result');
+      if (value.status === 'COMPLETED') {
+        if (!value.result) throw new Error('completed upload omitted result');
+        assertPublicationReceipt(value.message, identity.clientMessageId);
+      } else if ('message' in value) throw new Error('unpublished upload included receipt');
       return value;
     };
     validate(init.data);
-    const success = (result: unknown): StandardResponse<T> => ({ code: 0, message: 'success', data: result as T });
-    if (init.data.status === 'COMPLETED') return success(init.data.result);
+    const success = (state: UploadState): StandardResponse<UploadPartResult<T>> => ({
+      code: 0, message: 'success', data: state.status === 'COMPLETED'
+        ? { status: 'PUBLISHED', result: state.result as T, message: state.message }
+        : { status: 'PREPARED', result: state.result as T },
+    });
+    if (init.data.status === 'COMPLETED') return success(init.data);
     let state = await read(this.http.get<StandardResponse<UploadState>>(url, { context: context() }));
     if (state.code !== 0 || !state.data) throw new Error(state.message || 'upload status failed');
     let current = validate(state.data);
@@ -67,7 +68,7 @@ export class WebUploadTransport {
       current = validate(state.data);
     }
     if (current.offset != null) progress(current.offset, file.size);
-    while (current.phase === 'UPLOADING' && current.offset! < file.size) {
+    while (current.status === 'PENDING' && current.phase === 'UPLOADING' && current.offset! < file.size) {
       const offset = current.offset!;
       const end = Math.min(offset + current.chunkSize, file.size);
       const chunk = file.slice(offset, end);
@@ -81,14 +82,14 @@ export class WebUploadTransport {
       ));
       if (response.code !== 0 || !response.data) throw new Error(response.message || 'upload chunk failed');
       current = validate(response.data);
-      if (current.phase === 'UPLOADING' && current.offset !== end) throw new Error('upload chunk returned unexpected offset');
+      if (current.status === 'PENDING' && current.phase === 'UPLOADING' && current.offset !== end) throw new Error('upload chunk returned unexpected offset');
     }
-    if (current.status === 'COMPLETED') return success(current.result);
+    if (current.status === 'COMPLETED') return success(current);
     if (current.status !== 'PENDING') throw new Error(`upload is ${current.status}`);
     const completed = await read(this.http.post<StandardResponse<UploadState>>(`${url}/complete`, {}, { context: context() }));
     if (completed.code !== 0 || !completed.data?.result) throw new Error(completed.message || 'upload complete failed');
     const final = validate(completed.data);
-    if (final.phase !== 'COMPLETING' && final.status !== 'COMPLETED') throw new Error('invalid upload complete state');
-    return success(final.result);
+    if (final.status !== 'COMPLETED' && !(final.status === 'PENDING' && final.phase === 'COMPLETING')) throw new Error('invalid upload complete state');
+    return success(final);
   }
 }

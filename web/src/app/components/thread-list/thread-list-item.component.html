@@ -54,6 +54,16 @@
               [style]="{ width: '14px', height: '14px' }"
             />
           </span>
+        } @else if (kind === 'draft') {
+          <span
+            class="thread-status-icon thread-status-icon--draft"
+            [title]="'threadList.draft' | transloco"
+          >
+            <app-icon
+              [type]="AppIconType.PENCIL"
+              [style]="{ width: '14px', height: '14px' }"
+            />
+          </span>
         } @else {
           <span
             class="thread-status-icon thread-status-icon--mention"
@@ -116,6 +126,8 @@
             [messageCount]="messageCount()"
             [uploadCount]="uploadCount()"
             [failedCount]="failedCount()"
+            [publishedSeq]="publishedSeq()"
+            [previewSeq]="item.lastMessageSeq ?? 0"
             [unavailable]="unavailable()"
           />
         </span>

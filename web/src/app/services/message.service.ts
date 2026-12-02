@@ -1,3 +1,5 @@
+import type { SendMessageResponse, StageMediaResponse, SendCompletedResponse } from '../../../../shared/message-publication';
+import type { UploadPartResult } from './upload-transport';
 import { WebUploadTransport } from './web-upload-transport';
 import { NativeUploadTransport } from './native-upload-transport.service';
 import { Injectable } from '@angular/core';
@@ -5,7 +7,6 @@ import type { StoredNonMediaSendContent } from './send-outbox-storage';
 import { HttpClient, HttpContext } from '@angular/common/http';
 import { defer, firstValueFrom, Observable, switchMap } from 'rxjs';
 import {
-  Message,
   MessageQueryRow,
   StandardResponse,
   type ContactCardSendTarget,
@@ -90,21 +91,8 @@ export class MsgService {
   sendIntent(task: {
     clientMessageId: string;
     threadId: number;
-    item: Extract<
-      StoredNonMediaSendContent,
-      { type: 'FORWARD' | 'CONTACT_CARD' }
-    >;
-  }): Observable<StandardResponse<Message>>;
-  sendIntent(task: {
-    clientMessageId: string;
-    threadId: number;
     item: StoredNonMediaSendContent;
-  }): Observable<StandardResponse<unknown>>;
-  sendIntent(task: {
-    clientMessageId: string;
-    threadId: number;
-    item: StoredNonMediaSendContent;
-  }): Observable<StandardResponse<unknown>> {
+  }): Observable<StandardResponse<SendMessageResponse>> {
     const { clientMessageId, threadId, item } = task;
     switch (item.type) {
       case 'PURE_TEXT':
@@ -144,7 +132,7 @@ export class MsgService {
     clientMessageId?: string;
     retainLinkGeneration?: boolean;
   }) {
-    return this.http.post<StandardResponse<{ id: string; createdAt: number }>>(
+    return this.http.post<StandardResponse<SendMessageResponse>>(
       `${apiPrefix()}/send-message`,
       params,
       params.clientMessageId
@@ -159,7 +147,7 @@ export class MsgService {
     clientMessageId: string;
   }) {
     const { account, namespaceId, profileRev } = params.target;
-    return this.http.post<StandardResponse<Message>>(
+    return this.http.post<StandardResponse<SendMessageResponse>>(
       `${apiPrefix()}/send-contact-card`,
       {
         threadId: params.threadId,
@@ -182,7 +170,7 @@ export class MsgService {
     mode: 'DIRECT' | 'HISTORY';
     clientMessageId: string;
   }) {
-    return this.http.post<StandardResponse<Message>>(
+    return this.http.post<StandardResponse<SendMessageResponse>>(
       `${apiPrefix()}/send-forward`,
       params,
       { context: new HttpContext().set(REPLAY_SAFE, true) },
@@ -209,7 +197,7 @@ export class MsgService {
     clientMessageId: string;
     fileCnt?: number;
   }) {
-    return this.http.post<StandardResponse<{ clientMessageId: string }>>(
+    return this.http.post<StandardResponse<StageMediaResponse>>(
       `${apiPrefix()}/send-media`,
       params,
       { context: new HttpContext().set(REPLAY_SAFE, true) },
@@ -228,11 +216,7 @@ export class MsgService {
 
   sendCompletedUploadBatch(clientMessageId: string) {
     return this.http.post<
-      StandardResponse<{
-        clientMessageId: string;
-        sent: boolean;
-        completed: number;
-      }>
+      StandardResponse<SendCompletedResponse>
     >(
       `${apiPrefix()}/uploads/resumable/batch/${encodeURIComponent(clientMessageId)}/send-completed`,
       {},
@@ -246,7 +230,7 @@ export class MsgService {
     file: File,
     identity: UploadPartIdentity,
     onProgress?: UploadProgressHandler,
-  ): Observable<StandardResponse<T>> {
+  ): Observable<StandardResponse<UploadPartResult<T>>> {
     if (this.canStream(file)) {
       return this.nativeUpload.upload<T>(
         {

@@ -1,3 +1,5 @@
+import type { SendMessageResponse, StageMediaResponse, SendCompletedResponse } from '../../../../../shared/message-publication';
+import type { UploadPartResult } from '../../services/upload-transport';
 import { inject, Injectable, InjectionToken } from '@angular/core';
 import { firstValueFrom, type Observable } from 'rxjs';
 import type { CbItem } from '../../lib/chat-box/chat-box-scroller';
@@ -9,7 +11,6 @@ import type { CbDemand, CbSource } from '../../lib/chat-box/cb-source';
 import type { ChatItemData, MediaStatus } from '../message-cards/chat-item';
 import type {
   ConversationItem,
-  Message,
   StandardResponse,
 } from '../../services/model';
 import { MessageRepository } from '../../services/message-repository.service';
@@ -100,7 +101,7 @@ export abstract class MessageThreadAdapter
     callbacks: MessageThreadLiveCallbacks,
   ): MessageThreadSource;
 
-  abstract sendIntent(task: { clientMessageId: string; threadId: number; item: StoredNonMediaSendContent }): Promise<StandardResponse<unknown>>;
+  abstract sendIntent(task: { clientMessageId: string; threadId: number; item: StoredNonMediaSendContent }): Promise<StandardResponse<SendMessageResponse>>;
 
   abstract searchMessages(request: SearchMessagesRequest): Observable<
     StandardResponse<{ seq: number; createdAt: number }[]> & {
@@ -120,7 +121,7 @@ export abstract class MessageThreadAdapter
 
   abstract sendForward(
     request: ForwardMessagesRequest,
-  ): Observable<StandardResponse<Message>>;
+  ): Observable<StandardResponse<SendMessageResponse>>;
 
   abstract setMuted(request: {
     threadId: number;
@@ -139,7 +140,7 @@ export abstract class MessageThreadAdapter
 
   abstract stageMedia(
     request: StageMediaRequest,
-  ): Observable<StandardResponse<{ clientMessageId: string }>>;
+  ): Observable<StandardResponse<StageMediaResponse>>;
 
   abstract cancelUploadBatch(
     clientMessageId: string,
@@ -148,18 +149,14 @@ export abstract class MessageThreadAdapter
   >;
 
   abstract sendCompletedUploadBatch(clientMessageId: string): Observable<
-    StandardResponse<{
-      clientMessageId: string;
-      sent: boolean;
-      completed: number;
-    }>
+    StandardResponse<SendCompletedResponse>
   >;
 
   abstract uploadPart<T>(
     file: File,
     identity: UploadPartIdentity,
     onProgress?: UploadProgressHandler,
-  ): Observable<StandardResponse<T>>;
+  ): Observable<StandardResponse<UploadPartResult<T>>>;
 
   /** Optional host-owned forwarding directory. Production uses the live conversation list. */
   forwardTargets(): readonly ConversationItem[] | undefined {
@@ -209,7 +206,7 @@ class ProductionMessageThreadAdapter extends MessageThreadAdapter {
     );
   }
 
-  override sendIntent(task: { clientMessageId: string; threadId: number; item: StoredNonMediaSendContent }): Promise<StandardResponse<unknown>> {
+  override sendIntent(task: { clientMessageId: string; threadId: number; item: StoredNonMediaSendContent }): Promise<StandardResponse<SendMessageResponse>> {
     return firstValueFrom(this.messages.sendIntent(task));
   }
 

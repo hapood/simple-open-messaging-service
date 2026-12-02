@@ -13,6 +13,7 @@ import {
 import { TestBed } from '@angular/core/testing';
 import { MessageThreadComponent } from './friend-message.component';
 import { ChatSurfaceLifecycle } from './chat-surface-lifecycle';
+import { ChatSurfacePresentation } from './chat-surface-presentation.service';
 import { createP2PConversation } from '../../services/model';
 import { ThreadScrollController } from './thread-scroll.controller';
 import { BusinessCode } from '../../services/biz-code';
@@ -82,7 +83,9 @@ describe('MessageThreadComponent binding lifecycle', () => {
       convList: { latestSeq: () => undefined },
       windowJumpState: signal('idle'),
       presentation: signal('unbound'),
-      presentationRetained: signal(false),
+      surfacePresentation: new ChatSurfacePresentation(),
+      composerPlaceholder: () => undefined,
+      stickyOverlays: () => undefined,
       userMsgTrd: thread,
       viewportRef: () => ({ nativeElement: {} }),
       contentRef: () => ({ nativeElement: {} }),
@@ -938,7 +941,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       messageInteraction: { reset: vi.fn() },
       stableRead: { flush: vi.fn(fail), reset: vi.fn() },
       scrollState: { reset: vi.fn() },
-      stickyOverlays: () => ({ clear: fail }),
+      surfacePresentation: { clearSticky: fail },
     });
     expect(() => component.teardown({ retainPresentation: true })).toThrow(AggregateError);
     expect(component.scroller.unbind).toHaveBeenCalledWith({ retainPresentation: true });
@@ -989,6 +992,46 @@ describe('MessageThreadComponent binding lifecycle', () => {
     expect(kernel.unbind).toHaveBeenCalledWith(undefined);
     lifecycle.destroy();
     expect(kernel.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('retains only decorative composer geometry and sticky paint until release, not the editor binding', () => {
+    const { component, lifecycle } = pane();
+    component.bind();
+    delete component.teardown;
+    const placeholder = document.createElement('div');
+    placeholder.style.cssText = 'height: 82px; transform: translateY(-120px)';
+    document.body.appendChild(placeholder);
+    const sticky = { stop: vi.fn(), clear: vi.fn() };
+    component.surfacePresentation.register(sticky);
+    Object.assign(component, {
+      composerPlaceholder: () => ({ nativeElement: placeholder }),
+      stickyOverlays: () => sticky,
+      cancelPaste: vi.fn(),
+      nativeDraft: { reset: vi.fn() },
+      messageInteraction: { reset: vi.fn() },
+      stableRead: { flush: vi.fn(), reset: vi.fn() },
+      scrollState: { reset: vi.fn() },
+    });
+    const binding = lifecycle.binding!;
+    component.unbind({ retainPresentation: true });
+    expect(binding.signal.aborted).toBe(true);
+    expect(lifecycle.binding).toBeUndefined();
+    expect(component.hideNativeComposer).toHaveBeenCalled();
+    expect(component.surfacePresentation.composerGeometry()).toEqual({ height: 82, transform: 'matrix(1, 0, 0, 1, 0, -120)', transition: 'none' });
+    expect(sticky.stop).toHaveBeenCalledOnce();
+    expect(sticky.clear).not.toHaveBeenCalled();
+    // Late teardown cannot clear paint while the service owns the exit snapshot.
+    component.surfacePresentation.clearSticky();
+    expect(sticky.clear).not.toHaveBeenCalled();
+    component.releasePresentation();
+    component.releasePresentation();
+    expect(sticky.clear).toHaveBeenCalledOnce();
+    expect(component.surfacePresentation.composerGeometry()).toBeUndefined();
+    component.bind();
+    component.releasePresentation();
+    expect(sticky.clear).toHaveBeenCalledOnce();
+    expect(lifecycle.binding).toBeDefined();
+    placeholder.remove();
   });
 
   it('releases messages but retains the prepared kernel during teardown', () => {
@@ -1147,23 +1190,39 @@ describe('MessageThreadComponent independent contracts', () => {
     }
   });
 
-  it('saves native text before sending and clears the persisted draft', () => {
+  it('saves native text before sending and clears the persisted draft only after admission', async () => {
     const component = Object.create(MessageThreadComponent.prototype);
+    const lifecycle = new ChatSurfaceLifecycle();
+    lifecycle.bind(42);
     const text = signal('');
     const save = vi.fn(() => text());
+    let resolve!: () => void;
+    const admission = new Promise<void>((done) => { resolve = done; });
     Object.assign(component, {
+      lifecycle,
       nativeComposerThreadId: 42,
-      nativeDraft: { set: text.set.bind(text), clearLink: vi.fn(), save },
+      nativeComposerContextId: 7,
+      nativeDraftRevision: 0,
+      nativeDraft: { text, set: text.set.bind(text), clearLink: vi.fn(), save },
       nativeComposer: { acknowledge: vi.fn() },
-      onSendIntent: vi.fn(),
+      profileSession: { capture: () => ({}), isCurrent: () => true },
+      composerDrafts: { get: vi.fn(), clearIfCurrent: vi.fn() },
+      admitSendIntent: vi.fn(() => admission),
     });
     component.handleNativeComposerEvent({ kind: 'draft', text: 'hello' });
     expect(save).toHaveReturnedWith('hello');
-    component.handleNativeComposerEvent({
+    const pending = component.admitNativeText({
       kind: 'sendText',
       text: 'hello',
       actionId: 1,
+      contextId: 7,
     });
+    expect(save).toHaveBeenCalledOnce();
+    expect(text()).toBe('hello');
+    expect(component.nativeComposer.acknowledge).not.toHaveBeenCalled();
+    resolve();
+    await pending;
+    expect(component.nativeComposer.acknowledge).toHaveBeenCalledExactlyOnceWith(1, true);
     expect(save).toHaveReturnedWith('');
     expect(save).toHaveBeenCalledTimes(2);
   });

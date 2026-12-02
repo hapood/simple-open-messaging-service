@@ -665,6 +665,71 @@ describe('ThreadListComponent', () => {
     expect(comp.previewText(thread)).toBe('previous preview');
   });
 
+  it.each(['Latest message', ''])(
+    'keeps canonical preview %s and timestamp when a draft is added or removed',
+    async (preview) => {
+      const thread = {
+        ...p2p(1, 11),
+        lastMessagePreview: preview,
+        lastMessageAt: Date.now() - 86400000,
+      };
+      items.set([thread]);
+      status.set(ConversationLoadStatus.READY);
+      fixture.detectChanges();
+      await settleViewport();
+      comp.composerDrafts.save({
+        threadId: 1,
+        plainText: 'Private unfinished text',
+        html: '<p>Private unfinished text</p>',
+        updatedAt: Date.now(),
+      });
+      fixture.detectChanges();
+      const row: HTMLElement =
+        fixture.nativeElement.querySelector('.thread-item');
+      const draft = row.querySelector<HTMLElement>(
+        '.thread-status-icon--draft',
+      )!;
+      const label =
+        TestBed.inject(TranslocoService).translate('threadList.draft');
+      expect(draft.title).toBe(label);
+      expect(row.getAttribute('aria-label')).toContain(label);
+      expect(row.getAttribute('aria-label')).not.toContain(
+        'Private unfinished text',
+      );
+      expect(row.textContent).not.toContain('Private unfinished text');
+      expect(comp.previewText(thread)).toBe(preview);
+      expect(row.querySelector('.thread-time')?.textContent).toBe(
+        comp.fmtTime(thread.lastMessageAt),
+      );
+      expect(
+        row.querySelector('.thread-msg-text .text[aria-hidden="false"]')
+          ?.textContent,
+      ).toBe(preview);
+      const icon = draft.querySelector('svg')!;
+      expect(icon.getBoundingClientRect().width).toBe(14);
+      expect(icon.getBoundingClientRect().height).toBe(14);
+      expect(icon.querySelector('path')?.getAttribute('stroke')).toBe(
+        'currentColor',
+      );
+      const draftColor = getComputedStyle(draft).color;
+      row.style.setProperty('--app-text-muted', 'rgb(123, 124, 125)');
+      expect(getComputedStyle(draft).color).toBe('rgb(123, 124, 125)');
+      row.style.removeProperty('--app-text-muted');
+      expect(getComputedStyle(draft).color).toBe(draftColor);
+      comp.composerDrafts.clear(1);
+      fixture.detectChanges();
+      expect(comp.hasDraft(thread)).toBe(false);
+      expect(row.getAttribute('aria-label')).not.toContain(label);
+      expect(comp.previewText(thread)).toBe(preview);
+      expect(row.querySelector('.thread-time')?.textContent).toBe(
+        comp.fmtTime(thread.lastMessageAt),
+      );
+      await vi.waitFor(() =>
+        expect(row.querySelector('.thread-status-icon--draft')).toBeNull(),
+      );
+    },
+  );
+
   it('ngOnInit triggers load() on first mount (LOADING + empty list) — the initial-boot trigger', () => {
     comp.ngOnInit();
     expect(loadSpy).toHaveBeenCalledTimes(1);
@@ -907,6 +972,70 @@ describe('ThreadListComponent', () => {
     );
   });
 
+  it('fits requests, mention and draft icons in a narrow row without replacing the preview', async () => {
+    const host: HTMLElement = fixture.nativeElement;
+    host.style.width = '320px';
+    const group = createGroupConversation({
+      threadId: 1,
+      account: 'team',
+      publisherNamespaceId: 0,
+      profileRev: 0,
+      profile: {
+        name: 'Design review team with a long title',
+        bio: '',
+        avatarDigest: null,
+      },
+    });
+    items.set([
+      {
+        ...group,
+        role: 'OWNER',
+        joinRequestReadFeedId: 4,
+        joinRequestEndFeedId: 5,
+        unreadCount: 2,
+        mentionUnread: ['me'],
+        lastMessagePreview: 'Canonical message preview',
+        lastMessageAt: Date.now(),
+      },
+    ]);
+    status.set(ConversationLoadStatus.READY);
+    fixture.detectChanges();
+    await settleViewport();
+    comp.composerDrafts.save({
+      threadId: 1,
+      plainText: 'Unfinished draft',
+      html: '<p>Unfinished draft</p>',
+      updatedAt: Date.now(),
+    });
+    fixture.detectChanges();
+    const row = host.querySelector<HTMLElement>('.thread-item')!;
+    const icons = [
+      ...row.querySelectorAll<HTMLElement>(
+        '.thread-status-group .thread-status-icon',
+      ),
+    ];
+    expect(icons).toHaveLength(3);
+    await vi.waitFor(() =>
+      expect(getComputedStyle(icons[2].parentElement!).opacity).toBe('1'),
+    );
+    const time = row.querySelector<HTMLElement>('.thread-time')!;
+    const bounds = icons.map((icon) => icon.getBoundingClientRect());
+    for (let i = 0; i < bounds.length - 1; i++)
+      expect(bounds[i].right).toBeLessThanOrEqual(bounds[i + 1].left);
+    expect(bounds[2].right).toBeLessThanOrEqual(
+      time.getBoundingClientRect().left,
+    );
+    expect(time.getBoundingClientRect().right).toBeLessThanOrEqual(
+      row.getBoundingClientRect().right,
+    );
+    expect(row.offsetHeight).toBe(72);
+    expect(row.scrollWidth).toBe(row.clientWidth);
+    expect(
+      row.querySelector('.thread-msg-text .text[aria-hidden="false"]')
+        ?.textContent,
+    ).toBe('Canonical message preview');
+  });
+
   it('shows unread group join requests as a secondary member-add badge', async () => {
     const group = {
       ...createGroupConversation({
@@ -949,6 +1078,22 @@ describe('ThreadListComponent', () => {
         .querySelector('.thread-status-icon--mention')
         ?.textContent?.trim(),
     ).toBe('@');
+    comp.composerDrafts.save({
+      threadId: 1,
+      plainText: 'Draft text',
+      html: '<p>Draft text</p>',
+      updatedAt: Date.now(),
+    });
+    fixture.detectChanges();
+    expect(
+      [...statusGroup.querySelectorAll('[data-motion-key]')].map((element) =>
+        element.getAttribute('data-motion-key'),
+      ),
+    ).toEqual(['requests', 'mention', 'draft']);
+    const pencil = fixture.debugElement.query(
+      By.css('.thread-status-icon--draft app-icon'),
+    ).componentInstance as IconComponent;
+    expect(pencil.type()).toBe(AppIconType.PENCIL);
     const original = items()[0];
     items.set([{ ...original, joinRequestReadFeedId: 5 }]);
     fixture.detectChanges();

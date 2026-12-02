@@ -126,6 +126,7 @@ export interface RestoredThreadSubject {
 
 /** Preview-owned fields joined from the independent preview record. */
 export interface ThreadPreviewView {
+  seq: number;
   createdAt: string;
   senderAccount: string;
   senderProfileNamespaceId: number;
@@ -135,6 +136,7 @@ export interface ThreadPreviewView {
 
 export function projectThreadPreview(preview: ThreadPreviewView | undefined) {
   return {
+    lastMessageSeq: preview?.seq ?? null,
     lastMessagePreview: preview
       ? preview.status === 'LIVE'
         ? (preview.text ?? '')

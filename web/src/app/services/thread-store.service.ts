@@ -677,6 +677,7 @@ export class ThreadRepository {
               lastReadSeq: current.lastReadSeq,
               unreadCount: current.unreadCount,
               mentionUnread: current.mentionUnread,
+              lastMessageSeq: current.lastMessageSeq,
               lastMessagePreview: current.lastMessagePreview,
               lastMessageAt: current.lastMessageAt,
               lastMessageSenderAccount: current.lastMessageSenderAccount,
@@ -996,6 +997,7 @@ export class ThreadRepository {
           // never by a later attention read (which may follow a local acknowledgement).
           unreadCount: projection.unreadCount,
           mentionUnread: projection.mentionUnread,
+          lastMessageSeq: projection.lastMessageSeq,
           lastMessagePreview: projection.lastMessagePreview,
           lastMessageAt: projection.lastMessageAt,
           lastMessageSenderAccount: projection.lastMessageSenderAccount,

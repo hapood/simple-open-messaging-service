@@ -1,3 +1,5 @@
+import type { SessionLifecycleService } from '../../services/session-lifecycle.service';
+import { assertPublicationReceipt } from '../../services/message-publication';
 import { stringifyTextMessageContent } from '../../../../../shared/text-message-content';
 import { withMessageContentQuote } from '../../../../../shared/message-content-quote';
 import type { ChatSendIntent } from '../../lib/chat-input/chat-input.component';
@@ -8,7 +10,8 @@ import type { MessageThreadAdapter } from './message-thread-adapter';
 
 export interface ThreadMessageSendHost {
   threadId(): number | undefined;
-  consumeQuote(): { seq?: number } | null;
+  captureQuote(): { seq?: number } | null;
+  acknowledgeQuote(quote: { seq?: number } | null): void;
   newClientMessageId(): string;
   surfaceFailure(response: StandardResponse<unknown>, threadId: number): void;
 }
@@ -19,15 +22,16 @@ export class ThreadMessageSendController {
     private readonly adapter: MessageThreadAdapter,
     private readonly host: ThreadMessageSendHost,
     private readonly outbox: ThreadSendOutbox,
+    private readonly lifecycle: SessionLifecycleService,
   ) {}
 
   async text(text: string): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed) return;
-    const quote = this.host.consumeQuote();
+    const quote = this.host.captureQuote();
     const content = stringifyTextMessageContent({ text: trimmed });
     await this.admit({ type: 'PURE_TEXT', content: quote?.seq === undefined
-      ? content : withMessageContentQuote(content, { seq: quote.seq }) });
+      ? content : withMessageContentQuote(content, { seq: quote.seq }) }, () => this.host.acknowledgeQuote(quote));
   }
 
   async link(generationId: string): Promise<void> {
@@ -38,25 +42,34 @@ export class ThreadMessageSendController {
     await this.admit({ type: 'CONTACT_CARD', target: contact.target });
   }
 
-  private async admit(item: StoredNonMediaSendContent): Promise<void> {
+  private async admit(item: StoredNonMediaSendContent, admitted?: () => void): Promise<void> {
     const threadId = this.host.threadId();
-    if (threadId === undefined) return;
+    if (threadId === undefined) throw new Error('No conversation bound for admission');
+    const scope = this.lifecycle.capture();
     const task = { clientMessageId: this.host.newClientMessageId(), threadId, item };
     await this.outbox.enqueue(task);
-    await this.execute(task);
+    this.lifecycle.assertCurrent(scope);
+    admitted?.();
+    // Admission is the composer acknowledgement; publication proceeds independently.
+    void this.execute(task);
   }
 
   async execute(task: { clientMessageId: string; threadId: number; item: StoredNonMediaSendContent }): Promise<void> {
+    const scope = this.lifecycle.capture();
     try {
+      this.lifecycle.assertCurrent(scope);
       const response = await this.adapter.sendIntent(task);
+      this.lifecycle.assertCurrent(scope);
       if (response.code !== 0) {
         this.outbox.setPhase(task.clientMessageId, 'failed');
         this.host.surfaceFailure(response, task.threadId);
       } else {
-        await this.outbox.confirm(task.threadId, [task.clientMessageId]);
+        const receipt = response.data?.message;
+        assertPublicationReceipt(receipt, task.clientMessageId, task.threadId);
+        await this.outbox.confirmPublished(receipt);
       }
     } catch {
-      this.outbox.setPhase(task.clientMessageId, 'failed');
+      if (this.lifecycle.isCurrent(scope)) this.outbox.setPhase(task.clientMessageId, 'failed');
     }
   }
 }

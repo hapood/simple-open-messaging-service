@@ -391,11 +391,6 @@ export class ThreadListComponent implements OnInit {
 
   previewText(t: ConversationItem): string {
     this.language.lang();
-    const draft = this.composerDrafts.get(t.threadId);
-    if (draft)
-      return this.transloco.translate('threadList.draftPreview', {
-        text: draft.plainText.replace(/\s+/g, ' ').trim(),
-      });
     const raw = t.lastMessagePreview;
     const marker = raw
       ? Object.keys(ThreadListComponent.PREVIEW_MARKERS).find(
@@ -432,10 +427,8 @@ export class ThreadListComponent implements OnInit {
     return formatListTime(ms, this.transloco);
   };
 
-  previewTime(t: ConversationItem): number | null | undefined {
-    const draft = this.composerDrafts.get(t.threadId);
-    if (draft) return draft.updatedAt;
-    return t.lastMessageAt;
+  hasDraft(t: ConversationItem): boolean {
+    return this.composerDrafts.get(t.threadId) !== undefined;
   }
 
   hasUnreadJoinRequests(t: ConversationItem): boolean {
@@ -476,6 +469,8 @@ export class ThreadListComponent implements OnInit {
     }
     if (this.hasUnreadJoinRequests(t))
       parts.push(this.transloco.translate('group.joinRequests'));
+    if (this.hasDraft(t))
+      parts.push(this.transloco.translate('threadList.draft'));
     if (t.muted && !t.blocked)
       parts.push(this.transloco.translate('threadList.muted'));
     if (t.pinned) parts.push(this.transloco.translate('threadList.pinned'));

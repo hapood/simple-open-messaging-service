@@ -24,6 +24,9 @@ type CloseProbe = {
   rowsBeforeRelease?: number;
   hiddenAtRelease?: boolean;
   rowsAfterRelease?: number;
+  chromeRetained?: boolean;
+  placeholderHeight?: number;
+  editorHidden?: boolean;
 };
 type InspectedThread = {
   lifecycle: { binding?: { signal: AbortSignal } };
@@ -54,6 +57,17 @@ test('compact close revokes business before departure and releases rows only whe
     const probe = (win.closeProbe = {} as CloseProbe);
     const component = win.ng.getComponent(element);
     const binding = component.lifecycle.binding!;
+    const placeholder = element.querySelector<HTMLElement>(
+      '.msg-composer-placeholder',
+    )!;
+    const header = element.querySelector('app-message-header')!;
+    const overlays = element.querySelector('app-chatbox-sticky-overlays')!;
+    // Seed a deterministic visible date through the development inspector.
+    const sticky = win.ng.getComponent(overlays) as unknown as {
+      presentation: { setDate(value: string): void };
+    };
+    sticky.presentation.setDate('Retained date');
+    const placeholderHeight = placeholder.offsetHeight;
     const unbind = component.unbind.bind(component);
     const release = component.releasePresentation.bind(component);
     component.unbind = (options) => {
@@ -66,6 +80,16 @@ test('compact close revokes business before departure and releases rows only whe
     component.releasePresentation = () => {
       if (probe.rowsAtStop && probe.rowsAfterRelease === undefined) {
         probe.rowsBeforeRelease = element.querySelectorAll('.msg-row').length;
+        probe.chromeRetained =
+          element.querySelector('.msg-composer-placeholder') === placeholder &&
+          element.querySelector('app-message-header') === header &&
+          overlays.textContent!.includes('Retained date');
+        probe.placeholderHeight = placeholder.offsetHeight;
+        probe.editorHidden =
+          getComputedStyle(element.querySelector('app-chat-input')!).display ===
+          'none';
+        if (probe.placeholderHeight !== placeholderHeight)
+          probe.chromeRetained = false;
         probe.hiddenAtRelease =
           getComputedStyle(element.closest('.chat-slot')!).visibility ===
           'hidden';
@@ -84,6 +108,9 @@ test('compact close revokes business before departure and releases rows only whe
   expect(result.rowsBeforeRelease).toBe(result.rowsAtStop);
   expect(result.hiddenAtRelease).toBe(true);
   expect(result.rowsAfterRelease).toBe(0);
+  expect(result.chromeRetained).toBe(true);
+  expect(result.placeholderHeight).toBeGreaterThan(0);
+  expect(result.editorHidden).toBe(true);
 });
 
 for (const fullWindow of [false, true]) {

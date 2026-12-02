@@ -42,6 +42,7 @@ function attentionProjection(unreadCount: number): ThreadAttentionProjection {
     lastReadSeq: 0,
     unreadCount,
     mentionUnread: [],
+    lastMessageSeq: unreadCount + 1,
     lastMessagePreview: String(unreadCount),
     lastMessageAt: 1,
     lastMessageSenderAccount: 'peer',
@@ -487,10 +488,16 @@ describe('ThreadRepository public projections', () => {
       expect(webdb.projectThreadAttention).toHaveBeenCalledTimes(2),
     );
     expect(repo.items()[0].unreadCount).toBe(0);
-    expect(repo.items()[0].lastMessagePreview).toBe('0');
+    expect(repo.items()[0]).toMatchObject({
+      lastMessageSeq: 1,
+      lastMessagePreview: '0',
+    });
     trailing.resolve(attentionProjection(3));
     await vi.waitFor(() => expect(repo.items()[0].unreadCount).toBe(3));
-    expect(repo.items()[0].lastMessagePreview).toBe('3');
+    expect(repo.items()[0]).toMatchObject({
+      lastMessageSeq: 4,
+      lastMessagePreview: '3',
+    });
     expect(webdb.projectThreadAttention).toHaveBeenLastCalledWith(7, {
       account: 'self',
       namespaceId: 0,
@@ -503,12 +510,56 @@ describe('ThreadRepository public projections', () => {
       expect(webdb.projectThreadAttention).toHaveBeenCalledTimes(3),
     );
     expect(repo.items()[0].unreadCount).toBe(3);
-    expect(repo.items()[0].lastMessagePreview).toBe('3');
+    expect(repo.items()[0]).toMatchObject({
+      lastMessageSeq: 4,
+      lastMessagePreview: '3',
+    });
     refresh.resolve(attentionProjection(4));
     await vi.waitFor(() => expect(repo.items()[0].unreadCount).toBe(4));
     messages.slotsChanged$.next(7);
     await vi.waitFor(() =>
       expect(webdb.projectThreadAttention).toHaveBeenCalledTimes(4),
+    );
+  });
+
+  it('keeps the preview coordinate with its text while the feed head advances', async () => {
+    const { repo, load, commit, webdb, messages } = setup();
+    await load();
+    const pending = deferred<ThreadAttentionProjection>();
+    webdb.projectThreadAttention.mockReturnValueOnce(pending.promise);
+    commit(state(7, { threadFeedId: 2, messageEndSeq: 20 }));
+    expect(repo.items()[0]).toMatchObject({
+      messageEndSeq: 20,
+      lastMessageSeq: 1,
+      lastMessagePreview: '0',
+    });
+    pending.resolve({
+      ...attentionProjection(0),
+      lastMessageSeq: 4,
+      lastMessagePreview: '[Message retracted]',
+    });
+    await vi.waitFor(() =>
+      expect(repo.items()[0]).toMatchObject({
+        messageEndSeq: 20,
+        lastMessageSeq: 4,
+        lastMessagePreview: '[Message retracted]',
+      }),
+    );
+    webdb.projectThreadAttention.mockResolvedValueOnce({
+      ...attentionProjection(0),
+      lastMessageSeq: null,
+      lastMessagePreview: null,
+      lastMessageAt: null,
+      lastMessageSenderAccount: null,
+      lastMessageSenderNamespaceId: null,
+    });
+    messages.slotsChanged$.next(7);
+    await vi.waitFor(() =>
+      expect(repo.items()[0]).toMatchObject({
+        messageEndSeq: 20,
+        lastMessageSeq: null,
+        lastMessagePreview: null,
+      }),
     );
   });
 

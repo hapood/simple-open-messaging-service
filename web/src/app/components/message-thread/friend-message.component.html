@@ -22,7 +22,7 @@
     }
     <app-message-header
       #msgHeader
-      [userMsgTrd]="userMsgTrd()"
+      [userMsgTrd]="surfacePresentation.header()"
       [tailCueVisible]="tailCueVisible()"
       (searchJump)="onSearchJump($event)"
       (sendingTasksRequested)="openUploadDetails()"
@@ -190,7 +190,7 @@
             <span>{{ 'common.historyLoadFailed' | transloco }}</span>
           </button>
         </div>
-      } @else if (!initialLoading() && threadEmpty()) {
+      } @else if (surfacePresentation.empty()) {
         <!-- Empty-thread hero placeholder (WhatsApp/Discord style): an overlay sibling of .msg-content, so it
              NEVER enters the kernel's measured-height model
              (totalH()/prefix-sum stays exact). Shown only once init has settled with zero mounted items — a
@@ -346,8 +346,15 @@
         {{ 'chat.quotaPausedBanner' | transloco }}
       </div>
     }
-    @if (composerPlaceholderVisible()) {
-      <div class="msg-composer-placeholder" aria-hidden="true">
+    @if (surfacePresentation.composerVisible()) {
+      <div
+        class="msg-composer-placeholder"
+        #composerPlaceholder
+        [style.transition]="surfacePresentation.composerGeometry()?.transition"
+        [style.height.px]="surfacePresentation.composerGeometry()?.height"
+        [style.transform]="surfacePresentation.composerGeometry()?.transform"
+        aria-hidden="true"
+      >
         <div class="msg-composer-placeholder-controls">
           <div class="msg-composer-placeholder-attach"></div>
           <div class="msg-composer-placeholder-input"></div>

@@ -41,6 +41,7 @@ export const PLAYGROUND_TEAM_THREAD_ID = 2;
  *  renders it into an open thread; the state commits it into the thread list. */
 export interface PlaygroundLiveMessage {
   threadId: number;
+  seq: number;
   sender: ResolvedMemberProfile;
   contentType: string;
   content: string;
@@ -76,6 +77,23 @@ export class PlaygroundSocialState {
   readonly membersChanged$ = new Subject<readonly number[]>();
   /** Live group messages committed by {@link startGroupTicker}. */
   readonly groupLive$ = new Subject<PlaygroundLiveMessage>();
+  private readonly messageAllocators = new Map<number, () => number>();
+  private readonly allocatedMessageSeqs = new Map<number, number>();
+
+  registerMessageAllocator(threadId: number, allocate: () => number): void {
+    this.messageAllocators.set(threadId, allocate);
+  }
+
+  allocateMessageSeq(threadId: number): number {
+    const seq =
+      this.messageAllocators.get(threadId)?.() ??
+      Math.max(
+        this.conversations.latestSeq(threadId) ?? 0,
+        this.allocatedMessageSeqs.get(threadId) ?? 0,
+      ) + 1;
+    this.allocatedMessageSeqs.set(threadId, seq);
+    return seq;
+  }
   private groupTicker: ReturnType<typeof setInterval> | null = null;
   readonly users: User[] = [
     'me',
@@ -363,6 +381,7 @@ export class PlaygroundSocialState {
   commitMessage(
     threadId: number,
     message: {
+      seq?: number;
       senderAccount: string;
       senderNamespaceId: number;
       contentType: string;
@@ -375,6 +394,7 @@ export class PlaygroundSocialState {
       .items()
       .find((item) => item.threadId === threadId);
     if (!thread) return;
+    const seq = message.seq ?? this.allocateMessageSeq(threadId);
     const body =
       message.contentType === 'PURE_TEXT'
         ? (parseTextMessageContent(message.content)?.text ?? '')
@@ -383,16 +403,23 @@ export class PlaygroundSocialState {
       account: this.self.account,
       namespaceId: 0,
     });
+    // A later head is not proof that this particular preview has caught up.
+    // Older delayed echoes must not overwrite a newer preview coordinate.
     this.conversations.applyThreadMeta(threadId, {
-      lastMessageAt: message.createdAtMs ?? Date.now(),
-      lastMessagePreview: deriveMessagePreview(
-        message.contentType,
-        message.content,
-        toDisplayText,
-      ),
-      lastMessageSenderAccount: message.senderAccount,
-      lastMessageSenderNamespaceId: message.senderNamespaceId,
-      messageEndSeq: (thread.messageEndSeq ?? 0) + 1,
+      ...(seq >= (thread.lastMessageSeq ?? 0)
+        ? {
+            lastMessageSeq: seq,
+            lastMessageAt: message.createdAtMs ?? Date.now(),
+            lastMessagePreview: deriveMessagePreview(
+              message.contentType,
+              message.content,
+              toDisplayText,
+            ),
+            lastMessageSenderAccount: message.senderAccount,
+            lastMessageSenderNamespaceId: message.senderNamespaceId,
+          }
+        : {}),
+      messageEndSeq: Math.max(thread.messageEndSeq ?? 0, seq),
       ...(message.isSelf
         ? {}
         : {
@@ -449,7 +476,9 @@ export class PlaygroundSocialState {
           : text;
     const content = stringifyTextMessageContent({ text: body });
     const createdAtMs = Date.now();
+    const seq = this.allocateMessageSeq(PLAYGROUND_TEAM_THREAD_ID);
     this.commitMessage(PLAYGROUND_TEAM_THREAD_ID, {
+      seq,
       senderAccount: sender.account,
       senderNamespaceId: sender.namespaceId,
       contentType: 'PURE_TEXT',
@@ -459,6 +488,7 @@ export class PlaygroundSocialState {
     });
     this.groupLive$.next({
       threadId: PLAYGROUND_TEAM_THREAD_ID,
+      seq,
       sender,
       contentType: 'PURE_TEXT',
       content,

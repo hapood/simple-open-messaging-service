@@ -1,6 +1,12 @@
 import { inject, Injectable, signal } from '@angular/core';
 import { MessageRepository } from '../app/services/message-repository.service';
-import { of, Subject } from 'rxjs';
+import { from, of, Subject, type Observable } from 'rxjs';
+import type {
+  MessagePublicationReceipt,
+  SendMessageResponse,
+  StageMediaResponse,
+  SendCompletedResponse,
+} from '../../../shared/message-publication';
 import type { MessageDeletionFact } from '../app/components/message-thread/mounted-message-deletion';
 import type {
   CbConfig,
@@ -10,6 +16,9 @@ import type {
 import type {
   ChatItemData,
   ChatMsgData,
+  AuthoredMessageContent,
+  AlbumMedia,
+  FileInfo,
 } from '../app/components/message-cards/chat-item';
 import {
   createP2PConversation,
@@ -27,6 +36,7 @@ import {
 } from '../app/components/message-thread/message-thread-adapter';
 import type {
   UploadPartIdentity,
+  UploadPartResult,
   UploadProgressHandler,
 } from '../app/services/upload-transport';
 import {
@@ -89,6 +99,17 @@ export class PlaygroundMessageThreadAdapter extends MessageThreadAdapter {
   }
 
   private readonly sources = new Map<number, MockItemSource>();
+  private readonly publications = new Map<string, MessagePublicationReceipt>();
+  private readonly mediaBatches = new Map<
+    string,
+    {
+      request: StageMediaRequest;
+      parts: Map<
+        string,
+        FileInfo & { intent: UploadPartIdentity['intent']; position: number }
+      >;
+    }
+  >();
   private readonly groupSources = new WeakSet<MessageThreadSource>();
   private readonly state = inject(PlaygroundSocialState);
   private readonly messageRepo = inject(MessageRepository);
@@ -140,6 +161,9 @@ export class PlaygroundMessageThreadAdapter extends MessageThreadAdapter {
       source.withdraw(seq);
     }
     this.sources.set(conversation.threadId, source);
+    this.state.registerMessageAllocator(conversation.threadId, () =>
+      source.allocateMsgId(),
+    );
     return source;
   }
 
@@ -147,13 +171,13 @@ export class PlaygroundMessageThreadAdapter extends MessageThreadAdapter {
     clientMessageId: string;
     threadId: number;
     item: import('../app/services/send-outbox-storage').StoredNonMediaSendContent;
-  }): Promise<StandardResponse<unknown>> {
+  }): Promise<StandardResponse<SendMessageResponse>> {
     await wait(this.confirmDelay());
+    const published = this.publications.get(request.clientMessageId);
+    if (published)
+      return { code: 0, message: 'ok', data: { message: published } };
     if (this.sendError()) return { code: -1, message: 'Mock send failed' };
 
-    const source = this.sources.get(request.threadId);
-    if (!source) throw new Error('Mock conversation is not open');
-    const isGroupConversation = this.groupSources.has(source);
     const intent = request.item;
     const content =
       intent.type === 'PURE_TEXT'
@@ -166,15 +190,43 @@ export class PlaygroundMessageThreadAdapter extends MessageThreadAdapter {
                 sourceMessages: intent.sourceMessages,
                 mode: intent.mode,
               });
+    return {
+      code: 0,
+      message: 'ok',
+      data: {
+        message: this.publish(
+          request.threadId,
+          request.clientMessageId,
+          content,
+          { contentType: intent.type, images: null, file: null },
+        ),
+      },
+    };
+  }
+
+  private publish(
+    threadId: number,
+    clientMessageId: string,
+    content: string,
+    presentation: AuthoredMessageContent,
+  ): MessagePublicationReceipt {
+    const existing = this.publications.get(clientMessageId);
+    if (existing) return existing;
+    const source = this.sources.get(threadId);
+    const isGroupConversation = source ? this.groupSources.has(source) : false;
+    const contentType = presentation.contentType;
     const body =
-      intent.type === 'PURE_TEXT'
+      contentType === 'PURE_TEXT'
         ? (parseTextMessageContent(content)?.text ?? '')
         : content;
     const now = new Date();
-    const sentId = source.allocateMsgId();
+    const sentId = this.allocateSeq(threadId);
+    const message = { threadId, seq: sentId, clientMessageId };
+    this.publications.set(clientMessageId, message);
+    for (const media of presentation.images ?? []) media.msgId = sentId;
     const sent: CbItem<ChatItemData> = {
       id: sentId,
-      clientMessageId: request.clientMessageId,
+      clientMessageId,
       data: {
         type: 'msg',
         msgId: sentId,
@@ -183,9 +235,7 @@ export class PlaygroundMessageThreadAdapter extends MessageThreadAdapter {
         sender: mockSender(this.state.self, this.state.self.name),
         text: body,
         time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
-        contentType: intent.type,
-        images: null,
-        file: null,
+        ...presentation,
         createdAtMs: now.getTime(),
         isSelf: true,
         isGroupConversation,
@@ -194,17 +244,24 @@ export class PlaygroundMessageThreadAdapter extends MessageThreadAdapter {
     const replies = isGroupConversation
       ? this.groupPushCount()
       : this.opponentPushCount();
-    const incoming = this.makeReplies(source, replies, isGroupConversation);
-    this.state.commitMessage(request.threadId, {
+    const incoming = source
+      ? this.makeReplies(source, replies, isGroupConversation)
+      : [];
+    this.state.commitMessage(threadId, {
+      seq: sentId,
       senderAccount: this.state.self.account,
       senderNamespaceId: 0,
-      contentType: intent.type,
+      contentType,
       content,
       createdAtMs: now.getTime(),
       isSelf: true,
     });
-    void this.deliverEcho(request.threadId, source, sent, incoming);
-    return { code: 0, message: 'ok' };
+    if (source) void this.deliverEcho(threadId, source, sent, incoming);
+    return message;
+  }
+
+  private allocateSeq(threadId: number): number {
+    return this.state.allocateMessageSeq(threadId);
   }
 
   override searchMessages(request: SearchMessagesRequest) {
@@ -240,11 +297,17 @@ export class PlaygroundMessageThreadAdapter extends MessageThreadAdapter {
     return of({ code: 0, message: 'ok' });
   }
 
-  override sendForward(_request: ForwardMessagesRequest) {
-    return of(
-      this.mockResponse() as StandardResponse<
-        import('../app/services/model').Message
-      >,
+  override sendForward(request: ForwardMessagesRequest) {
+    return from(
+      this.sendIntent({
+        threadId: request.threadId,
+        clientMessageId: request.clientMessageId,
+        item: {
+          type: 'FORWARD',
+          sourceMessages: [...request.sourceMessages],
+          mode: request.mode,
+        },
+      }),
     );
   }
 
@@ -260,42 +323,148 @@ export class PlaygroundMessageThreadAdapter extends MessageThreadAdapter {
     return of(this.mockResponse());
   }
 
-  override stageMedia(request: StageMediaRequest) {
+  override stageMedia(
+    request: StageMediaRequest,
+  ): Observable<StandardResponse<StageMediaResponse>> {
+    const message = this.publications.get(request.clientMessageId);
+    if (message)
+      return of({
+        code: 0,
+        message: 'ok',
+        data: {
+          status: 'PUBLISHED',
+          clientMessageId: request.clientMessageId,
+          message,
+        },
+      });
+    if (this.sendError()) return of({ code: -1, message: 'Mock stage failed' });
+    if (!this.mediaBatches.has(request.clientMessageId))
+      this.mediaBatches.set(request.clientMessageId, {
+        request,
+        parts: new Map(),
+      });
     return of({
       code: 0,
       message: 'ok',
-      data: { clientMessageId: request.clientMessageId },
+      data: { status: 'STAGED', clientMessageId: request.clientMessageId },
     });
   }
 
   override cancelUploadBatch(clientMessageId: string) {
+    const cancelled =
+      !this.publications.has(clientMessageId) &&
+      this.mediaBatches.delete(clientMessageId);
     return of({
       code: 0,
       message: 'ok',
-      data: { clientMessageId, cancelled: 1 },
+      data: { clientMessageId, cancelled: cancelled ? 1 : 0 },
     });
   }
 
-  override sendCompletedUploadBatch(clientMessageId: string) {
+  override sendCompletedUploadBatch(
+    clientMessageId: string,
+  ): Observable<StandardResponse<SendCompletedResponse>> {
+    const batch = this.mediaBatches.get(clientMessageId);
+    const existing = this.publications.get(clientMessageId);
+    if (!existing && !batch?.parts.size)
+      return of({
+        code: 0,
+        message: 'ok',
+        data: { clientMessageId, sent: false, completed: 0 },
+      });
+    if (this.sendError() && !existing)
+      return of({ code: -1, message: 'Mock send failed' });
+    const message = existing ?? this.publishMedia(clientMessageId);
     return of({
       code: 0,
       message: 'ok',
-      data: { clientMessageId, sent: true, completed: 1 },
+      data: {
+        clientMessageId,
+        sent: true,
+        completed: batch?.parts.size ?? 0,
+        message,
+      },
     });
   }
 
   override uploadPart<T>(
     file: File,
-    _identity: UploadPartIdentity,
+    identity: UploadPartIdentity,
     onProgress?: UploadProgressHandler,
-  ) {
+  ): Observable<StandardResponse<UploadPartResult<T>>> {
+    const batch = this.mediaBatches.get(identity.clientMessageId);
+    if (!batch)
+      return of({ code: -1, message: 'Mock media batch is not staged' });
+    const existing = this.publications.get(identity.clientMessageId);
+    if (this.sendError() && !existing)
+      return of({ code: -1, message: 'Mock upload failed' });
+    let result = batch.parts.get(identity.partId);
+    if (!result) {
+      if (existing)
+        return of({ code: -1, message: 'Mock media batch already published' });
+      result = {
+        url: URL.createObjectURL(file),
+        name: file.name,
+        size: file.size,
+        mimeType: file.type || 'application/octet-stream',
+        intent: identity.intent,
+        position: identity.position,
+      };
+      batch.parts.set(identity.partId, result);
+    }
     onProgress?.(file.size, file.size);
-    const data = {
-      url: URL.createObjectURL(file),
-      name: file.name,
-      size: file.size,
-    } as T;
-    return of({ code: 0, message: 'ok', data });
+    const message =
+      existing ??
+      (batch.parts.size >= (batch.request.fileCnt ?? 1)
+        ? this.publishMedia(identity.clientMessageId)
+        : undefined);
+    return of({
+      code: 0,
+      message: 'ok',
+      data: message
+        ? { status: 'PUBLISHED', result: result as T, message }
+        : { status: 'PREPARED', result: result as T },
+    });
+  }
+
+  private publishMedia(clientMessageId: string): MessagePublicationReceipt {
+    const batch = this.mediaBatches.get(clientMessageId)!;
+    const parts = [...batch.parts.values()].sort(
+      (a, b) => a.position - b.position,
+    );
+    const images: AlbumMedia[] = parts.map((part) => {
+      const base = {
+        src: part.url,
+        name: part.name,
+        size: part.size,
+        mimeType: part.mimeType,
+        senderName: this.state.self.name,
+        sentAt: Date.now(),
+        msgId: 0,
+      };
+      switch (part.intent) {
+        case 'IMAGE':
+          return { ...base, kind: 'image', w: 320, h: 240 };
+        case 'VIDEO':
+          return { ...base, kind: 'video', w: 320, h: 240, duration: 0 };
+        case 'AUDIO':
+          return { ...base, kind: 'audio', duration: 0 };
+        case 'FILE':
+          return { ...base, kind: 'file' };
+      }
+    });
+    const contentType = batch.request.contentType;
+    const presentation: AuthoredMessageContent =
+      contentType === 'FILE'
+        ? { contentType, images: null, file: parts[0] }
+        : { contentType, images, file: null };
+    const message = this.publish(
+      batch.request.threadId,
+      clientMessageId,
+      JSON.stringify(contentType === 'FILE' ? parts[0] : parts),
+      presentation,
+    );
+    return message;
   }
 
   override forwardTargets(): readonly ConversationItem[] {
@@ -385,6 +554,7 @@ export class PlaygroundMessageThreadAdapter extends MessageThreadAdapter {
         ? thread.account
         : (data.name?.toLowerCase() ?? thread.account);
     this.state.commitMessage(threadId, {
+      seq: data.msgId,
       senderAccount,
       senderNamespaceId: thread.publisherNamespaceId,
       contentType: data.contentType ?? 'PURE_TEXT',
@@ -399,7 +569,7 @@ export class PlaygroundMessageThreadAdapter extends MessageThreadAdapter {
   private deliverLiveGroupMessage(event: PlaygroundLiveMessage): void {
     const source = this.sources.get(event.threadId);
     if (!source) return;
-    const id = source.allocateMsgId();
+    const id = event.seq;
     const body =
       event.contentType === 'PURE_TEXT'
         ? (parseTextMessageContent(event.content)?.text ?? '')

@@ -236,7 +236,7 @@ describe('shared background storage', () => {
       profileAccount: 'peer',
       publisherNamespaceId: 0,
       profileRev: 1,
-      messageEndSeq: 1,
+      messageEndSeq: 20,
       previews: [
         {
           seq: 1,
@@ -249,6 +249,7 @@ describe('shared background storage', () => {
     });
     await storage.mergeThreadStates([state], 1);
     const expected = {
+      lastMessageSeq: 1,
       lastMessagePreview: 'Independent preview',
       lastMessageAt: Date.parse('2026-01-01T00:00:00.000Z'),
       lastMessageSenderAccount: 'peer',
@@ -273,10 +274,58 @@ describe('shared background storage', () => {
       2,
     );
     expect((await storage.getThreads())[0]).toMatchObject({
+      lastMessageSeq: null,
       lastMessagePreview: null,
       lastMessageAt: null,
       lastMessageSenderAccount: null,
       lastMessageSenderNamespaceId: null,
+    });
+  });
+
+  it('rejects a projection when its preview changes during the slot count', async () => {
+    await storage.openForUser(userId);
+    const state = threadFeedSnapshot(7, {
+      profileAccount: 'peer',
+      publisherNamespaceId: 0,
+      profileRev: 1,
+      messageEndSeq: 20,
+      previews: [
+        {
+          seq: 4,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
+          status: 'LIVE',
+          text: 'Old preview',
+        },
+      ],
+    });
+    await storage.mergeThreadStates([state], 1);
+    // The browser counts in another database. Change the preview between its
+    // facts snapshot and compare-and-set without changing any thread columns.
+    vi.spyOn(storage, 'countUnreadMessageSlots').mockImplementationOnce(
+      async () => {
+        const db = await storage.db();
+        const preview = (await db.get('threadPreviews', 7))!;
+        await db.put('threadPreviews', {
+          ...preview,
+          seq: 5,
+          text: 'New preview',
+        });
+        return 0;
+      },
+    );
+    const owner = { account: 'self', namespaceId: 0 };
+    await expect(storage.projectThreadAttention(7, owner)).rejects.toThrow(
+      'conflicted with concurrent facts',
+    );
+    expect(await storage.projectThreadAttention(7, owner)).toMatchObject({
+      lastMessageSeq: 5,
+      lastMessagePreview: 'New preview',
+    });
+    expect((await storage.getThreads())[0]).toMatchObject({
+      messageEndSeq: 20,
+      lastMessageSeq: 5,
+      lastMessagePreview: 'New preview',
     });
   });
 

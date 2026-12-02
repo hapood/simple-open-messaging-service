@@ -775,7 +775,7 @@
     "openMediaAria": "打开第 {{index}} 个媒体"
   },
   "threadList": {
-    "draftPreview": "草稿：{{text}}",
+    "draft": "草稿",
     "couldNotLoad": "无法加载聊天",
     "retry": "重试",
     "noMatchTitle": "没有匹配的聊天",

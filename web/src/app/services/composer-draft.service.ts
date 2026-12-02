@@ -60,6 +60,13 @@ export class ComposerDraftService {
     void this.persist(next).catch(() => undefined);
   }
 
+  /** Admission may finish after navigation saved the draft. Never remove a replacement snapshot. */
+  clearIfCurrent(threadId: number, snapshot: AccountComposerDraft): boolean {
+    if (this.get(threadId) !== snapshot) return false;
+    this.clear(threadId);
+    return true;
+  }
+
   private async restore(): Promise<void> {
     const revision = this.writeRevision;
     const value = (await this.webdb.readAccountState()).composerDrafts;

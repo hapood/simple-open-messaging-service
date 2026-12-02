@@ -54,9 +54,11 @@ export class ThreadListItemComponent implements OnChanges {
   readonly time = input('');
   readonly label = input('');
   readonly joinRequests = input(false);
+  readonly hasDraft = input(false);
   readonly messageCount = input(0);
   readonly uploadCount = input(0);
   readonly failedCount = input(0);
+  readonly publishedSeq = input(0);
   readonly unavailable = input(false);
   readonly select = output<void>();
   readonly navigate = output<KeyboardEvent>();
@@ -73,6 +75,7 @@ export class ThreadListItemComponent implements OnChanges {
     ...(this.unreadCount() > 0 && this.thread().mentionUnread.length
       ? [{ key: 'mention', width: 14, data: 'mention' }]
       : []),
+    ...(this.hasDraft() ? [{ key: 'draft', width: 14, data: 'draft' }] : []),
   ]);
   readonly muteIcons = computed(() =>
     this.thread().muted ? [{ key: 'mute', width: 14, data: 'mute' }] : [],

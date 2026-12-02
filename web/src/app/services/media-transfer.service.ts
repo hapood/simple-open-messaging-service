@@ -1,3 +1,5 @@
+import type { MessagePublicationReceipt } from '../../../../shared/message-publication';
+import { assertPublicationReceipt } from './message-publication';
 import { SessionLifecycleService, type SessionWorkScope } from './session-lifecycle.service';
 import { NativeUploadTransport } from './native-upload-transport.service';
 import { WebUploadTransport } from './web-upload-transport';
@@ -75,6 +77,8 @@ export class MediaTransferService {
     const localAbort = new AbortController();
     const stopped = merge(fromEvent(scope.signal, 'abort'), fromEvent(localAbort.signal, 'abort'));
     let cancelSubscription: import('rxjs').Subscription | undefined;
+    let control: ReplaySubject<void> | undefined;
+    let published = false;
     const assertActive = () => {
       this.lifecycle.assertCurrent(scope);
       if (localAbort.signal.aborted) throw new Error('Upload cancelled');
@@ -84,15 +88,31 @@ export class MediaTransferService {
       const descriptors = item.type === 'GALLERY'
         ? item.files.map((file, position) => ({ file, partId: file.partId, position, intent: file.intent }))
         : [{ file: item.file, partId: item.file.partId, position: 0, intent: item.type }];
+      const total = descriptors.reduce((sum, part) => sum + part.file.size, 0);
+      this.start(cid, total);
+      control = this.cancelSignals.get(cid);
+      cancelSubscription = this.cancelled(cid).subscribe(() => localAbort.abort());
+      // An idempotent replay may already be published even after local sources disappeared.
+      const staged = await firstValueFrom(this.messages.sendMedia({
+        threadId, clientMessageId: cid, contentType: item.type,
+        ...(item.type === 'GALLERY' ? { fileCnt: descriptors.length } : {}),
+      }).pipe(takeUntil(merge(stopped, this.cancelled(cid)))));
+      assertActive();
+      if (staged.code !== 0 || !staged.data) throw new Error(staged.message || 'Missing media stage response');
+      if (staged.data.clientMessageId !== cid) throw new Error('Media stage identity mismatch');
+      if (staged.data.status === 'PUBLISHED') {
+        assertPublicationReceipt(staged.data.message, cid, threadId);
+        await this.outbox.confirmPublished(staged.data.message);
+        published = true;
+        return;
+      }
+      if (staged.data.status !== 'STAGED') throw new Error('Invalid media stage response');
       const parts = descriptors.map(part => ({ ...part, upload: native
         ? (progress: (loaded: number, total: number) => void) => this.nativeTransport.upload(part.file, {
             clientMessageId: cid, partId: part.partId, position: part.position, intent: part.intent,
           }, progress)
         : this.prepareWebPart(cid, part),
       }));
-      const total = parts.reduce((sum, part) => sum + part.file.size, 0);
-      this.start(cid, total);
-      cancelSubscription = this.cancelled(cid).subscribe(() => localAbort.abort());
       let limit: number | undefined;
       try {
         const quota = await firstValueFrom(this.http.post<{ code: number; data?: { breaker: { maxFileBytes: number } } }>(`${apiPrefix()}/user/my-quota`, {}).pipe(takeUntil(stopped)));
@@ -111,12 +131,8 @@ export class MediaTransferService {
           throw error;
         }
       }
-      const staged = await firstValueFrom(this.messages.sendMedia({
-        threadId, clientMessageId: cid, contentType: item.type,
-        ...(item.type === 'GALLERY' ? { fileCnt: parts.length } : {}),
-      }).pipe(takeUntil(merge(stopped, this.cancelled(cid)))));
       assertActive();
-      if (staged.code !== 0) throw new Error(staged.message);
+      const receipts: MessagePublicationReceipt[] = [];
       const loaded = new Map<number, number>();
       const failures: unknown[] = [];
       await Promise.allSettled(parts.map(async part => {
@@ -128,7 +144,11 @@ export class MediaTransferService {
           this.progress(cid, [...loaded.values()].reduce((sum, bytes) => sum + bytes, 0), total);
         }).pipe(takeUntil(merge(stopped, this.cancelled(cid)))));
         assertActive();
-        if (response.code !== 0) throw new Error(response.message);
+        if (response.code !== 0 || !response.data) throw new Error(response.message || 'Missing upload result');
+        if (response.data.status === 'PUBLISHED') {
+          assertPublicationReceipt(response.data.message, cid, threadId);
+          receipts.push(response.data.message);
+        } else if (response.data.status !== 'PREPARED') throw new Error('Invalid upload result');
         } catch (error) {
           if (failures.length === 0) failures.push(error);
           localAbort.abort();
@@ -137,7 +157,13 @@ export class MediaTransferService {
       }));
       if (failures.length !== 0) throw failures[0];
       assertActive();
-      if (this.isUploading(cid)) await this.outbox.confirm(threadId, [cid]);
+      const receipt = receipts[0];
+      if (!receipt) throw new Error('Upload parts prepared without message publication');
+      if (receipts.some(value => value.seq !== receipt.seq)) throw new Error('Conflicting message publication receipts');
+      if (this.isUploading(cid)) {
+        await this.outbox.confirmPublished(receipt);
+        published = true;
+      }
     } catch (error) {
       localAbort.abort();
       if (!this.lifecycle.isCurrent(scope)) throw error;
@@ -159,7 +185,10 @@ export class MediaTransferService {
       throw error;
     } finally {
       cancelSubscription?.unsubscribe();
-      if (native) await this.nativeTransport.release(cid).catch(() => undefined);
+      // A late completion must never retire a replacement execution's controls.
+      if (published && control && this.cancelSignals.get(cid) === control) this.releaseTask(cid);
+      if (native && this.lifecycle.isCurrent(scope) && this.executions.get(cid)?.scope === scope)
+        await this.nativeTransport.release(cid).catch(() => undefined);
     }
   }
 
@@ -294,6 +323,8 @@ export class MediaTransferService {
 
   async sendCompleted(clientMessageId: string): Promise<void> {
     if (!this.canSendCompleted(clientMessageId)) return;
+    const scope = this.lifecycle.capture();
+    const threadId = this.outbox.get(clientMessageId)!.task.threadId;
     // Mark stopped before cancellation wakes upload observers. They must not cancel the server batch.
     this.outbox.setPhase(clientMessageId, 'failed');
     const subject = this.cancelSignals.get(clientMessageId);
@@ -303,11 +334,26 @@ export class MediaTransferService {
     // Preserve the server batch and stop only local transmissions.
     await this.localStopActions.get(clientMessageId)?.();
     if (isTauri()) await tauriInvoke('cancel_upload', { clientMessageId });
+    this.lifecycle.assertCurrent(scope);
     const response = await firstValueFrom(this.messages.sendCompletedUploadBatch(clientMessageId));
-    if (response.code !== 0) throw new Error(response.message);
-    if (response.data?.sent) {
-      const threadId = this.outbox.get(clientMessageId)?.task.threadId;
-      if (threadId !== undefined) await this.outbox.confirm(threadId, [clientMessageId]);
+    this.lifecycle.assertCurrent(scope);
+    if (response.code !== 0 || !response.data) throw new Error(response.message || 'Missing completed batch response');
+    if (response.data.clientMessageId !== clientMessageId) throw new Error('Completed batch identity mismatch');
+    if (response.data.sent) {
+      assertPublicationReceipt(response.data.message, clientMessageId, threadId);
+      await this.outbox.confirmPublished(response.data.message);
+      if (this.lifecycle.isCurrent(scope) && !this.outbox.get(clientMessageId)) this.releaseTask(clientMessageId);
+    } else {
+      // Sending only the prepared selection ends this intent even when the selection is empty.
+      // Local transmissions are already stopped; remove server coordination before local ownership.
+      const discard = this.discardActions.get(clientMessageId);
+      const cancelled = await firstValueFrom(this.messages.cancelUploadBatch(clientMessageId));
+      this.lifecycle.assertCurrent(scope);
+      if (cancelled.code !== 0) throw new Error(cancelled.message || 'Batch cancellation failed');
+      await this.outbox.remove(clientMessageId);
+      this.lifecycle.assertCurrent(scope);
+      await discard?.();
+      if (this.lifecycle.isCurrent(scope)) this.releaseTask(clientMessageId);
     }
   }
 

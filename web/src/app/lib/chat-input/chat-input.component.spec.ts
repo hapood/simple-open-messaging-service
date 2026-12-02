@@ -169,6 +169,187 @@ describe('ChatInputComponent binding isolation', () => {
   });
 });
 
+describe('ChatInputComponent durable admission', () => {
+  function setup() {
+    const component = Object.create(ChatInputComponent.prototype);
+    const lifecycle = new ChatSurfaceLifecycle();
+    const binding = lifecycle.bind(42);
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    const admission = new Promise<void>((done, fail) => {
+      resolve = done;
+      reject = fail;
+    });
+    const editor = {
+      clear: vi.fn(),
+      getText: () => 'hello',
+      getStorageText: () => 'hello',
+    };
+    const emit = vi.fn((request) => request.admit(admission));
+    const sessions = { capture: () => ({}), isCurrent: vi.fn(() => true) };
+    const toast = { warn: vi.fn() };
+    Object.assign(component, {
+      boundContext: binding,
+      draftRevision: 0,
+      editor: () => editor,
+      threadId: () => 99,
+      draftHtml: signal('<p>hello</p>'),
+      generationId: signal('generation'),
+      generationStarting: signal(false),
+      generationStartFailed: signal(false),
+      detectedLink: signal('https://example.com'),
+      generations: { forget: vi.fn() },
+      composerDrafts: { clear: vi.fn() },
+      closeEmoji: vi.fn(),
+      closeAttach: vi.fn(),
+      send: { emit },
+      sessions,
+      toast,
+      transloco: { translate: (key: string) => key },
+    });
+    return {
+      component,
+      lifecycle,
+      editor,
+      emit,
+      resolve,
+      reject,
+      sessions,
+      toast,
+    };
+  }
+
+  it('retains text until admitted, blocks duplicate sends, and clears the bound draft only', async () => {
+    const { component, editor, emit, resolve } = setup();
+    component.sendText();
+    component.sendText();
+    expect(emit).toHaveBeenCalledOnce();
+    expect(editor.clear).not.toHaveBeenCalled();
+    expect(component.composerDrafts.clear).not.toHaveBeenCalled();
+    resolve();
+    await Promise.resolve();
+    expect(editor.clear).toHaveBeenCalledOnce();
+    expect(component.composerDrafts.clear).toHaveBeenCalledExactlyOnceWith(42);
+  });
+
+  it('retains text and link generation on failure and allows retry', async () => {
+    const { component, editor, emit, reject, toast } = setup();
+    const pending = component.admitDraft({
+      kind: 'link',
+      generationId: 'generation',
+      content: {},
+    });
+    expect(editor.clear).not.toHaveBeenCalled();
+    reject(new Error('disk full'));
+    await pending;
+    expect(editor.clear).not.toHaveBeenCalled();
+    expect(component.generationId()).toBe('generation');
+    expect(component.composerDrafts.clear).not.toHaveBeenCalled();
+    expect(toast.warn).toHaveBeenCalledWith('transfer.messageFailed');
+    component.sendText();
+    expect(emit).toHaveBeenCalledTimes(2);
+    await Promise.resolve();
+  });
+
+  it('clears a link draft only after admission', async () => {
+    const { component, editor, resolve } = setup();
+    const pending = component.admitDraft({
+      kind: 'link',
+      generationId: 'generation',
+      content: {},
+    });
+    expect(component.generationId()).toBe('generation');
+    resolve();
+    await pending;
+    expect(editor.clear).toHaveBeenCalledOnce();
+    expect(component.generationId()).toBeNull();
+  });
+
+  it('does not clear a newer edit even when it returns to identical text', async () => {
+    const { component, editor, resolve } = setup();
+    const pending = component.admitDraft({ kind: 'text', text: 'hello' });
+    component.onHtml('<p>new</p>');
+    component.onHtml('<p>hello</p>');
+    resolve();
+    await pending;
+    expect(editor.clear).not.toHaveBeenCalled();
+    expect(component.composerDrafts.clear).not.toHaveBeenCalled();
+  });
+
+  it.each(['binding', 'session'] as const)(
+    'ignores admission completion after a %s switch',
+    async (change) => {
+      const { component, lifecycle, editor, resolve, sessions } = setup();
+      const pending = component.admitDraft({ kind: 'text', text: 'hello' });
+      if (change === 'binding') {
+        lifecycle.unbind();
+        component.boundContext = lifecycle.bind(42);
+      } else {
+        sessions.isCurrent.mockReturnValue(false);
+      }
+      resolve();
+      await pending;
+      expect(editor.clear).not.toHaveBeenCalled();
+      expect(component.composerDrafts.clear).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'unchanged',
+    'edited',
+    'replacement',
+    'session',
+    'failure',
+  ] as const)(
+    'cleans only the admitted departure snapshot (%s)',
+    async (outcome) => {
+      const { component, editor, lifecycle, resolve, reject, sessions } =
+        setup();
+      let saved: unknown;
+      const clearIfCurrent = vi.fn((_threadId, snapshot) => {
+        if (saved === snapshot) saved = undefined;
+      });
+      Object.assign(component, {
+        composerDrafts: {
+          save: vi.fn((draft) => {
+            saved = draft;
+          }),
+          get: () => saved,
+          clearIfCurrent,
+        },
+        linkGeneration: () => undefined,
+        generations: { pause: vi.fn() },
+        stopRecording: vi.fn(),
+      });
+      const pending = component.admitDraft({ kind: 'text', text: 'hello' });
+      if (outcome === 'edited') component.onHtml('<p>new draft</p>');
+      component.unbind();
+      lifecycle.unbind();
+      component.boundContext = lifecycle.bind(99);
+      const departure = saved;
+      if (outcome === 'replacement') saved = { replacement: true };
+      if (outcome === 'session') sessions.isCurrent.mockReturnValue(false);
+      const clearsBeforeAdmission = editor.clear.mock.calls.length;
+      if (outcome === 'failure') reject(new Error('disk full'));
+      else resolve();
+      await pending;
+      if (outcome === 'unchanged') {
+        expect(clearIfCurrent).toHaveBeenCalledWith(42, departure);
+        expect(saved).toBeUndefined();
+      } else expect(saved).toBeDefined();
+      expect(editor.clear).toHaveBeenCalledTimes(clearsBeforeAdmission);
+    },
+  );
+
+  it('does not consider an unacknowledged emission accepted', async () => {
+    const { component, editor, emit, toast } = setup();
+    emit.mockImplementation(() => undefined);
+    await component.admitDraft({ kind: 'text', text: 'hello' });
+    expect(editor.clear).not.toHaveBeenCalled();
+    expect(toast.warn).toHaveBeenCalledOnce();
+  });
+});
+
 describe('ChatInputComponent recording disposal', () => {
   it('discards synchronously and removes queued recorder callbacks before stopping', () => {
     const component = Object.create(ChatInputComponent.prototype);

@@ -10,12 +10,16 @@ import { NativeUploadTransport } from './native-upload-transport.service';
 import { WebUploadTransport } from './web-upload-transport';
 import { MsgService } from './message.service';
 
+const receipt = { threadId: 9, seq: 12, clientMessageId: 'cid' };
+const published = { code: 0, message: 'success', data: { status: 'PUBLISHED' as const, result: {}, message: receipt } };
+
 async function harness() {
   const messages = {
-    sendMedia: vi.fn(() => of({ code: 0 })),
+    sendMedia: vi.fn((_params: { clientMessageId: string }) => of({ code: 0, data: { status: 'STAGED', clientMessageId: _params.clientMessageId } })),
+    sendCompletedUploadBatch: vi.fn(() => of({ code: 0, data: { sent: true, completed: 1, clientMessageId: 'cid', message: receipt } })),
     uploadPart: vi.fn((_file: File, _identity: unknown, progress?: (loaded: number, total: number) => void) => {
       progress?.(2, 4);
-      return of({ code: 0 });
+      return of(published);
     }),
     cancelUploadBatch: vi.fn(() => of({ code: 0 })),
   };
@@ -125,7 +129,7 @@ describe('service-owned Web upload execution', () => {
 
   it('aborts an old session without publishing into a replacement task', async () => {
     const h = await harness();
-    const response = new Subject<{ code: number }>();
+    const response = new Subject<typeof published>();
     h.messages.uploadPart.mockReturnValue(response);
     const running = h.service.executeWeb(h.task);
     const rejected = expect(running).rejects.toThrow();
@@ -139,8 +143,8 @@ describe('service-owned Web upload execution', () => {
 
   it('stops gallery siblings locally on failure and preserves server parts', async () => {
     const h = await harness();
-    const first = new Subject<{ code: number }>();
-    const second = new Subject<{ code: number }>();
+    const first = new Subject<typeof published>();
+    const second = new Subject<typeof published>();
     const file = h.files.retain(new File(['next'], 'next.txt'), 'second');
     const task = { ...h.task, item: { type: 'GALLERY' as const, files: [
       { ...h.task.item.file, intent: 'IMAGE' as const }, { ...file, intent: 'IMAGE' as const },
@@ -166,13 +170,13 @@ describe('service-owned Web upload execution', () => {
     await h.service.cancel('cid');
     await rejected;
     expect(quota.observed).toBe(false);
-    expect(h.messages.sendMedia).not.toHaveBeenCalled();
+    expect(h.messages.sendMedia).toHaveBeenCalledOnce();
     expect(h.outbox.get('cid')?.execution).toMatchObject({ phase: 'failed', failure: null });
   });
 
   it('starts a new-session execution without reusing the old promise', async () => {
     const h = await harness();
-    const response = new Subject<{ code: number }>();
+    const response = new Subject<typeof published>();
     h.messages.uploadPart.mockReturnValueOnce(response);
     const old = h.service.executeWeb(h.task);
     const rejected = expect(old).rejects.toThrow();
@@ -188,7 +192,7 @@ describe('service-owned Web upload execution', () => {
     expect(h.outbox.get('cid')).toBeUndefined();
   });
 
-  it('opens every native gallery resource before staging and skips staging when one is unavailable', async () => {
+  it('opens every native gallery resource before uploading and fails when one is unavailable', async () => {
     const h = await harness();
     const prepare = vi.spyOn(NativeUploadTransport.prototype, 'prepare').mockRejectedValue(new Error('Attachment unavailable. Please cancel and upload again.'));
     const release = vi.spyOn(NativeUploadTransport.prototype, 'release').mockResolvedValue();
@@ -205,7 +209,7 @@ describe('service-owned Web upload execution', () => {
       { partId: 'a', path: 'content://one', size: 1 },
       { partId: 'b', path: 'content://two', size: 2 },
     ]);
-    expect(h.messages.sendMedia).not.toHaveBeenCalled();
+    expect(h.messages.sendMedia).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledWith('gallery');
     expect(h.outbox.get('gallery')?.execution).toMatchObject({ kind: 'attachment', failure: { kind: 'attachment-unavailable' } });
   });
@@ -214,7 +218,7 @@ describe('service-owned Web upload execution', () => {
     const h = await harness();
     vi.spyOn(NativeUploadTransport.prototype, 'prepare').mockResolvedValue();
     vi.spyOn(NativeUploadTransport.prototype, 'release').mockResolvedValue();
-    const upload = vi.spyOn(NativeUploadTransport.prototype, 'upload').mockReturnValue(of({ code: 0, message: 'success', data: {} }));
+    const upload = vi.spyOn(NativeUploadTransport.prototype, 'upload').mockReturnValue(of(published));
     const task = { ...h.task, item: { ...h.task.item, file: { ...h.task.item.file, path: 'content://provider/document/42' } } };
     await h.outbox.enqueue(task);
     await h.service.executeNative(task);
@@ -225,7 +229,7 @@ describe('service-owned Web upload execution', () => {
 
   it('deletes the intent only after the upload response succeeds', async () => {
     const h = await harness();
-    const response = new Subject<{ code: number }>();
+    const response = new Subject<typeof published>();
     h.messages.uploadPart.mockImplementation((_file, _identity, progress) => {
       progress?.(4, 4);
       return response;
@@ -234,7 +238,7 @@ describe('service-owned Web upload execution', () => {
     await vi.waitFor(() => expect(h.messages.uploadPart).toHaveBeenCalledOnce());
     expect(h.outbox.get('cid')?.execution).toMatchObject({ loaded: 4, phase: 'sending' });
     expect(h.messages.uploadPart.mock.calls[0][1]).toEqual({ clientMessageId: 'cid', partId: 'part', position: 0, intent: 'FILE' });
-    response.next({ code: 0 });
+    response.next(published);
     response.complete();
     await running;
     expect(h.outbox.get('cid')).toBeUndefined();
@@ -251,28 +255,102 @@ describe('service-owned Web upload execution', () => {
     expect(h.messages.cancelUploadBatch).not.toHaveBeenCalled();
   });
 
-  it('resolves all gallery resources before any requests', async () => {
+  it('resolves all gallery resources before uploading', async () => {
     const h = await harness();
     const missing = { ...h.task.item.file, path: 'missing', partId: 'second', intent: 'IMAGE' as const };
     const task = { ...h.task, item: { type: 'GALLERY' as const, files: [{ ...h.task.item.file, intent: 'IMAGE' as const }, missing] } };
     await h.outbox.enqueue(task);
     await expect(h.service.executeWeb(task)).rejects.toThrow();
     expect(h.quota).not.toHaveBeenCalled();
-    expect(h.messages.sendMedia).not.toHaveBeenCalled();
+    expect(h.messages.sendMedia).toHaveBeenCalledOnce();
     expect(h.outbox.get('cid')?.execution).toMatchObject({ failure: { kind: 'attachment-unavailable' } });
   });
 
-  it('rejects excessive size before staging', async () => {
+  it('rejects excessive size before uploading', async () => {
     const h = await harness();
     h.quota.mockReturnValue(of({ code: 0, data: { breaker: { maxFileBytes: 3 } } }));
     await expect(h.service.executeWeb(h.task)).rejects.toThrow();
-    expect(h.messages.sendMedia).not.toHaveBeenCalled();
+    expect(h.messages.sendMedia).toHaveBeenCalledOnce();
     expect(h.outbox.get('cid')?.execution).toMatchObject({ failure: { kind: 'size-limit', limit: 3 } });
+  });
+
+  it('bypasses unavailable local sources and uploads on a published stage replay', async () => {
+    const h = await harness();
+    const confirm = vi.spyOn(h.outbox, 'confirmPublished');
+    h.files.release(h.task.item.file.path);
+    h.messages.sendMedia.mockReturnValue(of({ code: 0, data: { status: 'PUBLISHED', clientMessageId: 'cid', message: receipt } }) as never);
+    await h.service.executeWeb(h.task);
+    expect(confirm).toHaveBeenCalledWith(receipt);
+    expect(h.quota).not.toHaveBeenCalled();
+    expect(h.messages.uploadPart).not.toHaveBeenCalled();
+  });
+
+  it('releases successful execution controls after publication', async () => {
+    const h = await harness();
+    const response = new Subject<typeof published>();
+    h.messages.uploadPart.mockReturnValue(response);
+    const running = h.service.executeWeb(h.task);
+    await vi.waitFor(() => expect(h.messages.uploadPart).toHaveBeenCalledOnce());
+    const completed = vi.fn();
+    h.service.cancelled('cid').subscribe({ complete: completed });
+    response.next(published);
+    await running;
+    expect(completed).toHaveBeenCalledOnce();
+  });
+
+  it('does not release replacement execution controls from a late publication callback', async () => {
+    const h = await harness();
+    let finish!: () => void;
+    vi.spyOn(h.outbox, 'confirmPublished').mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));
+    const running = h.service.executeWeb(h.task);
+    await vi.waitFor(() => expect(h.outbox.confirmPublished).toHaveBeenCalledOnce());
+    h.service.start('cid', 4);
+    const completed = vi.fn();
+    const subscription = h.service.cancelled('cid').subscribe({ complete: completed });
+    finish();
+    await running;
+    expect(completed).not.toHaveBeenCalled();
+    subscription.unsubscribe();
+  });
+
+  it('does not confirm prepared parts without publication', async () => {
+    const h = await harness();
+    const confirm = vi.spyOn(h.outbox, 'confirmPublished');
+    h.messages.uploadPart.mockReturnValue(of({ code: 0, data: { status: 'PREPARED', result: {} } }) as never);
+    await expect(h.service.executeWeb(h.task)).rejects.toThrow('without message publication');
+    expect(confirm).not.toHaveBeenCalled();
+    expect(h.outbox.get('cid')?.execution.phase).toBe('failed');
+  });
+
+  it('waits for every gallery part and propagates the actual publication receipt', async () => {
+    const h = await harness();
+    const confirm = vi.spyOn(h.outbox, 'confirmPublished');
+    const second = new Subject<typeof published>();
+    const file = h.files.retain(new File(['next'], 'next.txt'), 'second');
+    const task = { ...h.task, item: { type: 'GALLERY' as const, files: [
+      { ...h.task.item.file, intent: 'IMAGE' as const }, { ...file, intent: 'IMAGE' as const },
+    ] } };
+    await h.outbox.enqueue(task);
+    h.messages.uploadPart.mockReturnValueOnce(of({ code: 0, data: { status: 'PREPARED', result: {} } }) as never).mockReturnValueOnce(second);
+    const running = h.service.executeWeb(task);
+    await vi.waitFor(() => expect(h.messages.uploadPart).toHaveBeenCalledTimes(2));
+    expect(confirm).not.toHaveBeenCalled();
+    second.next(published);
+    await running;
+    expect(confirm).toHaveBeenCalledWith(receipt);
+  });
+
+  it('propagates the send-completed publication receipt', async () => {
+    const h = await harness();
+    await h.outbox.enqueue({ ...h.task, item: { type: 'GALLERY', files: [{ ...h.task.item.file, intent: 'IMAGE' }] } });
+    const confirm = vi.spyOn(h.outbox, 'confirmPublished');
+    await h.service.sendCompleted('cid');
+    expect(confirm).toHaveBeenCalledWith(receipt);
   });
 
   it('deduplicates active execution and display unsubscription does not cancel it', async () => {
     const h = await harness();
-    const result = new Subject<{ code: number }>();
+    const result = new Subject<typeof published>();
     h.messages.uploadPart.mockReturnValue(result);
     const subscription = h.service.watchThread(9).subscribe();
     const running = h.service.executeWeb(h.task);
@@ -280,7 +358,7 @@ describe('service-owned Web upload execution', () => {
     subscription.unsubscribe();
     await vi.waitFor(() => expect(h.messages.uploadPart).toHaveBeenCalledOnce());
     expect(h.service.isUploading('cid')).toBe(true);
-    result.next({ code: 0 });
+    result.next(published);
     await running;
     expect(h.messages.cancelUploadBatch).not.toHaveBeenCalled();
   });

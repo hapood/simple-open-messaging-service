@@ -555,7 +555,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Fetch one client-visible group member feed */
+        /** Fetch one client-visible group meta feed */
         get: operations["UserController_queryGroupMeta"];
         put?: never;
         post?: never;
@@ -625,6 +625,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["ProfileNamespaceController_resolve"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/group/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Query current group members and mention candidates */
+        post: operations["GroupController_queryMembers"];
         delete?: never;
         options?: never;
         head?: never;
@@ -776,8 +793,42 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Author the local USER→GROUP request for an existing invitation */
+        /** Accept an exact received group invitation round */
         post: operations["GroupController_joinRequestedGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/group/invitation/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decline an exact received group invitation round */
+        post: operations["GroupController_declineGroupInvitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/group/join-request/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Withdraw the member's own pending group application round */
+        post: operations["GroupController_withdrawGroupApplication"];
         delete?: never;
         options?: never;
         head?: never;
@@ -937,6 +988,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/relationship/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["RelationshipController_queryRequests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/relationship/requests/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["RelationshipController_rejectRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/relationship/requests/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["RelationshipController_withdrawRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/relationship/revoke": {
         parameters: {
             query?: never;
@@ -946,7 +1045,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Revoke a user relationship/request or a pending federated group-join request by account and identity namespace */
+        /** End an established P2P relationship by its thread (group-leave symmetric) */
         post: operations["RelationshipController_revokeRelationship"];
         delete?: never;
         options?: never;
@@ -980,7 +1079,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Accept a relationship request by account and identity namespace (friend → P2P thread; group → join as MEMBER) */
+        /** Accept the exact current request round */
         post: operations["RelationshipController_acceptRelationship"];
         delete?: never;
         options?: never;
@@ -1445,6 +1544,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/message/history-interval": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Subscribe to one mounted server-gap interval for committed history wakes */
+        get: operations["MessageHistoryIntervalController_historyInterval"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/somfp/discovery": {
         parameters: {
             query?: never;
@@ -1452,7 +1568,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["WellKnownController_getWellKnown"];
+        get: operations["DiscoveryController_getDiscoveryDocument"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1801,6 +1917,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/uploads/resumable/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reactivate a failed upload using its retained checkpoint when available */
+        post: operations["UploadController_retryResumable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/uploads/resumable/{id}/cancel": {
         parameters: {
             query?: never;
@@ -1810,7 +1943,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel an uncommitted resumable upload */
+        /** Cancel one uncommitted upload and delete its temporary files */
         post: operations["UploadController_cancelResumable"];
         delete?: never;
         options?: never;
@@ -1827,7 +1960,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel all uncommitted files in a media batch */
+        /** Cancel a media batch, deleting its temporary files and message stage */
         post: operations["UploadController_cancelResumableBatch"];
         delete?: never;
         options?: never;
@@ -1863,6 +1996,134 @@ export interface paths {
         put?: never;
         /** Upload one federation-sized avatar without transformation */
         post: operations["UploadController_uploadAvatar"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/local-information": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AdminNetworkController_localInformation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/network/diagnose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AdminNetworkController_diagnose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/network/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AdminNetworkController_networkInfo"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/network/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AdminNetworkController_probe"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/account/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AccountSecurityController_current"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/account/assertion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AccountSecurityController_assertion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/account/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AccountSecurityController_password"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/account/set-initial-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AccountSecurityController_setInitialPassword"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1963,7 +2224,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Current admin identity (account + role) for the console header + role gating */
+        /** Current admin identity (account + role) + node domain, for the console header + role gating */
         post: operations["AdminController_me"];
         delete?: never;
         options?: never;
@@ -2286,7 +2547,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** List active login bans (IP / account — password + OTP) */
+        /** List login restrictions with local user IDs (IP, user password, login code, console password and second factor) */
         post: operations["AdminController_listBans"];
         delete?: never;
         options?: never;
@@ -2303,7 +2564,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Unban (IP and/or account — clears every account-keyed dimension: password + OTP) */
+        /** Release IP restrictions and/or all account restrictions, including console password and second factor; account bans are unchanged */
         post: operations["AdminController_unban"];
         delete?: never;
         options?: never;
@@ -2320,7 +2581,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** System-wide active session overview (cross-user; filter by userId/ip) */
+        /** System-wide active session overview (filter by userId, IP, and client) */
         post: operations["AdminController_listAllSessions"];
         delete?: never;
         options?: never;
@@ -2712,23 +2973,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/federation/identity-reviews/{id}/predecessor-check": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Seal a fresh challenge under the pinned predecessor root and ask the peer to open it (rotation continuity evidence) */
-        post: operations["AdminFederationController_predecessorCheck"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/admin/federation/identity-reviews/{id}/approve": {
         parameters: {
             query?: never;
@@ -2738,7 +2982,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Approve a pending peer identity review */
+        /** Approve a pending peer identity review (root rotation verifies predecessor possession automatically) */
         post: operations["AdminFederationController_approveIdentityReview"];
         delete?: never;
         options?: never;
@@ -2763,7 +3007,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/federation/peers/{domain}/reset-preview": {
+    "/api/v1/admin/federation/peers/{domain}/retire-preview": {
         parameters: {
             query?: never;
             header?: never;
@@ -2772,15 +3016,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Preview the namespace retired by an identity-mismatch halted peer reset (read-only) */
-        post: operations["AdminFederationController_resetPreview"];
+        /** Preview the namespace a peer retirement will archive (read-only) */
+        post: operations["AdminFederationController_retirePreview"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/federation/peers/{domain}/reset": {
+    "/api/v1/admin/federation/peers/{domain}/retire": {
         parameters: {
             query?: never;
             header?: never;
@@ -2790,7 +3034,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** Retire the active namespace of an identity-mismatch halted peer */
-        post: operations["AdminFederationController_resetPeer"];
+        post: operations["AdminFederationController_retirePeer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2984,6 +3228,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/media/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["MediaTransferAdminController_files"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/media/temporary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["MediaTransferAdminController_temporary"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/media/temporary/clean": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["MediaTransferAdminController_cleanTemporary"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/media/uploads": {
         parameters: {
             query?: never;
@@ -2993,7 +3285,6 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** List active resumable upload sessions */
         post: operations["MediaTransferAdminController_activeUploads"];
         delete?: never;
         options?: never;
@@ -3001,7 +3292,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/media/uploads/{id}/abort": {
+    "/api/v1/admin/media/uploads/{id}/stop": {
         parameters: {
             query?: never;
             header?: never;
@@ -3010,8 +3301,23 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Terminate an active resumable upload session */
-        post: operations["MediaTransferAdminController_abortUpload"];
+        post: operations["MediaTransferAdminController_stopUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/media/uploads/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["MediaTransferAdminController_retryUpload"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3027,8 +3333,23 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** List inbound federation download batches */
         post: operations["MediaTransferAdminController_downloadsInbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/media/downloads/{batchId}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["MediaTransferAdminController_stopDownload"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3044,8 +3365,87 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Retry a failed inbound federation download */
         post: operations["MediaTransferAdminController_retryDownload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/media/files/reclaim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["MediaTransferAdminController_reclaim"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/media/downloader/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["MediaTransferAdminController_stopPhysicalDownload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/media/downloader/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["MediaTransferAdminController_stream"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/garbage/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["TemporaryGarbageAdminController_scan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/garbage/clean": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["TemporaryGarbageAdminController_clean"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3069,23 +3469,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/media/stats": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Read-only media storage totals from the database and CAS */
-        post: operations["DashboardController_mediaStats"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/admin/audit": {
         parameters: {
             query?: never;
@@ -3103,7 +3486,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/admins": {
+    "/api/v1/admin/audit/actions": {
         parameters: {
             query?: never;
             header?: never;
@@ -3112,15 +3495,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Admin account list (paginated + searchable) */
-        post: operations["AdminManageController_list"];
+        /** Registered admin audit actions */
+        post: operations["AuditController_actions"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/admins/create": {
+    "/api/v1/admin/audit/detail": {
         parameters: {
             query?: never;
             header?: never;
@@ -3129,8 +3512,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Promote an existing User to an admin */
-        post: operations["AdminManageController_create"];
+        /** Admin audit record including allowlisted operation data */
+        post: operations["AuditController_detail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{id}/grant-viewer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Grant read-only admin access to an existing user */
+        post: operations["AdminManageController_grantViewer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3477,6 +3877,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/logs/output-level": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read the process-local log output level */
+        post: operations["LogViewerController_outputLevel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/logs/output-level/set": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change log output level until the process restarts */
+        post: operations["LogViewerController_setOutputLevel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/logs/stream": {
         parameters: {
             query?: never;
@@ -3720,7 +4154,7 @@ export interface components {
              */
             threadId: number;
             /**
-             * @description Optional recovery filter. Tombstones above this target message sequence are scanned but omitted.
+             * @description Optional current-message cutoff. Tombstones above this message sequence are omitted; scannedThrough is not an applied cursor.
              * @example 120
              */
             maxMessageSeq?: number;
@@ -3753,6 +4187,141 @@ export interface components {
              * @example 31
              */
             seq: number;
+        };
+        MessagePublicationReceiptDto: {
+            threadId: number;
+            /** @description Committed local message sequence, not a remote delivery acknowledgement. */
+            seq: number;
+            /** Format: uuid */
+            clientMessageId: string;
+        };
+        SendMessageResponseDto: {
+            message: components["schemas"]["MessagePublicationReceiptDto"];
+        };
+        SendMessageDto: {
+            /**
+             * @description Conversation (MessageThread) id
+             * @example 12
+             */
+            threadId: number;
+            /**
+             * @description Message content. PURE_TEXT uses a JSON envelope with text and an optional quote seq.
+             * @example {"text":"hello","quote":{"seq":31}}
+             */
+            content: string;
+            /**
+             * @description Direct-send content type (defaults to PURE_TEXT). Media uses /send-media + /upload*.
+             * @enum {string}
+             */
+            contentType?: "PURE_TEXT" | "LINK";
+            /**
+             * @description Local sequence of the message being quoted.
+             * @example 31
+             */
+            quoteTargetSeq?: number;
+            /**
+             * Format: uuid
+             * @description Required client-generated send-idempotency UUID. Retries return the original publication receipt.
+             * @example b3f4a1e2-1c2d-4e3f-8a9b-0c1d2e3f4a5b
+             */
+            clientMessageId: string;
+            /** @description Keep a completed LINK generation available for another selected destination. The final send must omit this flag. */
+            retainLinkGeneration?: boolean;
+        };
+        ContactCardTargetDto: {
+            account: string;
+            namespaceId: number;
+            profileRev: number;
+        };
+        SendContactCardDto: {
+            /**
+             * @description Destination conversation id
+             * @example 12
+             */
+            threadId: number;
+            target: components["schemas"]["ContactCardTargetDto"];
+            /**
+             * @description Local sequence of the message being quoted.
+             * @example 31
+             */
+            quoteTargetSeq?: number;
+            /** @description Client send-idempotency UUID */
+            clientMessageId: string;
+        };
+        ForwardSourceMessageDto: {
+            /**
+             * @description Source conversation id
+             * @example 8
+             */
+            threadId: number;
+            /**
+             * @description Source message seq within the conversation
+             * @example 31
+             */
+            seq: number;
+        };
+        SendForwardDto: {
+            /**
+             * @description Destination conversation id
+             * @example 12
+             */
+            threadId: number;
+            sourceMessages: components["schemas"]["ForwardSourceMessageDto"][];
+            /**
+             * @description DIRECT re-sends one message as the caller, retaining a FORWARD bundle without adding a layer; HISTORY creates a chat-record bundle.
+             * @enum {string}
+             */
+            mode: "DIRECT" | "HISTORY";
+            /**
+             * @description Local sequence of the message being quoted.
+             * @example 31
+             */
+            quoteTargetSeq?: number;
+            /** @description Client send-idempotency UUID */
+            clientMessageId: string;
+        };
+        StagedMediaResponseDto: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "STAGED";
+            /** Format: uuid */
+            clientMessageId: string;
+        };
+        PublishedMediaResponseDto: {
+            message: components["schemas"]["MessagePublicationReceiptDto"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "PUBLISHED";
+            /** Format: uuid */
+            clientMessageId: string;
+        };
+        SendMediaDto: {
+            /**
+             * @description Conversation (MessageThread) id
+             * @example 12
+             */
+            threadId: number;
+            /**
+             * @description Media content type being staged (PURE_TEXT uses /send-message directly). GALLERY is a multi-asset bundle of N files.
+             * @enum {string}
+             */
+            contentType: "IMAGE" | "FILE" | "VIDEO" | "AUDIO" | "GALLERY";
+            /** @description Client-generated UUID identifying this staged send. The same value is sent on the subsequent upload to promote it; retrying the stage is idempotent. */
+            clientMessageId: string;
+            /**
+             * @description Local sequence of the message being quoted.
+             * @example 31
+             */
+            quoteTargetSeq?: number;
+            /**
+             * @description Number of files in this batch. 1 for single-file types (the default); N (≤10) for GALLERY. Each file is uploaded separately sharing the same clientMessageId; the Nth upload promotes the batch.
+             * @default 1
+             */
+            fileCnt: number;
         };
         MessageAuthorAddressResponseDto: {
             /** @example alice */
@@ -3831,111 +4400,6 @@ export interface components {
              * @enum {string}
              */
             mediaStatus?: "ready" | "pending" | "downloading" | "failed";
-        };
-        SendMessageDto: {
-            /**
-             * @description Conversation (MessageThread) id
-             * @example 12
-             */
-            threadId: number;
-            /**
-             * @description Message content. PURE_TEXT uses a JSON envelope with text and an optional quote seq.
-             * @example {"text":"hello","quote":{"seq":31}}
-             */
-            content: string;
-            /**
-             * @description Direct-send content type (defaults to PURE_TEXT). Media uses /send-media + /upload*.
-             * @enum {string}
-             */
-            contentType?: "PURE_TEXT" | "LINK";
-            /**
-             * @description Local sequence of the message being quoted.
-             * @example 31
-             */
-            quoteTargetSeq?: number;
-            /**
-             * @description Client-generated UUID for send idempotency. Retrying a send with the same clientMessageId returns the original Message instead of creating a duplicate. Omit when retry identity is not required.
-             * @example b3f4a1e2-1c2d-4e3f-8a9b-0c1d2e3f4a5b
-             */
-            clientMessageId?: string;
-            /** @description Keep a completed LINK generation available for another selected destination. The final send must omit this flag. */
-            retainLinkGeneration?: boolean;
-        };
-        ContactCardTargetDto: {
-            account: string;
-            namespaceId: number;
-            profileRev: number;
-        };
-        SendContactCardDto: {
-            /**
-             * @description Destination conversation id
-             * @example 12
-             */
-            threadId: number;
-            target: components["schemas"]["ContactCardTargetDto"];
-            /**
-             * @description Local sequence of the message being quoted.
-             * @example 31
-             */
-            quoteTargetSeq?: number;
-            /** @description Client send-idempotency UUID */
-            clientMessageId: string;
-        };
-        ForwardSourceMessageDto: {
-            /**
-             * @description Source conversation id
-             * @example 8
-             */
-            threadId: number;
-            /**
-             * @description Source message seq within the conversation
-             * @example 31
-             */
-            seq: number;
-        };
-        SendForwardDto: {
-            /**
-             * @description Destination conversation id
-             * @example 12
-             */
-            threadId: number;
-            sourceMessages: components["schemas"]["ForwardSourceMessageDto"][];
-            /**
-             * @description DIRECT re-sends exactly one message as the caller; HISTORY creates a chat-record bundle.
-             * @enum {string}
-             */
-            mode: "DIRECT" | "HISTORY";
-            /**
-             * @description Local sequence of the message being quoted.
-             * @example 31
-             */
-            quoteTargetSeq?: number;
-            /** @description Client send-idempotency UUID */
-            clientMessageId: string;
-        };
-        SendMediaDto: {
-            /**
-             * @description Conversation (MessageThread) id
-             * @example 12
-             */
-            threadId: number;
-            /**
-             * @description Media content type being staged (PURE_TEXT uses /send-message directly). GALLERY is a multi-asset bundle of N files.
-             * @enum {string}
-             */
-            contentType: "IMAGE" | "FILE" | "VIDEO" | "AUDIO" | "GALLERY";
-            /** @description Client-generated UUID identifying this staged send. The same value is sent on the subsequent upload to promote it; retrying the stage is idempotent. */
-            clientMessageId: string;
-            /**
-             * @description Local sequence of the message being quoted.
-             * @example 31
-             */
-            quoteTargetSeq?: number;
-            /**
-             * @description Number of files in this batch. 1 for single-file types (the default); N (≤10) for GALLERY. Each file is uploaded separately sharing the same clientMessageId; the Nth upload promotes the batch.
-             * @default 1
-             */
-            fileCnt: number;
         };
         MessageHistoryGapDto: {
             /**
@@ -4044,11 +4508,15 @@ export interface components {
             status: "LIVE" | "USER_RETRACTION" | "MODERATION_REMOVAL";
             text?: string;
         };
+        ThreadAuthorDto: {
+            account: string;
+            namespaceId: number;
+        };
         ThreadFeedStateDto: {
             /** @enum {string} */
             type: "P2P" | "GROUP";
             publisherNamespaceId: number;
-            /** Viewer home namespace in the group origin space; null for P2P or unknown binding. */
+            /** @description Viewer home namespace in the group origin space; null for P2P or unknown binding */
             selfMentionNamespaceId: number | null;
             /** @enum {string} */
             conversationState: "ACTIVE" | "READ_ONLY";
@@ -4067,9 +4535,8 @@ export interface components {
              */
             threadId: number;
             messageEndSeq: number;
-            tombstoneEndSeq: number;
-            /** @example 42 */
-            groupMetaFeedEndId: string | null;
+            /** @description Author of messageEndSeq; required and non-null for a nonzero head, omitted at zero */
+            author?: components["schemas"]["ThreadAuthorDto"];
             joinRequestEndFeedId: number;
             joinRequestReadFeedId: number;
             groupInviteEndFeedId: number;
@@ -4232,10 +4699,6 @@ export interface components {
              */
             client: "app" | "web" | "desktop";
         };
-        LogoutDto: {
-            /** @description Session token to revoke (the per-device credential). */
-            sessionToken?: string;
-        };
         ChangePasswordDto: {
             /**
              * @description Current password
@@ -4372,6 +4835,11 @@ export interface components {
              * @example 5
              */
             profileNamespaceId?: number;
+            /**
+             * @description Mandatory root public key when using the VOUCH path. Contact cards must carry it so resolving never degrades to a naked domain trust decision.
+             * @example AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+             */
+            publicKey?: string;
         };
         RegisterDto: {
             /**
@@ -4384,6 +4852,27 @@ export interface components {
              * @example P@ssw0rd
              */
             password: string;
+        };
+        GroupMemberQueryItemDto: {
+            account: string;
+            publisherNamespaceId: number;
+            profileNamespaceId: number;
+            profileRev: number;
+            /** @enum {string} */
+            role: "OWNER" | "ADMIN" | "MEMBER";
+        };
+        GroupMemberQueryPageDto: {
+            items: components["schemas"]["GroupMemberQueryItemDto"][];
+            nextCursor: string | null;
+        };
+        QueryGroupMembersDto: {
+            threadId: number;
+            search?: string;
+            /** @default false */
+            excludeSelf: boolean;
+            /** @default 50 */
+            take: number;
+            cursor?: string | null;
         };
         CreateGroupResponseDto: {
             /**
@@ -4414,7 +4903,14 @@ export interface components {
              */
             description?: string;
         };
+        RequestSnapshotDto: {
+            /** @description Send-time target display name */
+            displayName: string;
+            /** @description Retained avatar reference, or null */
+            avatar: string | null;
+        };
         GroupInviteAddressDto: {
+            snapshot: components["schemas"]["RequestSnapshotDto"];
             /** @example alice */
             account: string;
             /**
@@ -4433,21 +4929,12 @@ export interface components {
             groupId: number;
         };
         QueryGroupJoinRequestsDto: {
-            /**
-             * @description Group id
-             * @example 12
-             */
-            groupId: number;
-            /**
-             * @description Exclusive projection feed cursor. Omit for the newest page.
-             * @example 123
-             */
-            before?: number;
-            /**
-             * @description Page size (1-50)
-             * @default 20
-             */
+            /** @description Exclusive request ID; omit for newest page */
+            before?: string;
+            /** @default 20 */
             take: number;
+            /** @example 12 */
+            groupId: number;
         };
         ReadGroupJoinRequestsDto: {
             /**
@@ -4467,23 +4954,25 @@ export interface components {
              * @example 12
              */
             groupId: number;
+            /** @example 42 */
+            requestId: string;
             /**
-             * @description Member account
-             * @example alice
+             * @description Optional decision note (≤255 chars)
+             * @example Welcome
              */
-            account: string;
-            /**
-             * @description Member identity namespace id
-             * @example 7
-             */
-            namespaceId: number;
+            note?: string;
         };
-        GroupIdDto: {
+        RequestDecisionDto: {
             /**
-             * @description Group id
-             * @example 12
+             * @description Exact request round ID
+             * @example 42
              */
-            groupId: number;
+            requestId: string;
+            /**
+             * @description Optional decision note (≤255 chars)
+             * @example See you there
+             */
+            note?: string;
         };
         SetGroupAnnouncementDto: {
             /**
@@ -4502,6 +4991,18 @@ export interface components {
             groupId: number;
             announcementFeedId: number;
         };
+        LeaveGroupDto: {
+            /**
+             * @description Group id
+             * @example 12
+             */
+            groupId: number;
+            /**
+             * @description Optional leave note (≤255 chars)
+             * @example Leaving the group
+             */
+            note?: string;
+        };
         DurableTaskAcceptedDto: {
             /**
              * @description Durable task ID
@@ -4510,6 +5011,13 @@ export interface components {
             taskId: string;
             /** @enum {string} */
             status: "PENDING";
+        };
+        GroupIdDto: {
+            /**
+             * @description Group id
+             * @example 12
+             */
+            groupId: number;
         };
         KickGroupDto: {
             /**
@@ -4527,6 +5035,11 @@ export interface components {
              * @example 7
              */
             namespaceId: number;
+            /**
+             * @description Optional kick note (≤255 chars)
+             * @example Removed by admin
+             */
+            note?: string;
         };
         TransferGroupDto: {
             /**
@@ -4591,23 +5104,28 @@ export interface components {
             description?: string;
         };
         ReadRelationshipRequestsDto: {
-            /**
-             * @description Highest client state-feed id durably applied before relationship requests were viewed
-             * @example 1234
-             */
-            readThroughFeedId: number;
+            /** @example 42 */
+            requestReadId: string;
+        };
+        QueryRelationshipRequestsDto: {
+            /** @description Exclusive request ID; omit for newest page */
+            before?: string;
+            /** @default 20 */
+            take: number;
+            /** @enum {string} */
+            bucket: "RECEIVED" | "SENT";
         };
         RevokeRelationshipDto: {
             /**
-             * @description Peer user or group account
-             * @example alice
+             * @description P2P thread id
+             * @example 12
              */
-            account: string;
+            threadId: number;
             /**
-             * @description Peer identity namespace id.
-             * @example 7
+             * @description Optional revocation note (≤255 chars)
+             * @example Goodbye
              */
-            namespaceId: number;
+            note?: string;
         };
         RequestRelationshipDto: {
             /**
@@ -4625,19 +5143,19 @@ export interface components {
              * @example Hi from the conference
              */
             note?: string;
-            /** @description Untrusted pending-card display snapshot. */
-            displayName?: string;
-            /** @description Untrusted pending-card avatar Base64 data URL. */
-            avatar?: string;
+            snapshot: components["schemas"]["RequestSnapshotDto"];
         };
         AcceptRelationshipDto: {
-            /** @description Peer user or group account */
-            account: string;
             /**
-             * @description Peer identity namespace id.
-             * @example 7
+             * @description Exact request round ID
+             * @example 42
              */
-            namespaceId: number;
+            requestId: string;
+            /**
+             * @description Optional decision note (≤255 chars)
+             * @example See you there
+             */
+            note?: string;
         };
         RegisterDeviceResultDto: {
             sessionId: number;
@@ -4772,6 +5290,8 @@ export interface components {
              * @enum {string}
              */
             kind: "offer" | "answer" | "ice" | "video-state";
+            /** @description Required only for answer: the original offer signal ID. */
+            inReplyTo?: string;
             /** @description Opaque WebRTC payload (SDP / ICE candidate JSON). Relayed verbatim, never persisted. */
             payload: string;
         };
@@ -4797,6 +5317,72 @@ export interface components {
             /** @description Existing owned generation offered to the server for reuse during a user-triggered retry */
             generationId?: string;
         };
+        PendingUploadSessionDto: {
+            id: string;
+            /** Format: uuid */
+            partId: string;
+            position: number;
+            originalName: string;
+            mimeType: string;
+            totalBytes: number;
+            offset: number | null;
+            chunkSize: number;
+            errorReason?: string;
+            /** @description File result; ready bytes alone do not imply message publication. */
+            result?: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "PENDING";
+            /** @enum {string} */
+            phase: "UPLOADING" | "COMPLETING";
+        };
+        FailedUploadSessionDto: {
+            id: string;
+            /** Format: uuid */
+            partId: string;
+            position: number;
+            originalName: string;
+            mimeType: string;
+            totalBytes: number;
+            offset: number | null;
+            chunkSize: number;
+            errorReason?: string;
+            /** @description File result; ready bytes alone do not imply message publication. */
+            result?: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "FAILED";
+        };
+        CompletedUploadSessionDto: {
+            id: string;
+            /** Format: uuid */
+            partId: string;
+            position: number;
+            originalName: string;
+            mimeType: string;
+            totalBytes: number;
+            offset: number | null;
+            chunkSize: number;
+            errorReason?: string;
+            /** @description File result; ready bytes alone do not imply message publication. */
+            result?: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "COMPLETED";
+            message: components["schemas"]["MessagePublicationReceiptDto"];
+        };
         InitResumableUploadDto: {
             clientMessageId: string;
             /** @description Stable UUID for this logical file within the message batch */
@@ -4809,6 +5395,38 @@ export interface components {
             totalBytes: number;
         };
         Buffer: Record<string, never>;
+        UnsentCompletedResponseDto: {
+            /** Format: uuid */
+            clientMessageId: string;
+            /** @enum {boolean} */
+            sent: false;
+            /** @enum {number} */
+            completed: 0;
+        };
+        SentCompletedResponseDto: {
+            message: components["schemas"]["MessagePublicationReceiptDto"];
+            /** Format: uuid */
+            clientMessageId: string;
+            /** @enum {boolean} */
+            sent: true;
+            completed: number;
+        };
+        NetworkTargetDto: {
+            /**
+             * @description Federation domain only; the HTTPS host and port are discovered through SOMFP SRV.
+             * @example example.com
+             */
+            target: string;
+        };
+        NetworkIpProbeDto: {
+            /** @enum {string} */
+            source: "ip-sb" | "ipify" | "ident-me";
+            /** @enum {number} */
+            family: 4 | 6;
+        };
+        SecurityAssertionDto: Record<string, never>;
+        AdminChangePasswordDto: Record<string, never>;
+        AdminSetInitialPasswordDto: Record<string, never>;
         AdminLoginDto: {
             /**
              * @description Admin account
@@ -4925,7 +5543,6 @@ export interface components {
         AdminSetQuotaDto: {
             /** @description Maximum bytes per attachment; null inherits, zero disables new attachments. */
             maxFileBytes?: number | null;
-            dailySignalLimit?: number | null;
             /**
              * @description Messages/day (null = default)
              * @example 5000
@@ -4936,6 +5553,8 @@ export interface components {
              * @example 100
              */
             dailyRequestLimit?: Record<string, never>;
+            /** @description Daily call budget (null = default) */
+            dailySignalLimit?: Record<string, never>;
             /**
              * @description File items/day — all file types (image/video/audio/file) + bundles count +1 each (null = default)
              * @example 500
@@ -4970,6 +5589,30 @@ export interface components {
              * @example alice
              */
             account?: string;
+        };
+        AdminListUserSessionsDto: {
+            /**
+             * @description Number of records to skip (optional)
+             * @example 0
+             */
+            skip?: number;
+            /**
+             * @description Number of records to take (optional)
+             * @example 20
+             */
+            take?: number;
+            /**
+             * @description Filter by user id (optional)
+             * @example 1
+             */
+            userId?: number;
+            /**
+             * @description Filter by IP (optional)
+             * @example 1.2.3.4
+             */
+            ip?: string;
+            /** @enum {string} */
+            client?: "app" | "web" | "desktop";
         };
         AdminListSessionsDto: {
             /**
@@ -5031,7 +5674,6 @@ export interface components {
             dailyMsgLimit: number;
             dailyRequestLimit: number;
             dailyFileLimit: number;
-            /** @example 1073741824 */
             dailyFileBytesLimit: number;
         };
         FederationHttpLimitsDto: {
@@ -5082,7 +5724,7 @@ export interface components {
              */
             search?: string;
             /**
-             * @description Filter by lifecycle: unrecognized | establishing | available | degraded | halted
+             * @description Filter by runtime status: unrecognized | establishing | available | cooldown | degraded | halted
              * @example available
              */
             status?: string;
@@ -5092,9 +5734,13 @@ export interface components {
              */
             namespaceId?: number;
         };
-        AdminFederationResetDto: {
+        AdminFederationReviewApproveDto: {
+            /** @enum {string} */
+            resolution?: "new-peer" | "replace-identity";
+        };
+        AdminFederationRetireDto: {
             /**
-             * @description Type the federation domain again to confirm reset
+             * @description Type the federation domain again to confirm retirement
              * @example peer.example
              */
             confirmDomain: string;
@@ -5124,13 +5770,13 @@ export interface components {
             note?: string;
         };
         AdminContinueQuotaDto: {
-            addRequest?: number;
-            addSignal?: number;
             /**
              * @description Additional messages granted for today
              * @example 1000
              */
             addMsg?: number;
+            addRequest?: number;
+            addSignal?: number;
             /**
              * @description Additional file count granted for today
              * @example 100
@@ -5142,6 +5788,11 @@ export interface components {
              */
             addFileBytes?: number;
         };
+        MediaFilesDto: Record<string, never>;
+        MediaDigestDto: Record<string, never>;
+        MediaPageDto: Record<string, never>;
+        MediaBatchesDto: Record<string, never>;
+        CleanTemporaryGarbageDto: Record<string, never>;
         AdminAuditQueryDto: {
             /** @default 0 */
             skip: number;
@@ -5151,35 +5802,23 @@ export interface components {
             action?: string;
             /** @description Scope to one actor */
             adminId?: number;
+            /** @description Inclusive ISO 8601 start time */
+            from?: string;
+            /** @description Exclusive ISO 8601 end time */
+            to?: string;
             /**
              * @description Filter by lifecycle state
              * @enum {string}
              */
             status?: "STARTED" | "SUCCEEDED" | "FAILED";
         };
-        AdminManageListDto: {
-            /** @default 0 */
-            skip: number;
-            /** @default 50 */
-            take: number;
-            /** @description Fuzzy search by linked user account (optional) */
-            search?: string;
-        };
-        AdminCreateDto: {
-            /**
-             * @description Id of the User to promote
-             * @example 42
-             */
-            userId: number;
-            /**
-             * @description Initial role
-             * @enum {string}
-             */
-            role: "SUPER_ADMIN" | "ADMIN" | "VIEWER";
+        AdminAuditDetailDto: {
+            /** @description Audit record ID as a decimal string */
+            id: string;
         };
         AdminSetRoleDto: {
             /** @enum {string} */
-            role: "SUPER_ADMIN" | "ADMIN" | "VIEWER";
+            role: "ADMIN" | "VIEWER";
         };
         AdminGroupsListDto: {
             /** @default 0 */
@@ -5189,6 +5828,7 @@ export interface components {
             /** @description Fuzzy search by group account / name */
             search?: string;
         };
+        SecurityProofDto: Record<string, never>;
         TwoFactorSetupVerifyDto: {
             /** @description Pending setup token from POST admin/2fa/setup */
             pendingToken: string;
@@ -5198,47 +5838,7 @@ export interface components {
              */
             code: string;
         };
-        TwoFactorDisableDto: {
-            /**
-             * @description Current password
-             * @example P@ssw0rd
-             */
-            password: string;
-            /**
-             * @description 6-digit TOTP
-             * @example 123456
-             */
-            code?: string;
-            /**
-             * @description A single-use backup code
-             * @example ABCD-EFGH
-             */
-            backupCode?: string;
-        };
-        TwoFactorRegenerateDto: {
-            /**
-             * @description 6-digit TOTP
-             * @example 123456
-             */
-            code?: string;
-            /**
-             * @description A single-use backup code
-             * @example ABCD-EFGH
-             */
-            backupCode?: string;
-        };
-        WebAuthnRegBeginDto: {
-            /**
-             * @description Current password (re-auth required to enroll a passkey)
-             * @example P@ssw0rd
-             */
-            password: string;
-            /**
-             * @description Optional label for this passkey (≤64)
-             * @example MacBook Touch ID
-             */
-            nickname?: string;
-        };
+        SecurityEnrollmentDto: Record<string, never>;
         WebAuthnRegFinishDto: {
             /** @description Pending token from POST admin/webauthn/registration/begin */
             pendingToken: string;
@@ -5265,6 +5865,10 @@ export interface components {
              * @example alice
              */
             search?: string;
+        };
+        AdminLogOutputLevelDto: {
+            /** @enum {string} */
+            level: "trace" | "debug" | "info" | "warn" | "error" | "fatal";
         };
         AdminLogHistoryDto: {
             /**
@@ -5409,7 +6013,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiResult"] & {
-                        data?: components["schemas"]["MessageResponseDto"];
+                        data?: components["schemas"]["SendMessageResponseDto"];
                     };
                 };
             };
@@ -5434,7 +6038,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiResult"] & {
-                        data?: components["schemas"]["MessageResponseDto"];
+                        data?: components["schemas"]["SendMessageResponseDto"];
                     };
                 };
             };
@@ -5459,7 +6063,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiResult"] & {
-                        data?: components["schemas"]["MessageResponseDto"];
+                        data?: components["schemas"]["SendMessageResponseDto"];
                     };
                 };
             };
@@ -5503,7 +6107,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiResult"] & {
-                        data?: components["schemas"]["MessageResponseDto"];
+                        data?: components["schemas"]["StagedMediaResponseDto"] | components["schemas"]["PublishedMediaResponseDto"];
                     };
                 };
             };
@@ -5789,11 +6393,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["LogoutDto"];
-            };
-        };
+        requestBody?: never;
         responses: {
             200: {
                 headers: {
@@ -6049,7 +6649,6 @@ export interface operations {
                 threadId: string;
                 account: string;
                 namespaceId: string;
-                mode: string;
                 after: string;
                 take: string;
                 through: string;
@@ -6104,6 +6703,8 @@ export interface operations {
                 publisherNamespaceId?: number;
                 /** @description Namespace id of the profile within the publisher's namespace space (0 = the publisher itself). Required together with publisherNamespaceId for VOUCH-based resolve; absent degrades to PIN. */
                 profileNamespaceId?: number;
+                /** @description Mandatory root public key when using the VOUCH path. Contact cards must carry it so resolving never degrades to a naked domain trust decision. */
+                publicKey?: string;
             };
             header?: never;
             path?: never;
@@ -6156,12 +6757,37 @@ export interface operations {
             };
         };
         responses: {
-            /** @description READY carries the binding (possibly an expired placeholder); PENDING means no local row exists — a tomb was planted and a background refresh was scheduled. */
+            /** @description READY carries a usable binding or an authoritative local answer; PENDING means in-memory fetch work was created or joined. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    GroupController_queryMembers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueryGroupMembersDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResult"] & {
+                        data?: components["schemas"]["GroupMemberQueryPageDto"];
+                    };
+                };
             };
         };
     };
@@ -6346,7 +6972,49 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["GroupIdDto"];
+                "application/json": components["schemas"]["RequestDecisionDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    GroupController_declineGroupInvitation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestDecisionDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    GroupController_withdrawGroupApplication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestDecisionDto"];
             };
         };
         responses: {
@@ -6409,7 +7077,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["GroupIdDto"];
+                "application/json": components["schemas"]["LeaveGroupDto"];
             };
         };
         responses: {
@@ -6540,6 +7208,69 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ReadRelationshipRequestsDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    RelationshipController_queryRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueryRelationshipRequestsDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    RelationshipController_rejectRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestDecisionDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    RelationshipController_withdrawRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestDecisionDto"];
             };
         };
         responses: {
@@ -7173,7 +7904,31 @@ export interface operations {
             };
         };
     };
-    WellKnownController_getWellKnown: {
+    MessageHistoryIntervalController_historyInterval: {
+        parameters: {
+            query: {
+                /** @description Conversation (MessageThread) id */
+                threadId: number;
+                /** @description Local Message.seq lower bound, exclusive */
+                left: number;
+                /** @description Local Message.seq upper bound, inclusive */
+                right: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    DiscoveryController_getDiscoveryDocument: {
         parameters: {
             query?: never;
             header?: never;
@@ -7609,7 +8364,11 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ApiResult"] & {
+                        data?: components["schemas"]["PendingUploadSessionDto"] | components["schemas"]["FailedUploadSessionDto"] | components["schemas"]["CompletedUploadSessionDto"];
+                    };
+                };
             };
         };
     };
@@ -7628,7 +8387,11 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ApiResult"] & {
+                        data?: components["schemas"]["PendingUploadSessionDto"] | components["schemas"]["FailedUploadSessionDto"] | components["schemas"]["CompletedUploadSessionDto"];
+                    };
+                };
             };
         };
     };
@@ -7651,7 +8414,11 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ApiResult"] & {
+                        data?: components["schemas"]["PendingUploadSessionDto"] | components["schemas"]["FailedUploadSessionDto"] | components["schemas"]["CompletedUploadSessionDto"];
+                    };
+                };
             };
         };
     };
@@ -7670,7 +8437,34 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ApiResult"] & {
+                        data?: components["schemas"]["PendingUploadSessionDto"] | components["schemas"]["FailedUploadSessionDto"] | components["schemas"]["CompletedUploadSessionDto"];
+                    };
+                };
+            };
+        };
+    };
+    UploadController_retryResumable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResult"] & {
+                        data?: components["schemas"]["PendingUploadSessionDto"] | components["schemas"]["FailedUploadSessionDto"] | components["schemas"]["CompletedUploadSessionDto"];
+                    };
+                };
             };
         };
     };
@@ -7689,7 +8483,11 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ApiResult"] & {
+                        data?: components["schemas"]["PendingUploadSessionDto"] | components["schemas"]["FailedUploadSessionDto"] | components["schemas"]["CompletedUploadSessionDto"];
+                    };
+                };
             };
         };
     };
@@ -7727,7 +8525,11 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ApiResult"] & {
+                        data?: components["schemas"]["UnsentCompletedResponseDto"] | components["schemas"]["SentCompletedResponseDto"];
+                    };
+                };
             };
         };
     };
@@ -7739,6 +8541,162 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AdminNetworkController_localInformation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AdminNetworkController_diagnose: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetworkTargetDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AdminNetworkController_networkInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AdminNetworkController_probe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetworkIpProbeDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AccountSecurityController_current: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AccountSecurityController_assertion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecurityAssertionDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AccountSecurityController_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminChangePasswordDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AccountSecurityController_setInitialPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminSetInitialPasswordDto"];
+            };
+        };
         responses: {
             200: {
                 headers: {
@@ -8277,7 +9235,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AdminListSessionsDto"];
+                "application/json": components["schemas"]["AdminListUserSessionsDto"];
             };
         };
         responses: {
@@ -8730,25 +9688,6 @@ export interface operations {
             };
         };
     };
-    AdminFederationController_predecessorCheck: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     AdminFederationController_approveIdentityReview: {
         parameters: {
             query?: never;
@@ -8758,7 +9697,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminFederationReviewApproveDto"];
+            };
+        };
         responses: {
             200: {
                 headers: {
@@ -8787,7 +9730,7 @@ export interface operations {
             };
         };
     };
-    AdminFederationController_resetPreview: {
+    AdminFederationController_retirePreview: {
         parameters: {
             query?: never;
             header?: never;
@@ -8806,7 +9749,7 @@ export interface operations {
             };
         };
     };
-    AdminFederationController_resetPeer: {
+    AdminFederationController_retirePeer: {
         parameters: {
             query?: never;
             header?: never;
@@ -8817,7 +9760,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AdminFederationResetDto"];
+                "application/json": components["schemas"]["AdminFederationRetireDto"];
             };
         };
         responses: {
@@ -9058,11 +10001,97 @@ export interface operations {
             };
         };
     };
+    MediaTransferAdminController_files: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaFilesDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    MediaTransferAdminController_temporary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaFilesDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    MediaTransferAdminController_cleanTemporary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaDigestDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     MediaTransferAdminController_activeUploads: {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaPageDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    MediaTransferAdminController_stopUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -9075,7 +10104,7 @@ export interface operations {
             };
         };
     };
-    MediaTransferAdminController_abortUpload: {
+    MediaTransferAdminController_retryUpload: {
         parameters: {
             query?: never;
             header?: never;
@@ -9099,6 +10128,29 @@ export interface operations {
             query?: never;
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaBatchesDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    MediaTransferAdminController_stopDownload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batchId: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -9130,7 +10182,49 @@ export interface operations {
             };
         };
     };
-    DashboardController_summary: {
+    MediaTransferAdminController_reclaim: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaDigestDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    MediaTransferAdminController_stopPhysicalDownload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaDigestDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    MediaTransferAdminController_stream: {
         parameters: {
             query?: never;
             header?: never;
@@ -9147,7 +10241,45 @@ export interface operations {
             };
         };
     };
-    DashboardController_mediaStats: {
+    TemporaryGarbageAdminController_scan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    TemporaryGarbageAdminController_clean: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CleanTemporaryGarbageDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    DashboardController_summary: {
         parameters: {
             query?: never;
             header?: never;
@@ -9185,7 +10317,24 @@ export interface operations {
             };
         };
     };
-    AdminManageController_list: {
+    AuditController_actions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AuditController_detail: {
         parameters: {
             query?: never;
             header?: never;
@@ -9194,7 +10343,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AdminManageListDto"];
+                "application/json": components["schemas"]["AdminAuditDetailDto"];
             };
         };
         responses: {
@@ -9206,18 +10355,16 @@ export interface operations {
             };
         };
     };
-    AdminManageController_create: {
+    AdminManageController_grantViewer: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                id: number;
+            };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AdminCreateDto"];
-            };
-        };
+        requestBody?: never;
         responses: {
             200: {
                 headers: {
@@ -9352,7 +10499,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecurityProofDto"];
+            };
+        };
         responses: {
             200: {
                 headers: {
@@ -9392,7 +10543,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["TwoFactorDisableDto"];
+                "application/json": components["schemas"]["SecurityProofDto"];
             };
         };
         responses: {
@@ -9413,7 +10564,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["TwoFactorRegenerateDto"];
+                "application/json": components["schemas"]["SecurityProofDto"];
             };
         };
         responses: {
@@ -9451,7 +10602,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["WebAuthnRegBeginDto"];
+                "application/json": components["schemas"]["SecurityEnrollmentDto"];
             };
         };
         responses: {
@@ -9533,7 +10684,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecurityProofDto"];
+            };
+        };
         responses: {
             200: {
                 headers: {
@@ -9619,10 +10774,47 @@ export interface operations {
             };
         };
     };
+    LogViewerController_outputLevel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    LogViewerController_setOutputLevel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminLogOutputLevelDto"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     LogViewerController_stream: {
         parameters: {
             query: {
-                level: string;
                 scope: string;
                 taskId: string;
             };

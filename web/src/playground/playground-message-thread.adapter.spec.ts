@@ -144,6 +144,7 @@ describe('PlaygroundMessageThreadAdapter', () => {
     const sender = state.rosters.get(PLAYGROUND_TEAM_THREAD_ID)![0];
     state.groupLive$.next({
       threadId: PLAYGROUND_TEAM_THREAD_ID,
+      seq: 101,
       sender,
       contentType: 'PURE_TEXT',
       content: stringifyTextMessageContent({
@@ -192,6 +193,7 @@ describe('PlaygroundMessageThreadAdapter', () => {
     const sender = state.rosters.get(PLAYGROUND_TEAM_THREAD_ID)![1];
     state.groupLive$.next({
       threadId: PLAYGROUND_TEAM_THREAD_ID,
+      seq: 101,
       sender,
       contentType: 'PURE_TEXT',
       content: stringifyTextMessageContent({ text: 'ticker body' }),
@@ -401,11 +403,158 @@ describe('PlaygroundMessageThreadAdapter', () => {
     expect(await second.loadWindow({ kind: 'latest', count: 50 })).toEqual([]);
   });
 
+  it('returns the exact sent sequence and projects it independently of the head', async () => {
+    const state = TestBed.inject(PlaygroundSocialState);
+    state.initialize();
+    const adapter = makeAdapter();
+    adapter.itemCount.set(10);
+    adapter.confirmDelay.set(0);
+    adapter.opponentPushCount.set(0);
+    const thread = state.conversations
+      .items()
+      .find((item) => item.threadId === 1)!;
+    adapter.createSource(thread, 0);
+    state.conversations.applyThreadMeta(1, {
+      messageEndSeq: 900,
+      lastMessageSeq: null,
+    });
+    const request = {
+      threadId: 1,
+      clientMessageId: 'exact',
+      item: {
+        type: 'PURE_TEXT' as const,
+        content: stringifyTextMessageContent({ text: 'Exact preview' }),
+      },
+    };
+    const response = await adapter.sendIntent(request);
+    expect(response.data?.message).toEqual({
+      threadId: 1,
+      seq: 11,
+      clientMessageId: 'exact',
+    });
+    const updated = state.conversations
+      .items()
+      .find((item) => item.threadId === 1)!;
+    expect(updated.lastMessageSeq).toBe(11);
+    expect(updated.lastMessagePreview).toBe('Exact preview');
+    expect(updated.messageEndSeq).toBe(900);
+    expect((await adapter.sendIntent(request)).data).toEqual(response.data);
+    expect(
+      (await adapter.sendIntent({ ...request, clientMessageId: 'next' })).data
+        ?.message.seq,
+    ).toBe(12);
+  });
+
+  it('distinguishes prepared parts, partial publication, and idempotent published retries', async () => {
+    const adapter = makeAdapter();
+    const stage = {
+      threadId: 1,
+      clientMessageId: 'gallery',
+      contentType: 'GALLERY' as const,
+      fileCnt: 3,
+    };
+    expect((await firstValueFrom(adapter.stageMedia(stage))).data).toEqual({
+      status: 'STAGED',
+      clientMessageId: 'gallery',
+    });
+    expect(
+      (await firstValueFrom(adapter.sendCompletedUploadBatch('gallery'))).data,
+    ).toEqual({ clientMessageId: 'gallery', sent: false, completed: 0 });
+    const file = new File(['file'], 'part.txt');
+    const identity = {
+      clientMessageId: 'gallery',
+      partId: 'first',
+      position: 0,
+      intent: 'FILE' as const,
+    };
+    const prepared = await firstValueFrom(
+      adapter.uploadPart<{ url: string }>(file, identity),
+    );
+    expect(prepared.data?.status).toBe('PREPARED');
+    expect(prepared.data).not.toHaveProperty('message');
+    const partial = (
+      await firstValueFrom(adapter.sendCompletedUploadBatch('gallery'))
+    ).data;
+    expect(partial).toEqual({
+      clientMessageId: 'gallery',
+      sent: true,
+      completed: 1,
+      message: { threadId: 1, seq: 1, clientMessageId: 'gallery' },
+    });
+    const retriedStage = (await firstValueFrom(adapter.stageMedia(stage))).data;
+    expect(retriedStage).toEqual({
+      status: 'PUBLISHED',
+      clientMessageId: 'gallery',
+      message: { threadId: 1, seq: 1, clientMessageId: 'gallery' },
+    });
+    const retriedPart = (
+      await firstValueFrom(adapter.uploadPart<{ url: string }>(file, identity))
+    ).data;
+    expect(retriedPart?.status).toBe('PUBLISHED');
+    expect(retriedPart?.result).toEqual(prepared.data?.result);
+    expect(
+      (await firstValueFrom(adapter.sendCompletedUploadBatch('gallery'))).data,
+    ).toEqual(partial);
+    URL.revokeObjectURL(prepared.data!.result.url);
+  });
+
+  it('publishes the last gallery part once and does not acknowledge a failed upload', async () => {
+    const adapter = makeAdapter();
+    const stage = {
+      threadId: 1,
+      clientMessageId: 'auto-gallery',
+      contentType: 'GALLERY' as const,
+      fileCnt: 2,
+    };
+    await firstValueFrom(adapter.stageMedia(stage));
+    const file = new File(['file'], 'part.txt');
+    const identity = {
+      clientMessageId: stage.clientMessageId,
+      partId: 'first',
+      position: 0,
+      intent: 'FILE' as const,
+    };
+    adapter.sendError.set(true);
+    const failed = await firstValueFrom(adapter.uploadPart(file, identity));
+    expect(failed.code).not.toBe(0);
+    expect(failed.data).toBeUndefined();
+    adapter.sendError.set(false);
+    const first = (
+      await firstValueFrom(adapter.uploadPart<{ url: string }>(file, identity))
+    ).data!;
+    expect(first.status).toBe('PREPARED');
+    const last = (
+      await firstValueFrom(
+        adapter.uploadPart<{ url: string }>(file, {
+          ...identity,
+          partId: 'last',
+          position: 1,
+        }),
+      )
+    ).data!;
+    expect(last.status).toBe('PUBLISHED');
+    if (last.status !== 'PUBLISHED') throw new Error('expected publication');
+    expect(last.message).toEqual({
+      threadId: 1,
+      seq: 1,
+      clientMessageId: stage.clientMessageId,
+    });
+    URL.revokeObjectURL(first.result.url);
+    URL.revokeObjectURL(last.result.url);
+  });
+
   it('completes mock uploads without an HTTP transport', async () => {
     const adapter = makeAdapter();
     const file = new File(['image'], 'sample.png', { type: 'image/png' });
     let loaded = 0;
 
+    await firstValueFrom(
+      adapter.stageMedia({
+        threadId: 1,
+        clientMessageId: 'media-1',
+        contentType: 'IMAGE',
+      }),
+    );
     const result = await firstValueFrom(
       adapter.uploadPart<{
         url: string;
@@ -422,8 +571,16 @@ describe('PlaygroundMessageThreadAdapter', () => {
     );
 
     expect(result.code).toBe(0);
-    expect(result.data?.url).toContain('blob:');
+    expect(result.data?.status).toBe('PUBLISHED');
+    expect(result.data?.result.url).toContain('blob:');
+    if (result.data?.status !== 'PUBLISHED')
+      throw new Error('expected publication');
+    expect(result.data.message).toEqual({
+      threadId: 1,
+      seq: 1,
+      clientMessageId: 'media-1',
+    });
     expect(loaded).toBe(file.size);
-    URL.revokeObjectURL(result.data!.url);
+    URL.revokeObjectURL(result.data.result.url);
   });
 });

@@ -2,6 +2,7 @@ import { HttpResponse, HttpEventType, HttpHeaders } from '@angular/common/http';
 import { firstValueFrom, of } from 'rxjs';
 import { WebUploadTransport } from './web-upload-transport';
 
+const receipt = { threadId: 7, seq: 9, clientMessageId: 'message' };
 const identity = {
   clientMessageId: 'message',
   partId: 'part',
@@ -18,7 +19,7 @@ const state = (
   id: '1',
   totalBytes: 4,
   status,
-  ...(phase === undefined ? {} : { phase }),
+  ...(status === 'COMPLETED' ? { message: receipt } : {}),  ...(phase === undefined ? {} : { phase }),
   offset,
   chunkSize: 4,
 });
@@ -51,7 +52,7 @@ function harness(
 describe('resumable upload contract', () => {
   it('continues a pending upload at the authoritative offset without retry', async () => {
     const h = harness(state(), state('PENDING', 2));
-    await expect(h.run()).resolves.toMatchObject({ data: { digest: 'done' } });
+    await expect(h.run()).resolves.toMatchObject({ data: { status: 'PUBLISHED', result: { digest: 'done' }, message: receipt } });
     expect(h.post.mock.calls.map(([url]) => url.split('/').pop())).toEqual(['init', 'complete']);
     expect(h.put.mock.calls[0][1].size).toBe(2);
     const options = h.put.mock.calls[0][2] as { headers: HttpHeaders };
@@ -99,7 +100,7 @@ describe('resumable upload contract', () => {
         state('PENDING', 2),
       );
       await expect(h.run()).resolves.toMatchObject({
-        data: { digest: 'done' },
+        data: { status: 'PUBLISHED', result: { digest: 'done' }, message: receipt },
       });
       expect(h.post.mock.calls.map(([url]) => url.split('/').pop())).toEqual([
         'init',
@@ -161,7 +162,7 @@ describe('resumable upload contract', () => {
       result: { digest: 'done' },
     };
     const h = harness(completed);
-    await expect(h.run()).resolves.toMatchObject({ data: completed.result });
+    await expect(h.run()).resolves.toMatchObject({ data: { status: 'PUBLISHED', result: completed.result, message: receipt } });
     expect(h.get).not.toHaveBeenCalled();
     expect(h.put).not.toHaveBeenCalled();
     const retry = harness(
@@ -170,7 +171,7 @@ describe('resumable upload contract', () => {
       completed,
     );
     await expect(retry.run()).resolves.toMatchObject({
-      data: completed.result,
+      data: { status: 'PUBLISHED', result: completed.result, message: receipt },
     });
     expect(retry.post).toHaveBeenCalledTimes(2);
     expect(retry.put).not.toHaveBeenCalled();
@@ -178,7 +179,7 @@ describe('resumable upload contract', () => {
 
   it('completes COMPLETING without requiring an offset or writing', async () => {
     const h = harness(state('PENDING', null, 'COMPLETING'));
-    await expect(h.run()).resolves.toMatchObject({ data: { digest: 'done' } });
+    await expect(h.run()).resolves.toMatchObject({ data: { status: 'PUBLISHED', result: { digest: 'done' }, message: receipt } });
     expect(h.put).not.toHaveBeenCalled();
     expect(h.post).toHaveBeenCalledTimes(2);
   });
@@ -189,6 +190,21 @@ describe('resumable upload contract', () => {
       await expect(h.run()).rejects.toThrow();
       expect(h.put).not.toHaveBeenCalled();
     }
+  });
+
+  it('returns a prepared part without inventing a publication receipt', async () => {
+    const h = harness(state('PENDING', null, 'COMPLETING'));
+    h.post.mockImplementation(() => envelope({ ...state('PENDING', null, 'COMPLETING'), result: { digest: 'part' } }));
+    await expect(h.run()).resolves.toEqual({ code: 0, message: 'success', data: { status: 'PREPARED', result: { digest: 'part' } } });
+  });
+
+  it.each([undefined, { ...receipt, clientMessageId: 'wrong' }, { ...receipt, seq: 0 }])('rejects invalid publication receipts', async message => {
+    const h = harness({ ...state('COMPLETED'), result: { digest: 'done' }, message });
+    await expect(h.run()).rejects.toThrow('publication receipt');
+  });
+
+  it('rejects receipts attached to unpublished states', async () => {
+    await expect(harness({ ...state(), message: receipt }).run()).rejects.toThrow('unpublished');
   });
 
   it('does not fabricate a chunk acknowledgement offset', async () => {

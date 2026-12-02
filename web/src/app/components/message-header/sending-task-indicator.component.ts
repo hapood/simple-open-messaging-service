@@ -2,7 +2,10 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  effect,
   input,
+  signal,
+  untracked,
   output,
 } from '@angular/core';
 import { OutboxIndicatorComponent } from './outbox-indicator.component';
@@ -23,6 +26,7 @@ import { TextFaceComponent } from '../text-face/text-face.component';
       [text]="bio()"
       [alternateActive]="visible()"
       [identity]="identity()"
+      [reverseOnChange]="successfulExit()"
     >
       <app-outbox-indicator
         class="tasks"
@@ -45,6 +49,34 @@ export class SendingTaskIndicatorComponent {
   readonly suppressed = input(false);
   readonly bio = input('');
   readonly composerActive = input(false);
+  readonly publishedSeq = input(0);
+  readonly previewSeq = input(0);
+  private readonly entryPublicationSeq = signal(0);
+  private presentationIdentity: string | number | undefined;
+  private wasVisible = false;
+  readonly successfulExit = computed(
+    () =>
+      !this.suppressed() &&
+      this.publishedSeq() > this.entryPublicationSeq() &&
+      this.previewSeq() >= this.publishedSeq(),
+  );
+
+  constructor() {
+    effect(() => {
+      const identity = this.identity();
+      const visible = this.visible();
+      untracked(() => {
+        if (
+          identity !== this.presentationIdentity ||
+          (visible && !this.wasVisible)
+        ) {
+          this.entryPublicationSeq.set(this.publishedSeq());
+        }
+        this.presentationIdentity = identity;
+        this.wasVisible = visible;
+      });
+    });
+  }
   readonly messageCount = input(0);
   readonly uploadCount = input(0);
   readonly failedCount = input(0);

@@ -43,6 +43,90 @@ describe('TextFaceComponent', () => {
     expect(getComputedStyle(host).overflow).toBe('visible');
   });
 
+  it.each([
+    ['Original', 90],
+    ['New preview', -90],
+  ] as const)(
+    'enters forward and exits to %s with the frozen direction %s',
+    async (preview, angle) => {
+      const fixture = TestBed.createComponent(TextFaceComponent);
+      const host: HTMLElement = fixture.nativeElement;
+      fixture.componentRef.setInput('text', 'Original');
+      fixture.detectChanges();
+      const outgoingTransform = (element: Element) =>
+        (element.getAnimations()[0].effect as KeyframeEffect)
+          .getKeyframes()
+          .at(-1)?.['transform'];
+      const finishFaces = async () => {
+        host
+          .querySelectorAll('.face')
+          .forEach((element) =>
+            element.getAnimations().forEach((animation) => animation.finish()),
+          );
+        await frame();
+      };
+      fixture.componentRef.setInput('alternateActive', true);
+      fixture.detectChanges();
+      expect(outgoingTransform(host.querySelector('.text')!)).toBe(
+        'rotateX(90deg)',
+      );
+      const alternate = host.querySelector('.alternate')!;
+      // Text may update while entry is running, without changing the baseline.
+      fixture.componentRef.setInput('text', preview);
+      fixture.detectChanges();
+      await finishFaces();
+      fixture.componentRef.setInput('alternateActive', false);
+      fixture.detectChanges();
+      expect(outgoingTransform(alternate)).toBe(`rotateX(${angle}deg)`);
+      const exitAnimation = alternate.getAnimations()[0];
+      host
+        .getAnimations({ subtree: true })
+        .forEach((animation) => animation.pause());
+      const incoming = host.querySelector('.text[aria-hidden="false"]')!;
+      const start = (
+        incoming.getAnimations()[0].effect as KeyframeEffect
+      ).getKeyframes()[0]['transform'];
+      expect(new DOMMatrix(String(start)).m23).toBeCloseTo(
+        angle === 90 ? -1 : 1,
+      );
+      // A later update cannot rewrite either endpoint or direction mid-exit.
+      fixture.componentRef.setInput('text', 'Latest');
+      fixture.detectChanges();
+      expect(incoming.textContent).toBe(preview);
+      expect(alternate.getAnimations()[0]).toBe(exitAnimation);
+      expect(outgoingTransform(alternate)).toBe(`rotateX(${angle}deg)`);
+      await finishFaces();
+      await finishFaces();
+      expect(
+        host.querySelector('.text[aria-hidden="false"]')?.textContent,
+      ).toBe('Latest');
+    },
+  );
+
+  it('seeds an alternate baseline on mount and replaces it on identity reset', async () => {
+    const fixture = TestBed.createComponent(TextFaceComponent);
+    const host: HTMLElement = fixture.nativeElement;
+    fixture.componentRef.setInput('text', 'Old identity');
+    fixture.componentRef.setInput('alternateActive', true);
+    fixture.detectChanges();
+    expect(host.getAnimations({ subtree: true })).toHaveLength(0);
+    fixture.componentRef.setInput('identity', 'new');
+    fixture.componentRef.setInput('text', 'New identity');
+    fixture.detectChanges();
+    fixture.componentRef.setInput('alternateActive', false);
+    fixture.detectChanges();
+    const animation = host.querySelector('.alternate')!.getAnimations()[0];
+    expect(
+      (animation.effect as KeyframeEffect).getKeyframes().at(-1)?.['transform'],
+    ).toBe('rotateX(90deg)');
+    const running = host.getAnimations({ subtree: true });
+    fixture.destroy();
+    await frame();
+    expect(running.every((animation) => animation.playState === 'idle')).toBe(
+      true,
+    );
+  });
+
   it('continuously retargets width but resets faces and animation on identity switch', async () => {
     const fixture = TestBed.createComponent(TextFaceComponent);
     const host: HTMLElement = fixture.nativeElement;

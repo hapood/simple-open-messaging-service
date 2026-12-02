@@ -17,8 +17,9 @@ describe('native upload invocation channels', () => {
     expect(invoke).toHaveBeenCalledWith('upload_stream_file', expect.objectContaining({ progress: channel, path: resource.path }));
     receive({ loaded: 20, total: 100 });
     expect(progress).toHaveBeenCalledWith(20, 100);
-    finish({ code: 0 });
-    await expect(pending).resolves.toEqual({ code: 0 });
+    const result = { code: 0, data: { status: 'PUBLISHED', result: { digest: 'file' }, message: { threadId: 7, seq: 9, clientMessageId: 'cid' } } };
+    finish(result);
+    await expect(pending).resolves.toEqual(result);
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 
