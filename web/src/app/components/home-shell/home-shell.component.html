@@ -8,12 +8,29 @@
 >
   @if (mode() === 'expanded') {
     <app-icon-rail class="rail" [onThreadListChanged]="refresh" />
-    <app-chat-list-pane
-      class="list"
-      [showCallBanner]="true"
-      [style.width.px]="listWidth()"
-      (selectThread)="openChat($event)"
-    />
+  }
+  <!-- Keep the pane and its ancestors stable across breakpoints so search, virtual-scroll
+       position, and row resources survive layout changes. Only surrounding chrome is conditional. -->
+  <div
+    class="drawer-body"
+    #drawerBody
+    [style.width.px]="mode() === 'expanded' ? listWidth() : null"
+  >
+    @if (mode() !== 'expanded') {
+      @if (mode() === 'medium' || !chatActive()) {
+        <app-call-banner />
+      }
+      <app-home-header class="header" [onThreadListChanged]="refresh" />
+    }
+    <div class="section-content">
+      <app-chat-list-pane
+        class="list"
+        [showCallBanner]="mode() === 'expanded'"
+        (selectThread)="openChat($event)"
+      />
+    </div>
+  </div>
+  @if (mode() === 'expanded') {
     <div
       class="resizer"
       role="separator"
@@ -28,40 +45,21 @@
       [title]="'home.resizerTitle' | transloco"
       [attr.aria-label]="'home.resizerAria' | transloco"
     ></div>
-  } @else {
-    <div class="drawer-body">
-      @if (mode() === 'medium' || !chatActive()) {
-        <app-call-banner />
-      }
-      <!-- Account surfaces are page dialogs over this always-mounted Chats base. Keeping the list alive
-           preserves avatar blob URLs and scroll/search state while Settings/Profile is open. -->
-      <app-home-header class="header" [onThreadListChanged]="refresh" />
-      <div class="section-content">
-        <app-chat-list-pane class="list" (selectThread)="openChat($event)" />
-      </div>
-    </div>
   }
 
-  <!-- primary chat surface: ChatPane is always-mounted (NO router-outlet — the NavStateMachineService
-       drives which thread it shows via ConversationListService.activeThreadId). On mobile [@overlaySlide]
-       glides this overlay in/out from the right; on desktop/tablet it stays `static` (inline flex column). -->
+  <!-- Business selection is immediate; only inert presentation survives the compact leave slide. -->
   <div
     class="chat-slot"
-    [@overlaySlide]="chatSlotState()"
-    (@overlaySlide.start)="onSlideStart($event)"
-    (@overlaySlide.done)="onSlideDone($event, 'chat')"
+    #chatSlot
+    [attr.inert]="!chatActive() ? '' : null"
+    [attr.aria-hidden]="!chatActive()"
   >
-    <app-chat-pane />
+    <app-chat-pane [retainOnClose]="retainChatPresentation()" />
   </div>
   <!-- aside panel (peer-profile / group-info / settings): rendered by @switch on the topmost aside
        entry's panel (asideTop().panel — drill-down pages are pushed above their parent). NO named router-outlet. Slides in from the right on
        mobile (over the chat); desktop side panel and tablet absolute overlay stay `static`. -->
-  <div
-    class="aside-slot"
-    [@overlaySlide]="asideSlotState()"
-    (@overlaySlide.start)="onSlideStart($event)"
-    (@overlaySlide.done)="onSlideDone($event, 'aside')"
-  >
+  <div class="aside-slot" #asideSlot [attr.inert]="!asideActive() ? '' : null">
     @switch (asidePanel()) {
       @case ('profile') {
         <app-peer-profile />

@@ -28,21 +28,11 @@ import {
 } from '../../../services/model';
 
 /**
- * A/B double-buffer coordinator — regression + behavior coverage for the app's core thread-switch logic.
- *
- * The coordinator (the constructor effect in chat-pane.component.ts) routes an open-thread target to one of:
- *   close (teardownKernel fg) · fg-resident (reset fg) · bg-resident (reset bg → promote) ·
- *   fresh bind (slot.set bg → await ready → promote) · missing (wait for the shell projection).
- *
- * The load-bearing invariant under test: panes are NEVER destroyed on a switch — only reset in place — so
- * re-selecting a thread already bound to a (possibly idled) pane must drive that pane's `reset()`, never a
- * no-op `slot.set` that would strand the switch (`ready` would never fire because the input-keyed init
- * effect does not re-run on an unchanged ConversationItem). That strand was the original bug.
- *
- * MessageThreadComponent is stood in by StubThreadComponent so the coordinator's ROUTING + the `fgSlot`
- * cross-fade trigger can be asserted without the kernel / HttpItemSource / virtual scroll (which need
- * real-browser rendering and are exercised in the playground). The host cross-fades a pane in only after it
- * emits `ready`; tests emit `ready` manually to drive `promote`.
+ * The A/B coordinator keeps component infrastructure mounted, but closes business
+ * bindings immediately on navigation. Only a compact closing foreground may keep
+ * inert presentation, and only until the shell releases it. Readiness promotes a
+ * matching target without an ordinary pane animation. Stubs isolate these host
+ * commands from the kernel, item source, and virtual-scroll implementation.
  */
 @Component({
   selector: 'app-message-thread',
@@ -64,6 +54,7 @@ class StubThreadComponent {
     .mockName('bind')
     .mockImplementation(() => void this.resetDependency());
   readonly unbind = vi.fn().mockName('unbind');
+  readonly releasePresentation = vi.fn().mockName('releasePresentation');
   /** Defaults to WARM (the common post-promote / resident case); a test flips it false to simulate a close
    *  having idled the kernel, so the fg-resident branch's cold path can be exercised. */
   readonly isWarm = vi.fn().mockName('isWarm').mockReturnValue(true);
@@ -96,6 +87,7 @@ describe('ChatPaneComponent A/B coordinator', () => {
   let mode: WritableSignal<'compact' | 'medium' | 'expanded'>;
   let loadSpy: Mock;
   let closeChatSpy: Mock;
+  let transitionSpy: Mock;
 
   beforeEach(() => {
     activeThreadId = signal<number | undefined>(undefined);
@@ -105,11 +97,11 @@ describe('ChatPaneComponent A/B coordinator', () => {
       item(3, 'carol'),
     ]);
     status = signal('READY');
-    // Default to expanded (the cross-fade path): existing coordinator assertions are layout-agnostic, and the
-    // loading-gate regression below opts into compact explicitly.
+    // Coordinator assertions are layout-agnostic; mobile retention and loading tests opt into compact.
     mode = signal<'compact' | 'medium' | 'expanded'>('expanded');
     loadSpy = vi.fn().mockName('load');
     closeChatSpy = vi.fn().mockName('closeChat');
+    transitionSpy = vi.fn().mockReturnValue('standard');
 
     TestBed.configureTestingModule({
       imports: [ChatPaneComponent],
@@ -138,7 +130,7 @@ describe('ChatPaneComponent A/B coordinator', () => {
           provide: NavStateMachineService,
           useValue: {
             closeChat: closeChatSpy,
-            consumeChatTransition: () => 'standard',
+            consumeChatTransition: transitionSpy,
           },
         },
         { provide: LayoutService, useValue: { mode } },
@@ -219,13 +211,206 @@ describe('ChatPaneComponent A/B coordinator', () => {
     expect(pane(1)).toBe(pane1); // SAME instance — not destroyed / recreated
   });
 
+  it('unbinds both slots immediately on close, retaining only the inert foreground until the shell releases it', async () => {
+    mode.set('compact');
+    fixture.componentRef.setInput('retainOnClose', true);
+    await open(1);
+    await ready(1);
+    await open(2); // A hidden loader must not survive the close.
+    const foreground = pane(1)!;
+    const loading = pane(2)!;
+    foreground.unbind.mockClear();
+    foreground.releasePresentation.mockClear();
+    loading.releasePresentation.mockClear();
+    await open(undefined);
+
+    expect(foreground.unbind).toHaveBeenCalledExactlyOnceWith({
+      retainPresentation: true,
+    });
+    expect(loading.unbind).toHaveBeenLastCalledWith({
+      retainPresentation: false,
+    });
+    expect(foreground.nativeComposerActive()).toBe(false);
+    expect(comp.retainingClose()).toBe(true);
+    expect(comp.showLoading()).toBe(false);
+    expect(fixture.debugElement.query(By.css('.pane-empty'))).toBeNull();
+    expect(fixture.debugElement.query(By.css('.pane-loading'))).toBeNull();
+    const layer = fixture.debugElement.query(By.css('.pane-fg'))
+      .nativeElement as HTMLElement;
+    expect(layer.inert).toBe(true);
+    expect(getComputedStyle(layer).visibility).toBe('visible');
+    loading.ready.emit(2);
+    await settle();
+    expect(comp.fgSlot()).toBe('B');
+    expect(foreground.releasePresentation).not.toHaveBeenCalled();
+
+    fixture.componentRef.setInput('retainOnClose', false);
+    await settle();
+    expect(foreground.releasePresentation).toHaveBeenCalledTimes(1);
+    expect(loading.releasePresentation).toHaveBeenCalledTimes(1);
+    expect(foreground.unbind).toHaveBeenCalledTimes(1);
+    expect(comp.retainingClose()).toBe(false);
+    expect(fixture.debugElement.query(By.css('.pane-empty'))).not.toBeNull();
+  });
+
+  it('does not retain desktop close presentation even if retention is requested', async () => {
+    fixture.componentRef.setInput('retainOnClose', true);
+    await open(1);
+    await ready(1);
+    await open(undefined);
+    expect(pane(1)!.unbind).toHaveBeenLastCalledWith({
+      retainPresentation: false,
+    });
+    expect(pane(1)!.releasePresentation).toHaveBeenCalled();
+    expect(comp.retainingClose()).toBe(false);
+  });
+
+  it('rejects readiness immediately after navigation closes, before the close effect runs', async () => {
+    await open(1);
+    activeThreadId.set(undefined);
+    pane(1)!.ready.emit(1);
+    expect(comp.fgSlot()).toBe('A');
+    await settle();
+    expect(pane(1)!.unbind).toHaveBeenCalled();
+  });
+
+  it('unbinds the outgoing business scope before incoming readiness, without a teardown timer', async () => {
+    await open(1);
+    await ready(1);
+    const outgoing = pane(1)!;
+    await open(2);
+    expect(outgoing.unbind).toHaveBeenCalledExactlyOnceWith();
+    expect(outgoing.nativeComposerActive()).toBe(false);
+    await ready(2);
+    expect(outgoing.unbind).toHaveBeenCalledTimes(1);
+    const layers = fixture.debugElement.queryAll(By.css('.pane-layer'));
+    expect(
+      layers.every(
+        (layer) =>
+          getComputedStyle(layer.nativeElement).transitionDuration === '0s',
+      ),
+    ).toBe(true);
+  });
+
+  it('rebinds a retained foreground on reopen without letting a later release unbind it', async () => {
+    mode.set('compact');
+    fixture.componentRef.setInput('retainOnClose', true);
+    await open(1);
+    await ready(1);
+    await open(undefined);
+    const resident = pane(1)!;
+    resident.isWarm.mockReturnValue(false);
+    await open(1);
+    expect(resident.bind).toHaveBeenCalledTimes(2);
+    expect(comp.retainingClose()).toBe(false);
+    await ready(1);
+    const calls = resident.unbind.mock.calls.length;
+    fixture.componentRef.setInput('retainOnClose', false);
+    await settle();
+    expect(resident.unbind).toHaveBeenCalledTimes(calls);
+    expect(resident.nativeComposerActive()).toBe(true);
+  });
+
+  it('releases a retained close immediately on a layout snap, even before the shell input changes', async () => {
+    mode.set('compact');
+    fixture.componentRef.setInput('retainOnClose', true);
+    await open(1);
+    await ready(1);
+    await open(undefined);
+    const foreground = pane(1)!;
+    foreground.releasePresentation.mockClear();
+    mode.set('expanded');
+    await settle();
+    expect(foreground.releasePresentation).toHaveBeenCalledTimes(1);
+    expect(comp.retainingClose()).toBe(false);
+    expect(fixture.debugElement.query(By.css('.pane-empty'))).not.toBeNull();
+    mode.set('compact');
+    await settle();
+    expect(comp.retainingClose()).toBe(false);
+  });
+
+  it('does not revive released close presentation when retention becomes true again', async () => {
+    mode.set('compact');
+    fixture.componentRef.setInput('retainOnClose', true);
+    await open(1);
+    await ready(1);
+    await open(undefined);
+    fixture.componentRef.setInput('retainOnClose', false);
+    await settle();
+    fixture.componentRef.setInput('retainOnClose', true);
+    items.set([...items()]);
+    await settle();
+    expect(comp.retainingClose()).toBe(false);
+    expect(fixture.debugElement.query(By.css('.pane-empty'))).not.toBeNull();
+    expect(pane(1)!.unbind).toHaveBeenCalledTimes(1);
+  });
+
+  it('finishes presentation teardown when close and layout change happen together', async () => {
+    mode.set('compact');
+    fixture.componentRef.setInput('retainOnClose', true);
+    await open(1);
+    await ready(1);
+    mode.set('expanded');
+    await open(undefined);
+    expect(comp.retainingClose()).toBe(false);
+    expect(pane(1)!.unbind).toHaveBeenLastCalledWith({
+      retainPresentation: false,
+    });
+    expect(pane(1)!.releasePresentation).toHaveBeenCalled();
+  });
+
+  it('cancels an active group reveal on layout change and does not replay it', async () => {
+    mode.set('compact');
+    await settle();
+    transitionSpy.mockReturnValue('group-joined');
+    await open(1);
+    const layer = fixture.debugElement.queryAll(By.css('.pane-layer'))[1]
+      .nativeElement as HTMLElement;
+    const cancel = vi.fn();
+    const animate = vi
+      .spyOn(layer, 'animate')
+      .mockReturnValue({ cancel } as unknown as Animation);
+    await ready(1);
+    expect(animate).toHaveBeenCalledTimes(1);
+    mode.set('medium');
+    await settle();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    mode.set('compact');
+    await settle();
+    expect(animate).toHaveBeenCalledTimes(1);
+    expect(pane(1)!.unbind).not.toHaveBeenCalled();
+  });
+
+  it('does not animate a desktop group-join presentation', async () => {
+    transitionSpy.mockReturnValue('group-joined');
+    await open(1);
+    const layer = fixture.debugElement.queryAll(By.css('.pane-layer'))[1]
+      .nativeElement as HTMLElement;
+    const animate = vi.spyOn(layer, 'animate');
+    await ready(1);
+    expect(animate).not.toHaveBeenCalled();
+  });
+
+  it('snaps pending group readiness after a layout change instead of starting an old reveal', async () => {
+    transitionSpy.mockReturnValue('group-joined');
+    await open(1);
+    const layer = fixture.debugElement.queryAll(By.css('.pane-layer'))[1]
+      .nativeElement as HTMLElement;
+    const animate = vi.spyOn(layer, 'animate');
+    mode.set('compact');
+    await settle();
+    await ready(1);
+    expect(animate).not.toHaveBeenCalled();
+    expect(comp.fgSlot()).toBe('B');
+    expect(pane(1)!.bind).toHaveBeenCalledTimes(1);
+  });
+
   // ----------------------------- compact loading gate (the mobile regression) -----------------------------
 
   it('compact close→open: shows the spinner while the new pane initializes, then hides it on promote', async () => {
     mode.set('compact');
     await open(1);
-    // The `.compact` class drives the CSS that snaps the outgoing pane away (spinner↔chatpane, no
-    // chatpane↔chatpane cross-fade) — lock the binding so the demote can't silently regress to a dissolve.
+    // Compact uses the shell-owned slide and the spinner-to-pane readiness handoff.
     expect(
       fixture.debugElement
         .query(By.css('.chat-pane'))!
@@ -249,13 +434,13 @@ describe('ChatPaneComponent A/B coordinator', () => {
     expect(comp.showLoading()).toBe(false); // foreground now matches the open thread
   });
 
-  it('expanded close→open: NO spinner mid-switch — the outgoing pane cross-fades (desktop stays as-is)', async () => {
+  it('expanded close→open: keeps the cold-start-only spinner gate without a pane animation', async () => {
     mode.set('expanded');
     await open(1);
     await ready(1); // fg B (slot B = 1)
     await open(undefined);
     await open(2); // fg still B (slot B = 1, stale); thread 2 initializes in background slot A
-    expect(comp.showLoading()).toBe(false); // cross-fade path: fgItem() is the stale thread 1 → truthy
+    expect(comp.showLoading()).toBe(false); // The mounted foreground shell avoids a spinner flash.
     await ready(2);
     expect(comp.showLoading()).toBe(false);
   });
@@ -276,7 +461,7 @@ describe('ChatPaneComponent A/B coordinator', () => {
     await ready(1); // fg B (slot B = 1)
     await open(undefined); // close: teardownKernel fg → cold; slot B keeps 1
     pane(1)!.isWarm.mockReturnValue(false); // mirror the real cold pane so the fg-resident branch re-inits
-    await open(1); // re-open same → fg-resident: reset() fg (slot B already = 1)
+    await open(1); // re-open same → fg-resident: bind() fg (slot B already = 1)
     expect(comp.showLoading()).toBe(false); // fg slot 1 === open thread 1 → no spinner, no wrong-chat reveal
     await ready(1);
     expect(comp.showLoading()).toBe(false);
@@ -306,7 +491,7 @@ describe('ChatPaneComponent A/B coordinator', () => {
 
   // ----------------------------- resident re-select (the regression) -----------------------------
 
-  it('REGRESSION: re-selecting a thread resident in the BACKGROUND slot routes to reset() (not a no-op bind)', async () => {
+  it('REGRESSION: re-selecting a thread resident in the BACKGROUND slot routes to bind() (not a no-op bind)', async () => {
     await open(1);
     await ready(1); // slot B = 1, fg B
     await open(2);
@@ -349,7 +534,7 @@ describe('ChatPaneComponent A/B coordinator', () => {
     expect(comp.fgSlot()).toBe('B'); // still foreground
   });
 
-  it('reopen the SAME thread after a close (COLD fg) → reset() re-initializes in place', async () => {
+  it('reopen the SAME thread after a close (COLD fg) → bind() re-initializes in place', async () => {
     await open(1);
     await ready(1);
     const pane1 = pane(1)!;

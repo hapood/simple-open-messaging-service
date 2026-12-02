@@ -12,6 +12,18 @@ type ProbeWindow = Window & {
   threadListAnimations: AnimationRecord[];
 };
 
+type ListContinuity = {
+  pane: Element;
+  parent: Element;
+  column: Element;
+  list: Element;
+  viewport: Element;
+  paneInstance: unknown;
+  listInstance: unknown;
+};
+
+type ContinuityWindow = ProbeWindow & { listContinuity: ListContinuity };
+
 type PlaygroundControls = {
   conversations: {
     items(): ConversationItem[];
@@ -19,6 +31,122 @@ type PlaygroundControls = {
     applyThreadMeta(threadId: number, patch: Partial<ConversationItem>): void;
   };
 };
+
+test('responsive layouts retain the same list, search, and virtual-scroll position', async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const win = window as unknown as ContinuityWindow;
+    const controls = win.ng.getComponent(
+      document.querySelector('app-playground-controls')!,
+    ) as PlaygroundControls;
+    const base = controls.conversations
+      .items()
+      .find((item) => item.type === 'P2P')!;
+    controls.conversations.setRelatedConversations(
+      Array.from({ length: 200 }, (_, index) => ({
+        ...base,
+        threadId: 20000 + index,
+        profile: { ...base.profile, name: `Continuity conversation ${index}` },
+      })),
+    );
+    const pane = document.querySelector('app-chat-list-pane')!;
+    const list = pane.querySelector('app-thread-list')!;
+    win.listContinuity = {
+      pane,
+      parent: pane.parentElement!,
+      column: pane.closest('.drawer-body')!,
+      list,
+      viewport: list.querySelector('.thread-list-viewport')!,
+      paneInstance: win.ng.getComponent(pane),
+      listInstance: win.ng.getComponent(list),
+    };
+  });
+  const pane = page.locator('app-chat-list-pane');
+  const search = pane.locator('app-thread-search-input input');
+  await search.fill('Continuity');
+  const viewport = pane.locator('.thread-list-viewport');
+  await expect(viewport.locator('.thread-slot').first()).toHaveAttribute(
+    'aria-setsize',
+    '200',
+  );
+  await viewport.evaluate((element) => {
+    element.scrollTop = 40 * 72;
+  });
+  await expect
+    .poll(() => viewport.evaluate((element) => element.scrollTop))
+    .toBe(40 * 72);
+
+  for (const [width, mode] of [
+    [900, 'medium'],
+    [390, 'compact'],
+    [1440, 'expanded'],
+    [390, 'compact'],
+    [1440, 'expanded'],
+  ] as const) {
+    await page.setViewportSize({ width, height: 1000 });
+    await expect(page.locator(`.shell.mode-${mode}`)).toBeVisible();
+    await expect(pane).toHaveCount(1);
+    await expect(search).toHaveValue('Continuity');
+    await expect
+      .poll(() => viewport.evaluate((element) => element.scrollTop))
+      .toBe(40 * 72);
+    expect(
+      await page.evaluate(() => {
+        const win = window as unknown as ContinuityWindow;
+        const saved = win.listContinuity;
+        const pane = document.querySelector('app-chat-list-pane')!;
+        const list = pane.querySelector('app-thread-list')!;
+        return (
+          pane === saved.pane &&
+          pane.parentElement === saved.parent &&
+          pane.closest('.drawer-body') === saved.column &&
+          list === saved.list &&
+          list.querySelector('.thread-list-viewport') === saved.viewport &&
+          win.ng.getComponent(pane) === saved.paneInstance &&
+          win.ng.getComponent(list) === saved.listInstance
+        );
+      }),
+    ).toBe(true);
+    await expect
+      .poll(() =>
+        viewport.evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          const rows = Array.from(element.querySelectorAll('.thread-slot')).map(
+            (row) => row.getBoundingClientRect(),
+          );
+          return (
+            rows.length > 0 &&
+            Math.min(...rows.map((row) => row.top)) <= bounds.top &&
+            Math.max(...rows.map((row) => row.bottom)) >= bounds.bottom
+          );
+        }),
+      )
+      .toBe(true);
+    const column = page.locator('.drawer-body');
+    const bounds = (await column.boundingBox())!;
+    if (mode === 'expanded') {
+      expect(bounds.width).toBe(360);
+      await expect(page.locator('.resizer')).toBeVisible();
+      await expect(page.locator('app-icon-rail')).toBeVisible();
+      await expect(page.locator('app-home-header')).toHaveCount(0);
+    } else {
+      expect(bounds.width).toBe(mode === 'compact' ? width : 324);
+      await expect(page.locator('app-home-header')).toBeVisible();
+      await expect(page.locator('.resizer')).toHaveCount(0);
+    }
+  }
+  // The persistent wrapper, not the pane's vertical flex basis, owns expanded resizing.
+  await page.locator('.resizer').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect
+    .poll(async () => (await page.locator('.drawer-body').boundingBox())!.width)
+    .toBe(376);
+  await page.keyboard.press('Home');
+  await expect
+    .poll(async () => (await page.locator('.drawer-body').boundingBox())!.width)
+    .toBe(280);
+});
 
 test('5000 conversations keep a bounded DOM and animate business changes, not window recycling', async ({
   page,

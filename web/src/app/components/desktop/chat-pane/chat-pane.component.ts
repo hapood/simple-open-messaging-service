@@ -4,6 +4,7 @@ import {
   computed,
   effect,
   inject,
+  input,
   ElementRef,
   isDevMode,
   OnDestroy,
@@ -22,11 +23,8 @@ import { NativeComposerService } from '../../../services/native-composer.service
 import { prefersReducedMotion } from '../../../lib/motion-utils';
 import type { ConversationItem } from '../../../services/model';
 
-/** Celebratory group-join reveal duration (ms). Ordinary thread changes use the shorter CSS dissolve. */
+/** Only successful group joins animate here; compact open/close motion belongs to the shell. */
 const GROUP_JOIN_REVEAL_MS = 300;
-/** Cross-fade duration (ms) — also the grace period before a backgrounded pane's kernel is idled, so its
- *  content stays visible through the dissolve. Kept in sync with `--pane-fade-ms` in the styles below. */
-const ENTER_MS = 150;
 /** Easing + start radius for the circular clip-path reveal reserved for a successful group join. */
 const EASING = [0.32, 0.72, 0, 1];
 const START_RADIUS = 40;
@@ -39,19 +37,11 @@ type SlotKey = 'A' | 'B';
  * and break the kernel, which measures layout not paint).
  *
  * The host explicitly binds the incoming surface after Angular has applied its inputs.
- * Readiness promotes it; a scope-abort-checked delayed unbind returns the outgoing
- * surface to prepared infrastructure without reconstructing its kernel. Live metadata
- * cannot bind an unbound surface. A warm resident acknowledges reselection without loading.
- *
- * VISUALS ARE PURE CSS, not imperative WAAPI. The foreground slot is a signal (`fgSlot`) flipped
- * SYNCHRONOUSLY in `promote()`; each layer wears `.pane-fg` or defaults to background, and CSS `transition`
- * cross-fades opacity/visibility between them. This is the load-bearing design choice: CSS transitions are
- * idempotent (re-toggling a class just re-interpolates toward the current target) and have no `fill:
- * forwards` to outlive their purpose. The earlier imperative design used a fire-and-forget `oldLayer.animate(
- * opacity 1→0, fill:forwards)` that lingered on a layer and, when that layer later became the incoming pane,
- * reasserted `opacity:0` over `markFg`'s inline `opacity:1` after the reveal canceled itself (animations beat
- * inline styles) — blanking a content-bearing foreground on rapid switches. There is no animation lifecycle
- * to race or leak here, by construction.
+ * Readiness promotes it, but navigation unbinds outgoing business work immediately.
+ * During a compact close only the foreground's inert presentation may survive until
+ * the shell reports that its motion has finished. No timer owns binding lifetime.
+ * Ordinary pane changes snap; the only pane-owned animation is the group-join reveal.
+ * Live metadata cannot bind an unbound surface.
  *
  * The target comes from `ConversationListService.activeThreadId` (driven by NavStateMachineService via the
  * home shell). This component is always-mounted as a direct child of HomeShell (NO router, NO route-reuse
@@ -62,29 +52,51 @@ type SlotKey = 'A' | 'B';
   imports: [MessageThreadComponent, ChatEmptyComponent, TranslocoPipe],
   template: `
     <div class="chat-pane" [class.compact]="isCompact()">
-      <div class="pane-layer" [class.pane-fg]="fgSlot() === 'A'" #layerA>
+      <div
+        class="pane-layer"
+        [class.pane-fg]="fgSlot() === 'A'"
+        [inert]="
+          !active() ||
+          activeThreadId() !== itemA()?.threadId ||
+          fgSlot() !== 'A'
+        "
+        #layerA
+      >
         @if (itemA(); as trd) {
           <app-message-thread
             #threadA
             [threadId]="trd.threadId"
             [userMsgTrd]="trd"
-            [nativeComposerActive]="active() && fgSlot() === 'A'"
+            [nativeComposerActive]="
+              activeThreadId() === trd.threadId && fgSlot() === 'A'
+            "
             (ready)="onReady('A', $event)"
           />
         }
       </div>
-      <div class="pane-layer" [class.pane-fg]="fgSlot() === 'B'" #layerB>
+      <div
+        class="pane-layer"
+        [class.pane-fg]="fgSlot() === 'B'"
+        [inert]="
+          !active() ||
+          activeThreadId() !== itemB()?.threadId ||
+          fgSlot() !== 'B'
+        "
+        #layerB
+      >
         @if (itemB(); as trd) {
           <app-message-thread
             #threadB
             [threadId]="trd.threadId"
             [userMsgTrd]="trd"
-            [nativeComposerActive]="active() && fgSlot() === 'B'"
+            [nativeComposerActive]="
+              activeThreadId() === trd.threadId && fgSlot() === 'B'
+            "
             (ready)="onReady('B', $event)"
           />
         }
       </div>
-      @if (!active()) {
+      @if (!active() && !retainingClose()) {
         <div class="pane-empty"><app-chat-empty /></div>
       } @else if (showLoading()) {
         <div
@@ -115,30 +127,14 @@ type SlotKey = 'A' | 'B';
         height: 100%;
       }
       .chat-pane {
-        --pane-fade-ms: 150ms;
-        /* Demote (fg→bg) duration. Equals the fade on desktop/tablet (a graceful dissolve is part of the
-         chatpane<->chatpane cross-fade there); 0s on compact — see the .compact override below. */
-        --pane-demote-ms: var(--pane-fade-ms);
         position: relative;
         display: flex;
         flex-direction: column;
         height: 100%;
         min-height: 0;
         overflow: hidden;
-        /* Solid ground behind both panes — shown through the outgoing pane as it dissolves. */
+        /* Solid ground behind both prepared surfaces. */
         background: var(--app-chat-pane-bg);
-      }
-      @media (prefers-reduced-motion: reduce) {
-        .chat-pane {
-          --pane-fade-ms: 0ms;
-        }
-      }
-      /* Mobile loading is spinner↔chatpane, NOT chatpane↔chatpane: the OUTGOING pane was hidden behind the
-       spinner a moment ago, so dissolving it into the incoming one only re-reveals stale content (the two-pane
-       blend). Snap it away instantly — only the demote direction; the incoming pane still fades in via
-       .pane-fg, so the handoff reads as spinner → new chatpane, never two chatpanes on screen at once. */
-      .chat-pane.compact {
-        --pane-demote-ms: 0s;
       }
       /* Two stacked panes, each absolute inset:0 so BOTH keep real layout (offsetHeight) even while the
        background one is hidden. Default = BACKGROUND resting state: invisible + behind (z1). */
@@ -152,22 +148,11 @@ type SlotKey = 'A' | 'B';
         opacity: 0;
         visibility: hidden;
         z-index: 1;
-        /* Demote (fg→bg) fades opacity out over --pane-demote-ms, THEN flips visibility to hidden after that
-         same delay so the dissolving pane stays paintable through the fade (on compact the delay is 0s → the
-         outgoing pane is gone at once, since the spinner already covered the handoff). */
-        transition:
-          opacity var(--pane-demote-ms) cubic-bezier(0.32, 0.72, 0, 1),
-          visibility 0s linear var(--pane-demote-ms);
       }
       .pane-layer.pane-fg {
         opacity: 1;
         visibility: visible;
         z-index: 2;
-        /* Reveal (bg→fg) makes visibility visible IMMEDIATELY (undelayed) so the incoming pane is interactive
-         as soon as it starts fading in. */
-        transition:
-          opacity var(--pane-fade-ms) cubic-bezier(0.32, 0.72, 0, 1),
-          visibility 0s;
       }
       .pane-layer > app-message-thread {
         display: block;
@@ -251,6 +236,9 @@ export class ChatPaneComponent implements OnDestroy {
   /** The thread the shell has marked open (URL-driven; sole writer is the home shell). */
   readonly activeThreadId = this.convList.activeThreadId;
   readonly active = computed(() => this.activeThreadId() !== undefined);
+  /** The shell keeps this true until the compact surface is actually offscreen. */
+  readonly retainOnClose = input(false);
+  readonly retainingClose = signal(false);
 
   /** Compact layout flag — drives the `.compact` host class and the compact branch of {@link showLoading}.
    *  Template-facing alias of the (private) LayoutService so the template never reaches past the component
@@ -284,13 +272,8 @@ export class ChatPaneComponent implements OnDestroy {
     this.fgSlot() === 'A' ? this.itemA() : this.itemB(),
   );
 
-  /** Whether the pane-level loading spinner shows. Mode-split, matching `overlaySlide` (compact-only):
-   *  the mobile slide-in physically drags whatever pane is foreground into view, so on compact the spinner
-   *  must cover the OUTGOING thread whenever a switch is in flight (foreground slot ≠ open thread) — otherwise
-   *  re-opening a chat after a close slides the stale previous thread (old header + body) in, then cross-fades
-   *  to the new one. Medium/expanded have no slide: the outgoing pane sits still and cross-fades (the
-   *  double-buffer's designed dissolve), so they keep the cold-start-only gate and never flash a spinner on a
-   *  warm switch. */
+  /** Compact navigation covers the outgoing shell until the incoming pane is ready.
+   * Desktop has no slide and keeps a cold-start-only spinner to avoid flashing on switches. */
   readonly showLoading = computed(() => {
     if (!this.active()) return false;
     if (this.isCompact()) {
@@ -318,13 +301,9 @@ export class ChatPaneComponent implements OnDestroy {
     bgKey: SlotKey;
     startedAt: number;
     dispatched?: boolean;
+    animate: boolean;
   };
-  /** Idles a backgrounded slot's kernel once the cross-fade has finished (one-shot; re-armed per promote). */
-  private teardownTimer?: ReturnType<typeof setTimeout>;
-  /** Active circular-reveal animation per layer (incoming only; the outgoing pane fades purely in CSS, so it
-   *  owns no WAAPI that could linger). Tracked so it can be canceled deterministically on the next promote —
-   *  never `getAnimations()` guesswork. `fill:'none'` ⇒ reverts to the CSS resting clip-path (none) on
-   *  finish, so nothing outlives its purpose to reassert over a live foreground. */
+  /** The group-join reveal is canceled on navigation and on every layout-mode change. */
   private animA?: Animation;
   private animB?: Animation;
   private readonly reducedMotion = prefersReducedMotion();
@@ -349,69 +328,90 @@ export class ChatPaneComponent implements OnDestroy {
       });
     });
     // Navigation chooses a slot; afterRenderEffect dispatches its explicit binding command.
+    let lastTarget: number | undefined | null = null;
+    let waitingForItem = false;
     effect(() => {
       const target = this.activeThreadId();
-      const fgKey = this.fgSlot();
-      const fgTid = fgKey === 'A' ? this.slotA() : this.slotB();
-
-      if (target === undefined) {
-        this.nativeComposer.hideActive();
-        // Close both bindings, including a hidden surface still loading. Retain their
-        // component/kernel infrastructure behind the empty overlay.
-        this.clearPending();
-        this.clearTeardown();
-        untracked(() => {
-          this.threadA()?.unbind();
-          this.threadB()?.unbind();
-        });
-        return;
-      }
-      if (fgTid === target) {
-        // A presented foreground needs no command; reopening an unbound resident
-        // requires explicit binding even though its input thread ID is unchanged.
-        const fg = untracked(
-          fgKey === 'A' ? () => this.threadA() : () => this.threadB(),
-        );
-        this.clearPending();
-        if (fg && !untracked(() => fg.isWarm())) {
-          this.armPending(target, fgKey);
+      const items = this.convList.items();
+      untracked(() => {
+        if (lastTarget === target && !waitingForItem) return;
+        lastTarget = target;
+        waitingForItem = false;
+        const fgKey = this.fgSlot();
+        const fgTid = fgKey === 'A' ? this.slotA() : this.slotB();
+        if (target === undefined) {
+          this.nativeComposer.hideActive();
+          this.clearPending();
+          this.cancelSlotAnim('A');
+          this.cancelSlotAnim('B');
+          const retain =
+            this.retainOnClose() && this.isCompact() && !!this.fgItem();
+          this.retainingClose.set(retain);
+          this.threadA()?.unbind({
+            retainPresentation: retain && fgKey === 'A',
+          });
+          this.threadB()?.unbind({
+            retainPresentation: retain && fgKey === 'B',
+          });
+          if (!retain) this.releasePresentation();
+          return;
         }
-        return;
-      }
+        this.retainingClose.set(false);
+        if (this.pending?.targetId === target) return;
+        if (fgTid === target && !this.pending) {
+          const fg = fgKey === 'A' ? this.threadA() : this.threadB();
+          if (fg?.isWarm()) return;
+        }
 
-      // Navigation has already selected another conversation. Remove the outgoing composer now instead of
-      // keeping it alive until the background pane finishes loading and is promoted.
-      this.nativeComposer.hideActive();
+        this.nativeComposer.hideActive();
+        this.clearPending();
+        this.cancelSlotAnim('A');
+        this.cancelSlotAnim('B');
+        // Stop both the outgoing binding and any superseded hidden loader now,
+        // never at promotion or after a visual delay.
+        this.threadA()?.unbind();
+        this.threadB()?.unbind();
+        this.releasePresentation();
+        if (!items.some((item) => item.threadId === target)) {
+          waitingForItem = true;
+          return;
+        }
 
-      const bgKey: SlotKey = fgKey === 'A' ? 'B' : 'A';
-      // Read the other slot untracked: assigning it below must not redispatch the
-      // same navigation command on a subsequent effect run.
-      const bgTid = untracked(
-        bgKey === 'A' ? () => this.slotA() : () => this.slotB(),
-      );
-      if (bgTid === target) {
-        // Resident selection still needs an explicit bind/ready handshake.
-        this.armPending(target, bgKey);
-        return;
-      }
-
-      const item = this.convList.items().find((t) => t.threadId === target);
-      // The shell owns navigation validation after durable restoration. A
-      // missing intermediate row is not grounds for this renderer to cancel
-      // the requested thread or trigger another cache load.
-      if (!item) return;
-
-      // Fresh binding is dispatched after render, once the child has the new inputs.
-      // The slot keeps a thread ID so metadata projection remains live independently.
-      this.armPending(target, bgKey);
-      (bgKey === 'A' ? this.slotA : this.slotB).set(target);
+        const key: SlotKey =
+          fgTid === target ? fgKey : fgKey === 'A' ? 'B' : 'A';
+        this.armPending(target, key);
+        (key === 'A' ? this.slotA : this.slotB).set(target);
+      });
+    });
+    let previousMode = this.layout.mode();
+    effect(() => {
+      const mode = this.layout.mode();
+      const retain = this.retainOnClose();
+      untracked(() => {
+        if (mode !== previousMode) {
+          previousMode = mode;
+          this.cancelSlotAnim('A');
+          this.cancelSlotAnim('B');
+          // Readiness arriving after a layout snap must not restart an old reveal.
+          if (this.pending) this.pending.animate = false;
+          this.releasePresentation();
+        } else if (!retain) {
+          this.releasePresentation();
+        }
+      });
     });
   }
 
   /** Shell readiness does not wait for history. Promote only the matching in-flight switch. */
   onReady(key: SlotKey, tid: number): void {
     const p = this.pending;
-    if (!p || p.bgKey !== key || p.targetId !== tid) return;
+    if (
+      !p ||
+      p.bgKey !== key ||
+      p.targetId !== tid ||
+      this.activeThreadId() !== tid
+    )
+      return;
     this.perfLog('pane:ready', {
       threadId: tid,
       slot: key,
@@ -422,14 +422,18 @@ export class ChatPaneComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     this.clearPending();
-    this.clearTeardown();
     this.cancelSlotAnim('A');
     this.cancelSlotAnim('B');
   }
 
   private armPending(targetId: number, bgKey: SlotKey): void {
     this.clearPending();
-    this.pending = { targetId, bgKey, startedAt: performance.now() };
+    this.pending = {
+      targetId,
+      bgKey,
+      startedAt: performance.now(),
+      animate: true,
+    };
     this.perfLog('pane:init', { threadId: targetId, slot: bgKey });
   }
 
@@ -437,26 +441,19 @@ export class ChatPaneComponent implements OnDestroy {
     this.pending = undefined;
   }
 
-  private clearTeardown(): void {
-    if (this.teardownTimer) {
-      clearTimeout(this.teardownTimer);
-      this.teardownTimer = undefined;
-    }
+  private releasePresentation(): void {
+    this.retainingClose.set(false);
+    this.threadA()?.releasePresentation();
+    this.threadB()?.releasePresentation();
   }
 
-  /** Commit a switch: flip `fgSlot` synchronously (the `.pane-fg` class swap drives a short pure-CSS
-   *  cross-fade — idempotent, nothing to leak). Only a successful group join runs the tracked circular
-   *  clip-path reveal on the incoming pane. The reveal is the ONLY WAAPI here — the outgoing pane dissolves
-   *  purely in CSS, so there is no fire-and-forget fade-out
-   *  that could linger and reassert `opacity:0` over a later foreground (the original blank bug). The reveal
-   *  uses `fill:'none'` (reverts to the CSS resting clip-path on finish) and is held as a tracked reference,
-   *  canceled on the next promote. Then schedule the outgoing kernel's teardown past the fade. */
+  /** Ordinary switches snap; only an uninterrupted successful group join may reveal. */
   private promote(key: SlotKey): void {
     const pending = this.pending;
     this.clearPending();
     const oldFg = this.fgSlot();
-    if (key === oldFg) return; // already foreground — CSS already shows it, nothing to cross-fade
-    this.perfLog('animation:start', {
+    if (key === oldFg) return;
+    this.perfLog('pane:promote', {
       threadId: pending?.targetId,
       fromSlot: oldFg,
       toSlot: key,
@@ -465,13 +462,19 @@ export class ChatPaneComponent implements OnDestroy {
           ? undefined
           : Math.round(performance.now() - pending.startedAt),
     });
-    this.fgSlot.set(key); // CSS: outgoing fades out (opacity + delayed visibility), incoming fades in
+    this.fgSlot.set(key);
     const incoming = (key === 'A' ? this.layerA() : this.layerB())
       ?.nativeElement;
     const transition = pending
       ? this.nav.consumeChatTransition(pending.targetId)
       : 'standard';
-    if (transition === 'group-joined' && incoming && !this.reducedMotion) {
+    if (
+      pending?.animate &&
+      this.isCompact() &&
+      transition === 'group-joined' &&
+      incoming &&
+      !this.reducedMotion
+    ) {
       // Cancel any in-flight reveal on either layer first (deterministic, tracked — not getAnimations()).
       this.cancelSlotAnim('A');
       this.cancelSlotAnim('B');
@@ -491,7 +494,6 @@ export class ChatPaneComponent implements OnDestroy {
       if (key === 'A') this.animA = reveal;
       else this.animB = reveal;
     }
-    this.scheduleKernelTeardown(oldFg);
   }
 
   private perfLog(event: string, detail: Record<string, unknown>): void {
@@ -505,24 +507,5 @@ export class ChatPaneComponent implements OnDestroy {
       if (slot === 'A') this.animA = undefined;
       else this.animB = undefined;
     }
-  }
-
-  /** Unbind only the outgoing binding, never a successor or pending incoming surface. */
-  private scheduleKernelTeardown(slot: SlotKey): void {
-    this.clearTeardown();
-    const pane = slot === 'A' ? this.threadA() : this.threadB();
-    // The captured scope is valid exactly while it has not been aborted: if a
-    // successor bound the pane meanwhile, the captured signal is already aborted.
-    const captured = pane?.lifecycle.binding;
-    if (!captured) return;
-    this.teardownTimer = setTimeout(() => {
-      this.teardownTimer = undefined;
-      if (
-        this.fgSlot() !== slot &&
-        this.pending?.bgKey !== slot &&
-        !captured.signal.aborted
-      )
-        pane?.unbind();
-    }, ENTER_MS + 60);
   }
 }

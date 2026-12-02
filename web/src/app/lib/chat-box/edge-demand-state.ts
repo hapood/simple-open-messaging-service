@@ -52,8 +52,9 @@ export class EdgeDemandState<T> {
   }
 
   cancel(): void {
-    this.active?.unsubscribe();
+    const active = this.active;
     this.active = null;
     this.retrying = false;
+    active?.unsubscribe();
   }
 }

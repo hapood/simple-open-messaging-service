@@ -35,6 +35,7 @@ import {
   of,
   Subscriber,
   Subscription,
+  switchMap,
   tap,
 } from 'rxjs';
 import { MatIconModule } from '@angular/material/icon';
@@ -46,6 +47,7 @@ import {
   type CbElement,
   type CbItem,
   type CbScrollInfo,
+  type CbUnbindOptions,
 } from '../../lib/chat-box/chat-box-scroller';
 import { isViewportTransformEnd } from '../../lib/sticky-date';
 import { CbItemLifetime } from '../../lib/chat-box/cb-item-lifetime';
@@ -441,6 +443,8 @@ export class MessageThreadComponent implements OnDestroy {
   private scroller?: ChatBoxScroller<ChatItemData>;
   private source?: MessageThreadSource;
   readonly lifecycle = new ChatSurfaceLifecycle();
+  private unbindOptions?: CbUnbindOptions;
+  private readonly presentationRetained = signal(false);
   private readonly presentation = signal<
     'unbound' | 'loading' | 'history' | 'blocked' | 'error'
   >('unbound');
@@ -572,7 +576,9 @@ export class MessageThreadComponent implements OnDestroy {
     () => !!this.composerBinding() && !this.selectionMode(),
   );
   /** Sending tasks live outside history and do not suppress its empty state. */
-  readonly threadEmpty = computed(() => this.mountedMessageCount() === 0);
+  readonly threadEmpty = computed(() =>
+    !this.presentationRetained() && this.mountedMessageCount() === 0,
+  );
   /** Hero-card content for the empty-thread placeholder. P2P shows the peer; GROUP shows the group. The name
    *  reuses displayThreadName (alias-aware) and the avatar reuses the same IDB-backed identity the conversation
    *  list uses, so an alias / cached avatar renders identically here and in the list. */
@@ -624,7 +630,9 @@ export class MessageThreadComponent implements OnDestroy {
       );
     });
     effect(() => {
-      const tid = this.threadId() ?? 0;
+      const binding = this.lifecycle.binding;
+      if (!binding) return;
+      const tid = binding.threadId;
       const { messages, uploads, messageCount, uploadCount, failedCount } = this.sendingPresentation.forThread(tid);
       const hasSelfTasks = messageCount > 0 || uploadCount > 0 || failedCount > 0;
       const selfStatus = failedCount === 0 ? 'normal' : failedCount === messages.length + uploads.length ? 'failed' : 'mixed';
@@ -645,14 +653,6 @@ export class MessageThreadComponent implements OnDestroy {
         this.scroller?.refreshTailPresentation();
       });
     });
-    this.messageRepo.historyHead$
-      .pipe(takeUntilDestroyed())
-      .subscribe((event) => {
-        const tid = this.threadId();
-        if (!tid || event.threadId !== tid) return;
-        if (this.tailAuthorCache.observe(event.seq, event.author))
-          this.scroller?.refreshTailPresentation();
-      });
     const appearance = inject(ChatAppearanceService);
     effect(() => {
       appearance.showSelfAvatar();
@@ -661,6 +661,18 @@ export class MessageThreadComponent implements OnDestroy {
     this.lifecycle.state$
       .pipe(takeUntilDestroyed())
       .subscribe((state) => untracked(() => this.applyLifecycle(state)));
+    this.lifecycle.state$
+      .pipe(
+        switchMap((state) => state.phase === 'bound'
+          ? this.messageRepo.historyHead$
+          : EMPTY),
+        takeUntilDestroyed(),
+      )
+      .subscribe((event) => {
+        if (event.threadId !== this.lifecycle.binding?.threadId) return;
+        if (this.tailAuthorCache.observe(event.seq, event.author))
+          this.scroller?.refreshTailPresentation();
+      });
     effect(() => this.synchronizeForeground());
     effect(() => {
       const thread = this.userMsgTrd();
@@ -1124,12 +1136,16 @@ export class MessageThreadComponent implements OnDestroy {
       }
       return;
     }
-    this.hideNativeComposer();
-    this.teardown();
-    this.presentation.set('unbound');
-    this.initialLoading.set(false);
-    this.initialLoadFailed.set(false);
-    if (state.phase === 'destroyed') this.scroller?.destroy();
+    disposeThreadResources([
+      () => this.hideNativeComposer(),
+      () => this.teardown(state.phase === 'unbound' ? this.unbindOptions : undefined),
+      () => {
+        this.presentation.set('unbound');
+        this.initialLoading.set(false);
+        this.initialLoadFailed.set(false);
+      },
+      () => { if (state.phase === 'destroyed') this.scroller?.destroy(); },
+    ]);
   }
 
   private prepareScroller(
@@ -2563,40 +2579,63 @@ export class MessageThreadComponent implements OnDestroy {
     void this.replaceMessageWindow({ kind: 'latest' });
   }
 
-  private teardown(): void {
-    this.deletionSurfaceSubscription?.unsubscribe();
+  private teardown(options?: CbUnbindOptions): void {
+    const deletion = this.deletionSurfaceSubscription;
     this.deletionSurfaceSubscription = undefined;
-    this.cancelPaste();
-    this.nativeDraft.reset();
-    this.messageInteraction.reset();
-    this.closeMessageWindow();
+    disposeThreadResources([
+      () => deletion?.unsubscribe(),
+      () => this.cancelPaste(),
+      () => this.nativeDraft.reset(),
+      () => this.messageInteraction.reset(),
+      () => this.closeMessageWindow(options),
+    ]);
     // Search visibility belongs to the navigation state, not the window.
   }
 
   /** Release data/geometry before replacing a window, without ending the conversation. */
-  private closeMessageWindow(): void {
-    this.stopAnchorResolution();
-    this.completeWindowNavigation(false);
-    this.windowJumpOptions = undefined;
-    this.windowJumpState.set('idle');
-    // Stop result delivery before unbind cancels the kernel's underlying work.
-    this.initializationSubscription?.unsubscribe();
+  private closeMessageWindow(options?: CbUnbindOptions): void {
+    const initialization = this.initializationSubscription;
     this.initializationSubscription = undefined;
     clearTimeout(this.unreadReanchorTimer);
     this.unreadReanchorTimer = undefined;
-    this.stableRead.flush();
-    this.stableRead.reset();
+    this.source = undefined;
+    this.windowJumpOptions = undefined;
+    this.windowJumpState.set('idle');
     this.unreadDividerReady.set(false);
     this.pendingDividerRefresh = [];
-    this.scrollState.reset();
-    this.stickyOverlays()?.clear();
-    this.scroller?.unbind();
-    this.source = undefined;
+    disposeThreadResources([
+      () => this.stopAnchorResolution(),
+      () => this.completeWindowNavigation(false),
+      // Stop delivery before unbind cancels the kernel's underlying work.
+      () => initialization?.unsubscribe(),
+      () => this.stableRead.flush(),
+      () => this.stableRead.reset(),
+      () => this.scrollState.reset(),
+      () => this.stickyOverlays()?.clear(),
+      () => this.scroller?.unbind(options),
+    ]);
   }
 
   /** Revoke the shared chatbox/composer binding, retaining prepared infrastructure. */
-  unbind(): void {
-    this.lifecycle.unbind();
+  unbind(options?: CbUnbindOptions): void {
+    // state$ delivers unbound cleanup synchronously, after revoking the binding.
+    // Scope the option to this call so later reload/destroy cannot inherit it.
+    const previous = this.unbindOptions;
+    this.unbindOptions = options;
+    if (options?.retainPresentation && this.lifecycle.binding)
+      this.presentationRetained.set(true);
+    try {
+      this.lifecycle.unbind();
+    } finally {
+      this.unbindOptions = previous;
+      if (!options?.retainPresentation) this.releasePresentation();
+    }
+  }
+
+  /** Called by the host only once the closing surface is fully hidden. */
+  releasePresentation(): void {
+    this.presentationRetained.set(false);
+    this.scroller?.releasePresentation();
   }
 
   /** Persist while the native context still owns the text. hide() clears its EditText after releasing
@@ -2751,6 +2790,15 @@ export class MessageThreadComponent implements OnDestroy {
     this.unreadPresentation.clear(this);
     this.lifecycle.destroy();
   }
+}
+
+/** One failing owner must not leave the rest of a closing thread active. */
+function disposeThreadResources(cleanups: Array<() => void>): void {
+  const errors: unknown[] = [];
+  for (const cleanup of cleanups) {
+    try { cleanup(); } catch (error) { errors.push(error); }
+  }
+  if (errors.length) throw new AggregateError(errors, 'Message thread cleanup failed');
 }
 
 /** Read an image's real dimensions (for the optimistic bubble's album layout); 400×300 fallback on failure. */

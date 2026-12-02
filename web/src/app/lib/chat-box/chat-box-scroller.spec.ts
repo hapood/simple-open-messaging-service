@@ -737,6 +737,70 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     expect(() => scroller!.bind(fakeSource(1))).toThrow('disposed');
   });
 
+  it.each(['release', 'rebind', 'destroy'] as const)(
+    'stops retained rows immediately and flushes presentation on %s',
+    async (finish) => {
+      const { hooks } = controllableHooks();
+      const create = hooks.createItem;
+      const rows: Array<{ el: HTMLElement; predestory: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> }> = [];
+      hooks.createItem = (item, prev) => {
+        const row = { ...create(item, prev), predestory: vi.fn(), destroy: vi.fn() };
+        rows.push(row);
+        return row;
+      };
+      const source = fakeSource(3);
+      const destroySource = vi.spyOn(source, 'destroy');
+      const onScroll = vi.fn();
+      const disconnect = vi.spyOn(ResizeObserver.prototype, 'disconnect');
+      const removeListener = vi.spyOn(viewport, 'removeEventListener');
+      scroller = createKernel({ viewport, content, hooks, source, onScroll });
+      await scroller.openWindow({ kind: 'latest' });
+      scroller.scheduleLayoutRemeasure();
+      viewport.scrollTop = 123;
+      content.style.transform = 'translateY(17.5px)';
+      (scroller as any).translateY = 17.5;
+      scroller.unbind({ retainPresentation: true });
+      scroller.unbind({ retainPresentation: true });
+      expect(scroller.lifecycleState).toBe('ready');
+      expect(scroller.getInfo().mounted).toBe(0);
+      expect(scroller.getFullyVisibleIds()).toEqual([]);
+      expect(destroySource).toHaveBeenCalledOnce();
+      expect(disconnect).toHaveBeenCalled();
+      expect(removeListener).toHaveBeenCalledWith('scroll', expect.any(Function));
+      expect((scroller as any).layoutSettleTimer).toBeUndefined();
+      expect((scroller as any).arrivalWindowTimer).toBeNull();
+      expect((scroller as any).scheduler).toBeNull();
+      expect(viewport.scrollTop).toBe(123);
+      expect(content.style.transform).toBe('translateY(17.5px)');
+      for (const row of rows) {
+        expect(row.predestory).toHaveBeenCalledOnce();
+        expect(row.destroy).not.toHaveBeenCalled();
+        expect(row.el.parentElement).toBe(content);
+      }
+      onScroll.mockClear();
+      viewport.dispatchEvent(new Event('scroll'));
+      scroller.refresh();
+      expect(onScroll).not.toHaveBeenCalled();
+      expect(scroller.updateItemData(1, 42)).toBe(false);
+      if (finish === 'release') scroller.releasePresentation();
+      else if (finish === 'rebind') scroller.bind(fakeSource(2));
+      else scroller.destroy();
+      scroller.releasePresentation();
+      expect(content.style.transform).toBe('');
+      for (const row of rows) {
+        expect(row.predestory).toHaveBeenCalledOnce();
+        expect(row.destroy).toHaveBeenCalledOnce();
+        expect(row.el.parentElement).toBeNull();
+      }
+      if (finish === 'rebind') {
+        await scroller.openWindow({ kind: 'latest' });
+        expect(scroller.getInfo().mounted).toBe(2);
+        scroller.releasePresentation();
+        expect(scroller.getInfo().mounted).toBe(2);
+      } else expect(content.childElementCount).toBe(0);
+    },
+  );
+
   it.each([false, true])(
     'ignores a late initial load after rebind (around=%s)',
     async (around) => {
@@ -824,9 +888,14 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     expect(events).toEqual(['unsubscribe', 'abort']);
   });
 
-  it.each(['resolve', 'reject'] as const)(
-    'unbind ends ordinary older demand before late %s into a successor window',
-    async (outcome) => {
+  it.each([
+    { outcome: 'resolve', retainPresentation: false },
+    { outcome: 'reject', retainPresentation: false },
+    { outcome: 'resolve', retainPresentation: true },
+    { outcome: 'reject', retainPresentation: true },
+  ])(
+    'unbind ends older demand before late $outcome (retained=$retainPresentation)',
+    async ({ outcome, retainPresentation }) => {
       const { hooks } = controllableHooks();
       const source = fakeSource(3);
       source.loadWindow = async () => [
@@ -847,8 +916,12 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       });
       await scroller.openWindow({ kind: 'latest' });
       expect(subscribers).toHaveLength(1);
-      scroller.unbind();
+      scroller.unbind({ retainPresentation });
       expect(released).toHaveBeenCalledTimes(1);
+      const retained = content.innerHTML;
+      subscribers[0].next({ kind: 'items', items: [{ id: 8, data: 8 }] });
+      expect(content.innerHTML).toBe(retained);
+      expect(scroller.getInfo().mounted).toBe(0);
       scroller.bind(fakeSource(2));
       await scroller.openWindow({ kind: 'latest' });
       const before = content.innerHTML;
@@ -1104,6 +1177,54 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     expect(source.destroy).toHaveBeenCalledOnce();
     expect(scroller.lifecycleState).toBe('ready');
     expect(() => scroller!.bind(fakeSource(20))).not.toThrow();
+  });
+
+  it('continues retained teardown when edge subscription cleanup throws', async () => {
+    const { hooks } = controllableHooks();
+    const source = fakeSource(3);
+    const destroySource = vi.spyOn(source, 'destroy');
+    source.requestNewer = () => new Observable(() => () => { throw new Error('edge'); });
+    scroller = createKernel({ viewport, content, hooks, source });
+    await scroller.openWindow({ kind: 'latest' });
+    expect(() => scroller!.unbind({ retainPresentation: true })).toThrow();
+    expect(destroySource).toHaveBeenCalledOnce();
+    expect((scroller as any).newerDemand.active).toBeNull();
+    expect(scroller.getInfo().mounted).toBe(0);
+    expect(content.childElementCount).toBe(4);
+    scroller.releasePresentation();
+    expect(content.childElementCount).toBe(0);
+    scroller.bind(fakeSource(2));
+    await scroller.openWindow({ kind: 'latest' });
+    expect(scroller.getInfo().mounted).toBe(2);
+  });
+
+  it('retains inert rows even when pre-destruction fails and releases every view once', async () => {
+    const { hooks } = controllableHooks();
+    const create = hooks.createItem;
+    const destroyed = vi.fn();
+    hooks.createItem = (item, prev) => ({
+      ...create(item, prev),
+      predestory: () => { if (item.id === 1) throw new Error('activity'); },
+      destroy: () => {
+        destroyed(item.id);
+        if (item.id === 1) throw new Error('view');
+      },
+    });
+    const source = fakeSource(3);
+    const destroySource = vi.spyOn(source, 'destroy');
+    scroller = createKernel({ viewport, content, hooks, source });
+    await scroller.openWindow({ kind: 'latest' });
+    expect(() => scroller!.unbind({ retainPresentation: true })).toThrow(AggregateError);
+    expect(destroySource).toHaveBeenCalledOnce();
+    expect(scroller.getInfo().mounted).toBe(0);
+    expect(destroyed).not.toHaveBeenCalled();
+    expect(content.childElementCount).toBe(4);
+    expect(() => scroller!.releasePresentation()).toThrow(AggregateError);
+    expect(destroyed).toHaveBeenCalledTimes(3);
+    expect(content.childElementCount).toBe(0);
+    scroller.releasePresentation();
+    scroller.destroy();
+    expect(destroyed).toHaveBeenCalledTimes(3);
   });
 
   it('an interval transport error retains history and remount creates a fresh consumer', async () => {

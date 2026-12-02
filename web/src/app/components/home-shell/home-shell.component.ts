@@ -6,15 +6,13 @@ import {
   signal,
   viewChild,
   ChangeDetectionStrategy,
+  DestroyRef,
+  ElementRef,
+  NgZone,
+  untracked,
 } from '@angular/core';
-import {
-  trigger,
-  transition,
-  state,
-  style,
-  animate,
-  type AnimationEvent,
-} from '@angular/animations';
+import { CompactOverlayMotion } from './compact-overlay-motion';
+import { prefersReducedMotion } from '../../lib/motion-utils';
 import { LayoutService, type LayoutMode } from '../../services/layout.service';
 import {
   NavStateMachineService,
@@ -73,41 +71,6 @@ export function shouldCloseChatOnThreadSelect(
   return mode !== 'compact' && activeThreadId === selectedThreadId;
 }
 
-/** Compact overlay transition state. `static` = medium/expanded (inline chat / side panel, no transform);
- *  `mobile-closed` = off-screen right + hidden; `mobile-open` = in place as a full-screen overlay. The
- *  animation-state names stay stable to avoid a noisy motion migration while the layout vocabulary changes. */
-type OverlaySlideState = 'static' | 'mobile-closed' | 'mobile-open';
-
-/** Mobile drill-in slide for the chat and aside overlays. Replaces the old display:none↔flex flip (display
- *  is not animatable): on mobile both slots use translate3d + visibility so the overlay glides in from the
- *  right and out again. Desktop/tablet resolve to `static` (transform:none, visible) — the inline columns
- *  are untouched, and the tablet aside keeps its display:none↔flex show/hide. The 0ms `* <=> static`
- *  transitions snap instantly on breakpoint change (resize/rotate), so a slide never plays on non-mobile.
- *  `(@overlaySlide.start)/.done` double as deterministic immunity-frame hooks. One trigger bound on two
- *  elements; each slides independently from its own bound state. */
-const overlaySlide = trigger('overlaySlide', [
-  state('static', style({ transform: 'none', visibility: 'visible' })),
-  state(
-    'mobile-closed',
-    style({ transform: 'translate3d(100%, 0, 0)', visibility: 'hidden' }),
-  ),
-  state(
-    'mobile-open',
-    style({ transform: 'translate3d(0, 0, 0)', visibility: 'visible' }),
-  ),
-  // Same timing language as root-popup's ENTER/LEAVE so motion is consistent across the app.
-  transition(
-    'mobile-closed => mobile-open',
-    animate('300ms cubic-bezier(0.32, 0.72, 0, 1)'),
-  ),
-  transition(
-    'mobile-open => mobile-closed',
-    animate('200ms cubic-bezier(0.4, 0, 1, 1)'),
-  ),
-  transition('* => static', animate('0ms')),
-  transition('static => *', animate('0ms')),
-]);
-
 /**
  * The single responsive home shell. Hosts the always-mounted chat surface + the aside panel — both driven
  * by {@link NavStateMachineService} signals (NO router-outlets: the router only renders this shell for `/`
@@ -135,7 +98,6 @@ const overlaySlide = trigger('overlaySlide', [
   templateUrl: './home-shell.component.html',
   styleUrl: './home-shell.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  animations: [overlaySlide],
 })
 export class HomeShellComponent {
   private readonly layout = inject(LayoutService);
@@ -167,25 +129,18 @@ export class HomeShellComponent {
     () => this.navState.asideTop()?.panel,
   );
 
-  /** Drives [@overlaySlide] on the chat-slot: only compact animates (closed↔open); medium/expanded stay
-   *  `static` so the inline flex column is never transformed. */
-  readonly chatSlotState = computed<OverlaySlideState>(() =>
-    this.mode() === 'compact'
-      ? this.chatActive()
-        ? 'mobile-open'
-        : 'mobile-closed'
-      : 'static',
-  );
-
-  /** Drives [@overlaySlide] on the aside-slot: the peer-profile / group-info overlay slides in from the
-   *  right in compact (stacking above the chat at z-index 40). Medium/expanded stay `static`. */
-  readonly asideSlotState = computed<OverlaySlideState>(() =>
-    this.mode() === 'compact'
-      ? this.asideActive()
-        ? 'mobile-open'
-        : 'mobile-closed'
-      : 'static',
-  );
+  private readonly drawerElement =
+    viewChild<ElementRef<HTMLElement>>('drawerBody');
+  private readonly chatElement = viewChild<ElementRef<HTMLElement>>('chatSlot');
+  private readonly asideElement =
+    viewChild<ElementRef<HTMLElement>>('asideSlot');
+  private readonly zone = inject(NgZone);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly reducedMotion = signal(prefersReducedMotion());
+  /** Only the outgoing DOM may lag navigation; active selection and business scopes never do. */
+  readonly retainChatPresentation = signal(false);
+  private chatMotion?: CompactOverlayMotion;
+  private asideMotion?: CompactOverlayMotion;
 
   /** Previous adaptive mode, used to distinguish compact↔medium (same top-section model) from transitions
    *  involving expanded layout, where the inline Profile/Settings section has no mount point. */
@@ -193,11 +148,52 @@ export class HomeShellComponent {
 
   constructor() {
     void this.restoreListWidth();
-    // Nav state → activeThreadId coordination. The state machine is the source of truth for which chat is
-    // open; this effect is the single writer of activeThreadId's OPEN edge (mark-read + active-row highlight
-    // + the always-mounted ChatPane resolving the thread). The CLOSE edge is timing-aware: on mobile it
-    // LAGS so the chat-pane keeps its data through the leave slide (the real chat slides out, then
-    // onSlideDone resets it); on desktop (no slide) it closes immediately.
+    const preference =
+      typeof matchMedia === 'undefined'
+        ? undefined
+        : matchMedia('(prefers-reduced-motion: reduce)');
+    const preferenceChanged = () =>
+      this.reducedMotion.set(!!preference?.matches);
+    preference?.addEventListener('change', preferenceChanged);
+    this.destroyRef.onDestroy(() =>
+      preference?.removeEventListener('change', preferenceChanged),
+    );
+    effect(() => {
+      this.drawerElement(); // Apply resting styles when the persistent list first mounts.
+      const chat = this.chatElement()?.nativeElement;
+      const aside = this.asideElement()?.nativeElement;
+      const mode = this.mode();
+      const chatOpen = this.chatActive();
+      const asideOpen = this.asideActive();
+      const reduced = this.reducedMotion();
+      if (!chat || !aside) return;
+      untracked(() =>
+        this.zone.runOutsideAngular(() => {
+          this.chatMotion ??= this.createMotion(
+            chat,
+            (progress, compact) => {
+              const list = this.drawerElement()?.nativeElement;
+              if (list) {
+                list.style.transform = compact
+                  ? `translate3d(${-12 * progress}%, 0, 0)`
+                  : 'none';
+                list.style.opacity = String(compact ? 1 - 0.04 * progress : 1);
+              }
+            },
+            (visible) =>
+              this.zone.run(() => this.retainChatPresentation.set(visible)),
+          );
+          this.asideMotion ??= this.createMotion(aside);
+          this.chatMotion.update(mode, chatOpen, reduced);
+          this.asideMotion.update(mode, asideOpen, reduced);
+        }),
+      );
+    });
+    this.destroyRef.onDestroy(() => {
+      this.chatMotion?.destroy();
+      this.asideMotion?.destroy();
+    });
+    // Navigation owns both selection edges immediately; motion retains only inert presentation.
     effect(() => {
       const tid = this.navState.chatThreadId();
       if (tid !== undefined) {
@@ -212,10 +208,9 @@ export class HomeShellComponent {
           return;
         }
         this.convList.open(tid);
-      } else if (this.mode() !== 'compact') {
+      } else {
         this.convList.close();
       }
-      // compact close: deferred to onSlideDone('chat', → mobile-closed) below.
     });
 
     // Responsive overlays, search, and chat-scoped asides survive resize/rotation. Only a transition into
@@ -230,28 +225,24 @@ export class HomeShellComponent {
     });
   }
 
-  /** (@overlaySlide.start) — open the immunity frame for the real mobile slide. The 0ms static snaps
-   *  triggered by a breakpoint change are excluded (their toState is `static`), so freezing can't leak on
-   *  resize. Fires for the chat and the aside slide alike; the counter absorbs concurrent/overlapping
-   *  transitions (e.g. aside opening over a still-closing chat). */
-  onSlideStart(event: AnimationEvent): void {
-    if (event.toState === 'mobile-open' || event.toState === 'mobile-closed')
-      this.layout.freezeReflow();
-  }
-  /** (@overlaySlide.done) — close the immunity frame, AND on a mobile chat-close finish the lagged reset:
-   *  clear activeThreadId so the chrome ChatPane tears down its kernel now that the real chat has slid out of
-   *  view (desktop closed immediately in the nav effect — no slide, so it never reaches here). Counter-based,
-   *  so interrupted transitions stay balanced: every start has a matching done. */
-  onSlideDone(event: AnimationEvent, slot: 'chat' | 'aside'): void {
-    if (event.toState === 'mobile-open' || event.toState === 'mobile-closed')
-      this.layout.thawReflow();
-    if (
-      slot === 'chat' &&
-      event.toState === 'mobile-closed' &&
-      this.navState.chatThreadId() === undefined
-    ) {
-      this.convList.close();
-    }
+  private createMotion(
+    element: HTMLElement,
+    paintExtra: (progress: number, compact: boolean) => void = () => {},
+    visible: (visible: boolean) => void = () => {},
+  ): CompactOverlayMotion {
+    return new CompactOverlayMotion(
+      (progress, compact) => {
+        element.style.transform = compact
+          ? `translate3d(${(1 - progress) * 100}%, 0, 0)`
+          : 'none';
+        element.style.visibility =
+          !compact || progress > 0 ? 'visible' : 'hidden';
+        paintExtra(progress, compact);
+      },
+      visible,
+      () => this.layout.freezeReflow(),
+      () => this.layout.thawReflow(),
+    );
   }
 
   /** Select a conversation. In a two-column layout the active thread row is a toggle, so selecting it

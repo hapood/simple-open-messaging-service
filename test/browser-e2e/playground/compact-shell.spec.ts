@@ -18,6 +18,74 @@ async function expectShellBounds(panel: Locator) {
     .toBeLessThan(1);
 }
 
+type CloseProbe = {
+  stopped?: boolean;
+  rowsAtStop?: number;
+  rowsBeforeRelease?: number;
+  hiddenAtRelease?: boolean;
+  rowsAfterRelease?: number;
+};
+type InspectedThread = {
+  lifecycle: { binding?: { signal: AbortSignal } };
+  unbind(options?: { retainPresentation?: boolean }): void;
+  releasePresentation(): void;
+};
+type ProbeWindow = Window & {
+  ng: { getComponent(element: Element): InspectedThread };
+  closeProbe: CloseProbe;
+};
+
+test('compact close revokes business before departure and releases rows only when hidden', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: /^Playground Team, chat/ }).click();
+  const chat = page.locator('.chat-slot');
+  const announcement = chat.locator('app-group-announcement');
+  await expect(announcement).toBeVisible();
+  await announcement
+    .getByRole('button', { name: 'Confirm', exact: true })
+    .click();
+  await expectShellBounds(chat);
+  const pane = chat.locator('.pane-fg app-message-thread');
+  await expect(pane.locator('.msg-row').first()).toBeAttached();
+  await pane.evaluate((element) => {
+    const win = window as unknown as ProbeWindow;
+    const probe = (win.closeProbe = {} as CloseProbe);
+    const component = win.ng.getComponent(element);
+    const binding = component.lifecycle.binding!;
+    const unbind = component.unbind.bind(component);
+    const release = component.releasePresentation.bind(component);
+    component.unbind = (options) => {
+      unbind(options);
+      if (options?.retainPresentation) {
+        probe.stopped = binding.signal.aborted && !component.lifecycle.binding;
+        probe.rowsAtStop = element.querySelectorAll('.msg-row').length;
+      }
+    };
+    component.releasePresentation = () => {
+      if (probe.rowsAtStop && probe.rowsAfterRelease === undefined) {
+        probe.rowsBeforeRelease = element.querySelectorAll('.msg-row').length;
+        probe.hiddenAtRelease =
+          getComputedStyle(element.closest('.chat-slot')!).visibility ===
+          'hidden';
+        release();
+        probe.rowsAfterRelease = element.querySelectorAll('.msg-row').length;
+      } else release();
+    };
+  });
+  await pane.getByRole('button', { name: /^Back to chats/ }).click();
+  await expect(chat).toBeHidden();
+  const result = await page.evaluate(
+    () => (window as unknown as ProbeWindow).closeProbe,
+  );
+  expect(result.stopped).toBe(true);
+  expect(result.rowsAtStop).toBeGreaterThan(0);
+  expect(result.rowsBeforeRelease).toBe(result.rowsAtStop);
+  expect(result.hiddenAtRelease).toBe(true);
+  expect(result.rowsAfterRelease).toBe(0);
+});
+
 for (const fullWindow of [false, true]) {
   test(`compact overlays fill their shell with ${fullWindow ? 'full-window' : 'embedded'} bounds`, async ({
     page,

@@ -268,6 +268,11 @@ export type CbWindowNavigation =
  */
 export type Anchor = ViewportAnchor;
 
+export interface CbUnbindOptions {
+  /** Stop the binding now, but keep inert row views until releasePresentation(). */
+  retainPresentation?: boolean;
+}
+
 /** Public kernel capabilities. */
 export interface ScrollerApi<T = unknown> {
   /** Load and position an explicitly selected window. */
@@ -329,6 +334,10 @@ export interface ScrollerApi<T = unknown> {
   /** Apply a viewport resize that was deferred during an immunity frame (see
    *  {@link CbOptions.isFrozen}). No-op if nothing was deferred. */
   flushViewportResize(): void;
+  /** Stop business ownership; optionally retain inert views for an exit transition. */
+  unbind(options?: CbUnbindOptions): void;
+  /** Dispose views retained by unbind without affecting a current binding. */
+  releasePresentation(): void;
   destroy(): void;
 }
 
@@ -481,6 +490,8 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
 
   /** Ordered mounted entries: index 0 = oldest (DOM top) → last = newest (DOM bottom). The index is a window-local index. */
   private mounted: Entry<T>[] = [];
+  /** Inert renderers only: never consulted by layout, sources, or navigation. */
+  private retainedPresentation: Entry<T>[] = [];
   /** Prefix sum: prefix[i] = Σheight[0..i-1] (prefix[0] = 0, prefix[n] = totalH). Recomputed by flushPrefix when dirtyPrefix. */
   private prefix: number[] = [0];
   private dirtyPrefix = true;
@@ -489,6 +500,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
   private noNewer = false;
   private arrivalDemand = false;
   private bottomReserveView?: MeasuredRegionView;
+  private retainedBottomReserve?: MeasuredRegionView;
   private bottomReserveH = 0;
   private readonly olderDemand = new EdgeDemandState<T>();
   private readonly newerDemand = new EdgeDemandState<T>();
@@ -630,6 +642,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
       throw new Error('chat-box kernel is disposed');
     if (this.state !== 'ready')
       throw new Error('unbind the current chat-box source first');
+    this.releasePresentation();
     if (this.navigationChatId !== windowContext.chatId) this.navigationGeneration++;
     this.navigationChatId = windowContext.chatId;
     this.boundSource = source;
@@ -781,11 +794,11 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
   }
 
   private cancelInitialization(): void {
-    this.initializationSubscription?.unsubscribe();
+    const subscription = this.initializationSubscription;
     this.initializationSubscription = undefined;
     const finish = this.finishInitialization;
     this.finishInitialization = undefined;
-    finish?.();
+    try { subscription?.unsubscribe(); } finally { finish?.(); }
   }
 
   /**
@@ -1100,7 +1113,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
   }
 
   /** Release presentation without relying on DOM clamping (hidden hosts read back zero). */
-  private releasePresentation(): void {
+  private resetMotionPresentation(): void {
     this.translateY = 0;
     this.outOfBounds = false;
     this.lockedScrollTop = 0;
@@ -1110,7 +1123,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
 
   /** Resizes end motion at the browser-representable position, without compensation. */
   private settlePresentation(offset: number): void {
-    this.releasePresentation();
+    this.resetMotionPresentation();
     this.setScrollTopProgrammatic(this.clampOffset(offset));
   }
 
@@ -1122,7 +1135,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     }
   }
 
-  private cancelMotion(): void {
+  private cancelMotion(retainPresentation = false): void {
     this.motionGeneration++;
     this.animator.cancel();
     this.motionRequest = null;
@@ -1132,7 +1145,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     }
     // A legal fractional coordinate only needs paint interpolation while owned.
     // Hand input back at the DOM's rounded position, never with a stranded transform.
-    if (!this.outOfBounds) this.releasePresentation();
+    if (!retainPresentation && !this.outOfBounds) this.resetMotionPresentation();
   }
 
   private snapshotLayout(): ScrollLayoutSnapshot {
@@ -1687,33 +1700,47 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     }
   }
 
-  /** Release a conversation while retaining reusable kernel infrastructure. */
-  unbind(): void {
-    this.tombSubscription?.unsubscribe();
+  /** Release a conversation synchronously; optionally defer only view disposal. */
+  unbind(options: CbUnbindOptions = {}): void {
+    const errors: unknown[] = [];
+    const cleanup = (work: () => void) => {
+      try { work(); } catch (error) { errors.push(error); }
+    };
+    const wasActive = !this.inactive;
+    if (wasActive) this.state = 'ready';
+    if (!options.retainPresentation) cleanup(() => this.releasePresentation());
+    else this.navigationGeneration++;
+    cleanup(() => this.tombSubscription?.unsubscribe());
     this.tombSubscription = undefined;
     this.tombFacts.clear();
     this.tombApplied = new WeakMap();
     if (this.layoutSettleTimer !== undefined) clearTimeout(this.layoutSettleTimer);
     this.layoutSettleTimer = undefined;
     this.cancelArrivalWindow();
-    this.cancelMotion();
-    this.releasePresentation();
+    this.cancelMotion(options.retainPresentation);
+    if (!options.retainPresentation) this.resetMotionPresentation();
+    else this.releaseInputLock();
     this.programmaticScrollTop = null;
-    if (this.inactive) return;
+    if (!wasActive) {
+      if (errors.length) throw new AggregateError(errors, 'Chat binding disposal failed');
+      return;
+    }
     this.followIntent = false;
     this.committedLayout = null;
     this.cachedLayoutRows = null;
     this.resizeLayout = null;
     this.resizeAttached = false;
-    this.state = 'ready';
-    this.cancelInitialization();
-    this.cancelOlderDemand();
-    this.cancelNewerDemand();
+    cleanup(() => this.cancelInitialization());
+    cleanup(() => this.cancelOlderDemand());
+    cleanup(() => this.cancelNewerDemand());
     // Source abort handlers may synchronously complete/error their Observables.
     // End every result subscription before invoking those handlers.
-    this.bindingAbort?.abort();
+    for (const entry of this.mounted) {
+      try { this.releaseInterval(entry); } catch (error) { errors.push(error); }
+    }
+    cleanup(() => this.bindingAbort?.abort());
     this.bindingAbort = null;
-    this.scheduler?.dispose();
+    cleanup(() => this.scheduler?.dispose());
     this.scheduler = null;
     this.gapCoordinator.clear();
     this.gapEntries.clear();
@@ -1729,8 +1756,13 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
       'scroll',
       this.onVisualViewportChange,
     );
-    this.viewportObs.disconnect();
-    this.bottomReserveView?.destroy();
+    cleanup(() => this.viewportObs.disconnect());
+    if (options.retainPresentation) {
+      this.retainedBottomReserve = this.bottomReserveView;
+      cleanup(() => this.bottomReserveView?.predestory());
+    } else {
+      cleanup(() => this.bottomReserveView?.destroy());
+    }
     this.bottomReserveView = undefined;
     this.bottomReserveH = 0;
     this.viewport.removeEventListener('scroll', this.onNativeScroll);
@@ -1738,8 +1770,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     this.viewport.removeEventListener('touchmove', this.onScrollIntent);
     this.viewport.removeEventListener('pointerdown', this.onScrollIntent);
     this.viewport.removeEventListener('keydown', this.onScrollIntent);
-    const errors: unknown[] = [];
-    try { this.unmountAll(); } catch (error) { errors.push(error); }
+    try { this.unmountAll(options.retainPresentation); } catch (error) { errors.push(error); }
     const source = this.boundSource;
     this.boundSource = null;
     this.windowContext = {};
@@ -1753,16 +1784,36 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     this.resizeDeferred = false;
     this.suppressScrollBalance = false;
     this.lastScrollTop = 0;
-    this.viewport.scrollTop = 0;
+    if (!options.retainPresentation) this.viewport.scrollTop = 0;
     try { source?.destroy(); } catch (error) { errors.push(error); }
     if (errors.length === 1) throw errors[0];
     if (errors.length) throw new AggregateError(errors, 'Chat binding disposal failed');
   }
 
+  /** Dispose only inert views from a previous unbind; never touches a live binding. */
+  releasePresentation(): void {
+    const entries = this.retainedPresentation;
+    const reserve = this.retainedBottomReserve;
+    if (!entries.length && !reserve) return;
+    this.retainedPresentation = [];
+    this.retainedBottomReserve = undefined;
+    const errors: unknown[] = [];
+    for (const entry of entries) {
+      try { entry.vs.destroy(); } catch (error) { errors.push(error); }
+      try { entry.el.remove(); } catch (error) { errors.push(error); }
+    }
+    try { reserve?.destroy(); } catch (error) { errors.push(error); }
+    if (this.inactive) {
+      this.resetMotionPresentation();
+      this.viewport.scrollTop = 0;
+    }
+    if (errors.length) throw new AggregateError(errors, 'Chat presentation disposal failed');
+  }
+
   destroy(): void {
     this.cancelArrivalWindow();
     this.cancelMotion();
-    this.releasePresentation();
+    this.resetMotionPresentation();
     this.programmaticScrollTop = null;
     if (this.state === 'destroyed') return;
     try { this.unbind(); } finally { this.state = 'destroyed'; }
@@ -2096,29 +2147,31 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     return true;
   }
 
-  /** Attempt every release even if activity teardown throws. DOM stays intact
-   * through pre-destruction, but removal never waits for a frame or timer. */
-  private disposeEntry(entry: Entry<T>): void {
+  /** Attempt every release even if activity teardown throws. */
+  private disposeEntry(entry: Entry<T>, retainPresentation = false): void {
     // Reentrant unbind must not mistake this already-revoked row for an orphan.
     delete entry.el.dataset['cbId'];
     const errors: unknown[] = [];
+    if (retainPresentation) this.retainedPresentation.push(entry);
     for (const cleanup of [
       () => this.releaseInterval(entry),
       () => entry.vs.predestory?.(),
-      () => entry.vs.destroy(),
-      () => entry.el.remove(),
+      ...(!retainPresentation ? [
+        () => entry.vs.destroy(),
+        () => entry.el.remove(),
+      ] : []),
     ]) {
       try { cleanup(); } catch (error) { errors.push(error); }
     }
     if (errors.length) throw new AggregateError(errors, 'Chat item disposal failed');
   }
 
-  private unmountAll(): void {
+  private unmountAll(retainPresentation = false): void {
     const entries = this.mounted;
     this.mounted = [];
     const errors: unknown[] = [];
     for (const entry of entries) {
-      try { this.disposeEntry(entry); } catch (error) { errors.push(error); }
+      try { this.disposeEntry(entry, retainPresentation); } catch (error) { errors.push(error); }
     }
     this.prefix = [0];
     this.dirtyPrefix = true;
@@ -2158,7 +2211,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     if (this.viewport.clientHeight === 0) {
       this.cancelArrivalWindow();
       this.cancelMotion();
-      this.releasePresentation();
+      this.resetMotionPresentation();
     }
     if (width !== this.viewportWidth) {
       this.viewportWidth = width;
@@ -2183,7 +2236,7 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     this.settlePresentation(offset);
     if (anchor.mode === 'bottom' && this.mounted.length > 0) {
       this.applyAnchor(anchor); // re-pin to the new bottom (new vh)
-      this.releasePresentation();
+      this.resetMotionPresentation();
       // applyAnchor wrote scrollTop under shifting, but that guard resets synchronously — before the async scroll event
       // is dispatched. Set the one-shot flag so onNativeScroll swallows that event. This is the ONE site that needs it:
       // a shrink can pin at a bottom whose newer end is trimmed (noNewer=false), where an armed balance would loadNewer

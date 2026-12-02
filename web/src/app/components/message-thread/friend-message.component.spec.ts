@@ -82,10 +82,11 @@ describe('MessageThreadComponent binding lifecycle', () => {
       convList: { latestSeq: () => undefined },
       windowJumpState: signal('idle'),
       presentation: signal('unbound'),
+      presentationRetained: signal(false),
       userMsgTrd: thread,
       viewportRef: () => ({ nativeElement: {} }),
       contentRef: () => ({ nativeElement: {} }),
-      scroller: { unbind: vi.fn(), destroy: vi.fn() },
+      scroller: { unbind: vi.fn(), releasePresentation: vi.fn(), destroy: vi.fn() },
       chatInput: () => ({ unbind: vi.fn() }),
       hideNativeComposer: vi.fn(),
       blockedPeer: () => thread().blocked,
@@ -560,9 +561,14 @@ describe('MessageThreadComponent binding lifecycle', () => {
     expect(component.ready.emit).toHaveBeenCalledExactlyOnceWith(6);
   });
 
-  it.each(['resolve', 'reject'] as const)(
-    'unbind cancels init delivery before a late %s',
-    async (outcome) => {
+  it.each([
+    { outcome: 'resolve', retainPresentation: false },
+    { outcome: 'reject', retainPresentation: false },
+    { outcome: 'resolve', retainPresentation: true },
+    { outcome: 'reject', retainPresentation: true },
+  ])(
+    'unbind cancels init delivery before a late $outcome (retained=$retainPresentation)',
+    async ({ outcome, retainPresentation }) => {
       const { component, thread } = pane();
       delete component.initScroller;
       delete component.teardown;
@@ -585,6 +591,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
         bind: vi.fn(),
         openWindow: vi.fn(() => pending),
         unbind: vi.fn(),
+        releasePresentation: vi.fn(),
       };
       Object.assign(component, {
         scroller,
@@ -609,7 +616,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       expect(component.isWarm()).toBe(true);
       component.ready.emit.mockClear();
       await vi.waitFor(() => expect(scroller.openWindow).toHaveBeenCalled());
-      component.unbind();
+      component.unbind({ retainPresentation });
       expect(deleted.observed).toBe(false);
       expect(scroller.unbind).toHaveBeenCalled();
       expect(component.initializationSubscription).toBeUndefined();
@@ -917,6 +924,71 @@ describe('MessageThreadComponent binding lifecycle', () => {
     expect(resetDraft).not.toHaveBeenCalled();
     expect(cancelPaste).not.toHaveBeenCalled();
     expect(component.hideNativeComposer).not.toHaveBeenCalled();
+  });
+
+  it('releases every thread owner even when earlier cleanup throws', () => {
+    const { component } = pane();
+    delete component.teardown;
+    const fail = () => { throw new Error('cleanup'); };
+    Object.assign(component, {
+      deletionSurfaceSubscription: { unsubscribe: vi.fn(fail) },
+      initializationSubscription: { unsubscribe: vi.fn(fail) },
+      cancelPaste: vi.fn(fail),
+      nativeDraft: { reset: vi.fn() },
+      messageInteraction: { reset: vi.fn() },
+      stableRead: { flush: vi.fn(fail), reset: vi.fn() },
+      scrollState: { reset: vi.fn() },
+      stickyOverlays: () => ({ clear: fail }),
+    });
+    expect(() => component.teardown({ retainPresentation: true })).toThrow(AggregateError);
+    expect(component.scroller.unbind).toHaveBeenCalledWith({ retainPresentation: true });
+    expect(component.nativeDraft.reset).toHaveBeenCalledOnce();
+    expect(component.messageInteraction.reset).toHaveBeenCalledOnce();
+    expect(component.stableRead.reset).toHaveBeenCalledOnce();
+    expect(component.initializationSubscription).toBeUndefined();
+    expect(component.deletionSurfaceSubscription).toBeUndefined();
+    expect(component.source).toBeUndefined();
+  });
+
+  it('passes retained teardown through synchronous unbound cleanup without retaining the binding', () => {
+    const { component, lifecycle } = pane();
+    component.bind();
+    const binding = lifecycle.binding!;
+    delete component.teardown;
+    const initRelease = vi.fn();
+    const deletionRelease = vi.fn();
+    Object.assign(component, {
+      initializationSubscription: { unsubscribe: initRelease },
+      deletionSurfaceSubscription: { unsubscribe: deletionRelease },
+      cancelPaste: vi.fn(),
+      nativeDraft: { reset: vi.fn() },
+      messageInteraction: { reset: vi.fn() },
+      stableRead: { flush: vi.fn(), reset: vi.fn() },
+      scrollState: { reset: vi.fn() },
+      stickyOverlays: () => undefined,
+    });
+    const kernel = component.scroller;
+    kernel.releasePresentation.mockClear();
+    kernel.unbind.mockImplementation(() => {
+      expect(binding.signal.aborted).toBe(true);
+      expect(lifecycle.binding).toBeUndefined();
+      expect(initRelease).toHaveBeenCalledOnce();
+      expect(deletionRelease).toHaveBeenCalledOnce();
+    });
+    component.unbind({ retainPresentation: true });
+    expect(kernel.unbind).toHaveBeenCalledExactlyOnceWith({ retainPresentation: true });
+    expect(kernel.releasePresentation).not.toHaveBeenCalled();
+    expect(component.isWarm()).toBe(false);
+    expect(component.source).toBeUndefined();
+    component.releasePresentation();
+    expect(kernel.releasePresentation).toHaveBeenCalledOnce();
+    kernel.unbind.mockReset();
+    component.bind();
+    expect(kernel.releasePresentation).toHaveBeenCalledTimes(2);
+    component.unbind();
+    expect(kernel.unbind).toHaveBeenCalledWith(undefined);
+    lifecycle.destroy();
+    expect(kernel.destroy).toHaveBeenCalledOnce();
   });
 
   it('releases messages but retains the prepared kernel during teardown', () => {
