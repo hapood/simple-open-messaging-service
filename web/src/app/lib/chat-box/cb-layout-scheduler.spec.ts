@@ -20,6 +20,7 @@ describe('CbLayoutScheduler', () => {
 
   afterEach(() => {
     for (const scheduler of schedulers) scheduler.dispose();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -37,6 +38,43 @@ describe('CbLayoutScheduler', () => {
       callback(0);
     }
   }
+
+  it('throttles viewport maintenance with a trailing pass without postponing it', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
+    const balance = vi.fn();
+    const owner = scheduler(balance);
+    owner.requestViewportBalance();
+    frame();
+    expect(balance).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 9; i++) {
+      vi.advanceTimersByTime(10);
+      owner.requestViewportBalance();
+      frame();
+    }
+    expect(balance).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(10);
+    frame();
+    expect(balance).toHaveBeenCalledTimes(2);
+  });
+
+  it('admits data work before a pending viewport timer and cancels stale timers', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
+    const balance = vi.fn();
+    const owner = scheduler(balance);
+    owner.requestViewportBalance();
+    frame();
+    owner.requestViewportBalance();
+    owner.requestBalance();
+    frame();
+    expect(balance).toHaveBeenCalledTimes(2);
+    owner.requestViewportBalance();
+    owner.cancelPending();
+    vi.advanceTimersByTime(200);
+    frame();
+    expect(balance).toHaveBeenCalledTimes(2);
+  });
 
   it('coalesces synchronous parameterless requests into a later pass', () => {
     const balance = vi.fn();

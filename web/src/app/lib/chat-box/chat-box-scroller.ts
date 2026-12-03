@@ -151,15 +151,15 @@ export interface CbHooks<T = unknown> {
   absorbTail?: (target: CbItem<T>, incoming: CbItem<T>) => CbItem<T> | null;
 }
 
-/** Configurable thresholds (all optional with defaults). */
+/** Host-owned window policy. Defaults preserve the production chat window; a host can select a smaller one. */
 export interface CbConfig {
-  /** Checkpoint trigger distance: when the viewport is within `edge` of the mounted content's top/bottom edge → enter the checkpoint. Default 1000. */
+  /** Paging and trim buffer around the viewport, in CSS pixels. Default 1000. */
   edge?: number;
   /** Items loaded per loadOlder/loadNewer call. Default 50. */
   mountItem?: number;
-  /** Window threshold floor: max(vh + vhExtra, floor). Default 6000. */
+  /** Minimum mounted-content height before either end may be trimmed. The effective value is max(vh + vhExtra, floor). Default 6000. */
   thresholdFloor?: number;
-  /** Extra pixels beyond vh (threshold = max(vh + vhExtra, thresholdFloor)). Default 2000. */
+  /** Viewport overscan added before applying thresholdFloor. Default 2000. */
   vhExtra?: number;
   /** Fixed first-window batch size. Default 100. */
   initBatch?: number;
@@ -187,7 +187,7 @@ export interface CbOptions<T> {
    * Deferred until the synchronous mount batch completes; discarded if the body
    * is replaced/unmounted first. Hosts may attach body-scoped observers here. */
   onItemMounted?: (item: CbItem<T>, element: CbElement<T>) => void;
-  /** Paint-only viewport work coalesced into the kernel's scroll RAF before onScroll is emitted. */
+  /** Immediate viewport paint, independent of throttled maintenance; also runs after structural commits. */
   onViewportPaint?: () => void;
   /** Fires on the rising edge from not-fully-visible to fully visible. Visibility uses the kernel's measured
    *  prefix/height model, so consumers do not need a second DOM observer. */
@@ -613,9 +613,8 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
       getOffset: () => this.visualOffset,
       setOffset: (offset) => {
         this.setVisualOffset(offset);
-        this.onViewportPaint?.();
         this.emit();
-        this.onViewportStateChanged();
+        this.onViewportStateChanged(true);
       },
       onFinish: () => {
         const wasScrollingToLatest = this.scrollingToLatest;
@@ -2280,12 +2279,12 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     const programmed = this.programmaticScrollTop;
     this.programmaticScrollTop = null;
     if (programmed !== null && Math.abs(this.viewport.scrollTop - programmed) < 0.001) {
-      this.onViewportStateChanged();
+      this.onViewportStateChanged(true);
       return;
     }
     if (this.outOfBounds) {
       this.setScrollTopProgrammatic(this.lockedScrollTop);
-      this.onViewportStateChanged();
+      this.onViewportStateChanged(true);
       return;
     }
     this.navigationGeneration++;
@@ -2293,13 +2292,16 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     this.cancelArrivalWindow();
     this.cancelMotion();
     this.programmaticScrollTop = null;
-    this.onViewportStateChanged();
+    this.onViewportStateChanged(true);
   };
 
-  private onViewportStateChanged(): void {
+  private onViewportStateChanged(scrollOnly = false): void {
     if (this.inactive) return;
+    // Paint is independent from heavy window maintenance and its admission gates.
+    this.onViewportPaint?.();
     this.syncDemandRegions();
-    this.scheduleDomBalance();
+    if (scrollOnly) this.scheduler?.requestViewportBalance();
+    else this.scheduleDomBalance();
   }
 
   private scheduleDomBalance(): void {
@@ -2332,7 +2334,6 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
     this.scrollDir(st);
     this.lastScrollTop = st;
 
-    this.onViewportPaint?.();
     const admission = this.gapCoordinator.admitOne({
       pinToBottom: this.isPinnedToBottom(),
       distanceToViewport: (gap) => {
@@ -2370,6 +2371,14 @@ export class ChatBoxScroller<T = unknown> implements ScrollerApi<T> {
       this.scheduler?.requestBalance();
     }
     this.resolveMotionTarget();
+    // Apply the host window policy to content that is already mounted. Paging
+    // deliveries trim their opposite end, but a scroll inside an oversized
+    // window never receives another delivery.
+    if (this.state === 'steady') {
+      this.trimOlder();
+      this.trimNewer();
+    }
+    this.onViewportPaint?.();
     this.emit();
   }
 

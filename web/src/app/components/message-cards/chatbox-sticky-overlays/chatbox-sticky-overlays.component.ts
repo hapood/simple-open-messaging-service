@@ -5,6 +5,8 @@ import {
   OnDestroy,
   ChangeDetectionStrategy,
 } from '@angular/core';
+import { TranslocoService } from '@jsverse/transloco';
+import { formatDateSeparator } from '../date-format';
 import {
   pickStickyDateLabel,
   stickyDateRowOpacity,
@@ -51,6 +53,7 @@ export interface ChatboxStickyOverlayElements {
 })
 export class ChatboxStickyOverlaysComponent implements OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly transloco = inject(TranslocoService);
   public readonly presentation = inject(ChatSurfacePresentation);
   private readonly unregisterPresentation: () => void;
   private content?: HTMLElement;
@@ -90,6 +93,7 @@ export class ChatboxStickyOverlaysComponent implements OnDestroy {
         top: number;
         label: string | null;
       }> = [];
+      let windowDate: string | null = null;
       let unreadDividerInterval: { top: number; bottom: number } | null = null;
       scroller.visitMountedGeometry((geometry) => {
         const host = geometry.el;
@@ -117,6 +121,14 @@ export class ChatboxStickyOverlaysComponent implements OnDestroy {
           });
         }
         const date = host.querySelector<HTMLElement>('.msg-date');
+        // A trimmed day separator is not a loss of timeline context. Seed only
+        // from the leading mounted message; real separators retain their exact
+        // crossing positions and override this context later in the window.
+        if (geometry.index === 0 && !date && top <= visibleTop + STICKY_DATE_PICK_FUZZ_PX) {
+          const data = geometry.item.data;
+          if ('createdAtMs' in data && Number.isFinite(data.createdAtMs))
+            windowDate = formatDateSeparator(data.createdAtMs, this.transloco);
+        }
         if (date)
           dates.push({
             element: date,
@@ -134,7 +146,7 @@ export class ChatboxStickyOverlaysComponent implements OnDestroy {
             bottom: top + UNREAD_DIVIDER_HEIGHT_PX,
           };
       });
-      this.refreshDate(dates, visibleTop, unreadDividerInterval);
+      this.refreshDate(dates, visibleTop, unreadDividerInterval, windowDate);
       const resolution = resolveStickyAvatar(
         rows,
         visibleTop + 12,
@@ -229,6 +241,7 @@ export class ChatboxStickyOverlaysComponent implements OnDestroy {
     rows: Array<{ element: HTMLElement; top: number; label: string | null }>,
     visibleTop: number,
     unreadDivider: { top: number; bottom: number } | null,
+    windowDate: string | null,
   ): void {
     const obstructed = unreadDividerOverlapsStickyDate(
       unreadDivider,
@@ -236,7 +249,7 @@ export class ChatboxStickyOverlaysComponent implements OnDestroy {
     );
     const current = obstructed
       ? null
-      : pickStickyDateLabel(rows, visibleTop, STICKY_DATE_PICK_FUZZ_PX);
+      : pickStickyDateLabel(rows, visibleTop, STICKY_DATE_PICK_FUZZ_PX) ?? windowDate;
     this.presentation.setDate(current);
     const fadeLo = visibleTop + STICKY_DATE_COLLISION_TOP_PX;
     const fadeHi = visibleTop + STICKY_DATE_COLLISION_BOTTOM_PX;

@@ -12,6 +12,26 @@
   pointer-events: none;
 }
 
+.sd-pill {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition: opacity 140ms ease, transform 140ms ease, visibility 0s linear 140ms;
+}
+
+.sd-pill--visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  transition-delay: 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sd-pill {
+    transition: none;
+  }
+}
+
 .sd-pill > span {
   font-size: 11px;
   line-height: 13px;

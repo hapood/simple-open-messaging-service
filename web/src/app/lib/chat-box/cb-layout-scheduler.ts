@@ -11,6 +11,16 @@ export class CbLayoutScheduler {
   private state: LayoutState = { kind: 'idle' };
   private dirty = false;
   private frame: { id?: number } | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private lastBalance = Number.NEGATIVE_INFINITY;
+  private urgent = false;
+
+  /** Scroll-only maintenance is leading/trailing throttled, never debounced. */
+  requestViewportBalance(): void {
+    if (this.state.kind === 'destroyed') return;
+    this.dirty = true;
+    this.scheduleBalance();
+  }
 
   constructor(private readonly balance: () => void) {}
 
@@ -21,6 +31,11 @@ export class CbLayoutScheduler {
   requestBalance(): void {
     if (this.state.kind === 'destroyed') return;
     this.dirty = true;
+    this.urgent = true;
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
     this.scheduleBalance();
   }
 
@@ -62,11 +77,20 @@ export class CbLayoutScheduler {
   /** Drop a queued balance pass without leaving the active lifecycle. */
   cancelPending(): void {
     this.dirty = false;
+    this.urgent = false;
     this.cancelFrame();
   }
 
   private scheduleBalance(): void {
-    if (this.state.kind !== 'idle' || !this.dirty || this.frame) return;
+    if (this.state.kind !== 'idle' || !this.dirty || this.frame || this.timer !== null) return;
+    const delay = 100 - (performance.now() - this.lastBalance);
+    if (!this.urgent && delay > 0) {
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        this.scheduleBalance();
+      }, delay);
+      return;
+    }
     this.scheduleFrame(() => this.runBalance());
   }
 
@@ -75,6 +99,8 @@ export class CbLayoutScheduler {
     const balancing: LayoutState = { kind: 'balancing' };
     this.state = balancing;
     this.dirty = false;
+    this.urgent = false;
+    this.lastBalance = performance.now();
     try {
       this.balance();
     } finally {
@@ -96,6 +122,8 @@ export class CbLayoutScheduler {
   }
 
   private cancelFrame(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
     const frame = this.frame;
     this.frame = null;
     if (frame?.id !== undefined) cancelAnimationFrame(frame.id);

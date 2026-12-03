@@ -1,4 +1,5 @@
 import { signal } from '@angular/core';
+import { TranslocoTestingModule } from '@jsverse/transloco';
 import { TestBed } from '@angular/core/testing';
 import type { ScrollerApi } from '../../../lib/chat-box/chat-box-scroller';
 import { writeStickyAvatarIdentity } from '../../../lib/sticky-avatar';
@@ -30,7 +31,7 @@ describe('ChatboxStickyOverlaysComponent retained presentation', () => {
       },
     );
     TestBed.configureTestingModule({
-      imports: [ChatboxStickyOverlaysComponent],
+      imports: [ChatboxStickyOverlaysComponent, TranslocoTestingModule.forRoot({ langs: { en: {} }, translocoConfig: { defaultLang: 'en', availableLangs: ['en'] } })],
     }).overrideComponent(ChatboxStickyOverlaysComponent, {
       add: { providers: [ChatSurfacePresentation] },
     });
@@ -80,7 +81,7 @@ describe('ChatboxStickyOverlaysComponent retained presentation', () => {
       type: UserAvatarType.OTHER,
     });
     writeStickyAvatarIdentity(host, { presentation, identityId: 'alice' });
-    const geometry = { el: host, top: -20, bottom };
+    const geometry = { index: 0, item: { id: 1, data: { createdAtMs: new Date(2020, 0, 1, 12).getTime() } }, el: host, top: -20, bottom };
     const visitMountedGeometry = vi.fn((visit) => visit(geometry));
     const elements: ChatboxStickyOverlayElements = {
       viewport,
@@ -109,6 +110,75 @@ describe('ChatboxStickyOverlaysComponent retained presentation', () => {
       containerRect,
     };
   }
+
+  it('derives the leading day from kernel data when its separator was trimmed', () => {
+    const state = mount();
+    state.date.remove();
+    state.component.refresh(state.elements, false);
+    expect(state.surface.date()).toContain('2020');
+    state.geometry.top = 100;
+    state.component.refresh(state.elements, false);
+    expect(state.surface.date()).toBeNull();
+    state.fixture.destroy();
+  });
+
+  it('lets a real next-day separator override trimmed context only after crossing the top', () => {
+    const state = mount();
+    state.date.remove();
+    const nextHost = document.createElement('div');
+    nextHost.innerHTML = '<div class="msg-date">Next day</div>';
+    const next = { ...state.geometry, index: 1, el: nextHost, top: 100, bottom: 200 };
+    state.visitMountedGeometry.mockImplementation(visit => {
+      visit(state.geometry);
+      visit(next);
+    });
+    state.component.refresh(state.elements, false);
+    expect(state.surface.date()).toContain('2020');
+    next.top = -20;
+    state.component.refresh(state.elements, false);
+    expect(state.surface.date()).toBe('Next day');
+    next.top = 100;
+    state.component.refresh(state.elements, false);
+    expect(state.surface.date()).toContain('2020');
+    // Prepending the real separator restores its authoritative display label.
+    state.geometry.el.prepend(state.date);
+    state.component.refresh(state.elements, false);
+    expect(state.surface.date()).toBe('Today');
+    state.fixture.destroy();
+  });
+
+  it('restores trimmed context after unread obstruction and clears it for an empty window', () => {
+    const state = mount();
+    state.date.remove();
+    const divider = document.createElement('div');
+    divider.className = 'cb-unread-entry';
+    const unread = { ...state.geometry, index: 1, el: divider, top: 0, bottom: 40 };
+    state.visitMountedGeometry.mockImplementation(visit => {
+      visit(state.geometry);
+      visit(unread);
+    });
+    state.component.refresh(state.elements, false);
+    expect(state.surface.date()).toBeNull();
+    unread.top = 200;
+    state.component.refresh(state.elements, false);
+    expect(state.surface.date()).toContain('2020');
+    state.visitMountedGeometry.mockImplementation(() => undefined);
+    state.component.refresh(state.elements, false);
+    expect(state.surface.date()).toBeNull();
+    state.fixture.destroy();
+  });
+
+  it('does not carry a previous window date into a leading gap', () => {
+    const state = mount();
+    state.date.remove();
+    state.component.refresh(state.elements, false);
+    expect(state.surface.date()).toContain('2020');
+    const gap = { ...state.geometry, item: { id: 2, data: { type: 'serverGap', msgId: 2, left: 1, right: 3, state: 'SERVER_PENDING' } } };
+    state.visitMountedGeometry.mockImplementation(visit => visit(gap));
+    state.component.refresh(state.elements, false);
+    expect(state.surface.date()).toBeNull();
+    state.fixture.destroy();
+  });
 
   it.each(['fixed', 'tail'] as const)(
     'disconnects observation and freezes the %s handoff until the surface releases it',

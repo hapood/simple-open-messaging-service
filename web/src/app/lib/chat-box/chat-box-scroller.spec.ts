@@ -324,10 +324,7 @@ function pushedSource(base: CbSource<number>): CbSource<number> {
       const items = available(waiter.accepts, waiter.count);
       if (!isReady(items, waiter.count)) continue;
       waiters.delete(waiter);
-      newerHighWater = Math.max(
-        newerHighWater,
-        ...items.map((item) => item.id),
-      );
+      newerHighWater = Math.max(newerHighWater, ...items.map(item => item.id));
       waiter.subscriber.next({ kind: 'items', items });
       waiter.subscriber.complete();
     }
@@ -339,10 +336,7 @@ function pushedSource(base: CbSource<number>): CbSource<number> {
     new Observable((subscriber) => {
       const items = available(accepts, count);
       if (isReady(items, count)) {
-        newerHighWater = Math.max(
-          newerHighWater,
-          ...items.map((item) => item.id),
-        );
+        newerHighWater = Math.max(newerHighWater, ...items.map(item => item.id));
         subscriber.next({ kind: 'items', items });
         subscriber.complete();
         return;
@@ -1509,9 +1503,13 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     });
     await scroller.openWindow({ kind: 'latest' });
     const info = scroller.getInfo();
-    expect(info.mounted).toBe(100);
-    expect(info.oldestId).toBe(400);
+    // Initial admission may immediately trim its offscreen overscan. The
+    // latest boundary and the viewport's visible messages must still survive.
+    expect(info.mounted).toBeGreaterThan(0);
+    expect(info.mounted).toBeLessThan(100);
+    expect(info.oldestId).toBeGreaterThan(400);
     expect(info.newestId).toBe(499);
+    expect(scroller.getMountedGeometry(499)!.bottom).toBe(viewport.clientHeight);
     expect(info.atBottom).toBe(true);
     expect(info.noNewer).toBe(true); // boundary newest absorbed (anchor)
     expect(info.noOlder).toBe(false); // not yet at the oldest
@@ -1829,7 +1827,9 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     const source = pushedSource(fakeSource(100));
     scroller = createKernel({ viewport, content, hooks, source });
     await scroller.openWindow({ kind: 'latest' });
-    viewport.scrollTop = 5000;
+    const target = scroller.getMountedGeometry(90)!;
+    viewport.scrollTop += target.top - viewport.clientHeight - 100;
+    expect(scroller.getMountedGeometry(90)!.top).toBeGreaterThan(viewport.clientHeight);
     const before = viewport.scrollTop;
     vi.useFakeTimers();
     try {
@@ -1881,16 +1881,16 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     const { hooks, setHeight } = controllableHooks();
     scroller = createKernel({ viewport, content, hooks, source: fakeSource(100) });
     await scroller.openWindow({ kind: 'latest' });
-    const before = viewport.scrollTop;
+    const before = scroller.getMountedGeometry(99)!;
     vi.mocked(viewport.scrollTo).mockClear();
     scroller.mutateItem(99, item => {
       setHeight(99, 100 + growth);
       return { ...item };
     });
     // Oversized arrivals release the pin immediately; reduced motion snaps the peek.
-    expect(viewport.scrollTop).toBe(before + (growth === 420 ? 0 : 20));
+    expect(scroller.getMountedGeometry(99)!.top).toBe(before.top - (growth === 420 ? 0 : 20));
     await new Promise(resolve => setTimeout(resolve, 130));
-    expect(viewport.scrollTop).toBe(before + (growth === 420 ? growth : 20));
+    expect(scroller.getMountedGeometry(99)!.top).toBe(before.top - (growth === 420 ? growth : 20));
     expect(viewport.scrollTo).not.toHaveBeenCalled();
   });
 
@@ -2192,6 +2192,8 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       viewport,
       content,
       hooks,
+      // Isolate replacement geometry from window trimming.
+      config: { thresholdFloor: 12000 },
       source: fakeSource(500),
     });
     await scroller.openWindow({ kind: 'latest' });
@@ -2217,6 +2219,8 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       viewport,
       content,
       hooks,
+      // Keep the above-fold replacement target mounted throughout navigation.
+      config: { thresholdFloor: 12000 },
       source: fakeSource(500),
     });
     await scroller.openWindow({ kind: 'latest' }); // m-400..m-499 mounted, pinned at bottom (scrollTop 9400)
@@ -2227,6 +2231,63 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       return { ...item };
     });
     expect(viewport.scrollTop).toBe(stBefore + 50); // the growth pushed content down; scrollTop followed to keep the fold put
+  });
+
+  it('paints native scroll immediately while window maintenance is resize-gated', async () => {
+    const { hooks } = controllableHooks(100);
+    const paint = vi.fn();
+    scroller = createKernel<number>({
+      viewport, content, hooks, source: fakeSource(40),
+      onViewportPaint: paint,
+    });
+    await scroller.openWindow({ kind: 'latest' });
+    const scheduler = (scroller as unknown as { scheduler: { enterResizing(): void } }).scheduler;
+    scheduler.enterResizing();
+    paint.mockClear();
+    viewport.scrollTop = 500;
+    viewport.dispatchEvent(new Event('scroll'));
+    expect(paint).toHaveBeenCalledOnce();
+  });
+
+  it('balance trimming preserves surviving visible row geometry and paints the committed window', async () => {
+    const { hooks } = controllableHooks(100);
+    const paint = vi.fn();
+    scroller = createKernel<number>({
+      viewport, content, hooks, source: fakeSource(100),
+      config: { initBatch: 100, thresholdFloor: 12000, vhExtra: 0, edge: 100 },
+      onViewportPaint: paint,
+    });
+    await scroller.openWindow({ kind: 'latest' });
+    viewport.scrollTop = 4000;
+    const before = scroller.getMountedGeometry(42)!.top;
+    // Change only the host threshold to isolate trimming from scroll/delivery.
+    const kernel = scroller as unknown as {
+      cfg: { thresholdFloor: number };
+      balance(): void;
+    };
+    kernel.cfg.thresholdFloor = 1000;
+    paint.mockImplementation(() => {
+      expect(scroller!.getMountedGeometry(42)!.top).toBe(before);
+      expect(scroller!.getInfo().oldestId).toBeGreaterThan(0);
+    });
+    kernel.balance();
+    expect(paint).toHaveBeenCalled();
+    expect(scroller.getMountedGeometry(42)!.top).toBe(before);
+  });
+
+  it('trims an oversized mounted window using the host threshold', async () => {
+    const { hooks } = controllableHooks(100);
+    scroller = createKernel<number>({
+      viewport,
+      content,
+      hooks,
+      source: fakeSource(40),
+      config: { initBatch: 40, thresholdFloor: 1000, vhExtra: 0, edge: 100 },
+    });
+    await scroller.openWindow({ kind: 'latest' });
+    expect(scroller.getInfo().mounted).toBeLessThan(40);
+    expect(scroller.getInfo().newestId).toBe(39);
+    expect(scroller.getInfo().oldestId).toBeGreaterThan(0);
   });
 
   it('trim: repeated loadOlder keeps the window stable, no unbounded growth (viewport buffer preserved)', async () => {
@@ -2320,7 +2381,9 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     await flush();
     expect(scroller!.getInfo().atBottom).toBe(true); // still viewing the global newest after the fill completes
     expect(scroller!.getInfo().newestId).toBe(499);
-    expect(scroller!.getInfo().mounted).toBe(70); // 20 init + 50 fill
+    expect(scroller!.getInfo().mounted).toBeGreaterThan(20);
+    expect(scroller!.getInfo().mounted).toBeLessThanOrEqual(70);
+    expect(scroller.getMountedGeometry(499)!.bottom).toBe(viewport.clientHeight);
   });
 
   it('does not request older outside its demand region; scrolling to top preserves position', async () => {
@@ -2350,7 +2413,8 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     await flush();
 
     expect(src.gets()).toBe(1);
-    expect(scroller.getInfo().oldestId).toBe(430);
+    expect(scroller.getInfo().oldestId).toBeGreaterThanOrEqual(430);
+    expect(scroller.getInfo().oldestId).toBeLessThan(480);
     // The former ghost becomes a real row; already visible messages retain their positions.
     for (const { id, top } of visiblePositions)
       expect(scroller.getMountedGeometry(id)!.top).toBe(top);
@@ -2395,7 +2459,8 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       source.resolveOlder();
       await flush();
 
-      expect(scroller.getInfo().mounted).toBe(70);
+      expect(scroller.getInfo().mounted).toBeGreaterThan(20);
+      expect(scroller.getInfo().mounted).toBeLessThanOrEqual(70);
       expect(viewport.scrollTop).toBe(
         deliveryTop + content.scrollHeight - deliveryHeight,
       );
@@ -2424,7 +2489,6 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     const resize = () =>
       (scroller as unknown as { onRegionResize: () => void }).onRegionResize();
     resize();
-    const before = viewport.scrollTop;
     expect(source.isPending()).toBe(true);
 
     // Layout has changed, but delivery runs before ResizeObserver reports the new cap height.
@@ -2433,9 +2497,10 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     await flush();
     resize();
 
-    expect(scroller.getInfo().mounted).toBe(70);
-    expect(viewport.scrollTop).toBe(before + 50 * 100 + 236);
+    expect(scroller.getInfo().mounted).toBeGreaterThan(20);
+    expect(scroller.getInfo().mounted).toBeLessThanOrEqual(70);
     expect(scroller.getInfo().atBottom).toBe(true);
+    expect(scroller.getMountedGeometry(499)!.bottom).toBe(viewport.clientHeight - capH);
   });
 
   it('loadOlder trims the newest end → noNewer resets to false (loadNewer can load it back; fixes downward-scroll / pin-to-bottom stall)', async () => {
@@ -2506,13 +2571,14 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     });
     await scroller.openWindow({ kind: 'latest' }); // mounts m-400..m-499
     await scroller.smoothScrollToMessage(450); // Above the viewport: reveal the top edge.
-    expect(viewport.scrollTop).toBe(5000);
+    expect(scroller.getMountedGeometry(450)!.top).toBe(0);
+    const before = viewport.scrollTop;
     await scroller.smoothScrollToMessage(450);
-    expect(viewport.scrollTop).toBe(5000);
+    expect(viewport.scrollTop).toBe(before);
     await scroller.smoothScrollToMessage(460); // Below the viewport: reveal the bottom edge.
-    expect(viewport.scrollTop).toBe(5500);
+    expect(scroller.getMountedGeometry(460)!.bottom).toBe(viewport.clientHeight);
     await scroller.smoothScrollToMessage(460, 20);
-    expect(viewport.scrollTop).toBe(5520);
+    expect(scroller.getMountedGeometry(460)!.bottom).toBe(viewport.clientHeight - 20);
   });
 
   it('mounted jumps keep the source and request smooth positioning without reinitialization', async () => {
@@ -2524,7 +2590,7 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     await scroller.openWindow({ kind: 'latest' });
     const starts = init.mock.calls.length;
     await scroller.smoothScrollToMessage(450);
-    expect(viewport.scrollTop).toBe(5000);
+    expect(scroller.getMountedGeometry(450)!.top).toBe(0);
     expect(viewport.scrollTo).not.toHaveBeenCalled();
     expect(init).toHaveBeenCalledTimes(starts);
     expect(destroy).not.toHaveBeenCalled();
@@ -2532,7 +2598,7 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     expect(destroy).toHaveBeenCalledOnce();
   });
 
-  it('init({startMsgId}) mid-history → bidirectional window around the target, centered, both sides ≥ threshold/2 (no fill)', async () => {
+  it('opens a centered mid-history target with surviving history on both sides', async () => {
     const { hooks } = controllableHooks();
     scroller = createKernel<number>({
       viewport,
@@ -2546,11 +2612,14 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       messageId: 2500,
     });
     const info = scroller.getInfo();
-    expect(info.oldestId).toBe(2451); // older 50 (m-2451..m-2500, includes the target)
-    expect(info.newestId).toBe(2550); // newer 50 (m-2501..m-2550)
+    expect(info.oldestId).toBeGreaterThanOrEqual(2451);
+    expect(info.oldestId).toBeLessThan(2500);
+    expect(info.newestId).toBeGreaterThan(2500);
+    expect(info.newestId).toBeLessThanOrEqual(2550);
     expect(info.noOlder).toBe(false);
     expect(info.noNewer).toBe(false);
-    expect(viewport.scrollTop).toBe(4650); // m-2500 index=49 centered: 4900+50-300
+    const target = scroller.getMountedGeometry(2500)!;
+    expect((target.top + target.bottom) / 2).toBe(viewport.clientHeight / 2);
   });
 
   it('smoothScrollToMessage not mounted → re-seeds the window around the id, target mounted and centered', async () => {
@@ -2562,13 +2631,14 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       source: fakeSource(5000),
     });
     await scroller.openWindow({ kind: 'latest' }); // mounts m-4900..m-4999
-    expect(scroller.getInfo().oldestId).toBe(4900);
+    expect(scroller.getMountedGeometry(100)).toBeNull();
     scroller.smoothScrollToMessage(100); // not mounted → async re-seed
     await flush();
     const info = scroller.getInfo();
-    expect(info.oldestId).toBe(51);
-    expect(info.newestId).toBe(150);
-    expect(viewport.scrollTop).toBe(4650); // m-100 index=49 centered
+    expect(info.oldestId).toBeLessThan(100);
+    expect(info.newestId).toBeGreaterThan(100);
+    const target = scroller.getMountedGeometry(100)!;
+    expect((target.top + target.bottom) / 2).toBe(viewport.clientHeight / 2);
   });
 
   // Regression: jumping to a NON-HEAD member of a merged album must still resolve to its album item.
@@ -2837,9 +2907,10 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     expect(scroller.getInfo().newestId!).toBeGreaterThan(newestBefore); // advances toward newest
   });
 
-  it('ordinary newer delivery preserves the old tail and stops when the edge leaves demand', async () => {
+  it('ordinary newer delivery preserves the old tail and parks at the latest boundary', async () => {
     const { hooks } = controllableHooks();
     const src = fakeSource(500);
+    const requests = vi.spyOn(src, 'requestNewer');
     scroller = createKernel<number>({
       viewport,
       content,
@@ -2859,7 +2930,9 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     const calls = src.newers();
     viewport.dispatchEvent(new Event('scroll'));
     await flush();
-    expect(src.newers()).toBe(calls + 1);
+    expect(src.newers()).toBe(calls + 2);
+    expect(requests.mock.calls.slice(-2).map(([cursor]) => cursor)).toEqual([newestBefore, 499]);
+    expect(scroller.getInfo().noNewer).toBe(true);
     expect(scroller.getMountedGeometry(newestBefore)!.bottom).toBe(before);
     expect(scroller.getInfo().newestId!).toBeGreaterThan(newestBefore);
     const settledCalls = src.newers();
@@ -2870,12 +2943,15 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
   it('peeks an oversized live arrival, then preserves history-page tails until scrolling back to the edge', async () => {
     const { hooks } = controllableHooks();
     const live = pushedSource(fakeSource(500));
+    const cached: CbItem<number>[] = [];
     const requestCursors: number[] = [];
     const source: CbSource<number> = {
       ...live,
       requestNewer: (cursorId, count) => {
         requestCursors.push(cursorId);
-        return live.requestNewer(cursorId, count);
+        if (requestCursors.length > 30) throw new Error('Newer demand exceeded the test bound');
+        const items = cached.filter(item => item.id > cursorId).slice(0, count);
+        return items.length ? testDemand(async () => items) : live.requestNewer(cursorId, count);
       },
     };
     scroller = createKernel<number>({
@@ -2890,59 +2966,82 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     const beforePage = scroller.getMountedGeometry(499)!.bottom;
     // The first live page exceeds the arrival budget: trim preserves the anchor,
     // then the immediate oversized-arrival peek moves it up by 20px.
-    source.pushLive(
-      Array.from({ length: 50 }, (_, i) => ({ id: 600 + i, data: i })),
-    );
+    cached.push(...Array.from({ length: 50 }, (_, i) => ({ id: 600 + i, data: i })));
+    source.pushLive(cached);
     await flush();
     await flush();
 
     const afterFirst = scroller.getInfo();
-    for (let id = 600; id < 650; id++)
-      expect(content.querySelector(`[data-cb-id="${id}"]`)).toBeTruthy();
-    expect(afterFirst.mounted).toBe(67); // 83 old rows trimmed; all 50 new rows remain mounted
-    expect(afterFirst.oldestId).toBe(483);
+    expect(afterFirst.newestId).toBeLessThan(649);
+    expect(scroller.getMountedGeometry(600)).not.toBeNull();
     expect(scroller.getMountedGeometry(499)!.bottom).toBe(beforePage - 20);
     expect(afterFirst.noNewer).toBe(false);
     expect(requestCursors).toEqual([499]);
 
-    const pushPage = async (start: number, reachesNewest: boolean) => {
-      viewport.scrollTop = content.scrollHeight - 600;
-      viewport.dispatchEvent(new Event('scroll'));
-      const oldTail = start - 1;
-      const oldBottom = scroller!.getMountedGeometry(oldTail)!.bottom;
-      source.pushLive(
-        Array.from({ length: 50 }, (_, i) => ({
-          id: start + i,
-          data: start + i,
-          ...(reachesNewest && i === 49 ? { boundary: 'newest' as const } : {}),
-        })),
-      );
-      await flush();
-      await flush();
-      const info = scroller!.getInfo();
-      for (let id = start; id < start + 50; id++)
-        expect(content.querySelector(`[data-cb-id="${id}"]`)).toBeTruthy();
-      expect(info.mounted).toBeGreaterThanOrEqual(66);
-      expect(info.mounted).toBeLessThanOrEqual(67);
-      expect(info.newestId).toBe(start + 49);
-      expect(info.noNewer).toBe(reachesNewest);
-      expect(scroller!.getMountedGeometry(oldTail)!.bottom).toBe(oldBottom);
-      return info;
+    const reach = async (id: number) => {
+      for (let attempt = 0; attempt < 8 && scroller!.getInfo().newestId! < id; attempt++) {
+        const oldTail = scroller!.getInfo().newestId!;
+        viewport.scrollTop = content.scrollHeight - viewport.clientHeight;
+        const before = scroller!.getMountedGeometry(oldTail)!.bottom;
+        viewport.dispatchEvent(new Event('scroll'));
+        await flush();
+        await flush();
+        expect(scroller!.getMountedGeometry(oldTail)!.bottom).toBe(before);
+      }
+      expect(scroller!.getInfo().newestId).toBe(id);
+      expect(scroller!.getMountedGeometry(id)).not.toBeNull();
     };
+    await reach(649);
+    for (const start of [650, 700, 750]) {
+      const page: CbItem<number>[] = Array.from({ length: 50 }, (_, i) => ({
+        id: start + i, data: start + i,
+        ...(start === 750 && i === 49 ? { boundary: 'newest' as const } : {}),
+      }));
+      cached.push(...page);
+      source.pushLive(page);
+      await reach(start + 49);
+    }
+    expect(scroller.getInfo().noNewer).toBe(true);
+    const settled = requestCursors.length;
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await flush();
+    expect(requestCursors.length).toBe(settled);
+  });
 
-    // Returning to the demand region admits each next page. Trimming can cross the former newest marker.
-    const afterSecond = await pushPage(650, false);
-    expect(afterSecond.oldestId).toBe(633);
-    expect(requestCursors).toEqual([499, 649]);
-
-    const afterThird = await pushPage(700, false);
-    expect(afterThird.oldestId).toBe(683);
-    expect(requestCursors).toEqual([499, 649, 699]);
-
-    // The final page reaches newest while preserving the prior tail's position.
-    const afterFourth = await pushPage(750, true);
-    // The final page cannot restore the extra row already trimmed while loading was visible.
-    expect(afterFourth.oldestId).toBe(733);
+  it('reloads trimmed live rows from a cursor-addressable source without moving the old tail', async () => {
+    const { hooks } = controllableHooks();
+    const live = pushedSource(fakeSource(500));
+    const cached: CbItem<number>[] = [];
+    const cursors: number[] = [];
+    const source: CbSource<number> = {
+      ...live,
+      requestNewer: (cursor, count) => {
+        cursors.push(cursor);
+        if (cursors.length > 12) throw new Error('Repeated newer demand exceeded the test bound');
+        const available = cached.filter(item => item.id > cursor).slice(0, count);
+        return available.length ? testDemand(async () => available) : live.requestNewer(cursor, count);
+      },
+    };
+    scroller = createKernel({ viewport, content, hooks, source });
+    await scroller.openWindow({ kind: 'latest' });
+    cached.push(...Array.from({ length: 50 }, (_, i) => ({ id: 600 + i, data: i })));
+    live.pushLive(cached);
+    await flush();
+    await flush();
+    expect(scroller.getInfo().newestId).toBeLessThan(649);
+    const tail = scroller.getInfo().newestId!;
+    viewport.scrollTop = content.scrollHeight - viewport.clientHeight;
+    const before = scroller.getMountedGeometry(tail)!.bottom;
+    viewport.dispatchEvent(new Event('scroll'));
+    await flush();
+    await flush();
+    expect(cursors).toContain(tail);
+    expect(scroller.getMountedGeometry(649)).not.toBeNull();
+    expect(scroller.getMountedGeometry(tail)!.bottom).toBe(before);
+    const settled = cursors.length;
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await flush();
+    expect(cursors.length).toBe(settled);
   });
 
   it('goToLatest replaces a window whose newest history was trimmed', async () => {
@@ -3081,8 +3180,13 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     src.resolveInit(src.batchAround(200)); // #2 resolve → mounts m-151..m-250
     await flush();
     const info = scroller.getInfo();
-    expect(info.oldestId).toBe(151); // surrounds m-200, not m-100
-    expect(info.newestId).toBe(250);
+    expect(info.oldestId).toBeGreaterThanOrEqual(151);
+    expect(info.oldestId).toBeLessThan(200);
+    expect(info.newestId).toBeGreaterThan(200);
+    expect(info.newestId).toBeLessThanOrEqual(250);
+    expect(scroller.getMountedGeometry(100)).toBeNull();
+    const target = scroller.getMountedGeometry(200)!;
+    expect((target.top + target.bottom) / 2).toBe(viewport.clientHeight / 2);
   });
 
   // ── insertAfter: mid-window insert with no balance + manual scrollTop compensation ──
@@ -3155,11 +3259,15 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       hooks,
       source: src,
     });
-    await scroller.openWindow({ kind: 'latest' }); // pinned to bottom (scrollTop 9400); m-400 (top 0) is above the viewport
+    await scroller.openWindow({ kind: 'latest' });
+    const oldest = scroller.getInfo().oldestId!;
+    expect(scroller.getMountedGeometry(oldest)!.bottom).toBeLessThan(0);
+    const visibleBefore = scroller.getMountedGeometry(499)!.bottom;
     const stBefore = viewport.scrollTop;
-    const ok = scroller.insertAfter(400, { id: -1, data: -1 }); // ins at idx 1, top 100 < 9400 → compensate
+    const ok = scroller.insertAfter(oldest, { id: -1, data: -1 });
     expect(ok).toBe(true);
-    expect(viewport.scrollTop).toBe(stBefore + 100); // += newH (successor m-401 rebuild delta is 0)
+    expect(viewport.scrollTop).toBe(stBefore + 100);
+    expect(scroller.getMountedGeometry(499)!.bottom).toBe(visibleBefore);
     expect(src.gets()).toBe(0); // no balance → no loadOlder/loadNewer
     expect(src.newers()).toBe(1); // existing lower-region waiter is independent from the insert
   });
@@ -3172,11 +3280,15 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       hooks,
       source: fakeSource(500),
     });
-    await scroller.openWindow({ kind: 'latest' }); // m-400..m-499
-    scroller.smoothScrollToMessage(450); // scrollTop = topOf(m-450) = 5000; viewport [5000,5600]
-    expect(viewport.scrollTop).toBe(5000);
-    scroller.insertAfter(480, { id: -1, data: -1 }); // ins top 8100, below the viewport
-    expect(viewport.scrollTop).toBe(5000); // no compensation (insert is below the fold)
+    await scroller.openWindow({ kind: 'latest' });
+    await scroller.smoothScrollToMessage(450);
+    const before = viewport.scrollTop;
+    expect(scroller.getMountedGeometry(450)!.top).toBe(0);
+    const target = scroller.getInfo().newestId!;
+    expect(scroller.getMountedGeometry(target)!.top).toBeGreaterThan(viewport.clientHeight);
+    expect(scroller.insertAfter(target, { id: -1, data: -1 })).toBe(true);
+    expect(viewport.scrollTop).toBe(before);
+    expect(scroller.getMountedGeometry(450)!.top).toBe(0);
   });
 
   // Regression: a transient inserted at the tail must NOT become the getNewer cursor. Without the cursor guard,
@@ -4014,7 +4126,8 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     });
     await scroller.openWindow({ kind: 'latest' });
     scroller.setFollowBottom(false);
-    viewport.scrollTop = 6000;
+    viewport.scrollTop += scroller.getMountedGeometry(470)!.top;
+    const anchorBefore = scroller.getMountedGeometry(470)!.top;
     const scrollBefore = viewport.scrollTop;
     const readsBefore = source.gets();
     const mountedBefore = scroller.getInfo().mounted;
@@ -4028,6 +4141,7 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     ).toBe(true);
     expect(scroller.getInfo().mounted).toBe(mountedBefore + 2);
     expect(viewport.scrollTop).toBe(scrollBefore + 124);
+    expect(scroller.getMountedGeometry(470)!.top).toBe(anchorBefore);
     expect(source.gets()).toBe(readsBefore);
     expect(destroyed).toContain(450);
     expect(
@@ -4066,10 +4180,15 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       hooks,
       source: fakeSource(500),
     });
-    await scroller.openWindow({ kind: 'latest' }); // pinned to bottom; m-400 (top 0) is above the viewport
+    await scroller.openWindow({ kind: 'latest' });
+    const oldest = scroller.getInfo().oldestId!;
+    expect(scroller.getMountedGeometry(oldest)!.bottom).toBeLessThan(0);
+    const visibleBefore = scroller.getMountedGeometry(499)!.bottom;
     const stBefore = viewport.scrollTop;
-    scroller.removeItem(400); // above the fold
-    expect(viewport.scrollTop).toBe(stBefore - 100); // pinned: content below shifted up by the removed height
+    scroller.removeItem(oldest);
+    expect(scroller.getMountedGeometry(oldest)).toBeNull();
+    expect(viewport.scrollTop).toBe(stBefore - 100);
+    expect(scroller.getMountedGeometry(499)!.bottom).toBe(visibleBefore);
   });
 
   // ── Tail cap: persistent non-message element at the newer edge (mirrors the top ghost; never in mounted[]) ──
@@ -4297,7 +4416,7 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     const cap = content.querySelector<HTMLElement>('.cb-bottom-reserve')!;
     expect(scroller.getMountedGeometry(499)!.el.classList.contains('cb-ghost')).toBe(false);
     expect(cap.offsetHeight).toBe(0); // MEASURED: CSS owns the dimension, the kernel reads offsetHeight
-    expect(sumChildrenHeight(content)).toBe(100 * 100); // zero-height gap is still folded into the content total
+    expect(sumChildrenHeight(content)).toBe(scroller.getInfo().mounted * 100); // zero-height gap is still folded into the content total
   });
 
   it.each([true, false])(
@@ -4377,7 +4496,7 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       return { ...item };
     });
     await new Promise(resolve => setTimeout(resolve, 130));
-    expect(viewport.scrollTop).toBe(bottomBefore + 398);
+    expect(scroller.getMountedGeometry(499)!.bottom).toBe(viewport.clientHeight - capH);
     expect(scroller.getInfo().atBottom).toBe(true);
 
     // Inserting content is not geometry stabilization: disabled following must still keep the reading position.
