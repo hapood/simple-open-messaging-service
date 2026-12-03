@@ -35,7 +35,7 @@ interface UploadPresentation {
   size: number;
   loaded: number;
   startedAt: number;
-  status: 'uploading' | 'completed' | 'failed';
+  status: 'uploading' | 'failed';
   failure: string | null;
 }
 

@@ -32,29 +32,29 @@
                 }}
               </span>
               @let cid = task.task.clientMessageId;
-                <div class="ud-message-actions">
-                    @if (task.execution.phase === 'failed') {
-                      <button
-                        type="button"
-                        [disabled]="messageActionPending().has(cid)"
-                        (click)="actOnMessage(cid, 'retry')"
-                      >
-                        {{ 'transfer.retry' | transloco }}
-                      </button>
-                    }
-                    <button
-                      type="button"
-                      [disabled]="messageActionPending().has(cid)"
-                      (click)="actOnMessage(cid, 'cancel')"
-                    >
-                      {{ 'transfer.cancel' | transloco }}
-                    </button>
-                </div>
-                @if (messageActionFailed().has(cid)) {
-                  <span role="status">{{
-                    'transfer.taskActionFailed' | transloco
-                  }}</span>
+              <div class="ud-message-actions">
+                @if (task.execution.phase === 'failed') {
+                  <button
+                    type="button"
+                    [disabled]="messageActionPending().has(cid)"
+                    (click)="actOnMessage(cid, 'retry')"
+                  >
+                    {{ 'transfer.retry' | transloco }}
+                  </button>
                 }
+                <button
+                  type="button"
+                  [disabled]="messageActionPending().has(cid)"
+                  (click)="actOnMessage(cid, 'cancel')"
+                >
+                  {{ 'transfer.cancel' | transloco }}
+                </button>
+              </div>
+              @if (messageActionFailed().has(cid)) {
+                <span role="status">{{
+                  'transfer.taskActionFailed' | transloco
+                }}</span>
+              }
             </article>
           }
         </div>
@@ -67,7 +67,6 @@
             <article
               class="ud-item"
               [class.ud-item--failed]="task.status === 'failed'"
-              [class.ud-item--completed]="task.status === 'completed'"
             >
               <div class="ud-preview">
                 @if (previewUrl(task.clientMessageId); as url) {
@@ -95,29 +94,20 @@
                     <span>{{ ext(task.name) }}</span>
                   </span>
                 }
-                @if (task.status === 'completed') {
-                  <span class="ud-complete" aria-hidden="true">
-                    <svg viewBox="0 0 24 24">
-                      <path d="M6.5 12.5l3.5 3.5 7.5-8" />
-                    </svg>
-                  </span>
-                }
               </div>
               <div class="ud-copy">
                 <strong [title]="task.name">{{ task.name }}</strong>
                 @if (task.status === 'failed' && task.failure) {
-                  <span class="ud-state ud-state--failed" role="status">{{ task.failure }}</span>
+                  <span class="ud-state ud-state--failed" role="status">{{
+                    task.failure
+                  }}</span>
                 }
                 <span
                   class="ud-state"
                   [class.ud-state--failed]="task.status === 'failed'"
                 >
                   @if (task.status === 'failed') {
-                    {{
-                      'transfer.uploadFailed' | transloco
-                    }}
-                  } @else if (task.status === 'completed') {
-                    {{ 'transfer.completed' | transloco }}
+                    {{ 'transfer.uploadFailed' | transloco }}
                   } @else {
                     {{ progressText(task) }}
                     @if (task.status === 'uploading') {
@@ -136,7 +126,9 @@
                 </span>
               </div>
               @if (messageActionFailed().has(task.clientMessageId)) {
-                <span role="status">{{ 'transfer.taskActionFailed' | transloco }}</span>
+                <span role="status">{{
+                  'transfer.taskActionFailed' | transloco
+                }}</span>
               }
               <div class="ud-actions">
                 @if (task.status === 'failed') {
@@ -151,32 +143,30 @@
                     </svg>
                   </button>
                 }
-                @if (task.status !== 'completed') {
-                  @if (canSendCompleted(task)) {
-                    <button
-                      type="button"
-                      class="ud-action ud-action--send-done"
-                      (click)="sendCompleted(task)"
-                      [attr.aria-label]="'transfer.sendCompleted' | transloco"
-                    >
-                      <svg viewBox="0 0 24 24">
-                        <path d="M5 12h10" />
-                        <path d="M11 6l6 6-6 6" />
-                      </svg>
-                    </button>
-                  }
+                @if (canSendCompleted(task)) {
                   <button
                     type="button"
-                    class="ud-action"
-                    (click)="cancel(task)"
-                    [disabled]="messageActionPending().has(task.clientMessageId)"
-                    [attr.aria-label]="'transfer.cancel' | transloco"
+                    class="ud-action ud-action--send-done"
+                    (click)="sendCompleted(task)"
+                    [attr.aria-label]="'transfer.sendCompleted' | transloco"
                   >
                     <svg viewBox="0 0 24 24">
-                      <path d="M6 6l12 12M18 6L6 18" />
+                      <path d="M5 12h10" />
+                      <path d="M11 6l6 6-6 6" />
                     </svg>
                   </button>
                 }
+                <button
+                  type="button"
+                  class="ud-action"
+                  (click)="cancel(task)"
+                  [disabled]="messageActionPending().has(task.clientMessageId)"
+                  [attr.aria-label]="'transfer.cancel' | transloco"
+                >
+                  <svg viewBox="0 0 24 24">
+                    <path d="M6 6l12 12M18 6L6 18" />
+                  </svg>
+                </button>
               </div>
             </article>
           }

@@ -59,8 +59,9 @@ row retains its slot, then finishes the animation and verifies slot release and
 virtual unmounting. A dedicated browser test observes
 production preview URL revocation on both replacement and scene destruction,
 while preserving the real browser cleanup operation. The transfer
-dialog currently maps upload inputs to uploading or failed; its completed template
-branch is not claimed as covered or forced through a fabricated production state.
+dialog maps upload inputs to uploading or failed. Its unreachable completed
+presentation branch has been removed; the separate send-completed-parts action
+retains its existing business behavior.
 
 QR authentication, native-only connection cancellation, live calls, and actual
 account/send/navigation workflows are outside these fixed-input previews. Do not
