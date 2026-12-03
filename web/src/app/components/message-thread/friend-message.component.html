@@ -154,68 +154,41 @@
         <div class="msg-sentinel" #topSentinel></div>
       </div>
       @if (showWindowSkeleton()) {
-        <app-message-window-skeleton />
+        <app-message-window-status status="skeleton" />
       } @else if (
         windowJumpState() === 'failed' || windowJumpState() === 'missing'
       ) {
-        <div class="msg-window-result" role="status">
-          <mat-icon aria-hidden="true">info</mat-icon>
-          <p>
-            {{
-              (windowJumpState() === 'missing'
-                ? 'chat.messageNotFound'
-                : 'chat.messageJumpFailed'
-              ) | transloco
-            }}
-          </p>
-          <div class="msg-window-actions">
-            @if (windowJumpState() === 'failed') {
-              <button mat-flat-button type="button" (click)="retryWindowJump()">
-                {{ 'common.retry' | transloco }}
-              </button>
-            }
-            <button mat-stroked-button type="button" (click)="returnToLatest()">
-              {{ 'chat.scrollToLatestAria' | transloco }}
-            </button>
-          </div>
-        </div>
+        <app-message-window-status
+          [status]="windowJumpState() === 'missing' ? 'jump-missing' : 'jump-failed'"
+          (retry)="retryWindowJump()"
+          (returnToLatest)="returnToLatest()"
+        />
       } @else if (initialLoadFailed()) {
-        <div class="msg-load-failed-overlay">
-          <button
-            type="button"
-            class="msg-load-retry"
-            (click)="retryInitialLoad()"
-          >
-            <span class="msg-load-retry-ring" aria-hidden="true"></span>
-            <span>{{ 'common.historyLoadFailed' | transloco }}</span>
-          </button>
-        </div>
+        <app-message-window-status
+          status="load-failed"
+          (retry)="retryInitialLoad()"
+        />
       } @else if (surfacePresentation.empty()) {
-        <!-- Empty-thread hero placeholder (WhatsApp/Discord style): an overlay sibling of .msg-content, so it
-             NEVER enters the kernel's measured-height model
-             (totalH()/prefix-sum stays exact). Shown only once init has settled with zero mounted items — a
-             fresh friendship / new group / cleared history — and removed the instant the first message
-             (including an optimistic send) mounts. No CTA: the composer below is the affordance. -->
-        <div class="msg-empty-overlay">
-          <app-empty-state
-            [title]="emptyTitle()"
-            [subtitle]="emptyHintKey() | transloco"
-          >
-            <span class="msg-empty-avatar">
-              <app-demand-avatar
-                [type]="emptyAvatarType()"
-                [name]="emptyTitle()"
-                [account]="emptyAvatarAccount()"
-                [domainSource]="{
-                  type: 'namespace',
-                  namespaceId: emptyAvatarNamespaceId(),
-                }"
-                [profile]="emptyAvatarProfile()"
-              >
-              </app-demand-avatar>
-            </span>
-          </app-empty-state>
-        </div>
+        <!-- Empty-thread hero stays outside the kernel height model. The avatar remains owned here. -->
+        <app-message-window-status
+          status="empty"
+          [emptyTitle]="emptyTitle()"
+          [emptySubtitle]="emptyHintKey() | transloco"
+        >
+          <span class="msg-empty-avatar">
+            <app-demand-avatar
+              [type]="emptyAvatarType()"
+              [name]="emptyTitle()"
+              [account]="emptyAvatarAccount()"
+              [domainSource]="{
+                type: 'namespace',
+                namespaceId: emptyAvatarNamespaceId(),
+              }"
+              [profile]="emptyAvatarProfile()"
+            >
+            </app-demand-avatar>
+          </span>
+        </app-message-window-status>
       }
     </div>
 

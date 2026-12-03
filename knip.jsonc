@@ -37,8 +37,6 @@
         "src/**/*.ts!",
         "!src/playground/**!",
         "src/playground/**/*.ts",
-        "!src/app/pages/chatbox-playground/**!",
-        "src/app/pages/chatbox-playground/**/*.ts",
         "!src/app/services/thread-state.test-helper.ts!",
         "src/app/services/thread-state.test-helper.ts",
         "!**/*.spec.ts!",

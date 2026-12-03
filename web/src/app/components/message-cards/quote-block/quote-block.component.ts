@@ -3,6 +3,7 @@ import {
   Component,
   computed,
   inject,
+  Injector,
   input,
   output,
 } from '@angular/core';
@@ -28,7 +29,7 @@ export class QuoteBlockComponent {
   readonly quote = input<ChatMsgData['quote']>();
   readonly isSelf = input(false);
   readonly quoteJump = output<HistoryAnchor>();
-  private readonly downloads = inject(ImageDownloadService);
+  private readonly injector = inject(Injector);
   readonly displayQuote = computed(() => this.quote());
   readonly anchor = computed<HistoryAnchor | undefined>(() => {
     const quote = this.displayQuote();
@@ -43,8 +44,9 @@ export class QuoteBlockComponent {
   readonly thumbnail = computed(() => {
     const quote = this.displayQuote();
     if (!quote || quote.kind === 'unavailable') return '';
-    return this.downloads.thumbnailUrl({
-      src: quote.image ?? '',
+    if (!quote.image) return '';
+    return this.injector.get(ImageDownloadService).thumbnailUrl({
+      src: quote.image,
     });
   });
   readonly avatarType = computed(() => {

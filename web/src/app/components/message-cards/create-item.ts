@@ -1,3 +1,4 @@
+import { createUnreadDivider } from './unread-divider';
 import {
   ApplicationRef,
   ComponentRef,
@@ -459,13 +460,7 @@ export function createMsgCbElement(
   if (unreadDividerLabel) {
     const wrapper = document.createElement('div');
     wrapper.className = 'cb-unread-entry';
-    const divider = document.createElement('div');
-    divider.className = 'cb-unread-divider';
-    divider.setAttribute('role', 'separator');
-    divider.setAttribute('aria-label', unreadDividerLabel);
-    const label = document.createElement('span');
-    label.textContent = unreadDividerLabel;
-    divider.appendChild(label);
+    const divider = createUnreadDivider(unreadDividerLabel);
     wrapper.append(divider, ref.location.nativeElement);
     measuredHost = wrapper;
   }

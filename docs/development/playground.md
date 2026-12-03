@@ -1,121 +1,74 @@
-# Standalone UI Playground
+# UI showcase
 
-The playground renders the production home shell with in-memory conversation,
-relationship, group, profile, message, and call providers. It does not start a
-backend, authenticate a real user, or modify the federation lab. Reloading the
-page resets social fixtures; closing and reopening a dialog preserves changes
-within the same page session.
+Run `npm run start:playground --prefix web` or build with
+`npm run build:playground --prefix web`. The target name is retained for existing
+static hosting and browser tooling, not for compatibility with the old mock chat.
 
-## Run in an isolated worktree
+The entry is `web/src/playground/main.ts`. It boots presentation components only.
+There is no mock HTTP API, websocket, account store, call system, deployment
+wizard, or simulated send pipeline.
 
-Use a separate worktree and a free port when another frontend is running. Install
-dependencies there (or reuse matching dependencies without sharing build/cache
-outputs), then run from that worktree:
+## Current coverage
 
-```sh
-npm --prefix web run start:playground -- --host 127.0.0.1 --port 4301
-```
+| Scene | Production implementation | Scope |
+| --- | --- | --- |
+| Compact chat entry/exit | `CompactOverlayMotion` | Timing and reversal; not account navigation |
+| Messages and scrolling | `ChatBoxScroller`, `TextRowComponent` | Local arrivals, history paging, bottom following, latest navigation, jump highlighting, mounted-text growth, viewport-height changes |
+| Incoming/sending dots | `TailActivityRowComponent`, `SendingTaskIndicatorComponent` | Peer/self, normal/mixed/failed, grouping, overlapping authors, header bio/task counts and successful exit; no live transfer dialog |
+| Mentions | `TextRowComponent`, `pulseVisibleMention` | Me/all/other styling and production visibility pulse |
+| Quotes | `QuoteBlockComponent` | Text snapshot quote |
+| Editor | `ChatEditorComponent` | Mention search, keyboard selection, atomic chips, direct/group mode, formatting, clear, submit output |
+| Thread row | `ThreadListItemComponent` | Selection, unread count, pin/unpin, mute, mention, draft, join requests, sending/failure counts |
+| Thread order | `mergeThreadItems`, `ThreadListItemComponent` | Pin insertion and newer ordinary activity; no conversation service |
+| Thread window | `ThreadListComponent`, CDK virtual scroll | Fixed list, virtual scrolling, search/missing matches, loading/error states, retry output, and pinned-to-unpinned snapshots through the full list; no repository load, sync, or navigation |
+| Album growth | `ChatBoxScroller`, `mergeAlbumItemsAtBoundary`, `absorbAlbumTail`, `MediaRowComponent` | Separate image arrivals fold into the mounted album; bottom following and history anchoring use the kernel measurement |
+| Image albums | `MediaRowComponent`, `layoutAlbum`, `AlbumMediaCellComponent` | Single/multiple images, mixed image/video/audio/file, append, aspect-ratio changes, self/peer, gallery card, cell navigation output |
+| Media states | `MediaDownloadOverlayComponent`, `MediaThumbnailComponent` | Pending, progress, stalled, failed, ready; broken/restored thumbnail; frame crop |
+| Sticky avatars | `createMsgCbElement`, `computeRowFlags`, `ChatboxStickyOverlaysComponent` | Sender handoff, kernel trimming with preview-sized thresholds, and self sticky-avatar visibility policy |
+| Sticky dates | `DateRowComponent`, `StickyDateOverlayComponent`, `createUnreadDivider`, sticky-date helpers | Finite-window scrolling, inline/floating handoff, date changes and fade, unread-divider collision; no virtual trimming |
+| Window status | `MessageWindowStatusComponent` | Loading, history failure, jump failure, missing message, empty thread; same component as the message thread |
+| Login form | `LoginComponent` | Password/OTP tabs, visibility, registration affordance, production submit-failure path; no session or QR exchange |
+| Login gate | `LoginPageComponent` | Loading, unreachable, cancelled copy, production retry, reconfigure output; no live `/config` request or native cancel button |
+| Transfers | `UploadDetailDialogComponent` | Uploading, failed, sending-message, and empty snapshots; local image fixture uses production blob preview creation and switches back to the file icon; manually held/resolved/rejected action promises exercise production pending/error feedback without execution |
+| Errors | Production 404/403 pages | Inert page previews |
 
-Open `http://127.0.0.1:4301/`. Build and Angular cache output stay in the worktree.
-Do not run the federation lab startup/reset commands for playground validation.
+Fixtures supply inputs, never replacement component templates or animations.
+`FiniteMessageSource` implements only the scroll kernel's data contract over a
+finite local array. It does not emulate a server or own business state.
 
-## GitHub Pages verification
+## Remaining coverage
 
-The [Pages workflow](../../.github/workflows/pages.yml) publishes the playground
-after matching changes are pushed to `main`, or when manually dispatched. It
-copies [the Google verification file](../../.github/pages/google81ab49229bacef40.html) unchanged
-to the root of the Pages artifact so it is served at
-`https://hapood.github.io/simple-open-messaging-service/google81ab49229bacef40.html`.
-Keep this file and the workflow copy step after verification succeeds so future
-deployments preserve Search Console ownership verification.
+The showcase is not an exhaustive application regression suite. Its fixed-input
+scenes cover presentation behavior rather than live account or transport workflows.
 
-The workflow also publishes [the sitemap](../../.github/pages/sitemap.xml) at
-`https://hapood.github.io/simple-open-messaging-service/sitemap.xml`. Submit this
-URL in Search Console after deployment. It lists the playground homepage.
-The homepage links to the GitHub repository, and the repository README links
-back to the live playground.
+The regression test `keeps the sticky date after its original separator is trimmed`
+now passes normally: the shared overlay seeds missing leading date context from
+kernel-provided row data and geometry rather than requiring a mounted separator.
+The browser covers same-day trimming. Overlay unit tests additionally cover
+next-day separator crossing/reversal, restoration of a prepended separator,
+unread obstruction/recovery, and clearing context for gap/empty windows. A separate browser test crosses a day boundary in the real virtual window,
+then scrolls back through older paging, verifies the first row remounts, and
+checks that the earlier floating date is restored.
+The sticky-date component's Chromium test also exercises an actual CSS exit
+transition at an intermediate time, reverses it without an opacity reset, and
+checks synchronous text replacement on the retained element.
 
-Playground builds use a [dedicated HTML entry](../../web/src/playground/index.html)
-with the Pages canonical URL and a static About SOMS disclosure containing the
-project introduction, features, and repository link. This content remains outside
-the Angular root in a dedicated project bar so it is available before and after
-JavaScript runs, including when JavaScript is disabled. Self-hosted and native builds keep their existing
-HTML entry without the Pages canonical URL or project disclosure.
+The full-list preview triggers production pin-exit handling. A browser test pauses
+the real badge animation at its midpoint, checks opacity and transform while the
+row retains its slot, then finishes the animation and verifies slot release and
+virtual unmounting. A dedicated browser test observes
+production preview URL revocation on both replacement and scene destruction,
+while preserving the real browser cleanup operation. The transfer
+dialog currently maps upload inputs to uploading or failed; its completed template
+branch is not claimed as covered or forced through a fabricated production state.
 
-The project bar reserves 56px above the demo and deployment studio. Its About
-menu, repository link, and deployment action stay outside the chat interface;
-all layout overrides are scoped to the playground HTML entry.
+QR authentication, native-only connection cancellation, live calls, and actual
+account/send/navigation workflows are outside these fixed-input previews. Do not
+claim isolated row or motion-controller previews cover their parent business
+orchestration. Extract production presentation boundaries when needed rather than
+reintroducing the removed mock system.
 
-## Social fixtures
-
-The signed-in mock user is `me`. All seeded identities belong to the mock local
-namespace, displayed as `chat.example.test`.
-
-- Existing friends: `alice` and `liam`.
-- Published profile fixtures (`profileRev = 1`): `alice`, `maya`, `noah`,
-  `liam`, `ivy`, and `!playground`. Each has a display name, bio, and embedded
-  WebP avatar. The other six identities, including `me`, start without a
-  published profile (`profileRev = 0`) and display their account handles.
-- Avatar fixtures use the [DiceBear Avataaars style](https://www.dicebear.com/styles/avataaars/)
-  for personal profiles and a custom-designed team emblem for the group avatar,
-  licensed under [Free for personal and commercial use](https://avataaars.com/).
-  Images are bundled locally; rendering does not contact DiceBear.
-- Incoming friend requests: `maya` and `noah`.
-- Outgoing friend request: `zoe`.
-- Exact search/add target: `emma` (a prefix such as `emm` does not match).
-- Existing group: `!playground`, with Me as owner, Alice as admin, and Maya,
-  Noah, and Olivia as members, pre-seeded with a welcome group announcement.
-- Join applications to that group: `ivy` and `jack`.
-- Liam is available to invite; Alice is already a member. Sending an invitation
-  does not immediately add the recipient to the roster.
-- Incoming group invitation: `!bookclub`.
-
-Requests use decimal bigint IDs, seven-day online pages, immutable outgoing
-snapshots, and exact-round decisions. Accepted/rejected/withdrawn records remain
-in history. Reads advance the incoming request head without conflating unread
-attention with actionable request count.
-
-The existing Edit profile entry supports changing the signed-in user's display
-name, bio, and cropped avatar. Saves update only in-memory state, increment the
-profile revision, and notify session/roster presentation consumers. Profile
-resolution selects immutable revision snapshots, so a new save does not rewrite
-old message or request presentation. New messages retain the current author
-presentation selected by the shared optimistic-message builder. Reloading resets
-all profile changes; there is no profile persistence or real update API request.
-
-Group mutations update the roster, current role, profile, announcement, and
-conversation projections. Ownership transfer leaves the previous owner as an
-admin. Leaving/dissolving a group and deleting a friendship keep read-only
-conversation history.
-
-The transport is deliberately not a federation/server simulator. Address lookup
-accepts seeded accounts and the mock `chat.example.test` domain; other domains
-fail locally. The playground does not simulate remote convergence, durable tasks,
-quota enforcement, session recovery, or a second user's acceptance of an outgoing
-invitation. Unknown HTTP API calls fail locally with 501, rather than silently
-reaching a real backend. Avatar staging and mounted-media status probes have
-explicit local handlers.
-
-Implementation: [social fixtures](../../web/src/playground/playground-social-state.ts),
-[user requests](../../web/src/playground/playground-user.mock.ts),
-[group operations](../../web/src/playground/playground-group.mock.ts), and
-[provider wiring](../../web/src/playground/playground.config.ts).
-
-## Regression commands
-
-From the isolated worktree root:
-
-```sh
-npm --prefix web test -- --watch=false --include='src/playground/*.spec.ts'
-npm run test:browser:install
-npm run test:playground
-npm --prefix web run build:playground
-```
-
-The playground project in the shared Playwright configuration starts and owns
-its server on port 4301; it refuses to reuse an existing server. It uses fresh
-browser contexts, no lab credentials, and no lab HMR status files. Tests assert
-visible UI outcomes, absence of browser errors, and absence of outgoing API
-requests. Failure artifacts are isolated per run under `test-results/browser-e2e/`.
-See [browser testing architecture](../test/browser-testing.md) for shared installation,
-interactive Pi use, and build isolation.
+The previous mock-chat browser suite was removed with its fixtures. The new browser
+smoke test is `test/browser-e2e/playground/showcase.spec.ts`; source contract tests
+live beside the finite fixture source. Production component/kernel tests remain
+beside their implementations.

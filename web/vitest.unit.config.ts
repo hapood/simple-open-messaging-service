@@ -9,10 +9,8 @@ export default defineConfig({
     clearMocks: true,
     restoreMocks: true,
     include: [
-      'src/playground/deployment/compose-generator.spec.ts',
       'src/playground/sha256-fallback.spec.ts',
-      'src/playground/playground-conversation-list.mock.spec.ts',
-      'src/playground/playground-social-state.spec.ts',
+      'src/playground/finite-message-source.spec.ts',
       'src/app/lib/chat-box/offset-scroll-motion.spec.ts',
       'src/app/lib/keyed-projection-scheduler.spec.ts',
       'src/app/lib/database-operation-gate.spec.ts',

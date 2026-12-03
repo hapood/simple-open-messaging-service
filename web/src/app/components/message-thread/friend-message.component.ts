@@ -1,3 +1,4 @@
+import { pulseVisibleMention } from './mention-pulse';
 import {
   Component,
   ApplicationRef,
@@ -88,9 +89,7 @@ import {
   type MediaStatus,
   isConfirmedMessage,
 } from '../message-cards/chat-item';
-import { MessageWindowSkeletonComponent } from './message-window-skeleton.component';
 import { MessageHeaderComponent } from '../message-header/message-header.component';
-import { EmptyStateComponent } from '../empty-state/empty-state.component';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.component';
 import { UserAvatarType } from '../user-avatar/model';
@@ -205,6 +204,7 @@ import { NativeComposerBoundsController } from './native-composer-bounds.control
 import { ThreadMessageSendController } from './thread-message-send.controller';
 import { NativeComposerDraftController } from './native-composer-draft.controller';
 import { ChatSurfacePresentation } from './chat-surface-presentation.service';
+import { MessageWindowStatusComponent } from './message-window-status.component';
 
 let nativeComposerContextSequence = Date.now() * 1000;
 
@@ -234,7 +234,7 @@ let nativeComposerContextSequence = Date.now() * 1000;
     MatButtonModule,
     MatIconModule,
     MessageHeaderComponent,
-    MessageWindowSkeletonComponent,
+    MessageWindowStatusComponent,
     CallBannerComponent,
     ChatInputComponent,
     PastePanelComponent,
@@ -242,7 +242,6 @@ let nativeComposerContextSequence = Date.now() * 1000;
     ComposerWidthSourceDirective,
     ChatboxStickyOverlaysComponent,
     ChatboxPopupComponent,
-    EmptyStateComponent,
     DemandAvatarComponent,
     SnapshotAvatarComponent,
     TranslocoModule,
@@ -2236,35 +2235,7 @@ export class MessageThreadComponent implements OnDestroy {
     item: CbItem<ChatItemData>,
     host: HTMLElement,
   ): void {
-    if (
-      item.data.type !== 'msg' ||
-      item.data.contentType !== 'PURE_TEXT' ||
-      item.data.isSelf ||
-      (item.data.mentionState !== 'me' && item.data.mentionState !== 'all')
-    )
-      return;
-    const isMe = item.data.mentionState === 'me';
-    const className = isMe ? 'cb-mention-me-pulse' : 'cb-mention-all-pulse';
-    const animName = isMe ? 'mention-me-visible' : 'mention-all-visible';
-    host.classList.remove(className);
-    void host.offsetWidth;
-    host.classList.add(className);
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const cleanup = () => {
-      host.removeEventListener('animationend', onEnd);
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      host.classList.remove(className);
-    };
-    const onEnd = (event: AnimationEvent) => {
-      if (event.animationName === animName) {
-        cleanup();
-      }
-    };
-    host.addEventListener('animationend', onEnd);
-    timer = setTimeout(cleanup, 1600);
+    pulseVisibleMention(item.data, host);
   }
 
   updateStickyOverlays(): void {

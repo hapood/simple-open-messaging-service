@@ -22,8 +22,8 @@ export const test = base.extend<
         type: 'mock-only',
         description: 'No live API or database',
       });
-      await page.goto('/');
-      await expect(page.locator('app-home-shell')).toBeVisible();
+      await page.goto('/#/effects');
+      await expect(page.locator('app-effects-page')).toBeVisible();
       await use();
       expect(errors).toEqual([]);
       expect(apiRequests).toEqual([]);

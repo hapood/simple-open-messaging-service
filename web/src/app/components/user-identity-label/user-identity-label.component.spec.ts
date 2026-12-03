@@ -32,6 +32,41 @@ function createLabel() {
 }
 
 describe('UserIdentityLabelComponent', () => {
+  it('creates the repository only when live profile evidence is requested and releases it on destroy', () => {
+    const resolution = new Subject<ResolvedProfile>();
+    const resolve = vi.fn(() => resolution);
+    const factory = vi.fn(() => ({ resolve }));
+    TestBed.configureTestingModule({
+      imports: [UserIdentityLabelComponent],
+      providers: [{ provide: ProfileRepository, useFactory: factory }],
+    });
+    const fixture = TestBed.createComponent(UserIdentityLabelComponent);
+    fixture.componentRef.setInput('account', 'alice');
+    fixture.componentRef.setInput('snapshot', {
+      displayName: 'Sent Alice',
+      avatar: null,
+    });
+    fixture.detectChanges();
+    expect(factory).not.toHaveBeenCalled();
+    fixture.componentRef.setInput('profileRef', {
+      account: 'alice',
+      publisherNamespaceId: 0,
+      profileNamespaceId: 0,
+      rev: 7,
+      linked: true,
+    });
+    fixture.detectChanges();
+    expect(factory).not.toHaveBeenCalled();
+    fixture.componentRef.setInput('snapshot', null);
+    fixture.detectChanges();
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(resolution.observed).toBe(true);
+    resolution.next(profile);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.effectiveName()).toBe('Alice');
+    fixture.destroy();
+    expect(resolution.observed).toBe(false);
+  });
   it('renders a sent snapshot without resolving profile evidence and retains its domain', () => {
     const { fixture, resolve } = createLabel();
     fixture.componentRef.setInput('profileRef', {

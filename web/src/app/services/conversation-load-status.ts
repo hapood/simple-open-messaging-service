@@ -1,5 +1,5 @@
 /** Load status as a const object so it can be used as a VALUE in templates and as a TYPE.
- *  Standalone so pure projections (e.g. the playground mock) can consume it without
+ *  Standalone so presentation consumers can use it without
  *  pulling the thread-store service graph. */
 export const ConversationLoadStatus = {
   LOADING: 'LOADING',

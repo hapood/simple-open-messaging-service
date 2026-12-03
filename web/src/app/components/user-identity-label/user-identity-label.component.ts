@@ -5,6 +5,7 @@ import {
   computed,
   effect,
   inject,
+  Injector,
   input,
   signal,
 } from '@angular/core';
@@ -75,7 +76,7 @@ import {
   ],
 })
 export class UserIdentityLabelComponent {
-  private readonly profiles = inject(ProfileRepository);
+  private readonly injector = inject(Injector);
   readonly account = input<string | undefined>(undefined);
   readonly profile = input<{ name: string } | undefined>(undefined);
   readonly domain = input<string | null | undefined>(undefined);
@@ -105,10 +106,13 @@ export class UserIdentityLabelComponent {
       const demand = this.profileDemand();
       this.resolvedProfile.set(null);
       if (!demand) return;
-      const subscription = this.profiles.resolve(demand).subscribe({
-        next: (profile) => this.resolvedProfile.set(profile),
-        error: () => this.resolvedProfile.set(null),
-      });
+      const subscription = this.injector
+        .get(ProfileRepository)
+        .resolve(demand)
+        .subscribe({
+          next: (profile) => this.resolvedProfile.set(profile),
+          error: () => this.resolvedProfile.set(null),
+        });
       onCleanup(() => subscription.unsubscribe());
     });
   }
