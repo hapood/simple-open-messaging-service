@@ -48,14 +48,14 @@ void draw(HDC dc, RECT bounds, Overlay &o) {
     int width = bounds.right, height = bounds.bottom;
     if (width <= 0 || height <= 0) return;
     Graphics g(dc);
-    g.Clear(color(o.dark ? 0x11161b : 0xe9e1d5));
+    g.Clear(color(o.dark ? 0x11161b : 0xf3f3f1));
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     const float dpi = GetDpiForWindow(o.window) / 96.0f;
     g.ScaleTransform(dpi, dpi);
     const float w = width / dpi, h = height / dpi;
     auto saved = g.Save();
-    g.TranslateTransform(w / 2, h / 2 - 24);
-    g.ScaleTransform(288.0f / 108 * .82f, 288.0f / 108 * .82f);
+    g.TranslateTransform(w / 2, h / 2);
+    g.ScaleTransform(96.0f / 108 * 1.14f, 96.0f / 108 * 1.14f);
     g.TranslateTransform(-54, -54);
     GraphicsPath bubble;
     bubble.AddBezier(54,17,76,17,93,32,93,52);
@@ -73,17 +73,6 @@ void draw(HDC dc, RECT bounds, Overlay &o) {
     for (int x : {34,74}) for (int y : {40,68}) g.FillEllipse(&ink, x-6.5f,y-6.5f,13.0f,13.0f);
     g.FillEllipse(&red,47,50,14,14);
     g.Restore(saved);
-    SolidBrush title(color(o.dark ? 0xf0f1f2 : 0x19212a));
-    SolidBrush subtitle(color(o.dark ? 0xa9adb1 : 0x5b5349));
-    SolidBrush status(color(o.dark ? 0xa9adb1 : 0x5b5349));
-    FontFamily family(L"Segoe UI");
-    Font bold(&family,28,FontStyleBold,UnitPixel), normal(&family,12,FontStyleRegular,UnitPixel);
-    StringFormat centered; centered.SetAlignment(StringAlignmentCenter);
-    g.DrawString(L"SOMS.im",-1,&bold,RectF(24,h/2+66,w-48,34),&centered,&title);
-    g.DrawString(o.chinese ? L"开放聊天，简单即时。" : L"Open chat. Simple and instant.",-1,&normal,RectF(24,h/2+110,w-48,28),&centered,&subtitle);
-    const wchar_t *en[] = {L"Preparing",L"Restoring session",L"Requesting remote configuration",L"Preparing interface",L"Startup is taking longer. Still preparing…",L"Startup failed. Close the window and reopen the app."};
-    const wchar_t *zh[] = {L"准备中",L"恢复会话",L"请求远端配置",L"整理界面",L"启动时间较长，仍在准备…",L"启动失败，请关闭窗口后重新打开应用。"};
-    g.DrawString((o.chinese ? zh : en)[o.stage],-1,&normal,RectF(24,h-48,w-48,32),nullptr,&status);
 }
 void paint(HDC dc, const RECT &bounds, const RECT &damage, Overlay &o) {
     const int width = bounds.right, height = bounds.bottom;

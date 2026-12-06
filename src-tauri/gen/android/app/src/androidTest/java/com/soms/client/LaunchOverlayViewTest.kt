@@ -1,7 +1,7 @@
 package com.soms.client
 
-import android.graphics.Rect
 import android.view.View
+import kotlin.math.roundToInt
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -38,21 +38,20 @@ class LaunchOverlayViewTest {
     }
 
     @Test
-    fun alignSystemIconPositionsLogoAtCapturedBounds() {
+    fun logoStaysCenteredAtNinetySixDp() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             val overlay = LaunchOverlayView(context, dark = false)
-            val bounds = Rect(120, 340, 408, 628)
-            overlay.alignSystemIcon(bounds)
             overlay.measure(
                 View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
             )
             overlay.layout(0, 0, 1080, 2400)
-            assertEquals(bounds.left, overlay.logo.left)
-            assertEquals(bounds.top, overlay.logo.top)
-            assertEquals(bounds.right, overlay.logo.right)
-            assertEquals(bounds.bottom, overlay.logo.bottom)
+            val size = (96 * context.resources.displayMetrics.density).roundToInt()
+            assertEquals(size, overlay.logo.width)
+            assertEquals(size, overlay.logo.height)
+            assertEquals((1080 - size) / 2, overlay.logo.left)
+            assertEquals((2400 - size) / 2, overlay.logo.top)
         }
     }
 }

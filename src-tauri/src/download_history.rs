@@ -85,10 +85,57 @@ impl<'a> DownloadHistoryStorage<'a> {
         rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
     }
 
-    pub fn remove(&self, id: &str) -> Result<(), String> {
-        self.connection.execute("DELETE FROM download_history WHERE id=?1", [id])
+    pub fn remove(&self, id: &str) -> Result<Option<String>, String> {
+        let destination = self
+            .connection
+            .query_row(
+                "SELECT destination FROM download_history WHERE id=?1",
+                [id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => None,
+                other => Some(other.to_string()),
+            });
+        let destination = match destination {
+            Ok(value) => value,
+            Err(None) => None,
+            Err(Some(error)) => return Err(error),
+        };
+        self.connection
+            .execute("DELETE FROM download_history WHERE id=?1", [id])
             .map_err(|error| error.to_string())?;
-        Ok(())
+        Ok(destination)
+    }
+
+    pub fn get(&self, id: &str) -> Result<Option<StoredDownloadRecord>, String> {
+        let mut query = self
+            .connection
+            .prepare(
+                "SELECT id,thread_id,path,filename,mime_type,phase,error,destination,loaded,total
+                 FROM download_history WHERE id=?1",
+            )
+            .map_err(|error| error.to_string())?;
+        let mut rows = query
+            .query_map([id], |row| {
+                Ok(StoredDownloadRecord {
+                    id: row.get(0)?,
+                    thread_id: row.get(1)?,
+                    path: row.get(2)?,
+                    filename: row.get(3)?,
+                    mime_type: row.get(4)?,
+                    phase: row.get(5)?,
+                    error: row.get(6)?,
+                    destination: row.get(7)?,
+                    loaded: row.get(8)?,
+                    total: row.get(9)?,
+                })
+            })
+            .map_err(|error| error.to_string())?;
+        match rows.next() {
+            Some(row) => row.map(Some).map_err(|error| error.to_string()),
+            None => Ok(None),
+        }
     }
 
     pub fn clear(&self) -> Result<Vec<String>, String> {

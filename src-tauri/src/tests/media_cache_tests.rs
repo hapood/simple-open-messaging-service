@@ -176,3 +176,22 @@ fn desktop_filename_is_confined_to_its_basename() {
     let destination = std::path::Path::new("/tmp/photo.jpg");
     assert_eq!(partial_save_path(destination), std::path::PathBuf::from("/tmp/photo.jpg.part"));
 }
+
+#[tokio::test]
+async fn cached_save_copies_bytes_and_emits_terminal_progress() {
+    let directory = tempfile::tempdir().unwrap();
+    let cached = directory.path().join("cached.bin");
+    let target = directory.path().join("saved.bin");
+    tokio::fs::write(&cached, b"cached-payload").await.unwrap();
+    let dest = tokio::fs::File::create(&target).await.unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let mut events = Vec::new();
+    let copied = super::copy_cached_file_to_writer(&cached, dest, &cancel, |loaded, total| {
+        events.push((loaded, total));
+    })
+    .await
+    .unwrap();
+    assert_eq!(copied, 14);
+    assert_eq!(events, vec![(0, 14), (14, 14)]);
+    assert_eq!(tokio::fs::read(&target).await.unwrap(), b"cached-payload");
+}

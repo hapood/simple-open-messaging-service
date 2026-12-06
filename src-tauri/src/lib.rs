@@ -86,6 +86,7 @@ use log::{error, warn};
 use tauri::http::{Response, StatusCode};
 use tauri::{Manager, UriSchemeResponder};
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "ios"))]
+#[cfg(mobile)]
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::Notify;
@@ -411,9 +412,7 @@ pub fn run() {
     // plugin rebinds just above; without this guard the Android build references a configured-out type
     // (E0433 cannot find type `SseSupervisor`).
     #[cfg(desktop)]
-    let builder = builder
-        .manage(sse::SseSupervisor::new())
-        .manage(launch::LaunchState::default());
+    let builder = builder.manage(sse::SseSupervisor::new());
     builder
         .invoke_handler({
             #[cfg(desktop)]
@@ -429,6 +428,7 @@ pub fn run() {
                     download_history_commands::native_download_list,
                     download_history_commands::native_download_remove,
                     download_history_commands::native_download_clear,
+                    download_history_commands::native_download_open,
                     launch::launch_update,
                     exit_app,
                     native_db::desktop_notifications::desktop_badge_refresh,
@@ -553,6 +553,7 @@ pub fn run() {
             #[cfg(any(target_os = "android", target_os = "ios"))]
             {
                 tauri::generate_handler![
+                    launch::launch_update,
                     native_db::messages::native_db_set_message_media_status,
                     send_outbox_commands::native_send_enqueue,
                     send_outbox_commands::native_send_list,
@@ -563,6 +564,7 @@ pub fn run() {
                     download_history_commands::native_download_list,
                     download_history_commands::native_download_remove,
                     download_history_commands::native_download_clear,
+                    download_history_commands::native_download_open,
                     exit_app,
                     origin_commands::get_api_origin,
                     origin_commands::get_active_api_origin,
@@ -669,7 +671,7 @@ pub fn run() {
         .setup(move |app| {
             native_db::notifications::initialize(app.handle().clone());
             // Show native artwork before database/keychain work or WebView creation.
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(desktop)]
             let launch_window = launch::create_window(app)?;
             #[cfg(target_os = "windows")]
             native_db::desktop_notifications::initialize_windows_links(app.handle())?;
@@ -697,41 +699,48 @@ pub fn run() {
 
             // Return to the event loop so the native layer can animate while
             // storage opens on a worker. Attach the WebView after runtime setup.
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(desktop)]
             {
                 let handle = app.handle().clone();
                 let state = proxy_state.clone();
                 let proxy_state_for_retry = proxy_state.clone();
                 tauri::async_runtime::spawn(async move {
                     let initializer = handle.clone();
-                    let result = tauri::async_runtime::spawn_blocking(move || {
+                    let cancellation = launch_window.cancellation();
+                    let initialization = tauri::async_runtime::spawn_blocking(move || {
                         initialize_client_storage(&initializer, &state)
-                    })
-                    .await;
+                    });
+                    // Blocking storage initialization cannot be forcefully aborted. Stop
+                    // waiting on closure; its late completion must not attach a WebView.
+                    let result = tokio::select! {
+                        _ = cancellation.cancelled() => return,
+                        result = initialization => result,
+                    };
                     match result {
                         Ok(Ok(())) => {
-                            let errors = handle.clone();
+                            let attaching = launch_window.clone();
                             if let Err(error) = handle.run_on_main_thread(move || {
-                                if let Err(error) = launch::attach_webview(&launch_window) {
-                                    launch::failed(&errors, &error.to_string());
+                                if let Err(error) = launch::attach_webview(&attaching) {
+                                    launch::failed(&attaching, &error.to_string());
                                 }
                             }) {
-                                launch::failed(&handle, &error.to_string());
+                                launch::failed(&launch_window, &error.to_string());
                             }
                             diagnostics::retry_pending_diagnostics(handle, proxy_state_for_retry)
                                 .await;
                         }
-                        Ok(Err(error)) => launch::failed(&handle, &error),
-                        Err(error) => launch::failed(&handle, &error.to_string()),
+                        Ok(Err(error)) => launch::failed(&launch_window, &error),
+                        Err(error) => launch::failed(&launch_window, &error.to_string()),
                     }
                 });
             }
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "ios"))]
+            #[cfg(mobile)]
             {
                 initialize_client_storage(app.handle(), &proxy_state)
                     .map_err(std::io::Error::other)?;
                 // Other hosts retain their existing window/Activity presentation.
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .on_page_load(launch::page_load_handler())
                     .title("SOMS")
                     .on_navigation(navigation::is_allowed)
                     .inner_size(1200.0, 800.0)
@@ -740,7 +749,7 @@ pub fn run() {
             }
 
             // Native launch hosts start this after their asynchronous initializer.
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "ios"))]
+            #[cfg(mobile)]
             {
                 let retry_app = app.handle().clone();
                 let retry_state = proxy_state.clone();

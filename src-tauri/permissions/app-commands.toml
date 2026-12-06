@@ -231,6 +231,7 @@ commands.allow = [
   "native_download_list",
   "native_download_remove",
   "native_download_clear",
+  "native_download_open",
   "native_db_thread_states",
   "native_db_validate_cache",
   "native_db_threads",

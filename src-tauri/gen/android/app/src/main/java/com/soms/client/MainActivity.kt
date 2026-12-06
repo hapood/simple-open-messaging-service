@@ -262,24 +262,10 @@ class MainActivity : TauriActivity() {
                 // so reset any fallback animation underneath it before matching the captured bounds.
                 launchHandoffReady = false
                 overlay?.prepareSystemHandoff()
-                val icon = systemSplash.iconView
-                if (overlay != null && icon != null) {
-                    val iconLocation = IntArray(2)
-                    val overlayLocation = IntArray(2)
-                    icon.getLocationOnScreen(iconLocation)
-                    overlay.getLocationOnScreen(overlayLocation)
-                    overlay.alignSystemIcon(android.graphics.Rect(
-                        iconLocation[0] - overlayLocation[0],
-                        iconLocation[1] - overlayLocation[1],
-                        iconLocation[0] - overlayLocation[0] + icon.width,
-                        iconLocation[1] - overlayLocation[1] + icon.height,
-                    ))
-                }
                 if (overlay == null) {
                     systemSplash.remove()
                 } else {
-                    // Lay out the continuation at the captured bounds BEFORE removing the system
-                    // surface. Keep the same icon bounds for the first exposed frame, then move.
+                    // The system slot stays 288dp, but only its centered 96dp is opaque.
                     androidx.core.view.OneShotPreDrawListener.add(overlay) {
                         systemSplash.remove()
                         completeLaunchHandoff(overlay)
@@ -451,7 +437,7 @@ class MainActivity : TauriActivity() {
         launchHandoffReady = true
         overlay.postOnAnimation {
             if (launchOverlay !== overlay) return@postOnAnimation
-            if (launchDismissPending) dismissLaunchOverlay() else overlay.revealBrand()
+            if (launchDismissPending) dismissLaunchOverlay()
         }
     }
 
@@ -504,21 +490,16 @@ class MainActivity : TauriActivity() {
         overlay.cancelAnimations()
         launchOverlay = null
         overlay.removeCallbacks(launchTimeout)
-        overlay.animate()
-            .alpha(0f)
-            .setDuration(LAUNCH_FADE_MS)
-            .withEndAction {
-                (overlay.parent as? ViewGroup)?.removeView(overlay)
-                pendingSystemBarDark?.let {
-                    pendingSystemBarDark = null
-                    applySystemBarTheme(it)
-                }
-                if (pendingNotificationPermissionRequest && !isDestroyed && !isFinishing) {
-                    pendingNotificationPermissionRequest = false
-                    requestNotificationPermission()
-                }
-            }
-            .start()
+        // Rust has accepted readiness; remove the static cover without a second animation.
+        (overlay.parent as? ViewGroup)?.removeView(overlay)
+        pendingSystemBarDark?.let {
+            pendingSystemBarDark = null
+            applySystemBarTheme(it)
+        }
+        if (pendingNotificationPermissionRequest && !isDestroyed && !isFinishing) {
+            pendingNotificationPermissionRequest = false
+            requestNotificationPermission()
+        }
     }
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
@@ -556,7 +537,7 @@ class MainActivity : TauriActivity() {
             val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
             // Bottom inset = max(navigation bar, mandatory gesture area). navigationBars() covers the
             // 3-button nav bar; mandatorySystemGestures() covers the gesture pill on full-screen /
-            // bezel-less (全面屏) devices, where navigationBars() alone can under-report on some OEM
+            // bezel-less devices, where navigationBars() alone can under-report on some OEM
             // ROMs — taking the max guarantees the app content always clears the system bar on every
             // navigation mode. (systemGestures — the wider back-swipe zone — is intentionally excluded:
             // it would over-pad.)
@@ -942,16 +923,6 @@ class MainActivity : TauriActivity() {
      */
     private class SomsMediaInterface(activity: MainActivity) {
         private val activityRef = java.lang.ref.WeakReference(activity)
-
-        @JavascriptInterface
-        fun deleteSaved(uri: String) {
-            if (!uri.startsWith("content://")) return
-            try {
-                activityRef.get()?.applicationContext?.contentResolver?.delete(android.net.Uri.parse(uri), null, null)
-            } catch (error: Exception) {
-                Log.w("SOMS", "Unable to delete saved media", error)
-            }
-        }
 
         @JavascriptInterface
         fun save(requestId: String, mediaPath: String, filename: String, mimeType: String, taskId: String): String {
@@ -2345,7 +2316,6 @@ class MainActivity : TauriActivity() {
         private const val PIP_REQ_END = 7102
         private const val PIP_ENTER_CONFIRM_MS = 750L
         private const val LAUNCH_HANDOFF_WAIT_MS = 1_000L
-        private const val LAUNCH_FADE_MS = 180L
         private const val LAUNCH_TIMEOUT_MS = 8_000L
         private const val NOTIF_SYNC_WORK = "soms-notif-sync"
         /** FCM availability auto-check cadence (the user's "once/day" requirement). */

@@ -27,10 +27,10 @@ int main(int argc, const char *argv[]) {
             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
             backing:NSBackingStoreBuffered defer:NO];
         window.releasedWhenClosed = NO;
-        soms_launch_install((__bridge void *)window, false, 320, 100, 220);
+        soms_launch_install((__bridge void *)window, false);
         SomsLaunchView *view = objc_getAssociatedObject(window, &SomsLaunchKey);
         NSCAssert(view && view.superview == window.contentView, @"native layer must precede WebKit");
-        NSCAssert(view.logo.frame.size.width == 288, @"match Android logo canvas");
+        NSCAssert(view.logo.frame.size.width == 96, @"match the shared launch canvas");
         [window orderFront:nil];
         runLoop(0.4);
         // A newly attached white renderer cannot replace or cover the original launch layer.
@@ -40,7 +40,7 @@ int main(int argc, const char *argv[]) {
         [window.contentView addSubview:renderer];
         soms_launch_raise((__bridge void *)window);
         NSCAssert(window.contentView.subviews.lastObject == view, @"overlay must cover renderer initialization");
-        soms_launch_present((__bridge void *)window, 4, false, false, 180);
+        soms_launch_present((__bridge void *)window, 4, false, false);
         NSCAssert(view.alphaValue == 1 && !view.dismissing, @"slow startup must remain covered");
         if (argc > 1) {
             [view layoutSubtreeIfNeeded];
@@ -49,18 +49,17 @@ int main(int argc, const char *argv[]) {
             [[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
                 writeToFile:[NSString stringWithUTF8String:argv[1]] atomically:YES];
         }
-        soms_launch_present((__bridge void *)window, 3, true, false, 180);
+        soms_launch_present((__bridge void *)window, 3, true, false);
         NSCAssert(objc_getAssociatedObject(window, &SomsLaunchKey) == view, @"theme updates must preserve geometry");
         [window setContentSize:NSMakeSize(600, 640)];
         [view layoutSubtreeIfNeeded];
         NSCAssert(view.frame.size.width == 600, @"overlay must follow window resizing");
-        soms_launch_present((__bridge void *)window, 3, true, true, 180);
-        runLoop(0.4);
-        NSCAssert(!objc_getAssociatedObject(window, &SomsLaunchKey), @"ready removes the native layer");
+        soms_launch_present((__bridge void *)window, 3, true, true);
+        NSCAssert(!objc_getAssociatedObject(window, &SomsLaunchKey), @"ready removes the native layer immediately");
         NSCAssert(renderer.superview == window.contentView, @"handoff must preserve renderer");
         // Exercise a real WebKit renderer with a deliberately blocked JavaScript thread. The native
         // layer is independent and stays installed until that document reports two rendering turns.
-        soms_launch_install((__bridge void *)window, false, 320, 100, 220);
+        soms_launch_install((__bridge void *)window, false);
         view = objc_getAssociatedObject(window, &SomsLaunchKey);
         LaunchPaintObserver *observer = [LaunchPaintObserver new];
         WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
@@ -75,17 +74,16 @@ int main(int argc, const char *argv[]) {
         while (!observer.painted && deadline.timeIntervalSinceNow > 0) runLoop(0.1);
         NSCAssert(observer.painted, @"real WebKit must report a painted page");
         NSCAssert(window.contentView.subviews.lastObject == view, @"native cover survives renderer loading");
-        soms_launch_present((__bridge void *)window, 3, false, true, 180);
-        runLoop(0.4);
-        NSCAssert(!objc_getAssociatedObject(window, &SomsLaunchKey), @"real WebKit handoff must complete");
+        soms_launch_present((__bridge void *)window, 3, false, true);
+        NSCAssert(!objc_getAssociatedObject(window, &SomsLaunchKey), @"real WebKit handoff must complete immediately");
         [configuration.userContentController removeScriptMessageHandlerForName:@"painted"];
         [webview removeFromSuperview];
         // Late completion after close must not revive the overlay or dereference a destroyed owner.
-        soms_launch_install((__bridge void *)window, true, 320, 100, 220);
-        soms_launch_present((__bridge void *)window, 3, true, true, 180);
+        soms_launch_install((__bridge void *)window, true);
+        soms_launch_present((__bridge void *)window, 3, true, true);
         [window close];
         runLoop(0.4);
-        NSLog(@"PASS: native-first frame, stacking, slow launch, theme, resizing, busy WebKit, fade and close");
+        NSLog(@"PASS: native-first frame, stacking, slow launch, theme, resizing, busy WebKit, direct handoff and close");
     }
     return 0;
 }

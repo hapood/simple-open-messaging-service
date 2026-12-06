@@ -95,6 +95,9 @@ jni = "0.21"
 tauri = { version = "=2.12.5", features = ["unstable"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The startup surface is native GTK and precedes WebView/storage initialization.
+gtk = "0.18"
+tauri = { version = "=2.12.5", features = ["unstable"] }
 # Address the exact notification daemon for submission, replacement and callbacks.
 zbus = "5.16"
 

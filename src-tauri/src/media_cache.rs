@@ -1619,8 +1619,8 @@ pub(crate) async fn cache_media(
     cached_media_file(&app, &proxy, &path, media).await
 }
 
-/// Renderer-owned preview download. It fills the private media cache and reports progress. Explicit
-/// saves do not use this cache; they stream the response into the destination the user selected.
+/// Renderer-owned preview download. It fills the private media cache and reports progress.
+/// A later save copies this cache when it is already complete; otherwise the save streams independently.
 #[tauri::command]
 pub(crate) async fn download_media(
     app: tauri::AppHandle,
@@ -1691,6 +1691,110 @@ async fn cached_media_file(
             .map_err(|e| format!("stat cached media: {e}"))?
             .len(),
     })
+}
+
+/// Complete cache hits are copied locally. A missing cache starts an independent network save and
+/// does not join or cancel an in-flight preview download.
+async fn copy_cached_or_stream(
+    app: &tauri::AppHandle,
+    proxy: &ServerSessionState,
+    path: &str,
+    file: tokio::fs::File,
+    task_id: Option<&str>,
+) -> Result<u64, String> {
+    validate_path(path)?;
+    let (_, _, key) = request_identity(proxy, path);
+    let (data_path, meta_path) = cache_paths(app, &key)?;
+    let cancel = CancellationToken::new();
+    if let Some(task_id) = task_id.filter(|task_id| valid_download_task_id(task_id)) {
+        proxy
+            .media_download_cancels
+            .lock()
+            .expect("media_download_cancels lock")
+            .insert(task_id.to_string(), cancel.clone());
+    }
+    let observer = task_id
+        .filter(|task_id| valid_download_task_id(task_id))
+        .map(|task_id| MediaDownloadObserver {
+            app: app.clone(),
+            task_id: task_id.to_string(),
+            cancel: cancel.clone(),
+        });
+    let mut file = Some(file);
+    let copied = {
+        let lock = key_lock(&key).await;
+        let _guard = lock.lock().await;
+        let cached = read_cached(&data_path, &meta_path, expected_digest(path), false)
+            .await
+            .is_some();
+        if cached {
+            Some(
+                copy_cached_file_to_writer(
+                    &data_path,
+                    file.take().expect("destination file"),
+                    &cancel,
+                    |loaded, total| {
+                        if let Some(observer) = &observer {
+                            observer.progress(loaded, Some(total));
+                        }
+                    },
+                )
+                .await,
+            )
+        } else {
+            None
+        }
+    };
+    if let Some(task_id) = task_id {
+        proxy
+            .media_download_cancels
+            .lock()
+            .expect("media_download_cancels lock")
+            .remove(task_id);
+    }
+    match copied {
+        Some(result) => result,
+        None => {
+            stream_media_to_writer(
+                app,
+                proxy,
+                path,
+                file.take().expect("destination file"),
+                task_id,
+            )
+            .await
+        }
+    }
+}
+
+async fn copy_cached_file_to_writer(
+    data_path: &Path,
+    mut file: tokio::fs::File,
+    cancel: &CancellationToken,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<u64, String> {
+    if cancel.is_cancelled() {
+        return Err("media download cancelled".into());
+    }
+    let size = tokio::fs::metadata(data_path)
+        .await
+        .map_err(|error| format!("stat cached media: {error}"))?
+        .len();
+    on_progress(0, size);
+    let mut source = tokio::fs::File::open(data_path)
+        .await
+        .map_err(|error| format!("open cached media: {error}"))?;
+    let copied = tokio::select! {
+        result = tokio::io::copy(&mut source, &mut file) => {
+            result.map_err(|error| format!("copy cached media: {error}"))?
+        }
+        _ = cancel.cancelled() => return Err("media download cancelled".into()),
+    };
+    file.shutdown()
+        .await
+        .map_err(|error| format!("finish save destination: {error}"))?;
+    on_progress(copied, size);
+    Ok(copied)
 }
 
 async fn stream_media_to_writer(
@@ -1837,7 +1941,9 @@ pub(crate) async fn save_media_desktop(
     let file = tokio::fs::File::create(&partial)
         .await
         .map_err(|e| format!("create save destination: {e}"))?;
-    if let Err(error) = stream_media_to_writer(&app, &proxy, &path, file, task_id.as_deref()).await {
+    if let Err(error) =
+        copy_cached_or_stream(&app, &proxy, &path, file, task_id.as_deref()).await
+    {
         let _ = tokio::fs::remove_file(&partial).await;
         return Err(error);
     }
@@ -1912,7 +2018,7 @@ pub extern "system" fn Java_com_soms_client_RustUploadBridge_streamMediaToFd(
             Some(app) => {
                 let proxy = app.state::<ServerSessionState>().inner().clone();
                 let task_id = (!task_id.is_empty()).then_some(task_id);
-                match tauri::async_runtime::block_on(stream_media_to_writer(
+                match tauri::async_runtime::block_on(copy_cached_or_stream(
                     app,
                     &proxy,
                     &path,

@@ -3,7 +3,7 @@
 #import <objc/runtime.h>
 #include <stdbool.h>
 
-// Presentation only. Rust supplies launch state and animation durations; this adapter neither
+// Static presentation only. Rust supplies launch state; this adapter neither
 // reads preferences nor decides when the page is ready. The owning NSWindow retains the overlay.
 static char SomsLaunchKey;
 static NSColor *SomsColor(unsigned rgb) {
@@ -19,11 +19,11 @@ static NSColor *SomsColor(unsigned rgb) {
 - (void)drawRect:(NSRect)dirtyRect {
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *transform = [NSAffineTransform transform];
-    [transform translateXBy:144 yBy:144];
-    [transform scaleBy:288.0 / 108.0 * 0.82];
+    [transform translateXBy:self.bounds.size.width / 2 yBy:self.bounds.size.height / 2];
+    [transform scaleBy:MIN(self.bounds.size.width, self.bounds.size.height) / 108.0 * 1.14];
     [transform translateXBy:-54 yBy:-54];
     [transform concat];
-    // Same 108-unit path and 0.82 safe-zone scale as Android's native launch mark.
+    // Match the web mark's 108-unit canvas and 1.14 artwork scale.
     NSBezierPath *bubble = [NSBezierPath bezierPath];
     [bubble moveToPoint:NSMakePoint(54, 17)];
     [bubble curveToPoint:NSMakePoint(93, 52) controlPoint1:NSMakePoint(76, 17) controlPoint2:NSMakePoint(93, 32)];
@@ -81,10 +81,11 @@ static NSColor *SomsColor(unsigned rgb) {
     self.wantsLayer = YES;
     self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.chinese = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"];
-    self.logo = [[SomsLaunchLogo alloc] initWithFrame:NSMakeRect(0, 0, 288, 288)];
+    self.logo = [[SomsLaunchLogo alloc] initWithFrame:NSMakeRect(0, 0, 96, 96)];
     self.logo.wantsLayer = YES;
     self.brand = [[NSView alloc] initWithFrame:NSZeroRect];
     self.brand.wantsLayer = YES;
+    self.brand.hidden = YES;
     self.title = [NSTextField labelWithString:@"SOMS.im"];
     self.title.font = [NSFont boldSystemFontOfSize:28];
     self.title.alignment = NSTextAlignmentCenter;
@@ -93,6 +94,7 @@ static NSColor *SomsColor(unsigned rgb) {
     self.tagline.alignment = NSTextAlignmentCenter;
     self.status = [NSTextField labelWithString:@""];
     self.status.font = [NSFont systemFontOfSize:12];
+    self.status.hidden = YES;
     [self.brand addSubview:self.title];
     [self.brand addSubview:self.tagline];
     [self addSubview:self.logo];
@@ -107,7 +109,7 @@ static NSColor *SomsColor(unsigned rgb) {
     [super layout];
     CGFloat width = self.bounds.size.width;
     CGFloat height = self.bounds.size.height;
-    self.logo.frame = NSMakeRect(round((width - 288) / 2), round((height - 288) / 2) - 24, 288, 288);
+    self.logo.frame = NSMakeRect((width - 96) / 2, (height - 96) / 2, 96, 96);
     self.brand.frame = NSMakeRect(24, round(height / 2) + 66, MAX(0, width - 48), 72);
     // The brand container uses AppKit's bottom-up coordinates.
     self.title.frame = NSMakeRect(0, 38, self.brand.bounds.size.width, 34);
@@ -115,7 +117,7 @@ static NSColor *SomsColor(unsigned rgb) {
     self.status.frame = NSMakeRect(24, height - 48, MAX(0, width - 48), 20);
 }
 - (void)applyDark:(BOOL)dark stage:(int)stage {
-    self.layer.backgroundColor = SomsColor(dark ? 0x11161b : 0xe9e1d5).CGColor;
+    self.layer.backgroundColor = SomsColor(dark ? 0x11161b : 0xf3f3f1).CGColor;
     self.title.textColor = SomsColor(dark ? 0xf0f1f2 : 0x19212a);
     self.tagline.textColor = SomsColor(dark ? 0xa9adb1 : 0x5b5349);
     self.status.textColor = dark ? SomsColor(0xa9adb1) : [SomsColor(0x19212a) colorWithAlphaComponent:0.67];
@@ -134,32 +136,18 @@ static NSColor *SomsColor(unsigned rgb) {
 }
 @end
 
-void soms_launch_install(void *rawWindow, bool dark, double revealMs, double delayMs, double brandMs) {
+void soms_launch_install(void *rawWindow, bool dark) {
     NSCAssert(NSThread.isMainThread, @"launch presentation must run on the main thread");
     NSWindow *window = (__bridge NSWindow *)rawWindow;
     SomsLaunchView *view = [[SomsLaunchView alloc] initWithFrame:window.contentView.bounds];
     [view applyDark:dark stage:0];
-    window.backgroundColor = SomsColor(dark ? 0x11161b : 0xe9e1d5);
+    window.backgroundColor = SomsColor(dark ? 0x11161b : 0xf3f3f1);
     objc_setAssociatedObject(window, &SomsLaunchKey, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [window.contentView addSubview:view];
     // Let AppKit's event loop commit the first frame. Forcing display/transaction flush here would
     // re-enter Tao's draw callback while its launch-event lock is still held.
     [view layoutSubtreeIfNeeded];
-    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
-        CABasicAnimation *lift = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
-        lift.fromValue = @24;
-        lift.toValue = @0;
-        lift.duration = revealMs / 1000;
-        lift.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-        [view.logo.layer addAnimation:lift forKey:@"launch-lift"];
-        CABasicAnimation *brand = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        brand.fromValue = @0;
-        brand.toValue = @1;
-        brand.beginTime = CACurrentMediaTime() + delayMs / 1000;
-        brand.duration = brandMs / 1000;
-        brand.fillMode = kCAFillModeBackwards;
-        [view.brand.layer addAnimation:brand forKey:@"launch-brand"];
-    }
+    // The native surface stays static; brand motion belongs to the web application.
 }
 
 void soms_launch_raise(void *rawWindow) {
@@ -170,7 +158,7 @@ void soms_launch_raise(void *rawWindow) {
     [view layoutSubtreeIfNeeded];
 }
 
-void soms_launch_present(void *rawWindow, int stage, bool dark, bool finished, double fadeMs) {
+void soms_launch_present(void *rawWindow, int stage, bool dark, bool finished) {
     NSCAssert(NSThread.isMainThread, @"launch presentation must run on the main thread");
     NSWindow *window = (__bridge NSWindow *)rawWindow;
     SomsLaunchView *view = objc_getAssociatedObject(window, &SomsLaunchKey);
@@ -182,15 +170,6 @@ void soms_launch_present(void *rawWindow, int stage, bool dark, bool finished, d
     [view.logo.layer removeAllAnimations];
     [view.brand.layer removeAllAnimations];
     window.backgroundColor = SomsColor(dark ? 0x11161b : 0xf3f3f1);
-    __weak NSWindow *owner = window;
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 0 : fadeMs / 1000;
-        view.animator.alphaValue = 0;
-    } completionHandler:^{
-        NSWindow *current = owner;
-        if (current && objc_getAssociatedObject(current, &SomsLaunchKey) == view) {
-            [view removeFromSuperview];
-            objc_setAssociatedObject(current, &SomsLaunchKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-    }];
+    [view removeFromSuperview];
+    objc_setAssociatedObject(window, &SomsLaunchKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }

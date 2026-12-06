@@ -255,7 +255,7 @@ object SomsSecureStore {
     }
 
     /** Epoch ms of the last FCM availability check (token fetch). 0 = never. The Settings "FCM status"
-     *  auto-checks at most once/day so a 国内 device (no GMS) doesn't hammer Google on every launch; a
+     *  auto-checks at most once/day so a device in mainland China (no GMS) doesn't hammer Google on every launch; a
      *  manual "check now" also writes this. */
     fun getFcmLastCheck(ctx: Context): Long = prefs(ctx).getLong(KEY_FCM_LAST_CHECK, 0L)
 

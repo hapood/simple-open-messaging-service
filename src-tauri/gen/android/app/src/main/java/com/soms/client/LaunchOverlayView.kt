@@ -2,7 +2,6 @@ package com.soms.client
 
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Rect
 import android.util.TypedValue
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -16,7 +15,7 @@ import kotlin.math.roundToInt
 
 /**
  * Thin native static-logo surface above WebView until Angular's AppLaunchOverlayComponent takes
- * over. Owns only palette adaptation, system-splash icon alignment, and a slow-load retry fallback.
+ * over. Owns only palette adaptation and a slow-load retry fallback. The logo stays 96dp and centered.
  */
 internal class LaunchOverlayView(context: Context, dark: Boolean) : ViewGroup(context) {
     internal val logo = ImageView(context).apply {
@@ -33,7 +32,6 @@ internal class LaunchOverlayView(context: Context, dark: Boolean) : ViewGroup(co
         setText(R.string.splash_retry)
         visibility = GONE
     }
-    private var handoffBounds: Rect? = null
     private var bottomInset = 0
 
     init {
@@ -57,13 +55,6 @@ internal class LaunchOverlayView(context: Context, dark: Boolean) : ViewGroup(co
         setBackgroundColor(color(R.color.splash_background))
         logo.setImageDrawable(ContextCompat.getDrawable(palette, R.drawable.splash_logo))
         status.setTextColor(color(R.color.splash_text_status))
-    }
-
-    /** Bounds are in this overlay's coordinates, not the content area's inset coordinates. */
-    fun alignSystemIcon(bounds: Rect) {
-        if (bounds.width() <= 0 || bounds.height() <= 0) return
-        handoffBounds = Rect(bounds)
-        requestLayout()
     }
 
     /** Activity restoration keeps an opaque native surface without replaying a splash logo. */
@@ -92,10 +83,6 @@ internal class LaunchOverlayView(context: Context, dark: Boolean) : ViewGroup(co
         logo.translationY = 0f
     }
 
-    fun revealBrand() {
-        // Brand motion and copy are owned by Angular's AppLaunchOverlayComponent.
-    }
-
     fun cancelAnimations() {
         animate().cancel()
         logo.animate().cancel()
@@ -118,8 +105,8 @@ internal class LaunchOverlayView(context: Context, dark: Boolean) : ViewGroup(co
         val height = resolveSize(dp(320), heightMeasureSpec)
         setMeasuredDimension(width, height)
         logo.measure(
-            MeasureSpec.makeMeasureSpec(handoffBounds?.width() ?: dp(288), MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(handoffBounds?.height() ?: dp(288), MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(dp(96), MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(dp(96), MeasureSpec.EXACTLY),
         )
         val textWidth = MeasureSpec.makeMeasureSpec((width - dp(48)).coerceAtLeast(0), MeasureSpec.AT_MOST)
         val textHeight = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
@@ -128,8 +115,8 @@ internal class LaunchOverlayView(context: Context, dark: Boolean) : ViewGroup(co
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        val x = handoffBounds?.left ?: ((width - logo.measuredWidth) / 2)
-        val y = handoffBounds?.top ?: ((height - logo.measuredHeight) / 2)
+        val x = (width - logo.measuredWidth) / 2
+        val y = (height - logo.measuredHeight) / 2
         logo.layout(x, y, x + logo.measuredWidth, y + logo.measuredHeight)
         val statusLeft = if (layoutDirection == LAYOUT_DIRECTION_RTL) width - dp(24) - status.measuredWidth else dp(24)
         val retryHeight = if (retry.visibility == VISIBLE) retry.measuredHeight + dp(12) else 0

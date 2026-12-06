@@ -1,12 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Resolution-independent H mark for the native launch overlay. Geometry and
-     0.82 safe-zone scale mirror icons/android-ic-launcher-foreground.svg. -->
+<!-- Resolution-independent launch mark. Its 1.14 scale matches the web SVG. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="288dp"
-    android:height="288dp"
+    android:width="96dp"
+    android:height="96dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.82" android:scaleY="0.82">
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="1.14" android:scaleY="1.14">
         <path
             android:fillColor="@color/splash_bubble"
             android:pathData="M54,17 C76,17 93,32 93,52 C93,72 76,86 55,86 C48,86 41,85 35,82 L25,87 28,76 C20,68 15,61 15,52 C15,32 32,17 54,17 Z"

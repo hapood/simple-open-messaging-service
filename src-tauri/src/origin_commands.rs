@@ -8,7 +8,7 @@ pub(crate) fn get_api_origin(state: tauri::State<'_, ServerSessionState>) -> Str
     // URLs are built in Rust from the active `api_origin` (which select_origin may flip to the secondary);
     // JS never needs the active for URL building, and seeding the JS signal from the stable primary keeps
     // the origin-change SSE effect from firing on a fallback switch. The active MODE is exposed via
-    // get_origin_mode (for the "正在使用内网服务器" indicator).
+    // get_origin_mode (for the "using LAN server" indicator).
     state.routes.snapshot().primary.clone()
 }
 
@@ -41,7 +41,7 @@ pub(crate) fn get_api_origin_secondary(
     state.routes.snapshot().secondary.clone()
 }
 
-/// Which origin is currently ACTIVE — for the "正在使用内网服务器" indicator. `primary` = normal;
+/// Which origin is currently ACTIVE — for the "using LAN server" indicator. `primary` = normal;
 /// `secondary` = the primary was unreachable and a switch moved to the LAN origin.
 #[tauri::command]
 pub(crate) fn get_origin_mode(state: tauri::State<'_, ServerSessionState>) -> String {
