@@ -45,9 +45,9 @@ describe('TextFaceComponent', () => {
 
   it.each([
     ['Original', 90],
-    ['New preview', -90],
+    ['New preview', 90],
   ] as const)(
-    'enters forward and exits to %s with the frozen direction %s',
+    'always flips forward to %s and queues newer previews until the exit finishes (%s)',
     async (preview, angle) => {
       const fixture = TestBed.createComponent(TextFaceComponent);
       const host: HTMLElement = fixture.nativeElement;
@@ -68,7 +68,7 @@ describe('TextFaceComponent', () => {
       fixture.componentRef.setInput('alternateActive', true);
       fixture.detectChanges();
       expect(outgoingTransform(host.querySelector('.text')!)).toBe(
-        'rotateX(90deg)',
+        'translateY(-20px) rotateX(90deg)',
       );
       const alternate = host.querySelector('.alternate')!;
       // Text may update while entry is running, without changing the baseline.
@@ -77,7 +77,11 @@ describe('TextFaceComponent', () => {
       await finishFaces();
       fixture.componentRef.setInput('alternateActive', false);
       fixture.detectChanges();
-      expect(outgoingTransform(alternate)).toBe(`rotateX(${angle}deg)`);
+      expect(outgoingTransform(alternate)).toBe(
+        angle > 0
+          ? `translateY(-20px) rotateX(${angle}deg)`
+          : `translateY(20px) rotateX(${angle}deg)`,
+      );
       const exitAnimation = alternate.getAnimations()[0];
       host
         .getAnimations({ subtree: true })
@@ -90,12 +94,21 @@ describe('TextFaceComponent', () => {
         angle === 90 ? -1 : 1,
       );
       // A later update cannot rewrite either endpoint or direction mid-exit.
+      fixture.componentRef.setInput('text', 'Intermediate');
+      fixture.detectChanges();
       fixture.componentRef.setInput('text', 'Latest');
       fixture.detectChanges();
       expect(incoming.textContent).toBe(preview);
       expect(alternate.getAnimations()[0]).toBe(exitAnimation);
-      expect(outgoingTransform(alternate)).toBe(`rotateX(${angle}deg)`);
+      expect(outgoingTransform(alternate)).toBe(
+        angle > 0
+          ? `translateY(-20px) rotateX(${angle}deg)`
+          : `translateY(20px) rotateX(${angle}deg)`,
+      );
       await finishFaces();
+      expect(host.querySelector('.text[aria-hidden="false"]')?.textContent).toBe('Latest');
+      expect(outgoingTransform(incoming)).toBe('translateY(-20px) rotateX(90deg)');
+      expect([...host.querySelectorAll('.text')].map((el) => el.textContent)).not.toContain('Intermediate');
       await finishFaces();
       expect(
         host.querySelector('.text[aria-hidden="false"]')?.textContent,
@@ -103,7 +116,7 @@ describe('TextFaceComponent', () => {
     },
   );
 
-  it('seeds an alternate baseline on mount and replaces it on identity reset', async () => {
+  it('exits an initially active alternate forward after an identity reset', async () => {
     const fixture = TestBed.createComponent(TextFaceComponent);
     const host: HTMLElement = fixture.nativeElement;
     fixture.componentRef.setInput('text', 'Old identity');
@@ -118,7 +131,7 @@ describe('TextFaceComponent', () => {
     const animation = host.querySelector('.alternate')!.getAnimations()[0];
     expect(
       (animation.effect as KeyframeEffect).getKeyframes().at(-1)?.['transform'],
-    ).toBe('rotateX(90deg)');
+    ).toBe('translateY(-20px) rotateX(90deg)');
     const running = host.getAnimations({ subtree: true });
     fixture.destroy();
     await frame();
@@ -127,24 +140,21 @@ describe('TextFaceComponent', () => {
     );
   });
 
-  it('continuously retargets width but resets faces and animation on identity switch', async () => {
+  it('keeps container width stable and resets face animation on identity switch', async () => {
     const fixture = TestBed.createComponent(TextFaceComponent);
     const host: HTMLElement = fixture.nativeElement;
+    host.style.width = '120px';
     fixture.componentRef.setInput('text', 'Short');
     fixture.detectChanges();
     fixture.componentRef.setInput('text', 'A much longer name');
     fixture.detectChanges();
-    const animation = host.getAnimations()[0];
-    animation.pause();
-    animation.currentTime = 80;
-    const width = getComputedStyle(host).width;
+    expect(host.getAnimations()).toHaveLength(0);
+    expect(host.offsetWidth).toBe(120);
+    host.getAnimations({ subtree: true }).forEach((animation) => animation.pause());
     fixture.componentRef.setInput('text', 'Next');
     fixture.detectChanges();
-    const current = host.getAnimations()[0];
-    expect(
-      current.effect instanceof KeyframeEffect &&
-        current.effect.getKeyframes()[0]['width'],
-    ).toBe(width);
+    expect(host.getAnimations()).toHaveLength(0);
+    expect(host.offsetWidth).toBe(120);
     fixture.componentRef.setInput('identity', 'another-thread');
     fixture.detectChanges();
     expect(host.querySelector('.text[aria-hidden="false"]')?.textContent).toBe(
@@ -198,9 +208,9 @@ describe('TextFaceComponent', () => {
       const text = faces.querySelector<HTMLElement>(
         '.text[aria-hidden="false"]',
       )!;
-      const measure = faces.querySelector<HTMLElement>('.measure')!;
-      expect(measure.offsetWidth).toBeGreaterThan(host.clientWidth);
-      expect(parseFloat(faces.style.width)).toBe(measure.offsetWidth);
+      expect(faces.offsetWidth).toBe(64);
+      expect(faces.offsetHeight).toBe(20);
+      expect(faces.getAnimations()).toHaveLength(0);
       expect(text.clientWidth).toBe(64);
       expect(text.scrollWidth).toBeGreaterThan(text.clientWidth);
       expect(getComputedStyle(text).textOverflow).toBe('ellipsis');
@@ -209,18 +219,9 @@ describe('TextFaceComponent', () => {
       fixture.componentRef.setInput('messageCount', 1);
       fixture.detectChanges();
       await frame();
-      const target = () => {
-        const animation = faces.getAnimations()[0];
-        const frames = (
-          animation?.effect as KeyframeEffect | undefined
-        )?.getKeyframes();
-        return parseFloat(
-          String(frames?.at(-1)?.['width'] ?? faces.style.width),
-        );
-      };
-      const sendingWidth = target();
-      expect(sendingWidth).toBeGreaterThan(64);
-      // Width motion and rotating faces must remain outside clipping ancestors.
+      expect(faces.offsetWidth).toBe(64);
+      expect(faces.getAnimations()).toHaveLength(0);
+      // Only the text clips; rotating faces remain outside clipping ancestors.
       expect(getComputedStyle(faces).overflow).toBe('visible');
       expect(
         getComputedStyle(faces.querySelector('.alternate')!).overflow,
@@ -240,23 +241,23 @@ describe('TextFaceComponent', () => {
       );
       expect(host.scrollWidth).toBe(64);
 
-      // A bounded box must not become its own intrinsic width target. Changing
-      // projected text still updates the target even when both strings truncate.
+      // Projected text changes never resize the host; the container owns its width.
       fixture.componentRef.setInput('messageCount', 0);
       fixture.componentRef.setInput('failedCount', 1);
       fixture.detectChanges();
       await frame();
-      expect(target()).toBeLessThan(sendingWidth);
-      const intrinsicWidth = target();
+      expect(faces.offsetWidth).toBe(64);
       host.style.width = '600px';
       fixture.componentRef.setInput('identity', 'wide');
       fixture.detectChanges();
-      expect(faces.offsetWidth).toBe(intrinsicWidth);
+      expect(faces.offsetWidth).toBe(host.clientWidth);
+      expect(faces.offsetWidth).toBeGreaterThan(64);
+      expect(faces.offsetHeight).toBe(20);
       expect(status.scrollWidth).toBe(status.clientWidth);
     },
   );
 
-  it('grows an alternate from an empty face using its intrinsic width', async () => {
+  it('keeps the same container width when an empty face becomes a status', async () => {
     TestBed.configureTestingModule({
       imports: [
         TranslocoTestingModule.forRoot({
@@ -273,13 +274,17 @@ describe('TextFaceComponent', () => {
       ],
     });
     const fixture = TestBed.createComponent(SendingTaskIndicatorComponent);
+    fixture.nativeElement.style.width = '160px';
     fixture.detectChanges();
     const faces: HTMLElement =
       fixture.nativeElement.querySelector('app-text-face');
-    expect(faces.offsetWidth).toBe(0);
+    expect(faces.offsetWidth).toBe(160);
     fixture.componentRef.setInput('messageCount', 1);
     fixture.detectChanges();
-    await vi.waitFor(() => expect(faces.offsetWidth).toBeGreaterThan(20));
+    await frame();
+    expect(faces.offsetWidth).toBe(160);
+    expect(faces.getAnimations()).toHaveLength(0);
+    expect(faces.offsetHeight).toBe(20);
   });
 
   it('uses opacity only for empty faces and settles to the latest reduced-motion target', () => {

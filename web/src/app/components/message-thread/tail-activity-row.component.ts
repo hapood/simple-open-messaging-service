@@ -37,17 +37,17 @@ export interface TailOverlapPeerAvatar {
         [class.tail-group-start]="hasPreviousMessage()"
         [class.tail-continuation]="peerContinuation()"
         [style.display]="
-          peerVisible() || peerOccupied() || overlapOccupied() ? null : 'none'
+          peerVisible() || overlapOccupied() ? null : 'none'
         "
       >
-        <ng-template #peerContent let-peer>
+        @if (enabled() && peerVisible()) {
           <div class="tail-side">
             <div class="msg-avatar tail-avatar-slot">
               @if (!groupConversation() && !peerContinuation()) {
                 <app-demand-avatar
-                  [profile]="peer.profile"
-                  [account]="peer.account"
-                  [domainSource]="peer.domainSource"
+                  [profile]="primaryPeerProfile()"
+                  [account]="primaryPeerAccount() ?? undefined"
+                  [domainSource]="effectivePrimaryPeerDomainSource()"
                   [type]="otherType"
                 />
               }
@@ -60,13 +60,7 @@ export interface TailOverlapPeerAvatar {
               <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
             </div>
           </div>
-        </ng-template>
-        <app-motion-rail
-          [items]="primaryItems()"
-          [template]="peerContent"
-          [height]="40"
-          (occupied)="peerOccupied.set($event)"
-        />
+        }
         <ng-template #overlapContent let-peer>
           @if (peer) {
             <span class="overlap-avatar">
@@ -78,7 +72,7 @@ export interface TailOverlapPeerAvatar {
               />
             </span>
           } @else {
-            <span class="overlap-more">…</span>
+            <span class="overlap-more">⋯</span>
           }
         </ng-template>
         <app-motion-rail
@@ -222,18 +216,35 @@ export interface TailOverlapPeerAvatar {
     }
     .overlap-avatar {
       display: inline-flex;
+      align-items: center;
+      justify-content: center;
       width: 24px;
       height: 24px;
-      border-radius: 50%;
-      overflow: hidden;
       flex: 0 0 24px;
+
+      app-demand-avatar {
+        display: block;
+        width: 24px;
+        height: 24px;
+        --avatar-size: 24px;
+        font-size: 11px;
+      }
     }
     .overlap-more {
-      margin-left: 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
       height: 24px;
-      line-height: 24px;
-      font-size: 14px;
-      opacity: 0.72;
+      border-radius: 20%;
+      box-sizing: border-box;
+      border: 1px solid var(--app-border-strong);
+      background: var(--app-bg-muted);
+      color: var(--app-text-muted);
+      box-shadow: 0 0 0 2px var(--app-bg);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 22px;
     }
     @keyframes tail-dot-pulse {
       0%,

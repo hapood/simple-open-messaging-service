@@ -176,7 +176,7 @@ describe('MessageHeaderComponent — back-button unread badge', () => {
     expect(comp.subtitle()).toBe('');
   });
 
-  it('flips resolved text changes only, not pending or unchanged revisions', () => {
+  it('updates the title without animation and retains resolved text during pending revisions', () => {
     const original = {
       ...item(1, 0),
       profile: { name: 'Alice', bio: 'Bio', avatarDigest: null },
@@ -184,8 +184,13 @@ describe('MessageHeaderComponent — back-button unread badge', () => {
     fixture.componentRef.setInput('userMsgTrd', original);
     fixture.detectChanges();
     const host: HTMLElement = fixture.nativeElement;
-    const faces = () => host.querySelectorAll('.msg-title-text .text');
-    expect([...faces()].map((el) => el.textContent)).toEqual(['Alice', '']);
+    const expectTitle = (text: string) => {
+      const title = host.querySelector<HTMLElement>('.msg-title-text')!;
+      expect(title.textContent).toBe(text);
+      expect(title.getAnimations({ subtree: true })).toHaveLength(0);
+      expect(getComputedStyle(title).textOverflow).toBe('ellipsis');
+    };
+    expectTitle('Alice');
     fixture.componentRef.setInput('userMsgTrd', {
       ...original,
       profileRev: 2,
@@ -193,28 +198,28 @@ describe('MessageHeaderComponent — back-button unread badge', () => {
       profile: { name: '', bio: '', avatarDigest: null },
     });
     fixture.detectChanges();
-    expect([...faces()].map((el) => el.textContent)).toEqual(['Alice', '']);
+    expectTitle('Alice');
     fixture.componentRef.setInput('userMsgTrd', {
       ...original,
       profileRev: 2,
       profilePending: false,
     });
     fixture.detectChanges();
-    expect([...faces()].map((el) => el.textContent)).toEqual(['Alice', '']);
+    expectTitle('Alice');
     fixture.componentRef.setInput('userMsgTrd', {
       ...original,
       profileRev: 3,
       profile: { ...original.profile, name: 'New' },
     });
     fixture.detectChanges();
-    expect([...faces()].map((el) => el.textContent)).toEqual(['Alice', 'New']);
+    expectTitle('New');
     fixture.componentRef.setInput('userMsgTrd', {
       ...original,
       threadId: 2,
       alias: 'Other',
     });
     fixture.detectChanges();
-    expect([...faces()].map((el) => el.textContent)).toEqual(['Other', '']);
+    expectTitle('Other');
   });
 
   it('sums unread across all threads except the open one', () => {

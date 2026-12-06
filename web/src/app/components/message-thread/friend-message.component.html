@@ -250,9 +250,11 @@
             />
           </svg>
           @if (newMessageCount() > 0) {
-            <span class="msg-latest-count" aria-hidden="true">{{
-              newMessageLabel()
-            }}</span>
+            <app-unread-count
+              class="msg-latest-count"
+              [value]="newMessageLabel()"
+              aria-hidden="true"
+            />
           }
         </button>
       }

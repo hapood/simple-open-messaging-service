@@ -297,6 +297,9 @@ describe('ChatboxStickyOverlaysComponent retained presentation', () => {
       fixture.nativeElement.querySelector('.sa-avatar--visible'),
     ).toBeNull();
 
+    const preparedNode = fixture.nativeElement.querySelector('.sa-avatar--other app-avatar');
+    expect(preparedNode).not.toBeNull();
+
     const add = head.classList.add.bind(head.classList);
     vi.spyOn(head.classList, 'add').mockImplementation((...tokens) => {
       if (tokens.includes('cb-sticky-avatar-source')) {
@@ -309,6 +312,66 @@ describe('ChatboxStickyOverlaysComponent retained presentation', () => {
     geometry.top = -20;
     component.refresh(elements, false);
     expect(head.classList.add).toHaveBeenCalledWith('cb-sticky-avatar-source');
+    expect(fixture.nativeElement.querySelector('.sa-avatar--other app-avatar')).toBe(preparedNode);
+    geometry.top = 100;
+    component.refresh(elements, false);
+    expect(fixture.nativeElement.querySelector('.sa-avatar--visible')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.sa-avatar--other app-avatar')).toBe(preparedNode);
+  });
+
+  it('updates delayed avatar data on the prepared node without recreating it at handoff', () => {
+    const { component, fixture, elements, geometry, presentation } = mount();
+    geometry.top = 100;
+    component.refresh(elements, false);
+    const node = fixture.nativeElement.querySelector('.sa-avatar--other app-avatar');
+    expect(node.querySelector('svg')).not.toBeNull();
+    geometry.top = -20;
+    component.refresh(elements, false);
+    presentation.set({ name: 'Alice', imageUrl: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/%3E', type: UserAvatarType.OTHER });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.sa-avatar--visible app-avatar')).toBe(node);
+    expect(node.querySelector('img')?.getAttribute('aria-label')).toBe('Alice avatar');
+    node.querySelector('img').dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(node.querySelector('svg')).not.toBeNull();
+    expect(node.querySelector('img')).toBeNull();
+  });
+
+  it('ignores late previous-author data after the floating identity switches', () => {
+    const { component, fixture, elements, geometry, presentation } = mount();
+    const next = signal<AvatarView>({ name: 'Bob', imageUrl: null, type: UserAvatarType.OTHER });
+    geometry.el.dataset['messageCreator'] = 'bob';
+    writeStickyAvatarIdentity(geometry.el, { presentation: next, identityId: 'bob' });
+    component.refresh(elements, false);
+    presentation.set({ name: 'Stale Alice', imageUrl: 'old-image', type: UserAvatarType.OTHER });
+    fixture.detectChanges();
+    const node = fixture.nativeElement.querySelector('.sa-avatar--visible app-avatar');
+    expect(node.querySelector('[aria-label]')?.getAttribute('aria-label')).toBe('Bob avatar');
+    expect(node.querySelector('img')).toBeNull();
+  });
+
+  it('drops prepared row references when the mounted window becomes empty', () => {
+    const { component, fixture, elements, geometry, visitMountedGeometry } = mount();
+    geometry.top = 100;
+    component.refresh(elements, false);
+    expect(component.preparedAvatar()).not.toBeNull();
+    visitMountedGeometry.mockImplementation(() => {});
+    component.refresh(elements, false);
+    expect(component.preparedAvatar()).toBeNull();
+    expect(fixture.nativeElement.querySelector('.sa-avatar app-avatar')).toBeNull();
+  });
+
+  it('freezes hidden preparation when the pane exits and releases it with the surface', () => {
+    const { component, surface, elements, geometry } = mount();
+    geometry.top = 100;
+    component.refresh(elements, false);
+    const prepared = component.preparedAvatar()!;
+    expect(prepared).not.toBeNull();
+    surface.beginExit();
+    expect(component.preparedAvatar()?.presentation).not.toBe(prepared.presentation);
+    expect(component.preparedAvatar()?.presentation()).toEqual(prepared.presentation());
+    surface.release();
+    expect(component.preparedAvatar()).toBeNull();
   });
 
   it('unregisters the owner and clears source handoff on destroy', () => {

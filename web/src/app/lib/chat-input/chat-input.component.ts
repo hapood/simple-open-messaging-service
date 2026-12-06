@@ -568,6 +568,17 @@ export class ChatInputComponent implements OnDestroy {
   closeEmoji(): void {
     this.emojiOpen.set(false);
   }
+  /** Insert text at the live editor selection. */
+  insertText(text: string, focus = true): void {
+    this.editor()?.insertText(text, focus);
+  }
+
+  /** Clear the live editor content. */
+  clearText(): void {
+    this.editor()?.clear();
+    this.draftHtml.set('');
+  }
+
   /** Insert at the live editor selection and record it to Recents. */
   insertEmoji(e: string): void {
     this.editor()?.insertText(e);

@@ -26,7 +26,7 @@ class Host {
 describe('MotionRailComponent', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('retains and revives the same view, moving width and positions at constant speed including gaps', () => {
+  it('removes missing views immediately while retaining survivors and animating positions', () => {
     let nextId = 0;
     const callbacks = new Map<number, FrameRequestCallback>();
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((fn) => {
@@ -58,17 +58,20 @@ describe('MotionRailComponent', () => {
     step(50);
     expect(Number.parseFloat(rail.style.width)).toBe(28);
     expect(b.style.transform).toBe('translateX(14px)');
-    expect(Number(a.style.opacity)).toBeCloseTo(1 - 50 / 180);
+    expect(host.querySelector('[data-motion-key="a"]')).toBeNull();
+    expect(host.querySelector('[data-motion-key="b"]')).toBe(b);
     fixture.componentInstance.items.set([
       { key: 'a', width: 14, data: 'A2' },
       { key: 'b', width: 14, data: 'B' },
     ]);
     fixture.detectChanges();
-    expect(host.querySelector('[data-motion-key="a"]')).toBe(a);
+    const newA = host.querySelector<HTMLElement>('[data-motion-key="a"]')!;
+    expect(newA).not.toBe(a);
+    expect(host.querySelector('[data-motion-key="b"]')).toBe(b);
     step(25);
     expect(Number.parseFloat(rail.style.width)).toBe(32);
     expect(b.style.transform).toBe('translateX(18px)');
-    expect(a.textContent).toContain('A2');
+    expect(newA.textContent).toContain('A2');
     fixture.componentInstance.items.set([]);
     fixture.detectChanges();
     step(300);

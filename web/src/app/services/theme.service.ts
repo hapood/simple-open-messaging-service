@@ -33,9 +33,8 @@ const THEME_CYCLE: readonly ThemeMode[] = ['system', 'light', 'dark'];
  * may override via {@link cycleMode}, and the choice persists device-level via
  * {@link PreferenceStore}.
  *
- * The synchronous boot script supplies a system-theme fallback. Before Angular starts,
- * prepareTheme restores the database preference and applies the resolved theme. This service
- * starts with that same mode and owns subsequent preference and OS updates.
+ * The first screen always follows the operating system. This service starts in system
+ * mode and applies a stored preference only after application startup.
  *
  * `providedIn: 'root'`; eagerly instantiated by injecting it into `AppComponent`
  * so the effect + media-query listener are guaranteed live for the session.

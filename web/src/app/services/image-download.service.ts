@@ -121,8 +121,8 @@ export class ImageDownloadService {
           this.artifacts.set(key, event.artifact);
           const completed: ImageDownloadTask = {
             ...live,
-            loaded: event.artifact.size || live.total || live.expectedSize,
-            total: live.total || event.artifact.size || live.expectedSize,
+            loaded: event.artifact.size,
+            total: event.artifact.size > 0 ? event.artifact.size : live.total,
             status: 'loaded',
             blobUrl: event.artifact.displayUrl,
           };

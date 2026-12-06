@@ -41,21 +41,23 @@
         [style.width.%]="100"
       >
         @if (data().contentType === 'GALLERY') {
-          <div
+          <button
+            type="button"
             class="msg-gallery-row"
-            role="button"
-            tabindex="0"
-            [attr.aria-label]="'chat.openFileAria' | transloco"
+            [attr.aria-label]="
+              ('chat.fileGroup' | transloco) +
+              ', ' +
+              ('chat.mediaCount.file' | transloco: { count: metaBar().files }) +
+              ', ' +
+              formatBytes(metaBar().bytes)
+            "
             (click)="onGalleryClick()"
-            (keydown.enter)="onGalleryClick()"
-            (keydown.space)="$event.preventDefault(); onGalleryClick()"
           >
             <span class="msg-gallery-icons" aria-hidden="true">
               @for (item of galleryIcons(); track $index) {
                 <span
                   class="msg-gallery-icon msg-gallery-icon--{{ item.kind }}"
                   [style.z-index]="$index + 1"
-                  [style.margin-left.px]="$index === 0 ? 0 : -9"
                 >
                   @if (item.kind !== 'more') {
                     <app-album-media-cell
@@ -86,11 +88,12 @@
             >
               <path d="m9 5 7 7-7 7" />
             </svg>
-          </div>
+          </button>
         } @else {
           <div class="msg-media-grid" [style.height.px]="totalH()">
             @for (c of cells(); track c.media?.msgId ?? $index) {
               <app-album-media-cell
+                [class.msg-media-cell--enter]="enteringIds().has(c.media.msgId)"
                 [media]="c.media"
                 [rect]="c.rect"
                 [audioPlayback]="true"
@@ -135,6 +138,7 @@
                 <span>{{
                   'chat.mediaCount.file' | transloco: { count: metaBar().files }
                 }}</span>
+                <span>· {{ formatBytes(metaBar().bytes) }}</span>
               } @else {
                 @if (metaBar().images > 1) {
                   <span>{{

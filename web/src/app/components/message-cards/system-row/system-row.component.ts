@@ -39,18 +39,23 @@ import { DateRowComponent } from '../date-row/date-row.component';
     @if (showDate()) {
       <app-msg-date-row [ms]="data().createdAtMs" />
     }
-    <div class="system-message" role="status">
-      @if (labelParts(); as parts) {
-        <span class="system-names">{{ parts.names }}</span>
-        @if (parts.suffix) {
-          <span class="system-suffix">{{ ' ' + parts.suffix }}</span>
+    <div
+      class="system-message-wrap"
+      [class.system-message-wrap--spaced]="!showDate()"
+    >
+      <div class="system-message" role="status">
+        @if (labelParts(); as parts) {
+          <span class="system-names">{{ parts.names }}</span>
+          @if (parts.suffix) {
+            <span class="system-suffix">{{ ' ' + parts.suffix }}</span>
+          }
+        } @else {
+          <span class="system-names">{{ label() }}</span>
         }
-      } @else {
-        <span class="system-names">{{ label() }}</span>
-      }
-      @if (!isDeletion() && data().time) {
-        <time class="system-suffix">{{ data().time }}</time>
-      }
+        @if (!isDeletion() && data().time) {
+          <time class="system-suffix">{{ data().time }}</time>
+        }
+      </div>
     </div>
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -58,7 +63,10 @@ import { DateRowComponent } from '../date-row/date-row.component';
     :host {
       display: block;
       box-sizing: border-box;
-      padding: var(--chat-timeline-gap-item) var(--chat-timeline-inset-inline) 0;
+      padding: 0 var(--chat-timeline-inset-inline);
+    }
+    .system-message-wrap--spaced {
+      padding-top: var(--chat-timeline-gap-item);
     }
     .system-message {
       display: flex;
@@ -521,10 +529,13 @@ export class SystemRowComponent {
       name: names,
     });
     if (totalCount <= shownCount) return base;
-    const isZh = this.language.lang().startsWith('zh');
-    const extra = isZh
-      ? `等 ${totalCount} 人`
-      : ` and ${totalCount - shownCount} others`;
+    const extra = this.transloco.translate(
+      'chat.systemMessage.groupMembersExtra',
+      {
+        totalCount,
+        extraCount: totalCount - shownCount,
+      },
+    );
     return names
       ? `${names}${extra} ${base.replace(names, '').trim()}`
       : `${extra.trim()} ${base.trim()}`;

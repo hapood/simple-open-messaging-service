@@ -231,7 +231,7 @@ describe('browser download delegation', () => {
         downloadRecords: vi.fn(async () => []),
         putDownloadRecord: vi.fn(async (record: { id: string; destination: string | null }) => { records.set(record.id, record); }),
         removeDownloadRecord: vi.fn(async (id: string) => { records.delete(id); }),
-        clearDownloadRecords: vi.fn(async () => { records.clear(); return ['content://saved']; }),
+        clearDownloadRecords: vi.fn(async () => { records.clear(); }),
       } },
     ] });
     const service = TestBed.inject(DownloadService);

@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { Observable } from 'rxjs';
+import { Observable, shareReplay } from 'rxjs';
 import type { SseFrame } from '../../../../shared/sse-client';
 import { consumeAppSse } from './sse-client';
 import { mediaSource } from '../components/message-cards/media-source';
@@ -14,13 +14,27 @@ export type MediaFileProgress = {
   | { status: 'pending' | 'ready' | 'failed'; bytesPerSecond: null }
 );
 
-/** Each mounted painter owns its observation, never the underlying file download. */
+/**
+ * Each mounted painter subscribes to the resource's progress, while identical
+ * concurrent observations share a single SSE stream until all unsubscribe or
+ * the stream terminates.
+ */
 @Injectable({ providedIn: 'root' })
 export class MediaFileProgressService {
+  private readonly activeStreams = new Map<
+    string,
+    Observable<MediaFileProgress>
+  >();
+
   observe(media: AlbumMedia): Observable<MediaFileProgress> {
-    return new Observable((subscriber) => {
-      const source = mediaSource(media.src);
-      if (source.kind === 'unmanaged') {
+    let source: ReturnType<typeof mediaSource>;
+    try {
+      source = mediaSource(media.src);
+    } catch (error) {
+      return new Observable((subscriber) => subscriber.error(error));
+    }
+    if (source.kind === 'unmanaged') {
+      return new Observable((subscriber) => {
         // Local previews have no server acquisition task to observe.
         subscriber.next({
           status: 'ready',
@@ -29,9 +43,13 @@ export class MediaFileProgressService {
           bytesPerSecond: null,
         });
         subscriber.complete();
-        return;
-      }
-      const path = `${apiPrefix()}/message/media-file-progress?threadId=${source.threadId}&seq=${source.seq}&digest=${source.digest}`;
+      });
+    }
+    const path = `${apiPrefix()}/message/media-file-progress?threadId=${source.threadId}&seq=${source.seq}&digest=${source.digest}`;
+    const existing = this.activeStreams.get(path);
+    if (existing) return existing;
+
+    const shared = new Observable<MediaFileProgress>((subscriber) => {
       const onFrame = (frame: SseFrame) => {
         if (
           subscriber.closed ||
@@ -56,8 +74,14 @@ export class MediaFileProgressService {
           if (!aborter.signal.aborted) subscriber.error(error);
         },
       );
-      return () => aborter.abort();
-    });
+      return () => {
+        this.activeStreams.delete(path);
+        aborter.abort();
+      };
+    }).pipe(shareReplay({ bufferSize: 1, refCount: true }));
+
+    this.activeStreams.set(path, shared);
+    return shared;
   }
 }
 

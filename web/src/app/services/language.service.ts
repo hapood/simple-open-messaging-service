@@ -50,7 +50,7 @@ export class LanguageService {
   /** User's preference, restored from storage / browser language (default `'en'`). */
   readonly lang = signal<AppLang>(this.browserDefault());
 
-  /** Native-script label for the switcher row (`'English'` / `'简体中文'`). */
+  /** Native-script label for the switcher row (e.g. English or Simplified Chinese). */
   readonly langLabel = computed(() => this.langLabelOf(this.lang()));
 
   /** Native-script label for an arbitrary language id — used to render each option in pickers

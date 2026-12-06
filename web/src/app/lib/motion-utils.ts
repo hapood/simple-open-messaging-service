@@ -6,6 +6,31 @@ export function prefersReducedMotion(): boolean {
     && matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+/** Roll one integer-pixel line off the front of a cube. Positive angle exits upward. */
+export function cubeFace(
+  angle: number,
+  edge: 'in' | 'out',
+  heightPx = 20,
+): string {
+  const upward = angle > 0;
+  const shift = (edge === 'out' ? -heightPx : heightPx) * (upward ? 1 : -1);
+  const rotation = edge === 'out' ? angle : -angle;
+  return `translateY(${shift}px) rotateX(${rotation}deg)`;
+}
+
+export function cubeOrigin(angle: number, edge: 'in' | 'out'): string {
+  const upward = angle > 0;
+  const hinge =
+    edge === 'out'
+      ? upward
+        ? 'bottom'
+        : 'top'
+      : upward
+        ? 'top'
+        : 'bottom';
+  return `center ${hinge}`;
+}
+
 type MotionTarget = Record<string, string | number>;
 type RetargetOptions = {
   duration?: number;

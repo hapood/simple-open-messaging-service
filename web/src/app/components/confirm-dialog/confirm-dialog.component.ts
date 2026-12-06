@@ -1,6 +1,7 @@
 import {
   Component,
   ChangeDetectionStrategy,
+  computed,
   input,
   inject,
   signal,
@@ -32,23 +33,39 @@ import { IconComponent, AppIconType } from '../icon/icon.component';
   imports: [MatButtonModule, MatCheckboxModule, TranslocoPipe, IconComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="confirm" [class.danger]="danger()">
-      <div class="badge">
-        <app-icon
-          [type]="icon()"
-          [style]="{ width: '34px', height: '34px' }"
-        ></app-icon>
-      </div>
+    <div class="confirm" [class.danger]="effectiveDanger()">
       @if (titleKey(); as title) {
-        <h2 class="title">{{ title | transloco }}</h2>
+        <div class="header">
+          <span class="leading-icon" aria-hidden="true">
+            <app-icon
+              [type]="icon()"
+              [style]="{ width: '22px', height: '22px' }"
+            ></app-icon>
+          </span>
+          <h2 class="title">{{ title | transloco }}</h2>
+        </div>
+        <p class="message">{{ messageKey() | transloco: messageParams() }}</p>
+      } @else {
+        <div class="header header--message-only">
+          <span class="leading-icon" aria-hidden="true">
+            <app-icon
+              [type]="icon()"
+              [style]="{ width: '22px', height: '22px' }"
+            ></app-icon>
+          </span>
+          <p class="message message--inline">
+            {{ messageKey() | transloco: messageParams() }}
+          </p>
+        </div>
       }
-      <p class="message">{{ messageKey() | transloco: messageParams() }}</p>
       @if (checkboxKey(); as checkbox) {
-        <mat-checkbox
-          [checked]="checked()"
-          (change)="checked.set($event.checked)"
-          >{{ checkbox | transloco }}</mat-checkbox
-        >
+        <div class="checkbox-row">
+          <mat-checkbox
+            [checked]="checked()"
+            (change)="checked.set($event.checked)"
+            >{{ checkbox | transloco: messageParams() }}</mat-checkbox
+          >
+        </div>
       }
       <div class="actions">
         <button
@@ -62,10 +79,10 @@ import { IconComponent, AppIconType } from '../icon/icon.component';
         <button
           type="button"
           mat-flat-button
-          [color]="danger() ? 'warn' : 'primary'"
+          [color]="effectiveDanger() ? 'warn' : 'primary'"
           (click)="confirm()"
         >
-          {{ confirmKey() | transloco }}
+          {{ effectiveConfirmKey() | transloco }}
         </button>
       </div>
     </div>
@@ -73,66 +90,84 @@ import { IconComponent, AppIconType } from '../icon/icon.component';
   styles: [
     `
       .confirm {
-        /* Center content inside the responsive modal card. */
         display: flex;
         flex-direction: column;
-        align-items: center;
+        align-items: stretch;
         justify-content: center;
         min-height: 100%;
         box-sizing: border-box;
-        padding: 28px 24px;
-        text-align: center;
+        padding: 20px 24px;
+        text-align: left;
       }
 
-      /* Large tinted glyph circle — the focal point that reads as a warning at a glance. Brand tint
-       by default; the danger variant flips to the danger token (red). */
-      .badge {
+      .header {
         display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        margin: 0 0 8px;
+      }
+      .header--message-only {
+        margin: 0 0 20px;
+      }
+
+      .leading-icon {
+        flex: 0 0 22px;
+        width: 22px;
+        height: 24px;
+        display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 64px;
-        height: 64px;
-        border-radius: var(--app-radius-pill);
-        background: var(--app-brand-soft);
-        color: var(--app-brand);
-        margin-bottom: 16px;
+        color: var(--app-action-primary);
       }
-      .confirm.danger .badge {
-        background: var(--app-danger-soft);
+      .header--message-only .leading-icon {
+        height: 20px;
+      }
+      .confirm.danger .leading-icon {
         color: var(--app-danger);
       }
 
       .title {
-        margin: 0 0 8px;
-        font-size: 18px;
+        margin: 0;
+        min-width: 0;
+        font-size: 17px;
         font-weight: 600;
         line-height: 24px; /* integer line-height */
         color: var(--app-text);
       }
 
       .message {
-        margin: 0 0 24px;
-        max-width: 360px;
+        margin: 0 0 20px;
         font-size: 14px;
         line-height: 20px; /* integer line-height */
         color: var(--app-text-muted);
         white-space: normal;
         word-break: break-word;
       }
+      .message--inline {
+        margin: 0;
+        min-width: 0;
+      }
 
-      /* Action row: full-width split — cancel (outlined, left) + confirm (filled, right). The buttons are
-       real mat-stroked/mat-flat buttons, so state layer, ripple, theming, and disabled styling come from
-       Material; only the full-width split is custom. The danger variant flips the confirm to color="warn"
-       (red fill) via the [color] binding so the destructive action is the visually-heaviest control —
-       Material's "destructive buttons name + emphasize the action" guidance. */
+      .checkbox-row {
+        margin: -8px 0 16px;
+        line-height: 20px;
+      }
+
+      /* Right-aligned compact action buttons: real mat-stroked/mat-flat buttons preserve Material's
+       state layer, ripple, and theming without stretching 50/50 across the card. */
       .actions {
         display: flex;
-        gap: 12px; /* integer gap */
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 8px; /* integer gap */
         width: 100%;
-        max-width: 360px;
       }
       .actions button {
-        flex: 1 1 0;
+        box-sizing: border-box;
+        min-width: 72px;
+        height: 36px;
+        padding: 0 14px;
+        line-height: 20px;
       }
     `,
   ],
@@ -140,7 +175,7 @@ import { IconComponent, AppIconType } from '../icon/icon.component';
 export class ConfirmDialogComponent {
   private readonly routeService = inject(RouteService);
 
-  /** Glyph in the badge. Defaults to the warning triangle (REPORT icon). */
+  /** Glyph on the title row. Defaults to the warning triangle (REPORT icon). */
   readonly icon = input(AppIconType.REPORT);
   /** Optional bold heading above the message. Omit for message-only confirms. */
   readonly titleKey = input<string>();
@@ -148,6 +183,8 @@ export class ConfirmDialogComponent {
   readonly messageKey = input.required<string>();
   readonly messageParams = input<Record<string, unknown>>({});
   readonly checkboxKey = input<string>();
+  readonly checkedConfirmKey = input<string>();
+  readonly checkedDanger = input<boolean>();
   readonly checked = signal(false);
   /** Confirm-button label key. Defaults to the generic "Confirm"; destructive callers pass the verb. */
   readonly confirmKey = input('common.confirm');
@@ -155,17 +192,25 @@ export class ConfirmDialogComponent {
   readonly cancelKey = input('common.cancel');
   /** When true, the badge + confirm button flip to the danger (red) treatment. */
   readonly danger = input(false);
+  readonly effectiveDanger = computed(() =>
+    this.checked() && this.checkedDanger() !== undefined
+      ? Boolean(this.checkedDanger())
+      : this.danger(),
+  );
+  readonly effectiveConfirmKey = computed(() =>
+    this.checked() && this.checkedConfirmKey()
+      ? this.checkedConfirmKey()!
+      : this.confirmKey(),
+  );
 
   confirm(): void {
     this.routeService.closeDlg(
-      this.checkboxKey() ? { confirmed: true, checked: this.checked() } : true,
+      { action: 'confirm', checked: Boolean(this.checkboxKey()) && this.checked() },
     );
   }
 
   cancel(): void {
-    // `false` means the user deliberately chose the secondary action. Keep `undefined` reserved for
-    // dismissing the popup (backdrop / navigation), so callers with two valid choices can distinguish
-    // "send separately" from "do nothing".
-    this.routeService.closeDlg(false);
+    // Dismissal remains undefined so two-choice callers can distinguish it from the secondary action.
+    this.routeService.closeDlg({ action: 'secondary' });
   }
 }

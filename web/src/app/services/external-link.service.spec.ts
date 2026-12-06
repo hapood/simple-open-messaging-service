@@ -49,12 +49,12 @@ describe('external link navigation policy', () => {
         expect.any(Function),
       );
       const onResult = popupDlg.mock.calls[0][2] as (
-        result: boolean | undefined,
+        result: import('./route.service').ConfirmDialogResult | undefined,
       ) => void;
-      onResult(false);
+      onResult({ action: 'secondary' });
       onResult(undefined);
       expect(open).not.toHaveBeenCalled();
-      onResult(true);
+      onResult({ action: 'confirm', checked: false });
       expect(open).toHaveBeenCalledWith(
         'mailto:alice@example.com',
         '_blank',

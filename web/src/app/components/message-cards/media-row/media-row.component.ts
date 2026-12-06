@@ -1,8 +1,10 @@
 import {
+  afterRenderEffect,
   Component,
   computed,
   input,
   output,
+  signal,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
@@ -61,6 +63,7 @@ export class MediaRowComponent {
   readonly showName = this.sender.showName;
   readonly pos = computed(() => (this.isShowHead() ? 'head' : 'body'));
   readonly openImage = output<{ images: AlbumMedia[]; index: number }>();
+  readonly formatBytes = formatBytes;
 
   private readonly displayedImages = computed(() => this.data().images);
   readonly galleryIcons = computed(() => {
@@ -79,11 +82,7 @@ export class MediaRowComponent {
     }
     return icons;
   });
-  readonly galleryOpenIndex = computed(() => {
-    const images = this.data().images;
-    const firstImage = images.findIndex((item) => item.kind === 'image');
-    return firstImage >= 0 ? firstImage : 0;
-  });
+  readonly galleryOpenIndex = computed(() => 0);
   private readonly layout = computed(() => layoutAlbum(this.displayedImages()));
   readonly totalH = computed(() => this.layout().totalH);
   readonly containerW = computed(() =>
@@ -107,6 +106,24 @@ export class MediaRowComponent {
       };
     });
   });
+  /** msgIds that joined an already-painted album. History mounts must not replay this. */
+  readonly enteringIds = signal<ReadonlySet<number>>(new Set());
+  private readonly seenIds = new Set<number>();
+  private albumPrimed = false;
+
+  constructor() {
+    afterRenderEffect(() => {
+      const ids = this.cells().map((cell) => cell.media.msgId);
+      if (!this.albumPrimed) {
+        this.albumPrimed = true;
+        for (const id of ids) this.seenIds.add(id);
+        return;
+      }
+      const fresh = ids.filter((id) => !this.seenIds.has(id));
+      for (const id of ids) this.seenIds.add(id);
+      if (fresh.length > 0) this.enteringIds.set(new Set(fresh));
+    });
+  }
 
   /** Detail navigation is independent of server readiness and thumbnail loading.
    * Playback controls consume their own events inside the audio surface. */
@@ -144,6 +161,7 @@ export class MediaRowComponent {
       videos,
       audios,
       files: imgs.length,
+      bytes: imgs.reduce((sum, item) => sum + item.size, 0),
       time: this.data().time,
     };
   });

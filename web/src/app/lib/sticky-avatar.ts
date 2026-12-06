@@ -48,6 +48,24 @@ export function readStickyAvatarIdentity(
   return identities.get(host);
 }
 
+/** Prepare the group at or immediately below the sticky line before its head hands off.
+ * The caller supplies only mounted rows, so a trimmed source is never retained. */
+export function prepareStickyAvatar(
+  rows: ReadonlyArray<StickyAvatarMeasuredRow>,
+  stickyTop: number,
+  overlayOrigin: number,
+  showSelfAvatar: boolean,
+): StickyAvatarView | null {
+  const row = rows.find(row => row.bottom > stickyTop);
+  if (!row || (row.side === 'self' && !showSelfAvatar)) return null;
+  return {
+    presentation: row.presentation,
+    identityId: row.identityId,
+    side: row.side,
+    top: Math.round(stickyTop - overlayOrigin),
+  };
+}
+
 export interface StickyAvatarResolution {
   readonly view: StickyAvatarView | null;
   readonly hiddenHead?: HTMLElement;

@@ -32,6 +32,11 @@
   overflow: hidden;
 }
 
+// Compact modal dialogs (confirmations, notices, quick pickers) keep a tighter desktop card than page dialogs.
+.popup-com-wrapper.desktop.presentation-modal {
+  width: 400px;
+}
+
 // A two-column surface such as Settings needs more room than the standard desktop card.
 .popup-com-wrapper.desktop.wide {
   width: 720px;

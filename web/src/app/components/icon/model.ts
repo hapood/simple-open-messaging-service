@@ -50,4 +50,7 @@ export enum AppIconType {
   SHARE,
   DOWNLOAD,
   PENCIL,
+  ATTACHMENTS,
+  UNDO,
+  OPEN_IN_NEW,
 }

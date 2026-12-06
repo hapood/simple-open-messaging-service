@@ -26,7 +26,7 @@ import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
 import { IconComponent, AppIconType } from '../icon/icon.component';
 import { UserIdentityLabelComponent } from '../user-identity-label/user-identity-label.component';
 import { SendingTaskIndicatorComponent } from '../message-header/sending-task-indicator.component';
-import { FlipCountComponent } from '../message-header/flip-count.component';
+import { UnreadCountComponent } from '../unread-count/unread-count.component';
 import { MotionRailComponent } from '../motion-rail/motion-rail.component';
 
 /** A keyed, input-only row. Domain state and list ordering belong to its parent. */
@@ -38,7 +38,7 @@ import { MotionRailComponent } from '../motion-rail/motion-rail.component';
     IconComponent,
     UserIdentityLabelComponent,
     SendingTaskIndicatorComponent,
-    FlipCountComponent,
+    UnreadCountComponent,
     MotionRailComponent,
   ],
   templateUrl: './thread-list-item.component.html',
@@ -58,7 +58,6 @@ export class ThreadListItemComponent implements OnChanges {
   readonly messageCount = input(0);
   readonly uploadCount = input(0);
   readonly failedCount = input(0);
-  readonly publishedSeq = input(0);
   readonly unavailable = input(false);
   readonly select = output<void>();
   readonly navigate = output<KeyboardEvent>();

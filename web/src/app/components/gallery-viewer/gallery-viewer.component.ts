@@ -28,6 +28,7 @@ import {
   type MediaFileProgress,
 } from '../../services/media-file-progress.service';
 import { MediaDownloadOverlayComponent } from '../message-cards/media-row/media-download-overlay.component';
+import { ThumbnailProgressComponent } from '../message-cards/media-row/thumbnail-progress.component';
 import { MatIconModule } from '@angular/material/icon';
 import { DownloadService } from '../../services/download.service';
 import { ToastService } from '../../services/toast.service';
@@ -67,6 +68,7 @@ type VideoPlaybackError = 'network' | 'unsupported';
     MatProgressSpinnerModule,
     AlbumMediaCellComponent,
     MediaDownloadOverlayComponent,
+    ThumbnailProgressComponent,
     MatIconModule,
     AttachmentMetadataComponent,
     FileIconComponent,
@@ -81,6 +83,7 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
   readonly startIndex = input<number>(0);
   readonly threadId = input<number>(0);
   readonly close = output<void>();
+  readonly openDownloads = output<void>();
 
   @ViewChild('mount', { static: true })
   private readonly mount?: ElementRef<HTMLElement>;
@@ -89,12 +92,12 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
 
   readonly MEDIA_STATUS = MEDIA_STATUS;
   readonly index = signal(0);
-  readonly serverProgress = signal<MediaFileProgress>({
-    status: 'pending',
-    loaded: 0,
-    total: null,
-    bytesPerSecond: null,
-  });
+  readonly slideStatuses = signal<ReadonlyMap<number, MediaFileProgress>>(
+    new Map(),
+  );
+  readonly serverProgress = computed(() =>
+    this.slideStatuses().get(this.index()),
+  );
   private readonly observationRevision = signal(0);
   readonly currentKindIcon = computed(() => {
     switch (this.current()?.kind) {
@@ -120,23 +123,57 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
       this.images().length > 1 &&
       (!this.currentIsVideo() || !this.videoPlaying()),
   );
-  readonly currentStatus = computed(() => this.serverProgress().status);
+  readonly currentStatus = computed(() => this.serverProgress()?.status);
   readonly currentLoadFailed = computed(() =>
     this.loadErrors().has(this.index()),
   );
-  readonly currentUrl = computed(() =>
-    this.current() ? this.downloads.displayUrl(this.current()!) : '',
-  );
+  readonly currentUrl = computed(() => {
+    const media = this.current();
+    return media ? this.downloads.displayUrl(media) : '';
+  });
   readonly currentOriginalPreviewTask = computed(() => {
     this.downloads.tasks();
     const media = this.current();
     return media ? this.downloads.task(media) : undefined;
+  });
+  private readonly webLoadingOriginals = signal<ReadonlySet<string>>(new Set());
+  readonly currentOriginalLoading = computed(() => {
+    const media = this.current();
+    if (!media || media.kind !== 'image') return false;
+    if (this.currentOriginalPreviewTask()?.status === 'downloading')
+      return true;
+    return this.webLoadingOriginals().has(this.downloads.key(media));
+  });
+  readonly currentOriginalPercent = computed(() => {
+    const task = this.currentOriginalPreviewTask();
+    if (task?.status !== 'downloading') return null;
+    return task.total > 0
+      ? Math.min(100, Math.round((task.loaded / task.total) * 100))
+      : null;
+  });
+  readonly currentOriginalDetail = computed(() => {
+    const task = this.currentOriginalPreviewTask();
+    if (task?.status === 'downloading') {
+      if (task.total > 0) {
+        const pct = Math.min(100, Math.round((task.loaded / task.total) * 100));
+        return `${pct}% · ${formatBytes(task.loaded)} / ${formatBytes(task.total)}`;
+      }
+      if (task.loaded > 0) {
+        return this.i18n.translate('gallery.downloadedBytes', {
+          size: formatBytes(task.loaded),
+        });
+      }
+      return '';
+    }
+    const media = this.current();
+    return media && media.size > 0 ? formatBytes(media.size) : '';
   });
   readonly currentNeedsLoad = computed(() => {
     const media = this.current();
     return Boolean(
       this.currentStatus() === MEDIA_STATUS.READY &&
         media?.kind === 'image' &&
+        !this.currentOriginalLoading() &&
         this.shouldGate(media),
     );
   });
@@ -173,29 +210,31 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
 
   constructor() {
     effect((onCleanup) => {
-      const media = this.current();
+      const images = this.images();
       this.observationRevision();
-      this.serverProgress.set({
-        status: 'pending',
-        loaded: 0,
-        total: null,
-        bytesPerSecond: null,
-      });
+      const subs = images.map((media, slideIndex) =>
+        this.fileProgress.observe(media).subscribe({
+          next: (state) => {
+            const prev = untracked(() => this.slideStatuses().get(slideIndex));
+            this.setSlideStatus(slideIndex, state);
+            if (state.status === 'ready' && prev?.status !== 'ready') {
+              untracked(() => this.refreshReadySlide(slideIndex));
+            }
+          },
+          error: () =>
+            this.setSlideStatus(slideIndex, {
+              status: 'failed',
+              loaded: 0,
+              total: null,
+              bytesPerSecond: null,
+            }),
+        }),
+      );
+      onCleanup(() => subs.forEach((sub) => sub.unsubscribe()));
+    });
+    effect((onCleanup) => {
+      const media = this.current();
       if (!media) return;
-      const progress = this.fileProgress.observe(media).subscribe({
-        next: (state) => {
-          this.serverProgress.set(state);
-          if (state.status === 'ready')
-            untracked(() => this.refreshReadySlide());
-        },
-        error: () =>
-          this.serverProgress.set({
-            status: 'failed',
-            loaded: 0,
-            total: null,
-            bytesPerSecond: null,
-          }),
-      });
       // Timeline deletion coordinates are independent of download authorization.
       const threadId = this.threadId();
       const deletion = this.messages.deletedLive$.subscribe((event) => {
@@ -203,10 +242,7 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
         if (event.deletions.some((item) => item.seq === media.msgId))
           this.close.emit();
       });
-      onCleanup(() => {
-        progress.unsubscribe();
-        deletion.unsubscribe();
-      });
+      onCleanup(() => deletion.unsubscribe());
     });
     effect(() => {
       this.downloads.tasks();
@@ -247,10 +283,10 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
       wheelToZoom: true,
       imageClickAction: false,
       bgClickAction: 'close',
-      // Artplayer owns taps while a video is active; letting both gesture engines toggle chrome would
-      // immediately undo one another. Photo pages use the shared viewer chrome directly.
+      // Artplayer owns taps while a video is active; non-visual file and audio slides keep viewer
+      // chrome permanently visible so the close and download actions do not vanish on tap.
       tapAction: () => {
-        if (!this.currentIsVideo()) this.toggleChrome();
+        if (this.current()?.kind === 'image') this.toggleChrome();
       },
       doubleTapAction: 'zoom',
       showHideAnimationType: 'none',
@@ -272,14 +308,19 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
       queueMicrotask(() => this.scrollCurrentThumbIntoView());
     });
     pswp.on('loadComplete', ({ content, isError }) => {
+      const media = this.images()[content.index];
+      if (media) this.clearWebLoadingOriginal(media);
       this.setLoadError(content.index, Boolean(isError));
     });
     pswp.on('loadError', ({ content }) => {
+      const media = this.images()[content.index];
+      if (media) this.clearWebLoadingOriginal(media);
       this.setLoadError(content.index, true);
     });
     pswp.on('contentAppend', ({ content }) => {
       const slide = content.data as GallerySlideData;
-      if (slide.kind !== 'video') return;
+      if (slide.kind !== 'video' || !this.isSlideReady(slide.galleryIndex))
+        return;
       // PhotoSwipe appends adjacent slides for preload. Only Android's lightweight poster needs setup
       // offscreen; a browser Artplayer is created exclusively for the active slide.
       if (!this.isAndroidApp && slide.galleryIndex !== pswp.currIndex) return;
@@ -306,7 +347,10 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
               (current) => new Set([...current, this.downloads.key(media)]),
             );
             const i = images.indexOf(media);
+            if (!this.isSlideReady(i)) return;
+            delete this.slides[i].html;
             this.slides[i].src = assetUrl(media.src);
+            this.slides[i].msrc = this.downloads.thumbnailUrl(media);
             this.pswp?.refreshSlideContent(i);
           })
           .catch(() => undefined);
@@ -328,7 +372,14 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
   }
 
   goTo(index: number): void {
-    this.pswp?.goTo(index);
+    const images = this.images();
+    if (index < 0 || index >= images.length) return;
+    if (this.pswp) {
+      this.pswp.goTo(index);
+    } else {
+      this.index.set(index);
+      this.chromeVisible.set(true);
+    }
   }
 
   dismiss(event: MouseEvent): void {
@@ -351,12 +402,18 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
     const media = this.current();
     if (!media || media.kind !== 'image') return;
     if (!isTauri()) {
-      this.requestedOriginals.update(
-        (current) => new Set([...current, this.downloads.key(media)]),
-      );
+      const key = this.downloads.key(media);
+      this.requestedOriginals.update((current) => new Set([...current, key]));
       const i = this.index();
       if (this.slides[i]) {
+        if (this.pswp) {
+          this.webLoadingOriginals.update(
+            (current) => new Set([...current, key]),
+          );
+        }
+        delete this.slides[i].html;
         this.slides[i].src = assetUrl(media.src);
+        this.slides[i].msrc = this.downloads.thumbnailUrl(media);
         this.pswp?.refreshSlideContent(i);
       }
       return;
@@ -365,6 +422,14 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
     if (!task || task.status === 'failed')
       this.ownedDownloads.add(this.downloads.key(media));
     this.downloads.start(media, this.threadId());
+  }
+
+  cancelCurrentDownload(event: MouseEvent): void {
+    event.stopPropagation();
+    const media = this.current();
+    if (!media) return;
+    this.ownedDownloads.delete(this.downloads.key(media));
+    this.downloads.cancel(media);
   }
 
   retryCurrentDownload(): void {
@@ -381,7 +446,14 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
     const image = this.images()[i];
     if (!image) return;
     this.retryKeys.set(i, (this.retryKeys.get(i) ?? 0) + 1);
+    delete this.slides[i].html;
     this.slides[i].src = this.imageUrl(image, i);
+    this.slides[i].msrc = this.downloads.thumbnailUrl(image);
+    if (!isTauri() && !this.shouldGate(image) && this.pswp) {
+      this.webLoadingOriginals.update(
+        (current) => new Set([...current, this.downloads.key(image)]),
+      );
+    }
     this.setLoadError(i, false);
     this.pswp?.refreshSlideContent(i);
   }
@@ -443,6 +515,15 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
         kind: image.kind,
       };
     }
+    if (!this.isSlideReady(galleryIndex)) {
+      return {
+        html: '<div class="gv-unloaded-slide"></div>',
+        width: image.w,
+        height: image.h,
+        galleryIndex,
+        kind: image.kind,
+      };
+    }
     if (image.kind === 'video') {
       return {
         html: this.videoSlideHtml(galleryIndex),
@@ -454,12 +535,35 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
     }
     return {
       src: this.imageUrl(image, galleryIndex),
+      msrc: this.downloads.thumbnailUrl(image),
       width: image.w,
       height: image.h,
       alt: '',
       galleryIndex,
       kind: image.kind,
     };
+  }
+
+  private setSlideStatus(index: number, state: MediaFileProgress): void {
+    this.slideStatuses.update((current) => {
+      const next = new Map(current);
+      next.set(index, state);
+      return next;
+    });
+  }
+
+  private isSlideReady(index: number): boolean {
+    return this.slideStatuses().get(index)?.status === MEDIA_STATUS.READY;
+  }
+
+  private clearWebLoadingOriginal(media: AlbumMedia): void {
+    const key = this.downloads.key(media);
+    if (!this.webLoadingOriginals().has(key)) return;
+    this.webLoadingOriginals.update((current) => {
+      const next = new Set(current);
+      next.delete(key);
+      return next;
+    });
   }
 
   private imageUrl(image: AlbumMedia, index: number): string {
@@ -484,25 +588,42 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
   private refreshDownloadedSlides(): void {
     if (!this.pswp || !isTauri()) return;
     this.images().forEach((media, i) => {
-      if (media.kind !== 'image' || !this.downloads.isLoaded(media)) return;
+      if (
+        media.kind !== 'image' ||
+        !this.isSlideReady(i) ||
+        !this.downloads.isLoaded(media)
+      )
+        return;
       const url = this.downloads.displayUrl(media);
       if (this.renderedBlobUrls.get(i) === url) return;
       this.renderedBlobUrls.set(i, url);
       const slide = this.slides[i];
       delete slide.html;
       slide.src = url;
+      slide.msrc = this.downloads.thumbnailUrl(media);
       this.pswp?.refreshSlideContent(i);
     });
   }
 
-  private refreshReadySlide(): void {
-    const media = this.current();
-    const index = this.index();
-    if (!media || !this.slides[index]) return;
+  private refreshReadySlide(index: number): void {
+    const media = this.images()[index];
+    const slide = this.slides[index];
+    if (!media || !slide) return;
     this.setLoadError(index, false);
-    if (media.kind === 'image')
-      this.slides[index].src = this.imageUrl(media, index);
+    this.setVideoError(index, null);
+    if (media.kind === 'image') {
+      delete slide.html;
+      slide.src = this.imageUrl(media, index);
+      slide.msrc = this.downloads.thumbnailUrl(media);
+    } else if (media.kind === 'video') {
+      delete slide.src;
+      delete slide.msrc;
+      slide.html = this.videoSlideHtml(index);
+    }
     this.pswp?.refreshSlideContent(index);
+    if (media.kind === 'video' && index === this.index()) {
+      this.activateVideo(index);
+    }
   }
 
   private setLoadError(index: number, failed: boolean): void {
@@ -737,6 +858,8 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
       if (index !== activeIndex) this.destroyVideoPlayer(index);
     }
 
+    if (!this.isSlideReady(activeIndex)) return;
+
     const player = this.videoPlayers.get(activeIndex);
     if (player) {
       void player.play().catch(() => {
@@ -819,6 +942,34 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
   private async saveMedia(media: AlbumMedia): Promise<void> {
     if (this.saving()) return;
     this.saving.set(true);
+    let notifiedProgress = false;
+    let completed = false;
+    const viewDownloads = () => {
+      this.pswp?.close();
+      this.openDownloads.emit();
+    };
+    const watchSub = isTauri()
+      ? this.downloadService.watchThread(this.threadId()).subscribe((event) => {
+          if (
+            event.type === 'upsert' &&
+            event.task.request.path === media.src
+          ) {
+            if (event.task.phase === 'completed') {
+              completed = true;
+            } else if (
+              !notifiedProgress &&
+              event.task.phase === 'downloading' &&
+              (event.task.loaded > 0 || event.task.total !== null)
+            ) {
+              notifiedProgress = true;
+              this.toast.info(this.i18n.translate('gallery.downloadStarted'), {
+                action: this.i18n.translate('gallery.viewDownloads'),
+                onAction: viewDownloads,
+              });
+            }
+          }
+        })
+      : undefined;
     try {
       await this.downloadService.download({
         threadId: this.threadId(),
@@ -826,10 +977,21 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
         filename: media.name,
         mimeType: media.mimeType,
       });
+      if (isTauri()) {
+        if (completed && !notifiedProgress) {
+          this.toast.info(this.i18n.translate('gallery.saved'), {
+            action: this.i18n.translate('gallery.viewDownloads'),
+            onAction: viewDownloads,
+          });
+        }
+      } else {
+        this.toast.info(this.i18n.translate('gallery.downloadStarted'));
+      }
     } catch (error) {
       console.error('[gallery] save failed:', error);
       this.toast.warn(this.i18n.translate('gallery.saveFailed'));
     } finally {
+      watchSub?.unsubscribe();
       this.saving.set(false);
     }
   }

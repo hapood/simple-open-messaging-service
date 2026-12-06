@@ -137,6 +137,7 @@ import type {
     }
 
     .launch-brand-stage {
+      position: relative;
       flex: 1;
       display: flex;
       flex-direction: column;
@@ -146,8 +147,9 @@ import type {
     }
 
     .launch-brand-stage__logo {
-      width: 288px;
-      height: 288px;
+      width: 96px;
+      height: 96px;
+      flex-shrink: 0;
       object-fit: contain;
       transform: translateY(0);
       transition: transform 320ms cubic-bezier(0, 0, 0.2, 1);
@@ -158,7 +160,10 @@ import type {
     }
 
     .launch-brand-stage__text {
-      margin-top: -54px;
+      position: absolute;
+      top: calc(50% + 48px);
+      left: 24px;
+      right: 24px;
       text-align: center;
       opacity: 0;
       transition: opacity 220ms ease 100ms;

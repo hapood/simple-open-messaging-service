@@ -9,6 +9,8 @@ export default defineConfig({
     clearMocks: true,
     restoreMocks: true,
     include: [
+      'src/app/lib/uuid.spec.ts',
+      'src/playground/upload-task-fixture.spec.ts',
       'src/playground/sha256-fallback.spec.ts',
       'src/playground/finite-message-source.spec.ts',
       'src/app/lib/chat-box/offset-scroll-motion.spec.ts',

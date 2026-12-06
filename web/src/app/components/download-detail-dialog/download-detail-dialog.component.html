@@ -1,4 +1,4 @@
-<section [attr.aria-label]="'downloadTasks.title' | transloco">
+<section class="tp-panel" [attr.aria-label]="'downloadTasks.title' | transloco">
   <app-page-header
     [title]="'downloadTasks.title' | transloco"
     (back)="close()"
@@ -13,68 +13,221 @@
       {{ 'downloadTasks.clearHistory' | transloco }}
     </button>
   </app-page-header>
-  @if (tasks().length) {
-    <mat-list>
-      @for (task of tasks(); track task.id) {
-        <mat-list-item>
-          <span matListItemTitle>{{ task.request.filename }}</span>
-          <span matListItemLine>{{
-            ('downloadTasks.' + task.phase) | transloco
-          }}</span>
-          <span matListItemLine>
-            {{ task.loaded }} B /
-            @if (task.total === null) {
-              {{ 'downloadTasks.unknownSize' | transloco }}
-            } @else {
-              {{ task.total }} B
-            }
+
+  @if (presentedRows().length > 0) {
+    <div class="tp-summary-bar" role="status" aria-live="polite">
+      <div class="tp-summary-metrics">
+        @if (failedCount() > 0) {
+          <span class="tp-failed-pill">
+            <span class="tp-failed-pill__dot" aria-hidden="true"></span>
+            {{ 'transfer.failedCount' | transloco: { count: failedCount() } }}
           </span>
-          @if (task.total !== null) {
-            <mat-progress-bar
-              mode="determinate"
-              [value]="percentage(task)"
-              [attr.aria-label]="task.request.filename"
-            />
-          } @else if (task.phase === 'downloading') {
-            <mat-progress-bar
-              mode="indeterminate"
-              [attr.aria-label]="task.request.filename"
-            />
-          }
-          @if (task.error) {
-            <p role="alert">{{ task.error }}</p>
-          }
-          <div class="download-actions">
-            @if (task.phase === 'downloading') {
-              <button mat-button type="button" (click)="cancel(task.id)">
-                {{ 'transfer.cancel' | transloco }}
-              </button>
+        }
+        <span class="tp-summary-text">
+          @if (activeCount() > 0) {
+            {{
+              'downloadTasks.activeSummary'
+                | transloco: { count: activeCount() }
+            }}
+            @if (totalSpeedText(); as speed) {
+              <span> · {{ speed }}</span>
             }
+          } @else if (completedCount() > 0) {
+            {{
+              'downloadTasks.savedSummary'
+                | transloco: { count: completedCount() }
+            }}
+          }
+        </span>
+      </div>
+
+      @if (failedCount() >= 2) {
+        <button
+          type="button"
+          mat-button
+          class="tp-summary-action"
+          (click)="retryAllFailed()"
+        >
+          {{ 'downloadTasks.retryAll' | transloco }}
+        </button>
+      }
+    </div>
+
+    <cdk-virtual-scroll-viewport
+      class="tp-viewport"
+      role="list"
+      [itemSize]="rowHeight"
+      [minBufferPx]="320"
+      [maxBufferPx]="640"
+    >
+      <div
+        *cdkVirtualFor="
+          let item of presentedRows();
+          trackBy: trackRow;
+          templateCacheSize: 0
+        "
+        class="tp-slot"
+        role="listitem"
+      >
+        @let task = item.task;
+        <article
+          class="tp-row"
+          matRipple
+          [matRippleDisabled]="!canOpen(task) || !!item.exiting"
+          [attr.data-transfer-id]="task.id"
+          [attr.data-transfer-exiting]="item.exiting ? 'true' : null"
+          [attr.tabindex]="canOpen(task) && !item.exiting ? 0 : null"
+          [class.tp-row--interactive]="canOpen(task) && !item.exiting"
+          [class.tp-row--failed]="task.phase === 'failed' && !item.exiting"
+          [class.tp-row--exiting-dismiss]="item.exiting === 'dismiss'"
+          (click)="openCompleted(task)"
+          (keydown)="onRowKeydown($event, task)"
+        >
+          <div class="tp-leading">
+            <div class="tp-leading__surface">
+              <span
+                class="tp-type-badge tp-type-badge--{{ category(task) }}"
+                aria-hidden="true"
+              >
+                <svg viewBox="0 0 24 24">
+                  <path
+                    d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"
+                  />
+                  <path d="M14 3v5h5" />
+                </svg>
+                <span class="tp-type-badge__ext">{{
+                  ext(task.request.filename)
+                }}</span>
+              </span>
+            </div>
+
             @if (task.phase === 'failed') {
-              <button
-                mat-button
-                type="button"
-                [disabled]="busy().has(task.id)"
-                (click)="retry(task.id)"
+              <span
+                class="tp-corner-tag tp-corner-tag--error"
+                aria-hidden="true"
+                >!</span
               >
-                {{ 'transfer.retry' | transloco }}
-              </button>
-            }
-            @if (task.phase === 'failed' || task.phase === 'completed') {
-              <button
-                mat-button
-                type="button"
-                [disabled]="busy().has(task.id)"
-                (click)="dismiss(task.id)"
+            } @else if (task.phase === 'completed') {
+              <span class="tp-corner-tag tp-corner-tag--done" aria-hidden="true"
+                >✓</span
               >
-                {{ 'downloadTasks.dismiss' | transloco }}
-              </button>
             }
           </div>
-        </mat-list-item>
-      }
-    </mat-list>
+
+          <div class="tp-main">
+            <div class="tp-title-row">
+              <strong class="tp-title" [title]="task.request.filename">{{
+                task.request.filename
+              }}</strong>
+            </div>
+
+            <div class="tp-meta-row">
+              <span
+                class="tp-meta-primary"
+                [class.tp-meta-primary--failed]="task.phase === 'failed'"
+                [class.tp-meta-primary--done]="task.phase === 'completed'"
+                [title]="subtitleText(task)"
+                [attr.role]="task.phase === 'failed' ? 'alert' : 'status'"
+              >
+                {{ subtitleText(task) }}
+              </span>
+              @if (
+                (task.phase === 'downloading' || task.phase === 'saving') &&
+                task.total !== null
+              ) {
+                <span class="tp-meta-secondary">{{ percentage(task) }}%</span>
+              }
+            </div>
+
+            <div
+              class="tp-progress-slot"
+              [class.tp-progress-slot--failed]="task.phase === 'failed'"
+              [class.tp-progress-slot--done]="task.phase === 'completed'"
+            >
+              @if (task.phase === 'downloading' || task.phase === 'saving') {
+                <mat-progress-bar
+                  [mode]="
+                    isIndeterminate(task) ? 'indeterminate' : 'determinate'
+                  "
+                  [value]="percentage(task)"
+                  [attr.aria-label]="task.request.filename"
+                />
+              }
+            </div>
+          </div>
+
+          <div class="tp-actions">
+            @if (!item.exiting) {
+              @if (task.phase === 'downloading') {
+                <button
+                  type="button"
+                  mat-icon-button
+                  class="tp-icon-btn tp-icon-btn--danger"
+                  (click)="cancel(task.id, $event)"
+                  [attr.aria-label]="'transfer.cancelDownload' | transloco"
+                >
+                  <svg viewBox="0 0 24 24">
+                    <path d="M6 6l12 12M18 6L6 18" />
+                  </svg>
+                </button>
+              }
+              @if (task.phase === 'failed') {
+                <button
+                  type="button"
+                  mat-icon-button
+                  class="tp-icon-btn tp-icon-btn--retry"
+                  [disabled]="busy().has(task.id)"
+                  (click)="retry(task.id, $event)"
+                  [attr.aria-label]="'transfer.retry' | transloco"
+                >
+                  <svg viewBox="0 0 24 24">
+                    <path d="M20 11a8 8 0 1 0-2.34 5.66" />
+                    <path d="M20 4v7h-7" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  mat-icon-button
+                  class="tp-icon-btn tp-icon-btn--danger"
+                  [disabled]="busy().has(task.id)"
+                  (click)="dismiss(task.id, false, $event)"
+                  [attr.aria-label]="'downloadTasks.dismiss' | transloco"
+                >
+                  <svg viewBox="0 0 24 24">
+                    <path d="M6 6l12 12M18 6L6 18" />
+                  </svg>
+                </button>
+              }
+              @if (task.phase === 'completed') {
+                <button
+                  type="button"
+                  mat-icon-button
+                  class="tp-icon-btn tp-icon-btn--danger"
+                  [disabled]="busy().has(task.id)"
+                  (click)="confirmRemoveCompleted(task, $event)"
+                  [attr.aria-label]="'downloadTasks.dismiss' | transloco"
+                >
+                  <svg viewBox="0 0 24 24">
+                    <path d="M3 6h18" />
+                    <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                  </svg>
+                </button>
+              }
+            }
+          </div>
+        </article>
+      </div>
+    </cdk-virtual-scroll-viewport>
   } @else {
-    <p class="download-empty">{{ 'downloadTasks.empty' | transloco }}</p>
+    <div class="tp-empty">
+      <span class="tp-empty__badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24">
+          <path d="M12 3v12m-5-5 5 5 5-5" />
+          <path d="M4 16v4h16v-4" />
+        </svg>
+      </span>
+      <strong>{{ 'downloadTasks.empty' | transloco }}</strong>
+    </div>
   }
 </section>

@@ -1,10 +1,27 @@
 import {
   pickStickyAvatarPlacement,
+  prepareStickyAvatar,
   resolveStickyAvatar,
 } from './sticky-avatar';
 import { signal } from '@angular/core';
 import { UserAvatarType } from '../components/user-avatar/model';
 import type { AvatarView } from '../components/user-avatar/avatar-view';
+
+describe('sticky avatar preparation', () => {
+  const presentation = () => ({ name: 'Alice', type: UserAvatarType.OTHER } as AvatarView);
+  const row = { creator: 'alice', side: 'other' as const, top: 30, bottom: 150, hasNaturalAvatar: true, presentation };
+
+  it('prepares a mounted identity before the natural head crosses the line', () => {
+    expect(resolveStickyAvatar([row], 12, 0, false).view).toBeNull();
+    expect(prepareStickyAvatar([row], 12, 0, false)).toEqual({ presentation, identityId: undefined, side: 'other', top: 12 });
+  });
+
+  it('drops trimmed candidates and respects disabled self avatars', () => {
+    expect(prepareStickyAvatar([], 12, 0, true)).toBeNull();
+    expect(prepareStickyAvatar([{ ...row, bottom: 10 }], 12, 0, true)).toBeNull();
+    expect(prepareStickyAvatar([{ ...row, side: 'self' }], 12, 0, false)).toBeNull();
+  });
+});
 
 describe('pickStickyAvatarPlacement', () => {
   const row = (

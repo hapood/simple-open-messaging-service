@@ -177,7 +177,7 @@ describe('SettingsDevicesComponent', () => {
     comp.revoke(row(7, { device: 'Pixel' }));
     expect(revokeSession).not.toHaveBeenCalled(); // nothing happens before confirm
     expect(confirmCb).toEqual(expect.any(Function));
-    confirmCb!(true);
+    confirmCb!({ action: 'confirm', checked: false });
     expect(revokeSession).toHaveBeenCalledWith(7);
     expect(getSessions).toHaveBeenCalled(); // reload after revoke
   });
@@ -192,7 +192,7 @@ describe('SettingsDevicesComponent', () => {
     comp.list.set([row(1, { isCurrent: true }), row(2), row(3), row(4)]);
     comp.terminateOthers();
     expect(revokeSession).not.toHaveBeenCalled();
-    confirmCb!(true);
+    confirmCb!({ action: 'confirm', checked: false });
     expect(vi.mocked(revokeSession).mock.calls.map((a) => a[0])).toEqual([
       2, 3, 4,
     ]);

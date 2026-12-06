@@ -9,7 +9,7 @@ describe('native upload invocation ownership', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('passes the original resource and stable identity directly to the Channel transport', async () => {
-    const upload = vi.spyOn(NativeUploadTransport.prototype, 'upload').mockReturnValue(of({ code: 0, message: 'success', data: {} }));
+    const upload = vi.spyOn(NativeUploadTransport.prototype, 'upload').mockReturnValue(of({ code: 0, message: 'success', data: { status: 'PREPARED', result: {} } }));
     const service = new NativeUploadService();
     const progress = vi.fn();
     await expect(service.upload(resource, identity, progress)).resolves.toMatchObject({ code: 0 });

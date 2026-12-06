@@ -1,4 +1,9 @@
-import { ChangeDetectionStrategy, Component, input } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  input,
+} from '@angular/core';
 
 /** Height-neutral circular progress shared by every thumbnail size. */
 @Component({
@@ -19,8 +24,8 @@ import { ChangeDetectionStrategy, Component, input } from '@angular/core';
         cy="20"
         r="18"
         pathLength="100"
-        [class.indeterminate]="value() === null"
-        [attr.stroke-dasharray]="(value() ?? 25) + ' 100'"
+        [class.indeterminate]="indeterminate()"
+        [attr.stroke-dasharray]="dashArray()"
       />
     </svg>
   `,
@@ -42,7 +47,7 @@ import { ChangeDetectionStrategy, Component, input } from '@angular/core';
       opacity: 0.2;
     }
     .value {
-      stroke: var(--app-brand, currentColor);
+      stroke: var(--media-progress, var(--app-brand, currentColor));
       transform: rotate(-90deg);
       transform-origin: center;
     }
@@ -63,4 +68,12 @@ import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 })
 export class ThumbnailProgressComponent {
   readonly value = input<number | null>(null);
+  readonly indeterminate = computed(() => {
+    const v = this.value();
+    return v === null || v === 0;
+  });
+  readonly dashArray = computed(() => {
+    const v = this.value();
+    return `${v === null || v === 0 ? 25 : v} 100`;
+  });
 }

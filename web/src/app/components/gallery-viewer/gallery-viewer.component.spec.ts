@@ -88,7 +88,10 @@ describe('GalleryViewerComponent — deferred image actions', () => {
 
         {
           provide: DownloadService,
-          useValue: { download: vi.fn(async () => undefined) },
+          useValue: {
+            download: vi.fn(async () => undefined),
+            watchThread: vi.fn(() => of({ type: 'snapshot', tasks: [] })),
+          },
         },
         { provide: ToastService, useValue: toast },
       ],
@@ -147,8 +150,6 @@ describe('GalleryViewerComponent — deferred image actions', () => {
 
   it('does not infer download completion from unrelated image cache tasks', async () => {
     const component = create();
-    component.saveCurrent(new MouseEvent('click'));
-
     downloads.set(task('loaded', 1536, 1536));
     TestBed.flushEffects();
     await Promise.resolve();
@@ -158,6 +159,36 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     TestBed.flushEffects();
     await Promise.resolve();
     expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it('notifies when saving media without closing the immersive viewer', async () => {
+    const component = create();
+    const close = vi.fn();
+    component.close.subscribe(close);
+    await component.saveCurrent(new MouseEvent('click'));
+    expect(toast.info).toHaveBeenCalledWith('Download started');
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('shows original-image download progress and supports cancellation', async () => {
+    const fixture = await mount([media]);
+    downloads.set(task('downloading', 512, 1536));
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const progress = fixture.nativeElement.querySelector('.gv-load-progress');
+    expect(progress).not.toBeNull();
+    expect(progress.textContent).toContain('Loading original');
+    expect(progress.textContent).toContain('33%');
+    expect(
+      progress
+        .querySelector('[role="progressbar"]')
+        .getAttribute('aria-valuenow'),
+    ).toBe('33');
+
+    progress.querySelector('.gv-load-cancel').click();
+    expect(downloads.cancel).toHaveBeenCalledWith(media);
+    fixture.destroy();
   });
 
   it('shows thumbnails for paused video and hides them while video is playing', () => {
@@ -262,6 +293,7 @@ describe('GalleryViewerComponent — deferred image actions', () => {
       msgId: 43,
     };
     const component = create([video, media]);
+    TestBed.flushEffects();
     const destroy = vi.fn().mockName('destroy');
     const contentElement = document.createElement('div');
     const internals = component as unknown as {
@@ -438,8 +470,8 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     expect(
       fixture.nativeElement.querySelectorAll('.gv-thumb app-album-media-cell'),
     ).toHaveLength(8);
-    // Eight rail cells plus the current detail surface own their observations.
-    expect(observe).toHaveBeenCalledTimes(9);
+    // Eight rail cells plus the eight slide-level detail observers subscribe via the shared service.
+    expect(observe).toHaveBeenCalledTimes(16);
     fixture.destroy();
   });
 
@@ -680,6 +712,9 @@ describe('GalleryViewerComponent — deferred image actions', () => {
       fixture.nativeElement.querySelector('.gv-file-content'),
     ).not.toBeNull();
     expect(fixture.nativeElement.querySelector('.gv-load-button')).toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('.gv-file-download'),
+    ).not.toBeNull();
     fixture.nativeElement.querySelector('.gv-download').click();
     expect(TestBed.inject(DownloadService).download).toHaveBeenCalledWith({
       threadId: 7,

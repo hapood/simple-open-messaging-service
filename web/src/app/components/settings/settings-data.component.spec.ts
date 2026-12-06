@@ -16,7 +16,7 @@ describe('SettingsDataComponent storage statistics', () => {
         temporaryUploadBytes: 512,
       });
     const clearChatCache = vi.fn().mockResolvedValue(undefined);
-    let confirm: ((value: boolean) => void) | undefined;
+    let confirm: ((value: import('../../services/route.service').ConfirmDialogResult) => void) | undefined;
     TestBed.configureTestingModule({
       providers: [
         {
@@ -25,7 +25,7 @@ describe('SettingsDataComponent storage statistics', () => {
             popupDlg: (
               _type: unknown,
               _options: unknown,
-              callback: (value: boolean) => void,
+              callback: (value: import('../../services/route.service').ConfirmDialogResult) => void,
             ) => {
               confirm = callback;
             },
@@ -47,7 +47,7 @@ describe('SettingsDataComponent storage statistics', () => {
     );
     component.confirmClear();
     expect(clearChatCache).not.toHaveBeenCalled();
-    confirm!(true);
+    confirm!({ action: 'confirm', checked: false });
     expect(component.clearing()).toBe(true);
     await vi.waitFor(() => expect(component.clearing()).toBe(false));
     expect(clearChatCache).toHaveBeenCalledTimes(1);

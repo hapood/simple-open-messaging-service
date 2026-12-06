@@ -24,6 +24,40 @@ describe('FlipCountComponent', () => {
     expect(host.offsetHeight).toBe(20);
   });
 
+  it('uses the requested integer slot height', () => {
+    const fixture = TestBed.createComponent(FlipCountComponent);
+    fixture.componentRef.setInput('height', 18);
+    fixture.componentRef.setInput('value', 3);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.style.getPropertyValue('--flip-count-h')).toBe('18px');
+    expect(host.offsetHeight).toBe(18);
+  });
+
+  it('rolls an increasing count upward on the shared cube', async () => {
+    const fixture = TestBed.createComponent(FlipCountComponent);
+    fixture.componentRef.setInput('value', 1);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('value', 2);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const outgoing = host.querySelector(
+      '.face[aria-hidden="true"]',
+    ) as HTMLElement;
+    const incoming = host.querySelector(
+      '.face[aria-hidden="false"]',
+    ) as HTMLElement;
+    expect(outgoing.style.transform).toContain('translateY(-20px)');
+    expect(outgoing.style.transform).toContain('rotateX(90deg)');
+    expect(incoming.style.transform).toContain('translateY(20px)');
+    expect(incoming.style.transformOrigin).toBe('center top');
+    host.getAnimations({ subtree: true }).forEach((animation) => animation.finish());
+    await frames();
+    expect(host.querySelector('.face[aria-hidden="false"]')?.textContent).toBe(
+      '2',
+    );
+  });
+
   it('finishes frozen digit endpoints then consumes latest, synchronizing unclipped width', async () => {
     const fixture = TestBed.createComponent(FlipCountComponent);
     fixture.componentRef.setInput('value', 9);

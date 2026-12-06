@@ -209,13 +209,15 @@ export class SettingsDevicesComponent implements OnInit {
     this.route.popupDlg(
       PopupType.CONFIRM,
       {
+        icon: AppIconType.LOG_OUT,
+        titleKey: 'session.revoke',
         messageKey: 'session.revokeConfirm',
         messageParams: { device: this.deviceLabel(s) },
         confirmKey: 'session.revoke',
         danger: true,
       },
-      (ok) => {
-        if (ok)
+      (result) => {
+        if (result?.action === 'confirm')
           this.auth.revokeSession(s.id).subscribe({ next: () => this.load() });
       },
     );
@@ -228,13 +230,15 @@ export class SettingsDevicesComponent implements OnInit {
     this.route.popupDlg(
       PopupType.CONFIRM,
       {
+        icon: AppIconType.LOG_OUT,
+        titleKey: 'session.terminateOthersShort',
         messageKey: 'session.terminateOthersConfirm',
         messageParams: { count: others.length },
         confirmKey: 'session.terminateOthers',
         danger: true,
       },
-      (ok) => {
-        if (!ok) return;
+      (result) => {
+        if (result?.action !== 'confirm') return;
         forkJoin(others.map((o) => this.auth.revokeSession(o.id))).subscribe({
           next: () => this.load(),
         });
@@ -273,11 +277,13 @@ export class SettingsDevicesComponent implements OnInit {
     this.route.popupDlg(
       PopupType.CONFIRM,
       {
+        icon: AppIconType.DEVICES,
+        titleKey: 'session.linkDevice',
         messageKey: 'session.linkDeviceConfirm',
         confirmKey: 'session.linkDeviceAuthorize',
       },
-      (ok) => {
-        if (!ok) return;
+      (result) => {
+        if (result?.action !== 'confirm') return;
         this.auth.qrConfirm(content).subscribe({
           next: (res) =>
             this.toast(

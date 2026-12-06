@@ -1,6 +1,7 @@
 import { computed, type Signal } from '@angular/core';
 import type { ChatMsgData } from './chat-item';
 import type { AvatarView } from '../user-avatar/avatar-view';
+import { avatarColorKey } from '../user-avatar/avatar-source';
 import { UserAvatarType } from '../user-avatar/model';
 
 export type SenderDisplayContext = 'direct' | 'group' | 'forward';
@@ -40,14 +41,20 @@ export function messageSenderPresentation(
       head(),
     ),
   );
-  const avatar = computed<AvatarView>(
-    () =>
-      resolved() ?? {
-        name: data().name,
-        imageUrl: null,
-        type: data().isSelf ? UserAvatarType.SELF : UserAvatarType.OTHER,
-      },
-  );
+  const avatar = computed<AvatarView>(() => {
+    const view = resolved();
+    if (view) return view;
+    const sender = data().sender;
+    return {
+      name: data().name,
+      imageUrl: sender && 'imageUrl' in sender ? sender.imageUrl : null,
+      type: data().isSelf ? UserAvatarType.SELF : UserAvatarType.OTHER,
+      colorKey:
+        sender && sender.kind !== 'forward'
+          ? avatarColorKey(sender)
+          : undefined,
+    };
+  });
   return {
     side: computed(() => layout().side),
     showAvatar: computed(() => layout().showAvatar),

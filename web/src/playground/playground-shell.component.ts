@@ -1,4 +1,9 @@
-import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  effect,
+  signal,
+} from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 
 @Component({
@@ -79,11 +84,13 @@ import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
     .actions {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
     }
     .theme-btn {
       font: inherit;
+      font-size: 13px;
       line-height: 20px;
+      font-weight: 500;
       padding: 6px 12px;
       border: 1px solid var(--app-border);
       border-radius: 8px;
@@ -133,27 +140,34 @@ import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
           </a>
           <a
             class="nav-link"
-            routerLink="/effects"
+            routerLink="/interactions"
             routerLinkActive="active"
           >
-            Effects
+            Demos
           </a>
+          <a
+            class="nav-link"
+            routerLink="/download"
+            routerLinkActive="active"
+          >
+            Download
+          </a>
+        </nav>
+        <div class="actions">
           <a
             class="nav-link"
             href="https://github.com/hapood/simple-open-messaging-service"
             target="_blank"
             rel="noopener noreferrer"
           >
-            GitHub
+            GitHub &#8599;
           </a>
-        </nav>
-        <div class="actions">
           <button
             class="theme-btn"
             type="button"
             (click)="dark.set(!dark())"
           >
-            {{ dark() ? 'Light theme' : 'Dark theme' }}
+            {{ dark() ? 'Light' : 'Dark' }}
           </button>
         </div>
       </header>
@@ -165,4 +179,12 @@ import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 })
 export class PlaygroundShellComponent {
   readonly dark = signal(false);
+
+  constructor() {
+    effect(() => {
+      const theme = this.dark() ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', theme);
+      document.documentElement.style.colorScheme = theme;
+    });
+  }
 }

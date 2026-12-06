@@ -330,7 +330,7 @@ describe('MediaRowComponent thumbnail composition', () => {
     },
   );
 
-  it('uses cells for every file kind and opens the full mixed group at its first image', async () => {
+  it('uses cells for every file kind and opens the full mixed group at its first item with total size', async () => {
     const images: AlbumMedia[] = [
       { ...image(1), kind: 'file', name: 'notes.pdf' },
       { ...image(2), kind: 'audio', duration: 12 },
@@ -343,10 +343,13 @@ describe('MediaRowComponent thumbnail composition', () => {
       fixture.nativeElement.querySelectorAll('app-album-media-cell'),
     ).toHaveLength(4);
     expect(fixture.nativeElement.querySelector('.speed')).toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('.msg-media-meta-count').textContent,
+    ).toContain('4.0 KB');
     const opened = vi.fn();
     fixture.componentInstance.openImage.subscribe(opened);
     fixture.nativeElement.querySelector('.msg-gallery-row').click();
-    expect(opened).toHaveBeenCalledWith({ images, index: 2 });
+    expect(opened).toHaveBeenCalledWith({ images, index: 0 });
     fixture.destroy();
   });
 

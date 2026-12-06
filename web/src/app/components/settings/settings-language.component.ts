@@ -42,7 +42,7 @@ export class SettingsLanguageComponent {
   /** Languages offered. */
   readonly langs: readonly AppLang[] = this.langSvc.availableLangs;
 
-  /** Native-script self-identifier for a language (`'English'` / `'简体中文'`). */
+  /** Native-script self-identifier for a language (e.g. English or Simplified Chinese). */
   native(l: AppLang): string {
     return this.langSvc.langLabelOf(l);
   }

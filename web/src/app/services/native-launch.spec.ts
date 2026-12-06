@@ -1,8 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
-  finishNativeLaunch,
-  hasNativeLaunch,
-  setLaunchStage,
+  notifyNativeLaunchReady,
   setLaunchTheme,
   waitForLaunchPaint,
 } from './native-launch';
@@ -10,14 +8,12 @@ import {
 const originalTauri = window.__TAURI__;
 const originalTauriInternals = window.__TAURI_INTERNALS__;
 const originalShell = window.SomsShell;
-const originalGeneration = window.__SOMS_LAUNCH_GENERATION__;
 const originalUa = navigator.userAgent;
 
 afterEach(() => {
   window.__TAURI__ = originalTauri;
   window.__TAURI_INTERNALS__ = originalTauriInternals;
   window.SomsShell = originalShell;
-  window.__SOMS_LAUNCH_GENERATION__ = originalGeneration;
   Object.defineProperty(navigator, 'userAgent', {
     value: originalUa,
     configurable: true,
@@ -26,45 +22,31 @@ afterEach(() => {
 });
 
 describe('native launch renderer facts', () => {
-  it('does not invoke desktop IPC without a native launch owner', async () => {
-    delete window.__SOMS_LAUNCH_GENERATION__;
+  it('does not invoke native IPC in the browser', async () => {
+    delete window.__TAURI_INTERNALS__;
     delete window.SomsShell;
     const invoke = vi.fn();
     window.__TAURI__ = { core: { invoke } };
-    expect(hasNativeLaunch()).toBe(false);
     await setLaunchTheme('dark');
-    setLaunchStage('session');
-    await finishNativeLaunch();
+    await notifyNativeLaunchReady();
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it('includes the native launch generation in each desktop report', async () => {
-    window.__SOMS_LAUNCH_GENERATION__ = 'launch-1';
+  it.each(['Windows NT 10.0', 'Macintosh', 'X11; Linux x86_64'])(
+    'uses the same initialization contract on %s', async (userAgent) => {
+    Object.defineProperty(navigator, 'userAgent', { value: userAgent, configurable: true });
     window.__TAURI_INTERNALS__ = {};
     const invoke = vi.fn().mockResolvedValue(undefined);
     window.__TAURI__ = { core: { invoke } };
-    expect(hasNativeLaunch()).toBe(true);
     await setLaunchTheme('dark');
-    setLaunchStage('interface');
-    await finishNativeLaunch();
+    await notifyNativeLaunchReady();
     expect(invoke.mock.calls).toEqual([
-      [
-        'launch_update',
-        { generation: 'launch-1', update: { kind: 'theme', mode: 'dark' } },
-      ],
-      [
-        'launch_update',
-        {
-          generation: 'launch-1',
-          update: { kind: 'stage', stage: 'interface' },
-        },
-      ],
-      ['launch_update', { generation: 'launch-1', update: { kind: 'ready' } }],
+      ['launch_update', { update: { kind: 'theme', mode: 'dark' } }],
+      ['launch_update', { update: { kind: 'ready' } }],
     ]);
   });
 
-  it('reports Android facts without a fabricated desktop launch identity', async () => {
-    delete window.__SOMS_LAUNCH_GENERATION__;
+  it('uses the same initialization contract on Android', async () => {
     const invoke = vi.fn().mockResolvedValue(undefined);
     window.__TAURI__ = { core: { invoke } };
     window.__TAURI_INTERNALS__ = {};
@@ -72,19 +54,10 @@ describe('native launch renderer facts', () => {
       value: 'Mozilla/5.0 (Linux; Android 14)',
       configurable: true,
     });
-    expect(hasNativeLaunch()).toBe(true);
     await setLaunchTheme('system');
-    setLaunchStage('config');
-    await finishNativeLaunch();
+    await notifyNativeLaunchReady();
     expect(invoke.mock.calls).toEqual([
-      [
-        'launch_update',
-        { update: { kind: 'theme', mode: 'system' } },
-      ],
-      [
-        'launch_update',
-        { update: { kind: 'stage', stage: 'config' } },
-      ],
+      ['launch_update', { update: { kind: 'theme', mode: 'system' } }],
       ['launch_update', { update: { kind: 'ready' } }],
     ]);
   });

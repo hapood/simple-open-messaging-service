@@ -3,7 +3,7 @@ import { LogoutDecisionService } from './logout-decision.service';
 import { PopupType, RouteService } from './route.service';
 
 describe('LogoutDecisionService', () => {
-  let result: (value: boolean | undefined) => void;
+  let result: (value: import('./route.service').ConfirmDialogResult | undefined) => void;
   const popupDlg = vi.fn();
 
   beforeEach(() => {
@@ -27,14 +27,14 @@ describe('LogoutDecisionService', () => {
       confirmKey: 'auth.logoutDecision.retry',
       cancelKey: 'auth.logoutDecision.localOnly',
     }), expect.any(Function), { disableClose: true });
-    result(true);
+    result({ action: 'confirm', checked: false });
     expect(await pending).toBe('retry');
   });
 
   it('returns local-only only for the explicit secondary action', async () => {
     const pending = TestBed.inject(LogoutDecisionService).decide({ status: 'httpFailure', status_code: 503 });
     await vi.waitFor(() => expect(popupDlg).toHaveBeenCalledOnce());
-    result(false);
+    result({ action: 'secondary' });
     expect(await pending).toBe('localOnly');
   });
 

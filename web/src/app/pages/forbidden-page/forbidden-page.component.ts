@@ -7,20 +7,14 @@ import {
 import { Location } from '@angular/common';
 import { Router } from '@angular/router';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { MatButtonModule } from '@angular/material/button';
-import {
-  IconComponent,
-  AppIconType,
-} from '../../components/icon/icon.component';
+import { ErrorPageShellComponent } from '../shared/error-page-shell.component';
 
 /**
- * HTTP 403 destination, mounted at `/forbidden`. A clean, Material Design 3
- * "Access Restricted" screen conforming to SOMS graphite & action-blue palette,
- * sharing the same shortcuts and actions layout as the 404 page.
+ * HTTP 403 destination, mounted at `/forbidden`.
  */
 @Component({
   selector: 'app-forbidden',
-  imports: [TranslocoPipe, MatButtonModule, IconComponent],
+  imports: [TranslocoPipe, ErrorPageShellComponent],
   templateUrl: './forbidden-page.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './forbidden-page.component.scss',
@@ -28,8 +22,6 @@ import {
 export class ForbiddenPageComponent {
   private readonly router = inject(Router);
   private readonly location = inject(Location);
-
-  readonly AppIcon = AppIconType;
 
   /** Best-effort check to prevent rendering a dead "Go back" button. */
   readonly canGoBack = signal(

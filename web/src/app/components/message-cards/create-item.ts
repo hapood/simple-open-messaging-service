@@ -47,6 +47,11 @@ interface RowComponent {
   quoteJump?: import('@angular/core').OutputEmitterRef<
     import('../../services/history-anchor').HistoryAnchor
   >;
+  openImage?: import('@angular/core').OutputEmitterRef<{
+    images: AlbumMedia[];
+    index: number;
+  }>;
+  openFile?: import('@angular/core').OutputEmitterRef<void>;
 }
 
 interface BoundRow {
@@ -647,25 +652,17 @@ export function createMsgCbElement(
     const sub = ref.instance.quoteJump.subscribe(onQuoteJump);
     wrapDestroy(() => sub.unsubscribe());
   }
-  if (onOpenImage) {
-    const inst = ref.instance as {
-      openImage?: {
-        subscribe: (
-          fn: (p: { images: AlbumMedia[]; index: number }) => void,
-        ) => { unsubscribe(): void };
-      };
-    };
-    const sub = inst.openImage?.subscribe((p) =>
+  if (ref.instance.openImage && onOpenImage) {
+    const sub = ref.instance.openImage.subscribe((p) =>
       onOpenImage(p.images, p.index),
     );
-    if (sub) wrapDestroy(() => sub.unsubscribe());
+    wrapDestroy(() => sub.unsubscribe());
   }
-  if (onOpenFile) {
-    const inst = ref.instance as {
-      openFile?: { subscribe: (fn: () => void) => { unsubscribe(): void } };
-    };
-    const sub = inst.openFile?.subscribe(() => onOpenFile(data as ChatMsgData));
-    if (sub) wrapDestroy(() => sub.unsubscribe());
+  if (ref.instance.openFile && onOpenFile) {
+    const sub = ref.instance.openFile.subscribe(() =>
+      onOpenFile(ref.instance.data()),
+    );
+    wrapDestroy(() => sub.unsubscribe());
   }
   return el;
 }

@@ -126,21 +126,17 @@
             [messageCount]="messageCount()"
             [uploadCount]="uploadCount()"
             [failedCount]="failedCount()"
-            [publishedSeq]="publishedSeq()"
-            [previewSeq]="item.lastMessageSeq ?? 0"
             [unavailable]="unavailable()"
           />
         </span>
       }
-      <span
+      <app-unread-count
         class="unread-badge"
         [class.visible]="unreadCount() > 0"
+        [muted]="item.muted"
+        [value]="unreadCount() >= 100 ? '99+' : unreadCount()"
         aria-hidden="true"
-      >
-        <app-flip-count
-          [value]="unreadCount() >= 100 ? '99+' : unreadCount()"
-        />
-      </span>
+      />
     </span>
   </span>
 </button>

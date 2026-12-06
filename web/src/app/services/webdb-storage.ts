@@ -887,20 +887,32 @@ export class WebdbStorage implements AccountStateStorage {
     );
   }
 
-  async removeDownloadRecord(id: string): Promise<void> {
-    return this.runAccountOperation(async () =>
-      isTauri()
-        ? tauriInvoke('native_download_remove', { id })
-        : (await this.browserDownloadHistory()).remove(id),
-    );
+  async removeDownloadRecord(id: string, deleteFile = false): Promise<void> {
+    return this.runAccountOperation(async () => {
+      if (isTauri()) {
+        await tauriInvoke('native_download_remove', { id, deleteFile });
+        return;
+      }
+      await (await this.browserDownloadHistory()).remove(id);
+    });
   }
 
-  async clearDownloadRecords(deleteFiles: boolean): Promise<string[]> {
+  async clearDownloadRecords(deleteFiles: boolean): Promise<void> {
     return this.runAccountOperation(async () => {
-      if (isTauri())
-        return tauriInvoke('native_download_clear', { deleteFiles });
+      if (isTauri()) {
+        await tauriInvoke('native_download_clear', { deleteFiles });
+        return;
+      }
       await (await this.browserDownloadHistory()).clear();
-      return [];
+    });
+  }
+
+  async openDownloadRecord(id: string): Promise<void> {
+    return this.runAccountOperation(async () => {
+      if (!isTauri()) {
+        throw new Error('browser downloads are opened by the browser');
+      }
+      await tauriInvoke('native_download_open', { id });
     });
   }
 

@@ -23,9 +23,7 @@ import { DebugLogFabComponent } from './components/debug-log/debug-log-fab.compo
 import { isTauri, isAndroid } from './services/runtime';
 import {
   failNativeLaunch,
-  finishNativeLaunch,
-  hasNativeLaunch,
-  setLaunchStage,
+  notifyNativeLaunchReady,
   waitForLaunchPaint,
 } from './services/native-launch';
 import { CallEventService } from './services/call-event.service';
@@ -143,8 +141,6 @@ export class AppComponent {
       if (!kind || this.databaseDialogOpen) return;
       this.databaseDialogOpen = true;
       // Keep Angular's opaque launch surface behind the CDK recovery dialog.
-      // Dismissing native presentation here does not admit routed business UI.
-      void finishNativeLaunch().catch((error) => this.failStartup(error));
       this.dialog
         .open(DatabaseInitDialogComponent, {
           data: kind,
@@ -225,7 +221,7 @@ export class AppComponent {
     // A root render is not route readiness: asynchronous guards can still leave its outlet empty.
     afterNextRender(() => {
       void this.clientCompat.check().then(() => this.maybePromptIncompatible());
-      void this.finishNativeSplashWhenReady().catch((error) =>
+      void this.finishWebStartupWhenReady().catch((error) =>
         this.failStartup(error),
       );
     });
@@ -290,7 +286,7 @@ export class AppComponent {
     failNativeLaunch(error);
   }
 
-  private async finishNativeSplashWhenReady(): Promise<void> {
+  private async finishWebStartupWhenReady(): Promise<void> {
     if (!this.router.navigated) {
       await firstValueFrom(
         this.router.events.pipe(
@@ -304,21 +300,16 @@ export class AppComponent {
     if (loggedIn) {
       this.startup.setLaunchMode('skeleton');
       this.startup.setStage('interface');
-      setLaunchStage('interface');
     } else {
       this.startup.setLaunchMode('brand-intro');
       if (this.router.url.startsWith('/auth/')) {
         this.startup.setStage('config');
-        setLaunchStage('config');
         await this.config.ensureLoaded();
       }
       this.startup.setStage('interface');
-      setLaunchStage('interface');
     }
     await waitForLaunchPaint(() => this.applicationRef.whenStable());
-    if (hasNativeLaunch()) {
-      await finishNativeLaunch();
-    }
+    await notifyNativeLaunchReady();
     if (!loggedIn) {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 420));
     }

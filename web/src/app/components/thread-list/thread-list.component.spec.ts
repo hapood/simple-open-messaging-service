@@ -524,7 +524,7 @@ describe('ThreadListComponent', () => {
     expect(comp.pinExitTokens().size).toBe(0);
   });
 
-  it('flips unread to zero while the badge fades and revives status keys without replacing their views', async () => {
+  it('flips unread to zero while the badge fades and removes obsolete status icons immediately', async () => {
     const thread: ConversationItem = {
       ...p2p(1, 1),
       muted: true,
@@ -550,12 +550,14 @@ describe('ThreadListComponent', () => {
         .length,
     ).toBeGreaterThan(0);
     expect(badge.getAnimations().length).toBeGreaterThan(0);
-    expect(host.querySelector('[data-motion-key="mute"]')).toBe(mute);
-    expect(host.querySelector('[data-motion-key="mention"]')).toBe(mention);
+    expect(host.querySelector('[data-motion-key="mute"]')).toBeNull();
+    expect(host.querySelector('[data-motion-key="mention"]')).toBeNull();
     items.set([thread]);
     fixture.detectChanges();
-    expect(host.querySelector('[data-motion-key="mute"]')).toBe(mute);
-    expect(host.querySelector('[data-motion-key="mention"]')).toBe(mention);
+    expect(host.querySelector('[data-motion-key="mute"]')).not.toBeNull();
+    expect(host.querySelector('[data-motion-key="mute"]')).not.toBe(mute);
+    expect(host.querySelector('[data-motion-key="mention"]')).not.toBeNull();
+    expect(host.querySelector('[data-motion-key="mention"]')).not.toBe(mention);
   });
 
   it('rejects an obsolete exit token after repin and a new unpin', async () => {
@@ -1099,11 +1101,14 @@ describe('ThreadListComponent', () => {
     fixture.detectChanges();
     expect(
       fixture.nativeElement.querySelector('.thread-status-icon--warning'),
-    ).toBe(badge);
+    ).toBeNull();
     items.set([original]);
     fixture.detectChanges();
     expect(
       fixture.nativeElement.querySelector('.thread-status-icon--warning'),
-    ).toBe(badge);
+    ).not.toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('.thread-status-icon--warning'),
+    ).not.toBe(badge);
   });
 });

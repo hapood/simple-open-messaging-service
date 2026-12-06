@@ -1,3 +1,4 @@
+import { uuid } from '../lib/uuid';
 import { Injectable, inject } from '@angular/core';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import type { StoredSendFile } from './send-outbox-storage';
@@ -19,7 +20,7 @@ export class BrowserSendFiles {
   }
 
   retain(file: File, partId: string): StoredSendFile {
-    const path = crypto.randomUUID();
+    const path = uuid();
     this.files.set(path, file);
     return { path, partId, name: file.name, size: file.size, mimeType: file.type || 'application/octet-stream' };
   }

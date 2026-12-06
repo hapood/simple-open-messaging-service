@@ -1,5 +1,6 @@
-import { Injectable } from '@angular/core';
+import { ComponentRef, inject, Injectable } from '@angular/core';
 import { TransientOverlayService } from '../../services/transient-overlay.service';
+import { RouteService } from '../../services/route.service';
 import { GalleryViewerComponent } from './gallery-viewer.component';
 import type { AlbumMedia, ChatMsgData } from '../message-cards/chat-item';
 import { fileMedia } from '../message-cards/file-media';
@@ -23,7 +24,21 @@ export class GalleryViewerService extends TransientOverlayService<{
   protected readonly kind = 'gallery';
   protected readonly component = GalleryViewerComponent;
   protected readonly presentation = 'viewer';
+  private readonly route = inject(RouteService);
   private opened: { images: AlbumMedia[]; threadId: number } | null = null;
+
+  protected override applyInputs(
+    cmp: ComponentRef<unknown>,
+    inputs: { images: AlbumMedia[]; startIndex: number; threadId: number },
+  ): void {
+    super.applyInputs(cmp, inputs);
+    const viewer = cmp.instance as GalleryViewerComponent;
+    const sub = viewer.openDownloads.subscribe(() => {
+      this.close();
+      this.route.openDownloads();
+    });
+    cmp.onDestroy(() => sub.unsubscribe());
+  }
 
   /** Open the gallery at `startIndex` within `images`, scoped to `threadId` (so the viewer can call the
    *  backend relocalize retry for the currently-shown image). No-op on an empty album. Replaces any open viewer. */

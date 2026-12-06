@@ -290,7 +290,6 @@ declare global {
         mimeType: string,
         taskId: string,
       ) => string;
-      deleteSaved?: (uri: string) => void;
     };
     /** Android Media3 chat-video bridge. Only canonical CAS paths are accepted natively. */
     SomsVideo?: {
@@ -635,7 +634,7 @@ export function syncApiOriginSignal(origin: string): void {
 }
 
 /** Which origin is currently ACTIVE — `'primary'` (normal) or `'secondary'` (a switch moved to the LAN
- *  origin). For the "正在使用内网服务器" indicator. Tauri only; returns `'primary'` in the browser build. */
+ *  origin). For the "using LAN server" indicator. Tauri only; returns `'primary'` in the browser build. */
 export async function getOriginMode(): Promise<'primary' | 'secondary'> {
   if (!isTauri()) return 'primary';
   const mode = await tauriInvoke<string>('get_origin_mode');

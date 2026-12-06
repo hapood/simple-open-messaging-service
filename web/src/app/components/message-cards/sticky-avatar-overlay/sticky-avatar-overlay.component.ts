@@ -1,8 +1,7 @@
 import {
   Component,
-  effect,
+  computed,
   input,
-  signal,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import type { StickyAvatarView } from '../../../lib/sticky-avatar';
@@ -37,15 +36,15 @@ import { AvatarComponent } from '../../user-avatar/avatar.component';
 })
 export class StickyAvatarOverlayComponent {
   readonly avatar = input<StickyAvatarView | null>(null);
-  readonly other = signal<StickyAvatarView | null>(null);
-  readonly self = signal<StickyAvatarView | null>(null);
-
-  constructor() {
-    effect(() => {
-      const value = this.avatar();
-      // Do not retain a destroyed row's signal or a released image URL while hidden.
-      this.other.set(value?.side === 'other' ? value : null);
-      this.self.set(value?.side === 'self' ? value : null);
-    });
-  }
+  readonly prepared = input<StickyAvatarView | null>(null);
+  // Derive from the input synchronously: handoff detectChanges must not depend
+  // on a second effect publishing the identity after visibility was committed.
+  readonly other = computed(() => {
+    const value = this.avatar() ?? this.prepared();
+    return value?.side === 'other' ? value : null;
+  });
+  readonly self = computed(() => {
+    const value = this.avatar() ?? this.prepared();
+    return value?.side === 'self' ? value : null;
+  });
 }

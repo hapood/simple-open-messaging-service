@@ -69,7 +69,7 @@ export class RegisterComponent {
   // backend USER_ACCOUNT_RE exactly — one grammar, validated client-side
   // for early UX feedback and again server-side. Dots allowed; underscore is NOT (the backend rejects it).
   private _accountRegex = /^(?=.{3,31}$)[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+)*$/;
-  private _passwordRegx: RegExp = /^([a-zA-Z0-9\.\@\!\#\$\%\^\&\*\(\)]){6,20}$/;
+  private _passwordRegx: RegExp = /^[\x21-\x7E]{6,64}$/;
   constructor(
     private userService: UserService,
     private routeService: RouteService,

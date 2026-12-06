@@ -125,6 +125,10 @@ const disableCloseDict: Partial<Record<PopupType, boolean>> = {
 };
 
 // per-popup input contracts — what each dialog's input() fields accept
+export type ConfirmDialogResult =
+  | { action: 'confirm'; checked: boolean }
+  | { action: 'secondary' };
+
 export interface PopupInput {
   [PopupType.FRIEND_REQUESTS]: {
     subject?: Subject<any>;
@@ -146,6 +150,8 @@ export interface PopupInput {
     danger?: boolean;
     icon?: AppIconType;
     checkboxKey?: string;
+    checkedConfirmKey?: string;
+    checkedDanger?: boolean;
   };
   /** Once-per-launch shell↔backend incompatibility notice. `serverVersion` is interpolated into the copy. */
   [PopupType.CLIENT_INCOMPATIBLE]: { serverVersion: string };
@@ -195,11 +201,8 @@ export interface PopupResult {
   [PopupType.EDIT_PROFILE]: boolean;
   // cropped File on Save; undefined on Cancel/back.
   [PopupType.AVATAR_EDITOR]: { file: File } | undefined;
-  // true on confirm; false on the explicit secondary button; undefined on backdrop/system-back.
-  [PopupType.CONFIRM]:
-    | boolean
-    | { confirmed: true; checked: boolean }
-    | undefined;
+  // Explicit choices use one object contract; dismissal has no result.
+  [PopupType.CONFIRM]: ConfirmDialogResult | undefined;
   // acknowledge-only — no meaningful result (undefined on dismiss).
   [PopupType.CLIENT_INCOMPATIBLE]: undefined;
   [PopupType.UPLOAD_DETAIL]: undefined;
@@ -354,12 +357,25 @@ export class RouteService {
       presentation: presentationDict[popupType],
       desktopSize: popupType === PopupType.FORWARD ? 'wide' : 'standard',
       desktopHeight:
-        popupType === PopupType.FRIEND_REQUESTS ? 'workspace' : 'content',
+        popupType === PopupType.FRIEND_REQUESTS ||
+        popupType === PopupType.UPLOAD_DETAIL ||
+        popupType === PopupType.DOWNLOAD_DETAIL
+          ? 'workspace'
+          : 'content',
       scopeThreadId: options?.scopeThreadId,
       disableClose:
         options?.disableClose ?? disableCloseDict[popupType] ?? false,
     });
     return { id };
+  }
+
+  /** Open the account-wide download panel unless it is already open on the dialog stack. */
+  openDownloads(): DlgRef | undefined {
+    const existing = this.nav
+      .dialogs()
+      .find((entry) => entry.component === DownloadDetailDialogComponent);
+    if (existing) return { id: existing.id };
+    return this.popupDlg(PopupType.DOWNLOAD_DETAIL, {});
   }
 
   /** Shared entry for header, rail and notification taps; the component owns loading/read state. */

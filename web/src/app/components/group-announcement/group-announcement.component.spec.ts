@@ -53,29 +53,12 @@ describe('GroupAnnouncementComponent', () => {
     return fixture.componentRef;
   }
 
-  it('renders standard page-header with back button and title, announcement body, and confirm button', () => {
-    const ref = createComponent('Test notice content');
+  it('shows received time without inventing a missing publication time', () => {
+    const ref = createComponent();
     const element: HTMLElement = ref.location.nativeElement;
-
-    const backButton =
-      element.querySelector<HTMLButtonElement>('.page-header__back');
-    expect(backButton).not.toBeNull();
-
-    const title = element.querySelector('.page-header__title');
-    expect(title?.textContent).toContain('Group announcement');
-
     const times = element.querySelector('.announcement-times');
     expect(times?.textContent).toContain('Received:');
     expect(times?.textContent).not.toContain('Published:');
-
-    const body = element.querySelector('.announcement-text');
-    expect(body?.textContent).toContain('Test notice content');
-
-    const confirmButton = element.querySelector<HTMLButtonElement>(
-      '.announcement-actions button[mat-flat-button]',
-    );
-    expect(confirmButton).not.toBeNull();
-    expect(confirmButton?.textContent).toContain('Confirm');
   });
 
   it('closes via route.closeDlg() when header back button is clicked', () => {

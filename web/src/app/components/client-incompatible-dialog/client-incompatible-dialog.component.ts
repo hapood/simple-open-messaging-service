@@ -21,10 +21,12 @@ import { IconComponent, AppIconType } from '../icon/icon.component';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="dialog">
-      <div class="badge">
-        <app-icon [type]="AppIconType.REPORT" [style]="{ width: '34px', height: '34px' }"></app-icon>
+      <div class="header">
+        <span class="leading-icon" aria-hidden="true">
+          <app-icon [type]="AppIconType.REPORT" [style]="{ width: '22px', height: '22px' }"></app-icon>
+        </span>
+        <h2 class="title">{{ 'clientCompat.incompatibleTitle' | transloco }}</h2>
       </div>
-      <h2 class="title">{{ 'clientCompat.incompatibleTitle' | transloco }}</h2>
       <p class="message">{{ 'clientCompat.incompatibleMessage' | transloco: { version: serverVersion() } }}</p>
       <div class="actions">
         <button type="button" mat-flat-button color="primary" (click)="acknowledge()">
@@ -35,42 +37,44 @@ import { IconComponent, AppIconType } from '../icon/icon.component';
   `,
   styles: [`
     .dialog {
-      /* Center content inside the responsive modal card. */
       display: flex;
       flex-direction: column;
-      align-items: center;
+      align-items: stretch;
       justify-content: center;
       min-height: 100%;
       box-sizing: border-box;
-      padding: 28px 24px;
-      text-align: center;
+      padding: 20px 24px;
+      text-align: left;
     }
 
-    /* Tinted glyph circle — focal point that reads as a warning at a glance. Tinted from --app-warning
-       (no dedicated -soft token exists) so light/dark both get a legible soft wash. */
-    .badge {
+    .header {
       display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      margin: 0 0 8px;
+    }
+
+    .leading-icon {
+      flex: 0 0 22px;
+      width: 22px;
+      height: 24px;
+      display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 64px;
-      height: 64px;
-      border-radius: var(--app-radius-pill);
-      background: color-mix(in srgb, var(--app-warning) 16%, transparent);
       color: var(--app-warning);
-      margin-bottom: 16px;
     }
 
     .title {
-      margin: 0 0 8px;
-      font-size: 18px;
+      margin: 0;
+      min-width: 0;
+      font-size: 17px;
       font-weight: 600;
       line-height: 24px; /* integer line-height */
       color: var(--app-text);
     }
 
     .message {
-      margin: 0 0 24px;
-      max-width: 360px;
+      margin: 0 0 20px;
       font-size: 14px;
       line-height: 20px; /* integer line-height */
       color: var(--app-text-muted);
@@ -78,16 +82,18 @@ import { IconComponent, AppIconType } from '../icon/icon.component';
       word-break: break-word;
     }
 
-    /* Single full-width acknowledge button — a real mat-flat-button so state layer, ripple, and theming
-       come from Material. */
     .actions {
       display: flex;
-      gap: 12px; /* integer gap */
+      justify-content: flex-end;
+      gap: 8px; /* integer gap */
       width: 100%;
-      max-width: 360px;
     }
     .actions button {
-      flex: 1 1 0;
+      box-sizing: border-box;
+      min-width: 72px;
+      height: 36px;
+      padding: 0 14px;
+      line-height: 20px;
     }
   `],
 })

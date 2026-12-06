@@ -200,8 +200,6 @@ import { TransferSceneComponent } from '../transfer-scene.component';
             [messageCount]="messageTasks()"
             [uploadCount]="uploadTasks()"
             [failedCount]="failedTasks()"
-            [publishedSeq]="publishedSeq()"
-            [previewSeq]="previewSeq()"
             (openPanel)="detail.set(true)"
           />
           <div class="controls">
@@ -220,14 +218,6 @@ import { TransferSceneComponent } from '../transfer-scene.component';
               "
             >
               Failed tasks only
-            </button>
-            <button
-              (click)="
-                publishedSeq.set(publishedSeq() + 1);
-                previewSeq.set(publishedSeq())
-              "
-            >
-              Successful exit
             </button>
           </div>
           <p>
@@ -387,8 +377,6 @@ export class EffectsPageComponent {
   readonly messageTasks = signal(0);
   readonly uploadTasks = signal(0);
   readonly failedTasks = signal(0);
-  readonly publishedSeq = signal(0);
-  readonly previewSeq = signal(0);
   readonly thread = signal(thread);
   readonly unread = signal(0);
   readonly active = signal(false);

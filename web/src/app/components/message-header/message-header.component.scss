@@ -39,6 +39,15 @@
   justify-content: center;
   gap: 2px;
   padding: 0 8px;
+  line-height: 0;
+  app-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    flex: 0 0 28px;
+  }
   color: var(--app-text-muted);
   border-radius: var(--app-radius-pill);
   cursor: pointer;
@@ -53,29 +62,29 @@
 }
 
 .back-unread {
-  min-width: 18px;
-  height: 18px;
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 5px;
-  border-radius: var(--app-radius-pill);
-  background: var(--app-brand);
-  color: #fff;
-  font-size: 11px;
-  line-height: 18px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+  align-self: center;
+  animation: back-unread-enter 180ms ease;
+}
+
+@keyframes back-unread-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .msg-title {
   position: absolute;
-  left: 50%;
-  top: calc(var(--soms-safe-top, 0px) + 28px);
-  transform: translate(-50%, -50%);
-  width: max-content;
-  max-width: calc(100% - 196px);
+  left: 98px;
+  right: 98px;
+  top: calc(var(--soms-safe-top, 0px) + 8px);
+  height: 40px;
+  // No transform here. A translated ancestor flattens the subtitle rotateX into a fade.
   // The title text owns its own ellipsis.
   overflow: visible;
   display: flex;
@@ -101,6 +110,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .back-unread {
+    animation: none;
+  }
   .msg-title-line {
     transition: none;
   }
@@ -169,7 +181,8 @@
   font-weight: 600;
   line-height: 20px;
   white-space: nowrap;
-  overflow: visible;
+  overflow: hidden;
+  text-overflow: ellipsis;
   flex: 0 1 auto;
 }
 
@@ -177,6 +190,7 @@
 // the sending-task indicator. When both bio and tasks are absent (.empty), .msg-title-line
 // shifts down by half this height (10px) so the title stays vertically centered.
 .msg-subtitle {
+  width: 100%;
   max-width: 100%;
   font-size: 12px;
   line-height: 16px;
@@ -191,7 +205,8 @@
 
 @media (min-width: 600px) {
   .msg-title {
-    max-width: calc(100% - 208px);
+    left: 104px;
+    right: 104px;
   }
 }
 

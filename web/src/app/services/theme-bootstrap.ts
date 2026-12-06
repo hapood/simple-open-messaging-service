@@ -1,5 +1,4 @@
-import { PreferenceStorage } from './preference-storage';
-import { setLaunchTheme, setSystemBarTheme } from './native-launch';
+import { setSystemBarTheme } from './native-launch';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type EffectiveTheme = 'light' | 'dark';
@@ -20,29 +19,20 @@ export function resolveTheme(
   return mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
 }
 
-let bootMode: ThemeMode = 'system';
-
+/** The first paint follows the operating system. Stored preferences are not consulted. */
 export function initialThemeMode(): ThemeMode {
-  return bootMode;
+  return 'system';
 }
 
-/** Read device preferences before constructing Angular services or rendering application content. */
-export async function prepareTheme(): Promise<void> {
-  const preferences = new PreferenceStorage();
-  try {
-    bootMode = normalizeThemeMode(await preferences.get('theme'));
-  } catch {
-    bootMode = 'system';
-  }
-  const systemDark = !!window.matchMedia?.('(prefers-color-scheme: dark)')
-    .matches;
-  const theme = resolveTheme(bootMode, systemDark);
+export function prepareSystemTheme(): void {
+  const theme = resolveTheme(
+    'system',
+    !!window.matchMedia?.('(prefers-color-scheme: dark)').matches,
+  );
   document.documentElement.setAttribute('data-theme', theme);
   document
     .querySelector('meta[name="theme-color"]')
     ?.setAttribute('content', META_THEME_COLOR[theme]);
-  // Native adapters render this resolved decision; they must not read a second preference store.
-  await setLaunchTheme(bootMode);
   setSystemBarTheme(theme === 'dark');
   document.documentElement.removeAttribute('data-theme-pending');
 }

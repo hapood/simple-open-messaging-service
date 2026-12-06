@@ -65,10 +65,9 @@ export class SetPasswordPageComponent {
   isPwdVld = signal(false);
   isDisabled = computed(() => this.isSubmitting() || this.isPwdVld() === false);
 
-  // The same grammar the backend enforces on every password input (RegisterDto / SetPasswordDto /
-  // change-password): 6-20 chars of [a-zA-Z0-9.@!#$%^&*()]. One regex, validated here for UX + server-side.
+  // The same grammar the backend enforces: 6-64 printable characters without spaces.
   private readonly _passwordRegex =
-    /^([a-zA-Z0-9\.\@\!\#\$\%\^\&\*\(\)]){6,20}$/;
+    /^[\x21-\x7E]{6,64}$/;
 
   constructor() {
     // Re-validate the password on every keystroke → drive the submit button + the inline hint. The effect

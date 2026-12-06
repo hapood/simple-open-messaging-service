@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
   DestroyRef,
   ElementRef,
   afterRenderEffect,
@@ -8,22 +9,29 @@ import {
   input,
   viewChild,
 } from '@angular/core';
-import { InterruptibleMotion } from '../../lib/motion-utils';
+import {
+  cubeFace,
+  cubeOrigin,
+  InterruptibleMotion,
+} from '../../lib/motion-utils';
 
-/** Freeze both faces for each flip, then consume only the latest requested value. */
+/** Freeze both faces for each cube flip, then consume only the latest requested value. */
 @Component({
   selector: 'app-flip-count',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '[style.--flip-count-h]': 'roundedHeight() + "px"',
+  },
   template: `<span #first class="face"></span><span #second class="face"></span
     ><span #measure class="measure" aria-hidden="true"></span>`,
   styles: `
     :host {
       position: relative;
       display: inline-block;
-      height: 20px;
-      line-height: 20px;
-      perspective: 160px;
+      height: var(--flip-count-h, 20px);
+      line-height: var(--flip-count-h, 20px);
+      perspective: 240px;
       font-variant-numeric: tabular-nums;
       overflow: visible;
       vertical-align: top;
@@ -32,19 +40,21 @@ import { InterruptibleMotion } from '../../lib/motion-utils';
       position: absolute;
       left: 0;
       top: 0;
+      min-width: 100%;
       width: max-content;
-      height: 20px;
-      line-height: 20px;
+      height: var(--flip-count-h, 20px);
+      line-height: var(--flip-count-h, 20px);
       backface-visibility: hidden;
-      transform-origin: center;
+      transform-origin: center bottom;
+      text-align: center;
       white-space: nowrap;
     }
     .measure {
       position: absolute;
       width: max-content;
       visibility: hidden;
-      height: 20px;
-      line-height: 20px;
+      height: var(--flip-count-h, 20px);
+      line-height: var(--flip-count-h, 20px);
       white-space: nowrap;
     }
   `,
@@ -52,6 +62,9 @@ import { InterruptibleMotion } from '../../lib/motion-utils';
 export class FlipCountComponent {
   readonly value = input<number | string>(0);
   readonly animate = input(true);
+  /** Integer pixel line height of the count slot (e.g. 20px in thread list, 18px in compact pills). */
+  readonly height = input(20);
+  protected readonly roundedHeight = computed(() => Math.round(this.height()));
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly first = viewChild.required<ElementRef<HTMLElement>>('first');
   private readonly second =
@@ -83,6 +96,15 @@ export class FlipCountComponent {
     return (slot === 0 ? this.first() : this.second()).nativeElement;
   }
 
+  private numericValue(text: string): number | null {
+    if (text.endsWith('+')) {
+      const base = Number(text.slice(0, -1));
+      return Number.isFinite(base) ? base + 1 : null;
+    }
+    const num = Number(text);
+    return text.trim() !== '' && Number.isFinite(num) ? num : null;
+  }
+
   private resize(text: string, immediate: boolean): void {
     this.measure().nativeElement.textContent = text;
     const width = this.measure().nativeElement.offsetWidth;
@@ -90,7 +112,7 @@ export class FlipCountComponent {
     this.width.retarget(
       this.host.nativeElement,
       { width: `${width}px` },
-      { duration: immediate ? 0 : 0.22 },
+      { duration: immediate ? 0 : 0.24 },
     );
   }
 
@@ -99,11 +121,16 @@ export class FlipCountComponent {
     this.outgoing.cancel();
     this.busy = false;
     this.current = this.latest;
-    this.face(this.slot).textContent = this.current;
-    this.face(this.slot).style.cssText = 'opacity: 1; transform: none';
-    this.face(this.slot).setAttribute('aria-hidden', 'false');
-    this.face(1 - this.slot).style.opacity = '0';
-    this.face(1 - this.slot).setAttribute('aria-hidden', 'true');
+    const active = this.face(this.slot);
+    const inactive = this.face(1 - this.slot);
+    active.textContent = this.current;
+    active.style.opacity = '1';
+    active.style.transform = 'none';
+    active.style.transformOrigin = 'center bottom';
+    active.setAttribute('aria-hidden', 'false');
+    inactive.style.opacity = '0';
+    inactive.style.transform = 'none';
+    inactive.setAttribute('aria-hidden', 'true');
     this.resize(this.current, true);
   }
 
@@ -111,23 +138,31 @@ export class FlipCountComponent {
     if (this.busy || this.current === this.latest) return;
     this.busy = true;
     const target = this.latest;
+    const fromNum = this.numericValue(this.current ?? '');
+    const toNum = this.numericValue(target);
+    const angle =
+      fromNum !== null && toNum !== null && toNum < fromNum ? -90 : 90;
+    const heightPx = this.roundedHeight();
     const old = this.face(this.slot);
     const next = this.face(1 - this.slot);
     next.textContent = target;
-    next.style.cssText = 'opacity: 0; transform: rotateX(-90deg)';
+    next.style.opacity = '0';
+    next.style.transformOrigin = cubeOrigin(angle, 'in');
+    old.style.transformOrigin = cubeOrigin(angle, 'out');
+    next.style.transform = cubeFace(angle, 'in', heightPx);
     next.setAttribute('aria-hidden', 'false');
     old.setAttribute('aria-hidden', 'true');
     this.resize(target, false);
     this.outgoing.retarget(
       old,
-      { opacity: '0', transform: 'rotateX(90deg)' },
-      { duration: 0.22 },
+      { opacity: '0', transform: cubeFace(angle, 'out', heightPx) },
+      { duration: 0.24 },
     );
     this.incoming.retarget(
       next,
       { opacity: '1', transform: 'none' },
       {
-        duration: 0.22,
+        duration: 0.24,
         onComplete: () => {
           this.current = target;
           this.slot = 1 - this.slot;

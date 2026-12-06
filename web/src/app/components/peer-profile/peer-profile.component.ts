@@ -590,6 +590,7 @@ export class PeerProfileComponent {
     this.route.popupDlg(
       PopupType.CONFIRM,
       {
+        icon: AppIconType.PERSON_REMOVE,
         titleKey: 'chat.unfriendConfirmTitle',
         messageKey: 'chat.unfriendConfirmBody',
         confirmKey: 'chat.menuUnfriend',
@@ -597,7 +598,7 @@ export class PeerProfileComponent {
         danger: true,
       },
       (result) => {
-        if (!result) return;
+        if (result?.action !== 'confirm') return;
         void this.finishRemoveFriend(trd);
       },
     );

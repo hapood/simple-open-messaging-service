@@ -13,9 +13,11 @@
         [style]="{ width: '28px', height: '28px' }"
       ></app-icon>
       @if (otherUnreadCount() > 0) {
-        <span class="back-unread" aria-hidden="true">{{
-          otherUnreadLabel()
-        }}</span>
+        <app-unread-count
+          class="back-unread"
+          [value]="otherUnreadLabel()"
+          aria-hidden="true"
+        />
       }
     </button>
   }
@@ -31,11 +33,7 @@
   } @else {
     <div class="msg-title">
       <span class="msg-title-line">
-        <app-text-face
-          class="msg-title-text"
-          [text]="title()"
-          [identity]="presentationIdentity()"
-        />
+        <span class="msg-title-text">{{ title() }}</span>
         @if (groupMemberCount(); as count) {
           <span
             class="group-member-count"
@@ -74,8 +72,6 @@
         [failedCount]="taskSummary().failedCount"
         [unavailable]="taskSummary().unavailable"
         [uploadCount]="taskSummary().uploadCount"
-        [publishedSeq]="taskSummary().publishedSeq"
-        [previewSeq]="taskSummary().previewSeq"
         (openPanel)="openSendingTasks()"
       />
     </div>

@@ -1,5 +1,5 @@
 <section
-  class="ud-panel"
+  class="tp-panel"
   [attr.aria-label]="'transfer.detailsTitle' | transloco"
 >
   <app-page-header
@@ -7,176 +7,216 @@
     (back)="close()"
   />
 
-  <div class="ud-body">
-    <p class="ud-summary">
-      {{ 'transfer.detailsThreadSummary' | transloco: { count: taskCount() } }}
-    </p>
-    @if (messages().length) {
-      <section class="ud-group">
-        <div class="ud-grid">
-          @for (task of messages(); track task.task.clientMessageId) {
-            <article
-              class="ud-item"
-              [class.ud-item--failed]="task.execution.phase === 'failed'"
-            >
-              <div class="ud-message-preview">{{ messagePreview(task) }}</div>
-              <span
-                class="ud-state"
-                [class.ud-state--failed]="task.execution.phase === 'failed'"
-              >
-                {{
-                  (task.execution.phase === 'failed'
-                    ? 'transfer.messageFailed'
-                    : 'transfer.messageSending'
-                  ) | transloco
-                }}
-              </span>
-              @let cid = task.task.clientMessageId;
-              <div class="ud-message-actions">
-                @if (task.execution.phase === 'failed') {
-                  <button
-                    type="button"
-                    [disabled]="messageActionPending().has(cid)"
-                    (click)="actOnMessage(cid, 'retry')"
-                  >
-                    {{ 'transfer.retry' | transloco }}
-                  </button>
-                }
-                <button
-                  type="button"
-                  [disabled]="messageActionPending().has(cid)"
-                  (click)="actOnMessage(cid, 'cancel')"
-                >
-                  {{ 'transfer.cancel' | transloco }}
-                </button>
-              </div>
-              @if (messageActionFailed().has(cid)) {
-                <span role="status">{{
-                  'transfer.taskActionFailed' | transloco
-                }}</span>
-              }
-            </article>
+  @if (presentedRows().length > 0) {
+    <div class="tp-summary-bar" role="status" aria-live="polite">
+      <div class="tp-summary-metrics">
+        @if (failedCount() > 0) {
+          <span class="tp-failed-pill">
+            <span class="tp-failed-pill__dot" aria-hidden="true"></span>
+            {{ 'transfer.failedCount' | transloco: { count: failedCount() } }}
+          </span>
+        }
+        <span class="tp-summary-text">
+          {{
+            'transfer.remainingCount' | transloco: { count: remainingCount() }
+          }}
+          @if (totalSpeedText(); as speed) {
+            <span> · {{ speed }}</span>
           }
-        </div>
-      </section>
-    }
-    @if (uploads().length) {
-      <section class="ud-group">
-        <div class="ud-grid">
-          @for (task of uploads(); track task.clientMessageId) {
-            <article
-              class="ud-item"
-              [class.ud-item--failed]="task.status === 'failed'"
-            >
-              <div class="ud-preview">
-                @if (previewUrl(task.clientMessageId); as url) {
-                  <img [src]="url" alt="" />
-                } @else {
-                  <span
-                    class="ud-file-icon ud-file-icon--{{ category(task.name) }}"
-                    aria-hidden="true"
-                  >
-                    <svg viewBox="0 0 24 24">
-                      @if (category(task.name) === 'unknown') {
-                        <path
-                          d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"
-                        />
-                        <path d="M14 3v5h5" />
-                        <path d="M10 11a2 2 0 1 1 3.3 1.5c-.8.6-1.3 1-1.3 2" />
-                        <path d="M12 18h.01" />
-                      } @else {
-                        <path
-                          d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"
-                        />
-                        <path d="M14 3v5h5" />
-                      }
-                    </svg>
-                    <span>{{ ext(task.name) }}</span>
-                  </span>
-                }
-              </div>
-              <div class="ud-copy">
-                <strong [title]="task.name">{{ task.name }}</strong>
-                @if (task.status === 'failed' && task.failure) {
-                  <span class="ud-state ud-state--failed" role="status">{{
-                    task.failure
-                  }}</span>
-                }
+        </span>
+      </div>
+
+      @if (failedCount() >= 2) {
+        <button
+          type="button"
+          mat-button
+          class="tp-summary-action"
+          (click)="retryAllFailed()"
+        >
+          {{ 'transfer.retryAll' | transloco }}
+        </button>
+      }
+    </div>
+
+    <cdk-virtual-scroll-viewport
+      class="tp-viewport"
+      role="list"
+      [itemSize]="rowHeight"
+      [minBufferPx]="320"
+      [maxBufferPx]="640"
+    >
+      <div
+        *cdkVirtualFor="
+          let task of presentedRows();
+          trackBy: trackRow;
+          templateCacheSize: 0
+        "
+        class="tp-slot"
+        role="listitem"
+      >
+        <article
+          class="tp-row"
+          [attr.data-transfer-id]="task.clientMessageId"
+          [attr.data-transfer-exiting]="task.exiting ? 'true' : null"
+          [class.tp-row--failed]="task.status === 'failed' && !task.exiting"
+          [class.tp-row--exiting-complete]="task.exiting === 'complete'"
+          [class.tp-row--exiting-dismiss]="task.exiting === 'dismiss'"
+        >
+          <div class="tp-leading">
+            <div class="tp-leading__surface">
+              @if (task.kind === 'message') {
                 <span
-                  class="ud-state"
-                  [class.ud-state--failed]="task.status === 'failed'"
-                >
-                  @if (task.status === 'failed') {
-                    {{ 'transfer.uploadFailed' | transloco }}
-                  } @else {
-                    {{ progressText(task) }}
-                    @if (task.status === 'uploading') {
-                      <span class="ud-speed"> · {{ speedText(task) }}</span>
-                    }
-                  }
-                </span>
-                <span
-                  class="ud-progress"
-                  role="progressbar"
-                  aria-valuemin="0"
-                  aria-valuemax="100"
-                  [attr.aria-valuenow]="progress(task)"
-                >
-                  <span [style.width.%]="progress(task)"></span>
-                </span>
-              </div>
-              @if (messageActionFailed().has(task.clientMessageId)) {
-                <span role="status">{{
-                  'transfer.taskActionFailed' | transloco
-                }}</span>
-              }
-              <div class="ud-actions">
-                @if (task.status === 'failed') {
-                  <button
-                    type="button"
-                    class="ud-action ud-action--retry"
-                    (click)="retry(task)"
-                    [attr.aria-label]="'transfer.retry' | transloco"
-                  >
-                    <svg viewBox="0 0 24 24">
-                      <path d="M20 11a8 8 0 10-2.34 5.66M20 4v7h-7" />
-                    </svg>
-                  </button>
-                }
-                @if (canSendCompleted(task)) {
-                  <button
-                    type="button"
-                    class="ud-action ud-action--send-done"
-                    (click)="sendCompleted(task)"
-                    [attr.aria-label]="'transfer.sendCompleted' | transloco"
-                  >
-                    <svg viewBox="0 0 24 24">
-                      <path d="M5 12h10" />
-                      <path d="M11 6l6 6-6 6" />
-                    </svg>
-                  </button>
-                }
-                <button
-                  type="button"
-                  class="ud-action"
-                  (click)="cancel(task)"
-                  [disabled]="messageActionPending().has(task.clientMessageId)"
-                  [attr.aria-label]="'transfer.cancel' | transloco"
+                  class="tp-type-badge tp-type-badge--message"
+                  aria-hidden="true"
                 >
                   <svg viewBox="0 0 24 24">
-                    <path d="M6 6l12 12M18 6L6 18" />
+                    <path
+                      d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"
+                    />
+                  </svg>
+                </span>
+              } @else if (previewUrl(task.clientMessageId); as url) {
+                <img [src]="url" alt="" />
+              } @else {
+                <span
+                  class="tp-type-badge tp-type-badge--{{
+                    category(task.primaryFileName)
+                  }}"
+                  aria-hidden="true"
+                >
+                  <svg viewBox="0 0 24 24">
+                    <path
+                      d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"
+                    />
+                    <path d="M14 3v5h5" />
+                  </svg>
+                  <span class="tp-type-badge__ext">{{
+                    ext(task.primaryFileName)
+                  }}</span>
+                </span>
+              }
+            </div>
+
+            @if (task.exiting === 'complete') {
+              <span class="tp-corner-tag tp-corner-tag--done" aria-hidden="true"
+                >✓</span
+              >
+            } @else if (task.status === 'failed') {
+              <span
+                class="tp-corner-tag tp-corner-tag--error"
+                aria-hidden="true"
+                >!</span
+              >
+            } @else if (task.fileCount > 1) {
+              <span class="tp-corner-tag" aria-hidden="true"
+                >+{{ task.fileCount - 1 }}</span
+              >
+            }
+          </div>
+
+          <div class="tp-main">
+            <div class="tp-title-row">
+              <strong class="tp-title" [title]="task.name">{{
+                task.name
+              }}</strong>
+            </div>
+
+            <div class="tp-meta-row">
+              <span
+                class="tp-meta-primary"
+                [class.tp-meta-primary--failed]="
+                  (task.status === 'failed' ||
+                    messageActionFailed().has(task.clientMessageId)) &&
+                  task.exiting !== 'complete'
+                "
+                [class.tp-meta-primary--done]="task.exiting === 'complete'"
+                [title]="subtitleText(task)"
+                role="status"
+              >
+                {{ subtitleText(task) }}
+              </span>
+              @if (
+                task.kind === 'attachment' &&
+                task.size > 0 &&
+                task.status !== 'failed' &&
+                !task.exiting
+              ) {
+                <span class="tp-meta-secondary">{{ progress(task) }}%</span>
+              }
+            </div>
+
+            <div
+              class="tp-progress-slot"
+              [class.tp-progress-slot--failed]="
+                task.status === 'failed' && task.exiting !== 'complete'
+              "
+              [class.tp-progress-slot--done]="task.exiting === 'complete'"
+            >
+              <mat-progress-bar
+                [mode]="isIndeterminate(task) ? 'indeterminate' : 'determinate'"
+                [value]="progress(task)"
+                [attr.aria-label]="task.name"
+              />
+            </div>
+          </div>
+
+          <div class="tp-actions">
+            @if (!task.exiting) {
+              @if (task.status === 'failed') {
+                <button
+                  type="button"
+                  mat-icon-button
+                  class="tp-icon-btn tp-icon-btn--retry"
+                  [disabled]="messageActionPending().has(task.clientMessageId)"
+                  (click)="retry(task)"
+                  [attr.aria-label]="'transfer.retry' | transloco"
+                >
+                  <svg viewBox="0 0 24 24">
+                    <path d="M20 11a8 8 0 1 0-2.34 5.66" />
+                    <path d="M20 4v7h-7" />
                   </svg>
                 </button>
-              </div>
-            </article>
-          }
-        </div>
-      </section>
-    } @else if (!messages().length) {
-      <div class="ud-empty">
-        <span aria-hidden="true">✓</span>
-        <strong>{{ 'transfer.noActiveUploads' | transloco }}</strong>
+              }
+              @if (canSendCompleted(task)) {
+                <button
+                  type="button"
+                  mat-icon-button
+                  class="tp-icon-btn"
+                  [disabled]="messageActionPending().has(task.clientMessageId)"
+                  (click)="sendCompleted(task)"
+                  [attr.aria-label]="'transfer.sendCompleted' | transloco"
+                >
+                  <svg viewBox="0 0 24 24">
+                    <path d="M5 12h10" />
+                    <path d="M11 6l6 6-6 6" />
+                  </svg>
+                </button>
+              }
+              <button
+                type="button"
+                mat-icon-button
+                class="tp-icon-btn tp-icon-btn--danger"
+                [disabled]="messageActionPending().has(task.clientMessageId)"
+                (click)="cancel(task)"
+                [attr.aria-label]="'transfer.cancel' | transloco"
+              >
+                <svg viewBox="0 0 24 24">
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+            }
+          </div>
+        </article>
       </div>
-    }
-  </div>
+    </cdk-virtual-scroll-viewport>
+  } @else {
+    <div class="tp-empty">
+      <span class="tp-empty__badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24">
+          <path d="M20 6L9 17l-5-5" />
+        </svg>
+      </span>
+      <strong>{{ 'transfer.noActiveUploads' | transloco }}</strong>
+    </div>
+  }
 </section>

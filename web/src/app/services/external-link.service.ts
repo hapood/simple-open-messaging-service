@@ -1,4 +1,5 @@
 import { inject, Injectable, Injector } from '@angular/core';
+import { AppIconType } from '../components/icon/model';
 import { openExternalUrl } from './runtime';
 
 /** Navigation policy is separate from the wire format: arbitrary URI schemes can be shown in messages. */
@@ -39,13 +40,14 @@ export class ExternalLinkService {
     this.injector.get(RouteService).popupDlg(
       PopupType.CONFIRM,
       {
+        icon: AppIconType.OPEN_IN_NEW,
         titleKey: 'linkCard.externalSchemeTitle',
         messageKey: 'linkCard.externalSchemePrompt',
         messageParams: { scheme: new URL(url).protocol.slice(0, -1), url },
         confirmKey: 'linkCard.open',
       },
       (result) => {
-        if (result === true)
+        if (result?.action === 'confirm')
           void openExternalUrl(url).catch((error) =>
             console.error('[external-link] Failed to open URL', error),
           );

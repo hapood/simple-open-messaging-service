@@ -1,6 +1,7 @@
 @use '../row-base' as *;
 .contact-card {
   width: 280px;
+  max-width: 100%;
   display: block;
   padding: 0;
   overflow: hidden;
@@ -24,21 +25,21 @@
 .contact-card-body {
   display: flex;
   align-items: center;
-  gap: 12px;
-  height: 76px;
+  gap: 10px;
+  height: 62px;
   box-sizing: border-box;
-  padding: 10px 12px;
+  padding: 10px 10px 8px;
 }
 .contact-card-body app-snapshot-avatar {
-  width: 48px;
-  height: 48px;
-  flex: 0 0 48px;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
 }
 .contact-card-copy {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 .contact-card-recommend {
   overflow: hidden;
@@ -50,8 +51,8 @@
 }
 .contact-card-name {
   overflow: hidden;
-  font-size: 15px;
-  line-height: 20px;
+  font-size: 14px;
+  line-height: 18px;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;

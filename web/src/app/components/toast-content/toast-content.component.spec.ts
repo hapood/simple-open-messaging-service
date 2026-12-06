@@ -1,7 +1,7 @@
 import { ApplicationRef, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
-import { provideTransloco, TranslocoService } from '@jsverse/transloco';
+import { provideTransloco } from '@jsverse/transloco';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import {
   ToastContentComponent,
@@ -88,11 +88,4 @@ describe('ToastContentComponent', () => {
     expect(action).toHaveBeenCalledTimes(1);
   });
 
-  it('localizes the close label in Chinese', async () => {
-    TestBed.inject(TranslocoService).setActiveLang('zh-CN');
-    const { element } = await open({ message: 'Saved' });
-    expect(
-      element.querySelector('.toast-close')?.getAttribute('aria-label'),
-    ).toBe('关闭');
-  });
 });

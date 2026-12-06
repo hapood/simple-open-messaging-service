@@ -4,7 +4,7 @@ import { scan } from 'rxjs';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { DownloadService, reduceDownloadTasks, type DownloadTask } from '../../services/download.service';
 import { isTauri } from '../../services/runtime';
-import { PopupType, RouteService } from '../../services/route.service';
+import { RouteService } from '../../services/route.service';
 
 @Component({
   selector: 'app-download-button',
@@ -38,5 +38,7 @@ export class DownloadButtonComponent {
   private readonly downloads = inject(DownloadService);
   private readonly tasks = toSignal(this.downloads.watchAll().pipe(scan(reduceDownloadTasks, [] as readonly DownloadTask[])), { initialValue: [] });
   readonly active = computed(() => this.tasks().some(task => task.phase === 'downloading'));
-  open(): void { if (this.native) this.route.popupDlg(PopupType.DOWNLOAD_DETAIL, {}); }
+  open(): void {
+    if (this.native) this.route.openDownloads();
+  }
 }

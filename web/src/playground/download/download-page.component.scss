@@ -1,0 +1,257 @@
+:host {
+  display: block;
+}
+
+.download {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 40px 28px 64px;
+  color: var(--app-text);
+  font-size: 14px;
+  line-height: 20px;
+  box-sizing: border-box;
+}
+
+.download-hero {
+  margin-bottom: 36px;
+}
+
+.eyebrow {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 16px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--app-text-muted);
+  margin-bottom: 12px;
+}
+
+.download-hero h1 {
+  font-size: 36px;
+  line-height: 44px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin: 0 0 12px;
+  color: var(--app-text);
+}
+
+.download-lead {
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--app-text-muted);
+  margin: 0;
+  max-width: 520px;
+}
+
+.section-title {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  margin: 0 0 14px;
+  color: var(--app-text);
+}
+
+.platform-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.platform-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
+  box-sizing: border-box;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
+
+  &:hover {
+    border-color: var(--app-border-strong);
+  }
+
+  &--recommended {
+    border-color: var(--app-action-primary);
+    background: color-mix(
+      in srgb,
+      var(--app-action-primary) 5%,
+      var(--app-surface)
+    );
+  }
+}
+
+.recommended-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 8px;
+  height: 20px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--app-action-primary) 14%, transparent);
+  color: var(--app-action-primary);
+  font-size: 11px;
+  line-height: 20px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.platform-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.platform-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.platform-name {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.platform-desc {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--app-text-muted);
+}
+
+.download-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 14px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border-strong);
+  background: var(--app-bg);
+  color: var(--app-text);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  text-decoration: none;
+  flex-shrink: 0;
+  box-sizing: border-box;
+
+  &:hover {
+    border-color: var(--app-action-primary);
+    color: var(--app-action-primary);
+  }
+}
+
+.releases-note {
+  margin: 0 0 40px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--app-text-muted);
+
+  a {
+    color: var(--app-action-primary);
+    text-decoration: none;
+    font-weight: 500;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+}
+
+.deploy-card {
+  padding: 20px 22px;
+  border-radius: 14px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
+  box-sizing: border-box;
+}
+
+.deploy-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.deploy-subtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--app-text-muted);
+}
+
+.copy-btn {
+  padding: 4px 12px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  background: var(--app-bg);
+  color: var(--app-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+
+  &:hover {
+    background: var(--app-hover);
+  }
+}
+
+.command-box {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--app-border);
+  background: var(--app-bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--app-text);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.deploy-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  font-size: 13px;
+  line-height: 20px;
+
+  a {
+    color: var(--app-action-primary);
+    text-decoration: none;
+    font-weight: 500;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+}
+
+@media (max-width: 720px) {
+  .download {
+    padding: 28px 20px 48px;
+  }
+
+  .download-hero h1 {
+    font-size: 28px;
+    line-height: 36px;
+  }
+
+  .platform-grid {
+    grid-template-columns: 1fr;
+  }
+}

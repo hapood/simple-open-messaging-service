@@ -412,7 +412,7 @@ $dark-theme: mat.define-theme(
  * The <mat-select> panel renders in the global CDK overlay (outside any
  * component's view encapsulation), so this can't live in component SCSS. MDC
  * ships `.mat-mdc-option .mdc-list-item__primary-text { white-space: normal }`,
- * i.e. options wrap by default — which let "简体中文" break across two lines.
+ * i.e. options wrap by default — which let CJK labels break across two lines.
  * Material menus treat each item as single-line, so we override to nowrap.
  * Scoped by panelClass ("lang-panel") on AuthToolbarComponent's select so it
  * only affects this one dropdown, not every select in the app. The panel's
@@ -466,7 +466,9 @@ $dark-theme: mat.define-theme(
   --pswp-root-z-index: 0;
 }
 
-.soms-gallery-pswp .pswp__top-bar {
+.soms-gallery-pswp .pswp__top-bar,
+.soms-gallery-pswp .pswp__preloader,
+.soms-gallery-pswp .pswp__error-msg {
   display: none;
 }
 
@@ -583,8 +585,8 @@ body {
   text-align: center;
 }
 
-// Database theme resolution completes before application content is allowed to paint.
-html[data-theme-pending] app-root {
+// Keep the static logo visible while the database theme is being resolved.
+html[data-theme-pending] app-root > :not(.app-splash) {
   visibility: hidden;
 }
 
@@ -593,40 +595,14 @@ html[data-theme-pending] app-root {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  height: 100vh;
-  background: radial-gradient(
-      circle at 50% 42%,
-      color-mix(in srgb, var(--app-brand-soft) 42%, transparent),
-      transparent 32%
-    ),
-    var(--app-surface);
+  position: fixed;
+  inset: 0;
+  background: var(--app-bg);
 }
 .app-splash__mark {
   display: block;
-  width: 80px;
-  height: 80px;
-}
-.app-splash__spinner {
-  margin-top: 8px;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  border: 3px solid var(--app-border);
-  border-top-color: var(--app-text-muted);
-  animation: app-splash-spin 0.8s linear infinite;
-}
-.app-splash__word {
-  font-size: 28px;
-  line-height: 34px;
-  font-weight: 700;
-  letter-spacing: 2px;
-  color: var(--app-text);
-}
-@keyframes app-splash-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  width: 96px;
+  height: 96px;
 }
 /* Message selection belongs to the virtual-row host, outside each dynamically-created component's
  * emulated style scope. Keep the highlight height-neutral so the scroller's measurements remain exact. */

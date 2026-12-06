@@ -1,4 +1,5 @@
 import { Injectable, Injector, inject } from '@angular/core';
+import { AppIconType } from '../components/icon/model';
 import type { LogoutDecision, UnconfirmedLogout } from './session/logout-operation';
 
 /** Two explicit actions; dismissal never authorizes credential deletion. */
@@ -12,6 +13,7 @@ export class LogoutDecisionService {
       this.injector.get(RouteService).popupDlg(
         PopupType.CONFIRM,
         {
+          icon: AppIconType.ERROR_OUTLINE,
           titleKey: 'auth.logoutDecision.title',
           messageKey: outcome.status === 'timedOut'
             ? 'auth.logoutDecision.timeout' : 'auth.logoutDecision.failed',
@@ -19,8 +21,8 @@ export class LogoutDecisionService {
           cancelKey: 'auth.logoutDecision.localOnly',
         },
         (result) => {
-          if (result === true) resolve('retry');
-          else if (result === false) resolve('localOnly');
+          if (result?.action === 'confirm') resolve('retry');
+          else if (result?.action === 'secondary') resolve('localOnly');
           else reject(new Error('Logout decision interrupted; credentials retained'));
         },
         { disableClose: true },

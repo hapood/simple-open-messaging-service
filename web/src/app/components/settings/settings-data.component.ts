@@ -12,6 +12,7 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { LocalDataManagementService } from '../../services/local-data-management.service';
 import { PopupType, RouteService } from '../../services/route.service';
 import { ToastService } from '../../services/toast.service';
+import { AppIconType } from '../icon/model';
 
 @Component({
   selector: 'app-settings-data',
@@ -107,13 +108,14 @@ export class SettingsDataComponent implements OnInit {
     this.route.popupDlg(
       PopupType.CONFIRM,
       {
+        icon: AppIconType.TRASH,
         titleKey: 'settings.clearChatCache',
         messageKey: 'settings.clearChatCacheConfirm',
         confirmKey: 'settings.clearChatCacheAction',
         danger: true,
       },
       (confirmed) => {
-        if (confirmed) void this.clearCache();
+        if (confirmed?.action === 'confirm') void this.clearCache();
       },
     );
   }

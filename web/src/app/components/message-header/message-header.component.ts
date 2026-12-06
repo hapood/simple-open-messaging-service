@@ -1,4 +1,5 @@
 import { SendingTaskIndicatorComponent } from './sending-task-indicator.component';
+import { UnreadCountComponent } from '../unread-count/unread-count.component';
 import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
 import { TextFaceComponent } from '../text-face/text-face.component';
 import {
@@ -40,6 +41,7 @@ import { currentGroupAnnouncement } from '../../services/group-announcement';
     MessageSearchComponent,
     SendingTaskIndicatorComponent,
     TextFaceComponent,
+    UnreadCountComponent,
   ],
   templateUrl: './message-header.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,

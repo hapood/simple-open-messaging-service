@@ -245,6 +245,11 @@ app-chat-input.msg-composer--dialog-hidden {
   align-items: center;
   justify-content: center;
   gap: 4px;
+  line-height: 0;
+  svg {
+    display: block;
+    flex: 0 0 22px;
+  }
   padding: 0 11px;
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-pill);
@@ -283,20 +288,8 @@ app-chat-input.msg-composer--dialog-hidden {
 }
 
 .msg-latest-count {
-  min-width: 18px;
-  height: 18px;
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 5px;
-  border-radius: var(--app-radius-pill);
-  background: var(--app-brand);
-  color: #fff;
-  font-size: 11px;
-  line-height: 18px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+  align-self: center;
 }
 
 @keyframes msg-latest-enter {

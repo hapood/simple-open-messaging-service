@@ -106,6 +106,7 @@
 }
 
 .msg-col {
+  min-width: 0;
   max-width: min(76%, 560px);
   display: flex;
   flex-direction: column;

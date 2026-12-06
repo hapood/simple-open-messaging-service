@@ -1,6 +1,5 @@
 // Pre-paint bootstrap, loaded synchronously from <head> BEFORE the stylesheet and Angular boot, so the
-// system fallback follows the OS theme + browser language. Application content stays hidden until
-// prepareTheme reads async IndexedDB/SQLite preferences and resolves the theme BEFORE Angular starts.
+// system theme and browser language. The first screen does not wait for stored preferences.
 // 'self' script (not inline) so the somsapp:// CSP `script-src 'self'` admits it without a nonce or
 // 'unsafe-inline' — an inline <script> here is blocked by that policy. Classic (no defer/type=module) so
 // it executes during head parsing, before <body> paints. Angular's ThemeService / LanguageService

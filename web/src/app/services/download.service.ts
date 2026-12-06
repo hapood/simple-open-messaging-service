@@ -190,18 +190,25 @@ export class DownloadService {
     this.remove(id);
   }
 
-  dismiss(id: string): void {
-    if (!this.executions.has(id)) {
-      this.remove(id);
-      void this.records?.removeDownloadRecord(id);
+  async dismiss(id: string, deleteFile = false): Promise<void> {
+    if (this.executions.has(id)) return;
+    this.remove(id);
+    await this.records?.removeDownloadRecord(id, deleteFile);
+  }
+
+  async open(id: string): Promise<void> {
+    const task = this.tasks.get(id);
+    if (!task || task.phase !== 'completed') {
+      throw new Error('Download is not completed');
     }
+    if (!this.records) {
+      throw new Error('Download storage unavailable');
+    }
+    await this.records.openDownloadRecord(id);
   }
 
   async clearHistory(deleteFiles: boolean): Promise<void> {
-    const contentUris = await this.records?.clearDownloadRecords(deleteFiles) ?? [];
-    if (deleteFiles) {
-      for (const uri of contentUris) window.SomsMedia?.deleteSaved?.(uri);
-    }
+    await this.records?.clearDownloadRecords(deleteFiles);
     for (const [id, task] of [...this.tasks]) {
       if (task.phase === 'completed' || task.phase === 'failed') this.remove(id);
     }

@@ -135,17 +135,6 @@ app-user-identity-label {
 }
 .unread-badge {
   flex: 0 0 auto;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 10px;
-  background: var(--app-unread);
-  color: var(--app-on-unread);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 20px;
-  text-align: center;
-  box-sizing: border-box;
   opacity: 0;
   transform: scale(0.6);
   transition:
@@ -155,11 +144,6 @@ app-user-identity-label {
     opacity: 1;
     transform: scale(1);
   }
-}
-.muted .unread-badge {
-  background: var(--app-bg-muted);
-  color: var(--app-text-muted);
-  box-shadow: inset 0 0 0 1px var(--app-border-strong);
 }
 .pin-corner-badge {
   position: absolute;

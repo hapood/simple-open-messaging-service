@@ -167,6 +167,8 @@ import {
 } from '../../services/profile-store.service';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import { namespaceDisplayDomain } from '../../services/profile-namespace-domain';
+import { AppIconType } from '../icon/model';
+import { UnreadCountComponent } from '../unread-count/unread-count.component';
 import {
   PopupType,
   RouteService,
@@ -244,6 +246,7 @@ let nativeComposerContextSequence = Date.now() * 1000;
     ChatboxPopupComponent,
     DemandAvatarComponent,
     SnapshotAvatarComponent,
+    UnreadCountComponent,
     TranslocoModule,
   ],
   templateUrl: './friend-message.component.html',
@@ -1967,6 +1970,7 @@ export class MessageThreadComponent implements OnDestroy {
     this.route.popupDlg(
       PopupType.CONFIRM,
       {
+        icon: withdraw ? AppIconType.UNDO : AppIconType.REPORT,
         titleKey: withdraw
           ? 'chat.withdrawConfirmTitle'
           : 'chat.reportConfirmTitle',
@@ -1977,8 +1981,8 @@ export class MessageThreadComponent implements OnDestroy {
         cancelKey: 'common.cancel',
         danger: withdraw,
       },
-      (ok) => {
-        if (!ok) return;
+      (result) => {
+        if (result?.action !== 'confirm') return;
         if (withdraw) this.withdrawMessage(threadId, seq);
         else this.reportMessage(threadId, seq);
       },
@@ -2321,6 +2325,7 @@ export class MessageThreadComponent implements OnDestroy {
       this.route.popupDlg(
         PopupType.CONFIRM,
         {
+          icon: AppIconType.ATTACHMENTS,
           titleKey: 'chat.multiSend.title',
           messageKey: 'chat.multiSend.message',
           messageParams: { count },
@@ -2328,7 +2333,7 @@ export class MessageThreadComponent implements OnDestroy {
           cancelKey: 'chat.multiSend.separate',
         },
         (result) =>
-          resolve(result === true ? true : result === false ? false : null),
+          resolve(result === undefined ? null : result.action === 'confirm'),
       );
     });
   }

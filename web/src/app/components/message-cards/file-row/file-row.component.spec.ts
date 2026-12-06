@@ -48,6 +48,9 @@ describe('FileRowComponent shared resource presentation', () => {
     await fixture.whenStable();
     const root: HTMLElement = fixture.nativeElement;
     const height = root.offsetHeight;
+    expect(
+      root.querySelector<HTMLElement>('.msg-file-row')?.offsetHeight,
+    ).toBe(62);
     expect(root.querySelector('.msg-file-name')?.textContent).toContain(
       'empty.abc',
     );
@@ -63,7 +66,11 @@ describe('FileRowComponent shared resource presentation', () => {
     expect(observe).toHaveBeenCalledOnce();
     const opened = vi.fn();
     fixture.componentInstance.openFile.subscribe(opened);
-    root.querySelector<HTMLElement>('.msg-file-row')!.click();
+    const trigger = root.querySelector<HTMLButtonElement>(
+      'button.msg-file-row',
+    )!;
+    expect(trigger.type).toBe('button');
+    trigger.click();
     expect(opened).toHaveBeenCalledOnce();
     progress.next({
       status: 'ready',
@@ -74,9 +81,7 @@ describe('FileRowComponent shared resource presentation', () => {
     await fixture.whenStable();
     expect(root.querySelector('.mask')).toBeNull();
     expect(root.offsetHeight).toBe(height);
-    root
-      .querySelector<HTMLElement>('.msg-file-row')!
-      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    trigger.click();
     expect(opened).toHaveBeenCalledTimes(2);
     fixture.destroy();
     expect(progress.observed).toBe(false);

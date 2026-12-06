@@ -102,7 +102,7 @@ export class MotionRailComponent<T> {
           previous.delete(item.key);
           const entry = {
             ...item,
-            x: old?.x ?? x + (this.initialized ? 8 : 0),
+            x: old?.x ?? x,
             targetX: x,
             opacity: old?.opacity ?? (this.initialized ? 0 : 1),
             present: true,
@@ -110,8 +110,6 @@ export class MotionRailComponent<T> {
           x += item.width + gap;
           return entry;
         });
-        for (const item of previous.values())
-          next.push({ ...item, present: false });
         this.targetWidth = items.length ? x - gap + trailing : 0;
         this.rendered.set(next);
         if (!this.initialized || this.preference.matches) this.settle();

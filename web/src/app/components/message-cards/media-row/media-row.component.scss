@@ -10,6 +10,11 @@
   padding-top: var(--chat-timeline-gap-compact-media);
 }
 
+.msg-media-frame {
+  max-width: 100%;
+  min-width: 0;
+}
+
 // Media bubble: media flush to the edge (padding:0). The width is set inline by [style.width.px]=containerW
 // (single media narrows to the cell's computed width; album = full baseW) — no fixed width here, to avoid
 // fighting the inline binding. max-width clamps on narrow screens. When a meta bar is present (single
@@ -42,11 +47,36 @@
 // Compact attachment-card body; the sixth sheet becomes an ellipsis for groups larger than six.
 .msg-gallery-row {
   align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
   box-sizing: border-box;
+  color: inherit;
+  cursor: pointer;
   display: flex;
-  gap: 10px;
+  font: inherit;
+  gap: 8px;
   height: 62px;
+  margin: 0;
+  min-width: 0;
+  outline: none;
   padding: 10px 10px 8px;
+  text-align: start;
+  transition: background-color 120ms ease;
+  width: 100%;
+
+  &:hover {
+    background: color-mix(in srgb, currentColor 6%, transparent);
+  }
+
+  &:active {
+    background: color-mix(in srgb, currentColor 10%, transparent);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--bubble-accent);
+    outline-offset: -2px;
+  }
 }
 
 .msg-gallery-icons {
@@ -61,6 +91,7 @@
   background: var(--app-surface-elevated);
   border: 1px solid var(--app-border);
   border-radius: 7px;
+  box-sizing: border-box;
   color: var(--app-text-muted);
   display: inline-flex;
   flex: 0 0 28px;
@@ -68,6 +99,10 @@
   justify-content: center;
   overflow: hidden;
   position: relative;
+  width: 28px;
+  & + .msg-gallery-icon {
+    margin-left: -10px;
+  }
 }
 
 .msg-gallery-count {
@@ -84,6 +119,14 @@
   font-size: 14px;
   font-weight: 600;
   line-height: 20px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg-gallery-open {
+  flex: 0 0 20px;
 }
 
 // Cell: absolute positioning; height locked to px by layoutAlbum before render.
@@ -103,9 +146,26 @@
   transition:
     left 180ms cubic-bezier(0.22, 1, 0.36, 1),
     width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: center;
+
+  &--enter {
+    animation: album-cell-grow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
 
   @media (prefers-reduced-motion: reduce) {
     transition: none;
+    animation: none;
+  }
+}
+
+@keyframes album-cell-grow {
+  from {
+    opacity: 0;
+    transform: scale(0.28);
+  }
+  to {
+    opacity: 1;
+    transform: none;
   }
 }
 

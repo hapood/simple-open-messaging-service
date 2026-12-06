@@ -4,6 +4,7 @@ import {
   inject,
   OnDestroy,
   ChangeDetectionStrategy,
+  signal,
 } from '@angular/core';
 import { TranslocoService } from '@jsverse/transloco';
 import { formatDateSeparator } from '../date-format';
@@ -19,6 +20,7 @@ import {
 } from '../../../lib/sticky-date';
 import {
   resolveStickyAvatar,
+  prepareStickyAvatar,
   readStickyAvatarIdentity,
   type StickyAvatarResolution,
   type StickyAvatarView,
@@ -48,7 +50,7 @@ export interface ChatboxStickyOverlayElements {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <app-sticky-date-overlay [label]="presentation.date()" />
-    <app-sticky-avatar-overlay [avatar]="presentation.avatar()" />
+    <app-sticky-avatar-overlay [avatar]="presentation.avatar()" [prepared]="preparedAvatar()" />
   `,
 })
 export class ChatboxStickyOverlaysComponent implements OnDestroy {
@@ -56,6 +58,7 @@ export class ChatboxStickyOverlaysComponent implements OnDestroy {
   private readonly transloco = inject(TranslocoService);
   public readonly presentation = inject(ChatSurfacePresentation);
   private readonly unregisterPresentation: () => void;
+  readonly preparedAvatar = signal<StickyAvatarView | null>(null);
   private content?: HTMLElement;
   private hiddenAvatarHead?: HTMLElement;
   private visibleAvatarTail?: HTMLElement;
@@ -71,7 +74,15 @@ export class ChatboxStickyOverlaysComponent implements OnDestroy {
 
   constructor() {
     this.unregisterPresentation = this.presentation.register({
-      stop: () => this.layoutObserver.disconnect(),
+      stop: () => {
+        this.layoutObserver.disconnect();
+        // Preserve outgoing DOM while dropping the live row presentation.
+        const prepared = this.preparedAvatar();
+        if (prepared) {
+          const snapshot = { ...prepared.presentation() };
+          this.preparedAvatar.set({ ...prepared, presentation: () => snapshot });
+        }
+      },
       clear: () => this.clearSource(),
     });
   }
@@ -154,8 +165,11 @@ export class ChatboxStickyOverlaysComponent implements OnDestroy {
         showSelfAvatar,
       );
       const nextAvatar = resolution.view;
+      const prepared = nextAvatar ?? prepareStickyAvatar(rows, visibleTop + 12, containerTop, showSelfAvatar);
+      const preparationChanged = !sameStickyAvatar(this.preparedAvatar(), prepared);
+      if (preparationChanged) this.preparedAvatar.set(prepared);
       const currentAvatar = this.presentation.avatar();
-      if (!sameStickyAvatar(currentAvatar, nextAvatar)) {
+      if (!sameStickyAvatar(currentAvatar, nextAvatar) || preparationChanged) {
         this.presentation.setAvatar(nextAvatar);
         // The natural head/tail classes below are direct, synchronous DOM writes. Commit the overlay input
         // first as well; otherwise head→fixed hides the natural avatar one Angular render before the fixed
@@ -167,6 +181,7 @@ export class ChatboxStickyOverlaysComponent implements OnDestroy {
   }
 
   private clearSource(): void {
+    this.preparedAvatar.set(null);
     this.content
       ?.querySelectorAll<HTMLElement>('.msg-date')
       .forEach((element) => (element.style.opacity = '1'));

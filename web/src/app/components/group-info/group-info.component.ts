@@ -268,14 +268,14 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     this.routeService.popupDlg(
       PopupType.CONFIRM,
       {
+        icon: AppIconType.TRASH,
+        titleKey: 'group.announcementClear',
         messageKey: 'group.announcementClearConfirm',
+        confirmKey: 'group.announcementClear',
         danger: true,
       },
       (confirmed) => {
-        if (
-          confirmed === true ||
-          (typeof confirmed === 'object' && confirmed?.confirmed)
-        )
+        if (confirmed?.action === 'confirm')
           void this.saveAnnouncement(true);
       },
     );
@@ -495,7 +495,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         icon: AppIconType.PERSON_ADMIN,
       },
       (result) => {
-        if (result) this.setRole(m, role);
+        if (result?.action === 'confirm') this.setRole(m, role);
       },
     );
   }
@@ -533,7 +533,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         icon: AppIconType.PERSON_REMOVE,
       },
       (result) => {
-        if (result) this.kick(m);
+        if (result?.action === 'confirm') this.kick(m);
       },
     );
   }
@@ -541,6 +541,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     this.routeService.popupDlg(
       PopupType.CONFIRM,
       {
+        icon: AppIconType.PERSON_ADMIN,
         titleKey: 'group.transferOwner',
         messageKey: 'group.transferOwnerConfirm',
         messageParams: { name: m.name },
@@ -549,7 +550,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         danger: true,
       },
       (result) => {
-        if (result) this.transfer(m);
+        if (result?.action === 'confirm') this.transfer(m);
       },
     );
   }
@@ -599,13 +600,14 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
       this.routeService.popupDlg(
         PopupType.CONFIRM,
         {
+          icon: AppIconType.PERSON_ADMIN,
           titleKey: 'group.leaveOwnerTitle',
           messageKey: 'group.leaveOwnerConfirm',
           confirmKey: 'group.transferIdentity',
           cancelKey: 'common.cancel',
         },
         (result) => {
-          if (!result) return;
+          if (result?.action !== 'confirm') return;
           this.openMemberManager();
         },
       );
@@ -614,6 +616,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     this.routeService.popupDlg(
       PopupType.CONFIRM,
       {
+        icon: AppIconType.LOG_OUT,
         titleKey: 'chat.leaveConfirmTitle',
         messageKey: 'chat.menuLeaveGroupConfirm',
         confirmKey: 'group.leave',
@@ -621,7 +624,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         danger: true,
       },
       (result) => {
-        if (!result) return;
+        if (result?.action !== 'confirm') return;
         void this.leave();
       },
     );
@@ -650,6 +653,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     this.routeService.popupDlg(
       PopupType.CONFIRM,
       {
+        icon: AppIconType.TRASH,
         titleKey: 'group.dissolve',
         messageKey: 'group.dissolveConfirm',
         confirmKey: 'group.dissolve',
@@ -657,7 +661,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         danger: true,
       },
       (result) => {
-        if (!result) return;
+        if (result?.action !== 'confirm') return;
         void this.dissolve();
       },
     );

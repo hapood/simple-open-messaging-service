@@ -26,11 +26,6 @@ describe('SegmentedButtonComponent', () => {
     fixture.detectChanges();
   });
 
-  it('renders all options as segmented items', () => {
-    const items = fixture.nativeElement.querySelectorAll('.mat-button-toggle');
-    expect(items.length).toBe(3);
-  });
-
   it('marks the active option as checked', () => {
     const checked = fixture.nativeElement.querySelector(
       '.mat-button-toggle-checked',

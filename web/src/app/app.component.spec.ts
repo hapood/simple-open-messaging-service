@@ -37,14 +37,12 @@ describe('AppComponent context menu', () => {
   }
 });
 
-describe('native launch route handoff', () => {
+describe('web startup route handoff', () => {
   const originalTauri = window.__TAURI__;
   const originalTauriInternals = window.__TAURI_INTERNALS__;
-  const originalGeneration = window.__SOMS_LAUNCH_GENERATION__;
   afterEach(() => {
     window.__TAURI__ = originalTauri;
     window.__TAURI_INTERNALS__ = originalTauriInternals;
-    window.__SOMS_LAUNCH_GENERATION__ = originalGeneration;
     vi.restoreAllMocks();
   });
 
@@ -65,17 +63,10 @@ describe('native launch route handoff', () => {
         markLaunchReady: vi.fn(),
       },
     };
-    window.__SOMS_LAUNCH_GENERATION__ = 'test-launch';
     window.__TAURI_INTERNALS__ = {};
-    const finish = vi.fn();
-    window.__TAURI__ = {
-      core: {
-        invoke: vi.fn(async (_command, args) => {
-          if ((args?.['update'] as { kind: string }).kind === 'ready') finish();
-          return undefined;
-        }),
-      },
-    };
+    const finish = context.notificationPermission.markLaunchReady;
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    window.__TAURI__ = { core: { invoke } };
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
       queueMicrotask(() => callback(0));
       return 1;
@@ -83,13 +74,13 @@ describe('native launch route handoff', () => {
     const run = () =>
       (
         AppComponent.prototype as unknown as {
-          finishNativeSplashWhenReady: () => Promise<void>;
+          finishWebStartupWhenReady: () => Promise<void>;
         }
-      ).finishNativeSplashWhenReady.call(context);
-    return { context, events, finish, run };
+      ).finishWebStartupWhenReady.call(context);
+    return { context, events, finish, invoke, run };
   }
 
-  it('keeps the native layer until the async initial route completes', async () => {
+  it('keeps the web gate until the async initial route completes', async () => {
     const { context, events, finish, run } = setup('/config', false);
     const ready = run();
     await Promise.resolve();
@@ -102,10 +93,14 @@ describe('native launch route handoff', () => {
   });
 
   it('first-run setup never waits for a remote login config', async () => {
-    const { context, finish, run } = setup('/config');
+    const { context, finish, invoke, run } = setup('/config');
     await run();
     expect(context.config.ensureLoaded).not.toHaveBeenCalled();
+    expect(context.startup.setLaunchMode).toHaveBeenLastCalledWith('ready');
     expect(finish).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('launch_update', {
+      update: { kind: 'ready' },
+    });
   });
 
   it('does not publish readiness after startup has failed', async () => {
@@ -118,7 +113,7 @@ describe('native launch route handoff', () => {
     ).not.toHaveBeenCalled();
   });
 
-  it('closes the Angular gate as well as reporting a presentation failure to native', () => {
+  it('closes the Angular gate and logs the web startup failure', () => {
     const { context } = setup('/config');
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const error = new Error('paint failed');

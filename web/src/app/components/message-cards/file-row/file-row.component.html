@@ -28,14 +28,17 @@
       />
     }
     <div class="msg-bubble msg-card msg-{{ side() }} msg-{{ pos() }} msg-file">
-      <div
+      <button
+        type="button"
         class="msg-file-row"
-        role="button"
-        tabindex="0"
-        [attr.aria-label]="'chat.openFileAria' | transloco"
+        [attr.aria-label]="
+          ('chat.openFileAria' | transloco) +
+          ': ' +
+          media().name +
+          ', ' +
+          sizeText()
+        "
         (click)="openFile.emit()"
-        (keydown.enter)="openFile.emit()"
-        (keydown.space)="$event.preventDefault(); openFile.emit()"
       >
         <span class="msg-file-ico">
           <app-album-media-cell [media]="media()" [compact]="true" />
@@ -61,7 +64,7 @@
             <line x1="12" y1="15" x2="12" y2="3" />
           </svg>
         </span>
-      </div>
+      </button>
 
       <div class="msg-file-footer msg-card-meta msg-{{ side() }}">
         <span class="msg-file-size">{{ sizeText() }}</span>

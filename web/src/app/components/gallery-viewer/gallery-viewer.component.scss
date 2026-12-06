@@ -7,6 +7,8 @@
   overflow: hidden;
   background: #000;
   z-index: 1100;
+  --media-progress: #a8c7fa;
+  --mdc-circular-progress-active-indicator-color: #fff;
 }
 
 .gv-mount {
@@ -239,13 +241,34 @@
   z-index: 2;
 }
 .gv-file-content {
-  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  pointer-events: auto;
   color: white;
   mat-icon {
     width: 72px;
     height: 72px;
     font-size: 72px;
     line-height: 72px;
+  }
+}
+
+.gv-file-download {
+  .gv-file-download__icon {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  &:disabled {
+    cursor: wait;
+    opacity: 0.72;
   }
 }
 .gv-audio-content {
@@ -373,7 +396,8 @@
   stroke-linejoin: round;
 }
 
-.gv-load-button {
+.gv-load-button,
+.gv-file-download {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -414,9 +438,10 @@
 .gv-load-button__size {
   display: inline-flex;
   align-items: center;
-  color: rgba(255, 255, 255, 0.48);
+  color: rgba(255, 255, 255, 0.62);
   font-size: 12px;
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
   line-height: 20px;
 
   &::before {
@@ -429,8 +454,65 @@
   }
 }
 
+.gv-load-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 10px 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(28, 29, 34, 0.88);
+  backdrop-filter: blur(12px);
+  color: #fff;
+  pointer-events: auto;
+}
+
+.gv-load-progress__ring {
+  position: relative;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+}
+
+.gv-load-cancel {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+
+  svg {
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.18);
+  }
+
+  &:focus-visible {
+    outline: 2px solid rgba(255, 255, 255, 0.82);
+    outline-offset: 2px;
+  }
+}
+
 @media (hover: hover) {
-  .gv-load-button:hover {
+  .gv-load-button:hover,
+  .gv-file-download:hover {
     border-color: rgba(255, 255, 255, 0.15);
     background: rgba(255, 255, 255, 0.12);
   }
@@ -443,23 +525,41 @@
   transform: translate(-50%, -50%);
   width: 240px;
   height: 220px;
+  box-sizing: border-box;
+  padding: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
   z-index: 2;
   display: grid;
   place-items: center;
   color: white;
-  background: #181818;
+  background: rgba(28, 29, 34, 0.92);
   --media-ring-size: 96px;
   --media-speed-offset: 56px;
 
   > mat-icon {
-    width: 64px;
-    height: 64px;
-    font-size: 64px;
-    line-height: 64px;
+    width: 48px;
+    height: 48px;
+    font-size: 48px;
+    line-height: 48px;
+    opacity: 0.42;
   }
 
   > button {
     position: absolute;
-    bottom: 0;
+    bottom: 16px;
+    z-index: 1;
+  }
+}
+
+.gv-server-download--failed ::ng-deep .mask {
+  padding-bottom: 44px;
+
+  mat-icon {
+    width: 36px;
+    height: 36px;
+    font-size: 36px;
+    line-height: 36px;
+    color: #ffb4ab;
   }
 }

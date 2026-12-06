@@ -16,36 +16,15 @@ describe('SendingTaskIndicatorComponent', () => {
     });
   });
 
-  it('allows reverse only for a new publication covered by the preview', () => {
+  it('restores preview when suppression hides an active task', () => {
     const fixture = TestBed.createComponent(SendingTaskIndicatorComponent);
-    fixture.componentRef.setInput('publishedSeq', 10);
-    fixture.componentRef.setInput('previewSeq', 10);
+    fixture.componentRef.setInput('bio', 'Last message');
     fixture.componentRef.setInput('messageCount', 1);
     fixture.detectChanges();
-    fixture.componentRef.setInput('publishedSeq', 12);
-    fixture.componentRef.setInput('previewSeq', 11);
-    fixture.detectChanges();
-    expect(fixture.componentInstance.successfulExit()).toBe(false);
-    fixture.componentRef.setInput('previewSeq', 12);
-    fixture.componentRef.setInput('messageCount', 0);
-    fixture.detectChanges();
-    expect(fixture.componentInstance.successfulExit()).toBe(true);
-    fixture.componentRef.setInput('messageCount', 1);
-    fixture.detectChanges();
-    fixture.componentRef.setInput('messageCount', 0);
-    fixture.detectChanges();
-    expect(fixture.componentInstance.successfulExit()).toBe(false);
-  });
-
-  it('does not reverse when suppression hides a successfully caught-up task', () => {
-    const fixture = TestBed.createComponent(SendingTaskIndicatorComponent);
-    fixture.componentRef.setInput('messageCount', 1);
-    fixture.detectChanges();
-    fixture.componentRef.setInput('publishedSeq', 12);
-    fixture.componentRef.setInput('previewSeq', 12);
     fixture.componentRef.setInput('suppressed', true);
     fixture.detectChanges();
-    expect(fixture.componentInstance.successfulExit()).toBe(false);
+    expect(fixture.componentInstance.visible()).toBe(false);
+    expect(fixture.nativeElement.querySelector('.text[aria-hidden="false"]')?.textContent).toBe('Last message');
   });
 
   it('retargets the same SVG between spinner and circle-X without numeric sending counters', () => {

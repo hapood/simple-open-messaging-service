@@ -74,7 +74,7 @@ describe('MediaFileProgressService', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it('observes the digest stream independently and closes on readiness without a completion query', async () => {
+  it('multicasts concurrent observations of the same digest stream and closes on readiness', async () => {
     const sources: ReadableStreamDefaultController<Uint8Array>[] = [];
     const cancels: Array<ReturnType<typeof vi.fn>> = [];
     const fetch = vi.fn((_url: string, _init?: RequestInit) => {
@@ -97,11 +97,11 @@ describe('MediaFileProgressService', () => {
     const first = service.observe(media).subscribe();
     const second = service.observe(media).subscribe(next);
     await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetch).toHaveBeenCalledTimes(1);
     first.unsubscribe();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(cancels[0]).toHaveBeenCalledOnce();
-    expect(cancels[1]).not.toHaveBeenCalled();
-    sources[1].enqueue(
+    expect(cancels[0]).not.toHaveBeenCalled();
+    sources[0].enqueue(
       new TextEncoder().encode(
         'event: MEDIA_FILE_DOWNLOAD_PROGRESS\ndata: {"status":"ready","loaded":100,"total":100,"bytesPerSecond":null}\n\n',
       ),
@@ -114,11 +114,18 @@ describe('MediaFileProgressService', () => {
       bytesPerSecond: null,
     });
     expect(second.closed).toBe(true);
-    expect(cancels[1]).toHaveBeenCalledOnce();
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(cancels[0]).toHaveBeenCalledOnce();
     expect(fetch.mock.calls[0][0]).toBe(
       '/api/v1/message/media-file-progress?threadId=7&seq=8&digest=' +
         'a'.repeat(64),
     );
+
+    // A fresh subscription after completion opens a new stream cleanly.
+    const third = service.observe(media).subscribe();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    third.unsubscribe();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(cancels[1]).toHaveBeenCalledOnce();
   });
 });

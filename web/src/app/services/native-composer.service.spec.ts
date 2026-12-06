@@ -59,6 +59,7 @@ describe('NativeComposerService global geometry', () => {
     window.__TAURI_INTERNALS__ = {};
     window.SomsShell = {
       getSafeInsets: () => '{"top":0,"bottom":24}',
+      setSystemBarTheme: vi.fn(),
       showComposer: vi.fn().mockName('showComposer'),
       hideComposer: vi.fn().mockName('hideComposer'),
     };
