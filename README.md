@@ -26,7 +26,7 @@
   &nbsp;
   <a href="https://soms.im/"><img src="https://img.shields.io/badge/🌐_Official_Site-soms.im-4f46e5?style=for-the-badge&logoColor=white" alt="Official Site"></a>
   &nbsp;
-  <a href="https://hapood.github.io/simple-open-messaging-service/#/deploy"><img src="https://img.shields.io/badge/⚡_Docker_Generator-Quick_Setup-059669?style=for-the-badge&logoColor=white" alt="Docker Generator"></a>
+  <a href="docs/deployment/deployment.md"><img src="https://img.shields.io/badge/⚡_Deployment-Quick_Setup-059669?style=for-the-badge&logoColor=white" alt="Deployment Guide"></a>
   <br>
   <sub>Interactive in-browser simulation running local state. Official portal at <a href="https://soms.im/">soms.im</a>.</sub>
 </p>
@@ -80,8 +80,12 @@ Your messages, files, and media are long-term personal assets—not unreadable e
 
 SOMS ships as a self-contained Docker stack (`linux/amd64` & `linux/arm64`) bundling PostgreSQL, automatic database migrations, the SOMS server, and a Caddy TLS edge.
 
-No manual YAML editing is required—use our interactive generator to create a ready-to-run `docker-compose.yml` tailored for either a **Public Server** or **LAN / NAS** setup:
+Run the [operator script](deploy/soms.sh) with `sudo sh deploy/soms.sh`, without arguments,
+and choose the operation and configuration interactively. The instance root defaults to
+`/var/lib/soms/app`; `/etc/soms/compose.yaml` points to its real deployment configuration.
+Use a matching application image, then configure domains and HTTPS through the administration
+console. Startup settings and credentials are file-based; business configuration is stored in PostgreSQL.
 
-👉 **[Launch the Docker Compose Generator](https://hapood.github.io/simple-open-messaging-service/#/deploy)**
+👉 **[Installation and deployment guide](docs/deployment/deployment.md)**
 
 For custom reverse proxies, DNS configuration, and upgrade steps, see the [Deployment Guide](docs/deployment/deployment.md).

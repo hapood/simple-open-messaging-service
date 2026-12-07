@@ -47,13 +47,6 @@ google-services.json
 # (gitignored via /data), never committed.
 *-firebase-adminsdk-*.json
 
-# dotenv environment variable files
-.env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
-
 # temp directory
 .temp
 .tmp

@@ -8,7 +8,7 @@
 # caddy). The server build uses soms-build-base (Node + native compiler toolchain), which is never
 # copied into the published image. The server is API-only (Fastify); Caddy is the TLS edge and serves
 # frontends (web at /, admin at /admin/) + reverse-proxies /api/* and /uploads/* to the app. See
-# src/edge/caddyfile-renderer.ts (Caddyfile generation) + src/bootstrap.ts + Dockerfile.base (soms-base).
+# src/edge/edge-caddyfile.renderer.ts (Caddyfile generation) + src/bootstrap.ts + Dockerfile.base (soms-base).
 
 # Base for the compile stages. Override via NODE_IMAGE if Docker Hub is unreachable (any reachable
 # registry mirror serving the same image):
@@ -52,7 +52,7 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY web/package.json web/package-lock.json ./web/
 COPY admin-web/package.json admin-web/package-lock.json ./admin-web/
 COPY src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock ./src-tauri/
-COPY scripts/check-version-sync.mjs scripts/android-version.mjs scripts/migrate-db.ts scripts/render-caddyfile.ts ./scripts/
+COPY scripts/check-version-sync.mjs scripts/android-version.mjs scripts/migrate-db.ts scripts/reset-admin-password.ts ./scripts/
 RUN node scripts/check-version-sync.mjs
 COPY src ./src
 COPY shared ./shared
@@ -70,12 +70,11 @@ COPY database ./database
 #   docker build -t soms-base:latest -f Dockerfile.base .   (scripts/build-image.sh does this for you)
 FROM ${SOMS_BASE} AS runtime
 WORKDIR /app
-# App version, injected at build time (scripts/build-image.sh reads package.json). Surfaces in
-# `docker image inspect`, /client/compat (serverVersion), and /somfp/discovery. Default "dev".
+# OCI image version label, supplied at build time. Application version responses
+# read the packaged manifest rather than an environment variable. Default label: "dev".
 ARG APP_VERSION=dev
 LABEL org.opencontainers.image.version="${APP_VERSION}"
-ENV NODE_ENV=production APP_VERSION=${APP_VERSION} SOMS_RUNTIME=docker
-# Secrets and runtime configuration are injected by Compose as environment variables, never baked in.
+# SOMS reads data/startup.json and dedicated secret files, never runtime environment configuration.
 # --chown=node:node so the non-root runtime user owns every file (node:*-slim ships uid-1000 `node`).
 COPY --chown=node:node package.json ./
 COPY --chown=node:node --from=server-build /build/node_modules ./node_modules
@@ -88,26 +87,26 @@ COPY --chown=node:node --from=server-build /build/database ./database
 # contents flat into public/web so index.html sits at public/web/index.html for Caddy file_server.
 COPY --chown=node:node --from=web-build /build/web/dist/web/browser ./public/web
 COPY --chown=node:node --from=admin-build /build/admin-web/dist ./public/admin
-# Persistent state dir, mounted as a bind by compose. Pre-created + chowned to `node`.
-RUN mkdir -p data && chown -R node:node data
-# The node+caddy supervisor; Caddyfile rendering runs inside it as a bootstrap step
-# (node dist/scripts/render-caddyfile.js, compiled from scripts/render-caddyfile.ts).
+# Instance configuration and secrets are provisioned in the host data directory.
+# A bind mount must not depend on Docker's named-volume copy-up behavior.
+RUN mkdir -p data && chown node:node data
+# The supervisor starts Caddy; EdgeService then loads the database-backed configuration.
 COPY --chown=node:node docker/supervisor.sh /app/
+COPY --chown=node:node docker/bootstrap.mjs docker/healthcheck.mjs /app/docker/
 # Validate the compiled renderer with the image's actual Caddy modules; test files are not stored in the image.
 RUN --mount=type=bind,source=docker,target=/checks \
     chmod +x /app/supervisor.sh \
     && mkdir -p /app/data/caddy && chown -R node:node /app/data/caddy \
-    && CADDY_BIN=/usr/bin/caddy node /checks/caddy-render.check.mjs
+    && node /checks/caddy-render.check.mjs /usr/bin/caddy /app
 USER node
 # Reuse the existing pre-login client bootstrap response for HTTP liveness;
 # the federation health endpoint retains its separate signed contract.
 # Start period covers the in-container bootstrap (wait + migrations) on upgrade, during which
 # no port listens yet; compose does not act on unhealthy by itself.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
-  CMD node -e "const h=require('node:http'); const s=process.env.SOMS_BACKEND_SOCKET; const r=h.get(s?{socketPath:s,path:'/api/v1/client/compat'}:{hostname:'127.0.0.1',port:process.env.PORT||3000,path:'/api/v1/client/compat'},res=>{let b='';res.on('data',c=>b+=c);res.on('end',()=>{try{let j=JSON.parse(b);process.exit(res.statusCode===200&&j.code===0&&Number.isInteger(j.data?.apiVersion)?0:1)}catch{process.exit(1)}})});r.setTimeout(4000,()=>r.destroy());r.on('error',()=>process.exit(1))"
+  CMD ["node", "/app/docker/healthcheck.mjs"]
 # Only 7667 is published (Caddy edge: HTTPS web UI + API + SSE + federation S2S; +udp for HTTP/3).
 EXPOSE 7667/tcp
 EXPOSE 7667/udp
-# The supervisor renders Caddy's internal configuration itself (bootstrap step 0); one-shot commands
-# such as migrations receive their environment directly from Compose without any rendering.
+# Supervisor and one-shot commands share the fixed /app working directory and /app/data files.
 CMD ["/app/supervisor.sh"]

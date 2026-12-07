@@ -1,289 +1,434 @@
 # Deployment
 
-Use the [Compose configuration generator](https://hapood.github.io/simple-open-messaging-service/#/deploy)
-to deploy SOMS on a public server or a NAS. It produces one `docker-compose.yml` containing
-PostgreSQL and the application with its built-in Caddy TLS edge; the application container
-applies pending database migrations itself while starting.
+This guide describes the installer and runtime in this checkout. Use a matching
+application image, operator script, and Compose template. Do not assume a published
+`latest` image already includes unreleased changes. SOMS is an alpha: use isolated
+environments with disposable data until deployment validation is complete.
 
-All deployment settings live in the YAML file. An operator `.env` file, external Caddyfile, or
-separate configuration file is not required. Configuration is generated locally in the browser;
-inputs, preview, copy, and download all show the actual plaintext values.
+## Architecture and configuration ownership
 
-## Identity and application routes
+The Compose stack has two services:
 
-Federation discovery is `/somfp/discovery`; versioned federation endpoints are
-`/somfp/v1/*`. The retired discovery and `/s2s/v1/*` paths are not compatibility
-aliases, so communicating nodes must be upgraded together.
+- `db`: PostgreSQL, with its own data subdirectory inside the instance root.
+- `app`: SOMS and Caddy, supervised together in one container. The application
+  connects to PostgreSQL over TCP using the `db` service name. PostgreSQL is not
+  bundled into the application container, and there is no shared database socket.
 
-When `SOMS_WEB_DOMAIN` differs from `SOMS_DOMAIN`, the identity host serves only
-`/somfp/*` and returns 404 for application APIs, media, administration, and static
-assets. The Web host and optional LAN host serve application routes and reject
-`/somfp/*`. If the Web domain is omitted or equals the identity domain, that host
-serves both surfaces. SRV delegation changes the connection destination, not the
-logical identity host, TLS SNI, or HTTP authority.
+SOMS reads configuration from files and the database, not environment variables.
+The PostgreSQL image still uses its own standard `POSTGRES_*` settings; these are
+third-party initialization settings, not SOMS configuration.
 
-## Requirements
+| Configuration | Location | Application |
+| --- | --- | --- |
+| Database endpoint, username, pool size; backend listener; runtime parameters | `data/startup.json` | Restart after editing |
+| Database password | `data/database_password` | Shared with PostgreSQL through a read-only file mount |
+| Initial administrator password | `data/admin_bootstrap_password` | Bootstrap only; not an existing-password reset mechanism |
+| Generated startup keys, including password pepper and admin signing key | Dedicated files under `data/` | Preserve across restarts and restores |
+| Deployment identity and confirmed Edge configuration | Database | Admin deployment workflow |
+| DNS provider credentials | Encrypted database records | Candidate credentials become current only on confirmation |
+| STUN/TURN configuration, including the REST secret | Encrypted database record `calls:turn-config` | Super-admin Settings panel |
+| Federation HTTP concurrency and transport settings | Non-secret database settings | Admin Settings page |
 
-- Docker Engine with Docker Compose v2
-- A domain and control of its DNS zone
-- Credentials for a DNS provider supported by the generator: Cloudflare, AliDNS, or Tencent Cloud DNS
-- A deployment host reachable by the intended clients and federation peers
+Mutable application files resolve from the working directory's `data/`. The
+production container working directory is `/app`; application data is therefore
+`/app/data`. An isolated development or test instance uses a different working
+root and its own `data/`, database, and ports. Program resources, including
+migrations, resolve from the installed program rather than the instance root.
 
-For a NAS behind a router, forward the selected ports to the host and allow them through the
-firewall. Docker port publication does not configure the router or upstream firewall. A NAS behind
-CGNAT needs another reachable route, such as public IPv6, for access from the internet.
+The installer seeds this non-secret startup configuration:
 
-## 1. Choose a Deployment Mode
+```json
+{
+  "runtime": "docker",
+  "database": {
+    "host": "db",
+    "port": 5432,
+    "name": "soms",
+    "user": "soms"
+  }
+}
+```
 
-The generator has exactly two modes. A custom published port is a NAS setting, not a third mode.
+Omitted startup fields use validated defaults; unknown keys and invalid values
+are rejected. For example, `database.poolMax` defaults to 10 and the internal
+backend TCP listener defaults to 3000. Database TLS settings are `database.tls`
+and `database.caFile`; enabling TLS retains certificate verification. The
+complete schema is in [startup-config.ts](../../src/common/startup-config.ts).
+The schema currently also contains federation key-lifecycle timing and forwarded
+resource policy fields; moving those policies to database-owned settings remains
+separate work. Do not use environment-variable overrides for them.
 
-| Setting                       | Public Server (`public`)    | LAN / NAS (`nas`)                          |
-| ----------------------------- | --------------------------- | ------------------------------------------ |
-| TLS mode                      | `standard`                  | `single-port`                              |
-| Browser and API entry         | `https://soms.example.com`  | `https://soms.example.com:7667` by default |
-| Published TCP ports           | 80 and 443                  | Selected port, default 7667                |
-| Published UDP port for HTTP/3 | 443                         | Selected port, default 7667                |
-| Federation SRV port           | 443                         | Selected port, default 7667                |
-| Default admin access          | Public, with login required | Private source IPs, with login required    |
+Do not put passwords in startup JSON, Compose arguments, or environment variables.
+There is one database password file, not a database URL file plus another copy of
+the same password. The installer gives this shared file owner/group `1000:70`
+and mode `0640` for the application and `postgres:17-alpine`; other installer
+secret files use mode `0600`. Changing database images or user mappings requires
+reviewing these permissions.
 
-Public mode redirects HTTP on port 80 to HTTPS on 443. The generated configuration serves both
-client and federation traffic on HTTPS port 443; it does not require a separate published 7667 port.
-New generator exports run the application in host networking: Caddy directly binds the selected
-port (or 80/443 in public mode), without Docker port publishing. The backend listens only on a
-private Unix socket inside the app container, not host port 3000. Port 2019 is disabled. Host
-networking requires Linux Docker Engine, and those ports must be free on the host; no two host-mode
-instances can use the same port. NAS mode uses the selected port directly for Caddy; switching an
-existing installation from bridge port publishing to host mode requires a maintenance window and
-external reachability tests. Existing bridge-mode Compose files are not changed automatically.
+## Instance directory and fixed configuration entry
 
-The admin restriction is independently configurable in either mode. With private-source access
-selected, Caddy restricts `/admin/` and `/api/v1/admin` by the source IP it sees. A proxy or router
-that rewrites public requests to a private source address can defeat that distinction.
-
-### Certificate challenge
-
-Public mode can obtain certificates two ways, selected in the generator (or via `CADDY_CERT_MODE`
-for manual deployments):
-
-| Challenge        | Requirements                                            | Supports                    |
-| ---------------- | ------------------------------------------------------- | --------------------------- |
-| TLS-ALPN-01      | Public port 443 reachable from the Internet, no API key | Exact hostnames only        |
-| DNS-01 (default) | Provider API credentials (`CADDY_DNS_DIRECTIVE`)        | Wildcards and LAN hostnames |
-
-NAS mode always uses DNS-01: a custom port cannot answer the ACME TLS-ALPN-01 challenge, and LAN
-hostnames resolve to private addresses the CA cannot reach. TLS-ALPN-01 therefore requires public
-mode, rejects LAN hostnames and wildcards, and needs no DNS credentials at all; an optional ACME
-contact email (`ACME_EMAIL`) receives expiry notifications. An optional ZeroSSL fallback issuer
-can be enabled by setting `CADDY_ZEROSSL_API_KEY`; the key is passed to Caddy as a native
-`{env.NAME}` reference and never written into the generated Caddyfile.
-
-## 2. Fill In the Configuration
-
-Open the generator and enter the following values:
-
-| Field                        | Purpose                                                                                       |
-| ---------------------------- | --------------------------------------------------------------------------------------------- |
-| Identity domain              | Stable server identity used in user addresses and federation discovery, such as `example.com` |
-| Data directory               | Host directory for server data and certificates, such as `./data`                             |
-| Server hostname              | Optional browser entry and federation SRV target (defaults to identity domain)                |
-| LAN hostname                 | Optional direct LAN entry, such as `soms-lan.example.com`                                     |
-| Database password            | PostgreSQL connection credential (at least 16 characters); generated automatically            |
-| Initial admin password       | Creates the initial `admin` account when absent                                               |
-| Certificate challenge        | TLS-ALPN-01 (direct port 443) or DNS-01 via provider API; see the mode section above          |
-| ACME contact email           | Optional expiry-notification email for the ACME account (TLS-ALPN-01)                         |
-| DNS provider and credentials | Allow Caddy to obtain certificates using DNS-01                                               |
-| Image version                | Versioned application image used by the app service                                           |
-
-Use lowercase hostnames without a scheme, port, or path. All configured domains must share a
-registrable DNS zone. The identity domain does not need its own A/AAAA record when discovery points
-to a separate server hostname. Resolve the optional LAN hostname to the host's private address on
-the local network; this supports networks without hairpin NAT.
-
-Database and administrator passwords are separate credentials: the database password connects
-services to PostgreSQL (at least 16 characters), while the initial admin password signs into the
-administration console. Changing either value in the YAML does not rotate an existing database role
-or reset an existing administrator password.
-
-Advanced settings offer a bundled PostgreSQL instance or a remote PostgreSQL server. The bundled
-instance exposes no host database port: the app shares a dedicated Unix socket volume
-with the database, while `pg_hba` requires SCRAM password authentication even on local
-sockets. Remote mode generates no PostgreSQL service; the app connects to the remote
-database over the host network. TLS certificate verification is on by default. Supply an
-absolute host path to a CA certificate only for private CAs; the file is mounted read-only
-into the app. Do not disable verification on untrusted networks. Remote databases must already
-exist, allow the selected credentials, and accept migration writes. Switching modes does not copy
-or migrate data between database servers; back up and migrate data separately. Do not reuse a
-freshly generated database password when reconnecting to an existing database.
-
-The generator and templates target the latest release:
+The system installer defaults to `/var/lib/soms/app` and lets the operator choose
+a dedicated absolute path on another disk. It never derives that path from the
+invocation's working directory, changes it based on the invoking user, or falls
+back to a different location after a permission failure.
 
 ```text
-ghcr.io/hapood/simple-open-messaging-service:latest
+/etc/soms/compose.yaml -> /var/lib/soms/app/compose.yaml
+
+/var/lib/soms/app/
+├── compose.yaml
+├── data/
+│   ├── startup.json
+│   ├── database_password
+│   ├── admin_bootstrap_password
+│   ├── caddy/                 Certificates and other Caddy storage
+│   └── ...                    Uploads, signing keys, and other application data
+└── postgres/                  PostgreSQL data
 ```
 
-This image supports `linux/amd64` and `linux/arm64`; Docker selects the host architecture
-automatically.
-Every published version, including alpha releases, updates `latest`. Use an explicit version tag
-such as `v0.1.0-alpha.2` when upgrades must be selected individually.
-The versioned image and `latest` become available when the release tag is
-published from `main`; merging the pull request alone does not publish it.
+There is one real Compose file. `/etc/soms/compose.yaml` is only a fixed discovery
+link, not a second configuration copy. All persistent bind sources are absolute
+paths below the selected instance root; resolving the file through `/etc` cannot
+redirect data into `/etc`. The app container has one data mount at `/app/data`,
+which also contains Caddy storage. PostgreSQL mounts its own subdirectory and the
+single shared password file read-only. No named volumes hold instance state.
 
-Release availability and upgrade notes are listed on the
-[GitHub Releases page](https://github.com/hapood/simple-open-messaging-service/releases).
-The rolling `:dev` image is available for development testing and changes independently of releases.
+The instance root and Compose file are controlled by root. The app data directory
+uses UID/GID `1000:1000`, and PostgreSQL data uses `70:70` for the selected Alpine
+image. New data directories are private (`0700`); the image's program files remain
+at container `/app` and are not covered by a host-root bind mount. Backups cover the
+whole instance root, including its configuration and secrets, not just `data/`.
+The fixed `/etc` link can be reconstructed from that backup.
 
-For a locally built image, enter its local tag instead; see
-[Building the Docker image](../development/building-the-image.md).
+The operator script manages one registered system installation with stable Compose
+project name `soms`. A different instance directory does not implicitly migrate or
+replace it. A fresh instance directory must be absent or empty; a nonempty directory
+must contain a recognized existing installation. Control directories and their
+ancestor chain must be root-controlled, not replaceable through another user's
+writable home directory. Choose a dedicated subdirectory below a data-disk mount,
+not the mountpoint itself. The installer rejects mountpoints at or beneath the
+instance before actions and checks existing data ownership/modes instead of
+recursively changing them.
+Broken links, unexpected existing files, and unsupported layouts fail with an
+explicit error. Independent test nodes use their own directories and
+project identities without registering in the host's `/etc/soms`.
 
-Download the configuration as `docker-compose.yml`. Editable values appear in the top-level
-`x-settings` block and are shared with services through YAML anchors. For example, `app-image`
-is reused by the application service. Keep the file private and outside the
-source checkout.
+## Install and initial login
 
-The generator escapes YAML strings and literal dollar signs for Docker Compose. When manually
-editing the file, write `$$` for a literal `$`; native Caddy placeholders such as
-`{env.CLOUDFLARE_API_TOKEN}` need no dollar escaping.
+Requirements:
 
-## 3. Configure DNS and Network Access
+- Root privileges, normally obtained by starting the script with `sudo`.
+- Linux with a local system Docker Engine, Compose v2 supporting health waits and
+  JSON configuration output, OpenSSL, `jq`, `flock`, `findmnt`, and GNU core utilities.
+- A controlling terminal for interactive choices and confirmation.
+- Access to the selected application image and a matching Compose template.
+- A reachable host and control of DNS for later public HTTPS/federation setup.
 
-Use the DNS records and ports shown in the generator's deployment checklist. Point the server
-hostname's A/AAAA record at a reachable address, then publish the federation SRV record under the
-identity domain. Use DNS-only records for the direct server endpoint.
+Run the single [operator script](../../deploy/soms.sh) **without arguments**:
 
-For public mode:
-
-```dns
-soms.example.com.        300 IN A   192.0.2.10
-_somfp._tcp.example.com. 300 IN SRV 10 0 443 soms.example.com.
+```sh
+sudo sh deploy/soms.sh
 ```
 
-For NAS mode on the default port:
+Select **Install / reconfigure**, **Reset administrator password**, **Uninstall**,
+or **Exit** from the menu. There are no configuration flags, subcommands, or
+noninteractive compatibility modes. Root is checked at entry; the script does
+not invoke `sudo` internally. Normal application operation still uses the
+non-root container user.
+
+For a streamed invocation, use a trusted release URL:
+
+```sh
+curl -fsSL https://YOUR_RELEASE_HOST/soms.sh | sudo sh
+# Alternatively:
+wget -qO- https://YOUR_RELEASE_HOST/soms.sh | sudo sh
+```
+
+These are placeholder URLs, not verified published endpoints. Inspect or verify
+the script before executing it as root. Prompts read `/dev/tty`, never script
+stdin; the installer therefore works with either downloader without consuming
+script text as answers. A noninteractive session fails instead of guessing choices.
+
+Installation discovers the registered root through the fixed entry and asks the
+operator to confirm that directory. It loads the selected root's current Compose
+configuration, or uses first-install defaults if the directory is new or empty.
+It then asks for the application image, bootstrap HTTPS host port, and an optional
+matching Compose template URL. Image and port questions therefore show the current
+values, not defaults that silently override an existing installation. The complete resolved installer configuration is
+displayed and requires `INSTALL` before execution. Empty or different confirmation
+cancels; end-of-input fails without proceeding. A new template replaces the Compose
+base, not the already confirmed image and port values. Normal reconfiguration
+retains operator-owned settings in the current base.
+
+The rendered Compose file is parsed by Compose and its effective JSON model is
+checked before replacing the installed file or starting services. The confirmed
+image/port and all service mounts must match the supported two-service layout;
+includes, environment interpolation, extra persistent mounts, and named volumes
+are rejected. All Docker operations target the local system socket explicitly,
+not an inherited remote Docker context. Existing project containers must have the
+expected instance bind sources before installation, password reset, or uninstall
+can target them; a colliding project name does not establish ownership.
+
+Image pull failure does not generate new credentials. The installer seeds startup
+files on the host with restrictive permissions; it does not depend on named-volume
+copy-up. A private first-install journal distinguishes preparation from a startup
+that may already have created a database. Before requesting startup, the journal
+is advanced to that second phase. If startup or the health wait is interrupted,
+retry preserves credentials and requires PostgreSQL's initialized data; missing
+database files do not authorize an empty replacement. Explicit repair is required
+if Docker failed before initialization could begin. The journal is cleared only
+after both services pass the startup health wait and PostgreSQL has created its
+expected data directory. Initial credentials are printed only to the controlling
+terminal. Keep that output private.
+
+The bootstrap HTTPS host port defaults to **7667**, mapped to container port 7667.
+Choose a different host port at the prompt when necessary. Installation does not
+publish port 80 or create an HTTP redirect. Network subnet planning belongs to the
+operator: the production installer does not select a private subnet, inspect VPN
+routes, or rewrite Docker address pools. Test-specific subnets belong only to the
+isolated test network setup.
+
+Open `https://HOST:7667/admin` (or the selected host port). Initial TLS uses a
+self-signed certificate; validate that you are reaching your own host before
+accepting the warning. Sign in as `admin` and set a permanent password. Domain
+binding and HTTPS configuration continue through the administration console, not
+installer arguments. Restrict bootstrap reachability until setup is complete.
+
+Every run resolves and confirms the full installer configuration. Existing
+credentials and startup files are not reset by reconfiguration. Partial credential
+sets or a retained database without matching credentials fail instead of generating
+replacements. Legacy `.env`, `database_url`, `postgres_password`, and named-volume
+layouts are not imported or migrated automatically. Plan migration separately;
+do not run the new installer over an old deployment as an upgrade shortcut.
+
+## Configure domains and HTTPS
+
+Use **Deployment & Edge** in the admin console:
+
+1. Stage the identity domain. Staging does not activate federation under it.
+2. Select the Edge configuration and apply it. SOMS captures that domain draft
+   for this specific apply, validates the Caddy configuration, persists recovery
+   state, and loads the candidate configuration.
+3. Open the confirmation entry and explicitly confirm within its deadline
+   (normally 120 seconds). A later domain edit cannot replace the domain captured
+   by an existing apply.
+
+Confirmation commits the captured identity, Edge settings, and DNS credentials
+in one database transaction. Post-commit runtime activation completes before the
+same backend instance accepts its next deployment operation. An unconfirmed
+apply is rolled back at expiry or during the next startup.
+
+Available Edge modes are:
+
+| Mode | Behavior |
+| --- | --- |
+| `bootstrap` | Temporary HTTPS entry using the bootstrap certificate |
+| `standard` | Direct HTTPS configuration, ordinarily on port 443 |
+| `single-port` | Direct HTTPS on a chosen port; use DNS-01 or internal TLS, not `acme-http` |
+| `behind-proxy` | Caddy accepts HTTP on its configured internal port; an external proxy owns public TLS |
+
+TLS choices are `internal`, `acme-http`, and `acme-dns`. Internal certificates are
+not automatically trusted by remote clients. DNS-01 providers currently supported
+by the renderer are Cloudflare, AliDNS, DNSPod, Route53, and DuckDNS. Grant provider
+credentials only the DNS permissions required for certificate issuance.
+
+**Changing Edge ports does not change Docker publication, router forwarding, or
+firewall rules.** Edit the installed Compose mappings explicitly before switching
+to a different listener. The installer’s bootstrap host-port choice only renders a mapping to
+container 7667; it does not change the backend listener or the final public SRV
+port. Standard ACME challenges also require the appropriate public challenge
+ports to be reachable. HTTP redirects remain disabled by the generated direct
+Caddy configuration; any challenge listener is not a bootstrap redirect service.
+
+In proxy mode, the public SRV port need not equal the internal HTTP listener port.
+DNS preflight results are advisory; they do not prove end-to-end TLS or routing.
+The current origin helper does not infer a public HTTPS origin from proxy-mode
+listener settings, so do not assume passkeys or advertised client origins are
+fully configured simply by selecting proxy mode.
+
+### Identity routing and DNS
+
+Federation discovery is `/somfp/discovery`; versioned endpoints are
+`/somfp/v1/*`. When the web domain differs from the identity domain, the identity
+host serves only `/somfp/*`, and application hosts reject that surface. When the
+same host is used, it serves both. SRV delegation changes the network destination,
+not the logical identity host, TLS SNI, or HTTP authority.
+
+Example for identity `example.com` and an externally reachable port 7667:
 
 ```dns
 soms.example.com.        300 IN A   192.0.2.10
 _somfp._tcp.example.com. 300 IN SRV 10 0 7667 soms.example.com.
 ```
 
-Replace the example address with the host's public IPv4 address, or use AAAA for reachable IPv6.
-The SRV target must be a hostname. Its port must match the selected externally reachable HTTPS
-port. Without the SRV record, the server does not advertise its Federation v1 service.
+Replace the documentation address with a reachable address, or use AAAA for
+IPv6. The SRV target must resolve to the intended server. Caddy must obtain a
+certificate covering the identity host as well as any separate application host.
+Custom ports, NAT, CGNAT, and split-horizon LAN DNS require explicit network
+planning. Publishing a Docker port alone does not establish internet reachability.
 
-For a different NAS port, configure it in the generator before downloading, then use that port in
-router forwarding, firewall rules, URLs, and the SRV record. The generator also sets WebAuthn origins
-for the selected port. Native-client origin discovery still derives the canonical single-port origin
-with port 7667; a custom host port does not change that advertised default. Use the default port
-when relying on automatic native-client origin selection.
+### Administration source restrictions
 
-Caddy obtains trusted certificates using the selected challenge (DNS-01 by default; public mode may
-choose TLS-ALPN-01 instead — see "Certificate challenge" above). Keep the provider credentials in
-the generated application environment; no manual Caddyfile is required.
+`adminLanOnly` restricts administration by the source address Caddy observes,
+including supported private IPv4/IPv6 ranges. It is not a hostname-only rule, and
+spoofed forwarding headers are not a substitute for an allowed source address.
+A router or proxy that rewrites public traffic to a private source can invalidate
+this distinction. Proxy mode with `adminLanOnly` fails closed; establish source
+restrictions at a trusted external boundary instead of assuming forwarded headers
+are safe. Administrative authentication remains required.
 
-## 4. Start SOMS
+## Startup, hot loading, and failure recovery
 
-Create the configured host data directory before starting and ensure the container can write to it.
-Save the downloaded YAML in a dedicated deployment directory. For the default `./data` path:
+The bundled supervisor first waits for PostgreSQL and applies migrations. It then:
 
-```bash
-mkdir -p soms && cd soms
-# Create the data directory; ensure the container can write to it before starting.
-mkdir -p -- ./data
-# For a custom path, replace ./data above. Place docker-compose.yml here.
-docker compose up -d
-docker compose logs -f app
+1. Renders a minimal bootstrap Caddyfile and starts Caddy from that file.
+2. Waits for the local Caddy admin socket, with a bounded readiness period.
+3. Starts the backend, which loads the database-backed configuration using an
+   HTTP `POST /load` over the local Unix socket.
+
+This is ordinary request/response HTTP, not a persistent control connection.
+Caddy continues serving its loaded configuration after a request finishes.
+The admin socket is not a published network port. Caddy configuration autosave
+is disabled; the database is authoritative, not an autosaved Caddy configuration.
+Every generated profile uses `/app/data/caddy` for Caddy file storage, including
+bootstrap and hot-loaded profiles, so certificates remain inside the instance backup root.
+Merely overwriting a Caddyfile does not reconfigure the running process.
+
+Before a candidate load, the database retains the previous confirmed configuration
+and an apply-scoped recovery record. Confirmed DNS credentials use encrypted key
+`edge:dns-credentials`; a candidate uses `edge:pending-dns:<applyId>`. Successful
+confirmation promotes the candidate, while successful rollback deletes it without
+replacing the confirmed credentials. These are encrypted records, not plaintext
+values in the ordinary settings table.
+
+A Caddy communication/load failure, failed rollback, or failed post-commit
+activation produces a sanitized `ERROR` and terminates the backend nonzero.
+The supervisor stops the other child process. Compose's `restart: unless-stopped`
+restarts the container with Docker's backoff. There is no separate five-second
+application retry loop. Ordinary configuration validation rejection is returned
+to the operator and does not trigger a restart.
+
+On restart, an unconfirmed apply is rolled back before serving normal traffic;
+otherwise the confirmed configuration is loaded. Recovery records are cleared
+only after loading the recovery target and completing database cleanup. Failure
+exits again rather than silently continuing with bootstrap routing. If activation
+failed after the confirmation transaction committed, restart loads the new,
+fully committed configuration; it does not partially revert only the Edge settings.
+
+If the container repeatedly restarts, inspect its logs and correct the underlying
+failure. Do not delete pending records or replace credential files to suppress it:
+that can destroy recovery information. The supported ownership model is one
+backend owner per Caddy instance. Process-local deployment serialization is not
+cross-process coordination for multiple application replicas managing one edge.
+
+## Operations
+
+Run Compose explicitly against the fixed configuration entry with the stable
+project identity, without implicit `.env` or override discovery:
+
+```sh
+sudo docker compose --env-file /dev/null -p soms -f /etc/soms/compose.yaml ps
+sudo docker compose --env-file /dev/null -p soms -f /etc/soms/compose.yaml logs --tail 100 app
 ```
 
-PostgreSQL starts first. The app container then bootstraps itself: it waits for the database
-to accept connections, applies pending migrations, and only afterwards starts the API and its
-Caddy edge. Migrations are idempotent and serialized by a database advisory lock, so restarts
-and concurrent containers are safe. A failed bootstrap exits the container; `restart:
-unless-stopped` retries with Docker's backoff, and the reason appears in
-`docker compose logs app`.
-The app stores generated keys, media, logs, and Caddy state under the bind-mounted `data/` directory.
-PostgreSQL stores its database in the separate Compose-managed `postgres-data` volume.
+The commands above work independently of the current directory because the
+installed bind sources are absolute.
 
-The application runs as UID/GID `1000:1000`; the bind-mounted `data/` directory must be writable by
-that identity. For rootless Docker or user namespace remapping, use the corresponding mapped host
-ownership instead of the numeric ownership above.
+### Reset the initial administrator account
 
-Open the configured HTTPS origin. Sign in at `/admin/` with account `admin` and the initial admin
-password. In NAS mode, the default admin restriction requires a private source IP; use the LAN
-hostname if configured.
+Run `sudo sh deploy/soms.sh`, select **Reset administrator password**, and confirm
+the discovered instance directory. Enter the new password twice; both prompts
+hide terminal echo. A mismatch or interrupted input does not execute the reset.
 
-After changing the YAML, run `docker compose up -d` to recreate affected containers.
-`docker compose restart` alone does not reload container environment values.
+The password is sent to the backend reset process through stdin, not command
+arguments or environment variables. The reset changes
+the `admin` account password and revokes its existing console sessions in one
+transaction; the next login must set a permanent password. It does not reset MFA
+or other administrators. The app container must be running for this command.
 
-## Runtime Logging and Optional Services
+### TURN and push
 
-Caddy does not emit per-request HTTP access logs. Certificate issuance/renewal failures and other
-Caddy operational messages remain available with `docker compose logs -f --since 1m app`.
-Configure Docker log rotation and retention according to your deployment requirements.
-Private-source admin restrictions depend on the source IP Caddy actually observes: a proxy or
-router that rewrites external requests to a private source can defeat that distinction.
+TURN remains external infrastructure. A super administrator can configure STUN
+URLs, TURN URLs, TTL, and the TURN REST secret in **Settings**. The secret must
+match the external TURN server. Saved secrets are never returned to the UI;
+leaving the secret blank preserves it, while explicitly disabling TURN clears
+the TURN URLs and secret. Configuring TURN does not install a TURN server.
 
-Log output starts at `error` on every backend restart. Change **Output level** under **Logs → Live
-tail** in the administration console. The setting applies immediately to console, files, and live
-logs, stays in memory, and resets on restart. Historical log search has a separate display filter.
-Execution measurements additionally require a nonzero `EXECUTION_MEASUREMENT_SAMPLE_RATE` and
-`debug` or `trace` output.
+Optional Firebase files live under `data/`: `firebase-service-account.json` is
+private server-side push credentials; `google-services.json` is the Android
+client configuration. Restart after changing these files. No environment-based
+Google credential fallback is used by SOMS.
 
-Optional Firebase downloads use fixed filenames under `data/`:
+### Updates and backups
 
-- `firebase-service-account.json`: private Firebase service-account credential for sending FCM pushes
-- `google-services.json`: Android Firebase client configuration
+Pin an application image version appropriate for your deployment. Run the
+interactive operator script, choose **Install / reconfigure**, review the loaded
+values, select the new image, and confirm the resolved configuration. Alternatively,
+a knowledgeable operator can edit the real Compose file and use:
 
-Restart the app after adding or replacing these files. Leave `SOMS_CONFIG_DIR` and `SOMS_DATA_DIR`
-unset to keep files under the mounted data directory.
-
-TURN runs as external infrastructure. Configure `SOMS_STUN_URLS` as needed, and set both
-`SOMS_TURN_URLS` and `SOMS_TURN_REST_SECRET` to enable TURN credentials. The REST secret must match
-the external TURN server.
-
-## Updates
-
-In the deployed YAML, change the shared `app-image` anchor to the desired release, then run:
-
-```bash
-docker compose pull
-docker compose up -d
+```sh
+sudo docker compose --env-file /dev/null -p soms -f /etc/soms/compose.yaml pull
+sudo docker compose --env-file /dev/null -p soms -f /etc/soms/compose.yaml up -d
 ```
 
-For the public template using `:latest`, the same commands upgrade to the most recently published
-version, which may be an alpha release. Pin the `app` image reference to an
-explicit version if the deployment should remain on that version. A `:dev` push does not move `latest`.
+Keep the same instance root and Compose project identity. Read release migration
+notes first; the application applies pending SQL migrations at startup. Changing
+a bind source or registry link is a storage migration, not an ordinary update.
 
-Preserve the deployment directory, Compose project name, database volume, and `data/` mount.
-When regenerating configuration, retain the existing credentials, domains, and other operator values;
-do not replace a working configuration with freshly generated passwords. Do not use
-`docker compose down -v` for a routine update, because it removes the database volume.
+The entire instance root is the backup boundary: `compose.yaml`, `data/` (including
+credentials, keys, uploads, bootstrap TLS, and Caddy storage), and `postgres/`.
+Do not copy live PostgreSQL data files as a backup. For a filesystem copy, stop the
+app first and then PostgreSQL, verify both have stopped, copy the complete root
+while preserving numeric ownership and permissions, then restart the services.
+For online backups, use PostgreSQL-aware tooling and coordinate application data
+consistency explicitly.
 
-## Backup and Restore
+Keep backups outside the instance root because uninstall deletes that root.
+Secret files and encrypted database records belong together: losing encryption
+keys can make database secrets unusable. Restore initially with the original image
+version and compatible PostgreSQL major version. A same-path restore can recreate
+`/etc/soms/compose.yaml` as a symlink to the real file. Moving the root requires
+reviewing every absolute bind source and the declared instance root before
+registering it. The installer does not silently rewrite relocated state.
 
-Back up the configuration, application files, and PostgreSQL database together. Run these commands
-from the deployment directory during a maintenance window. Store the backup outside that directory
-with access restricted to its owner; it contains credentials, private keys, and user data.
+Test restoration in a separate project and network, with different exposed ports
+and copied data. Do not point a test restore at live directories or register it
+over the production `/etc/soms/compose.yaml` entry.
 
-```bash
-backup_dir=$(mktemp -d ../soms-backup-XXXXXXXX)
-docker compose stop app
-docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom' > "$backup_dir/database.dump"
-sudo tar -cpf "$backup_dir/deployment.tar" docker-compose.yml data
-docker compose up -d app
-```
+### Destructive uninstall
 
-Check that each command succeeds. If the database export or archive fails, retain the original data,
-restart the app, and resolve the failure before treating the backup as usable. Keep the original
-image reference with the backup.
+Run `sudo sh deploy/soms.sh`, choose **Uninstall**, verify the instance root and
+project name displayed, and type the exact word `DELETE` at the terminal prompt.
+Other input cancels; end-of-input never approves deletion.
 
-To restore, use a separate deployment directory and a fresh PostgreSQL volume. Extract
-`deployment.tar` there with `sudo tar -xpf`, preserving the ownership of `data/`, then start only
-PostgreSQL and restore the database:
+Uninstall stops and removes the selected Compose project's containers and network,
+then deletes that instance root, including its database, uploads, certificates,
+credentials, and real Compose file. Only the matching fixed configuration link is
+removed; unrelated files in `/etc/soms` are retained. It does not prune global
+Docker networks, volumes, or images. If Compose shutdown fails, instance files
+are retained. Keep verified backups outside the root before confirming deletion.
 
-```bash
-docker compose up -d --wait postgres
-docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges --exit-on-error' < /path/to/backup/database.dump
-docker compose up -d
-```
+## Validation boundaries
 
-Use the same image version for the first restore, verify login and existing data, then follow the
-update procedure if needed. Do not point a test restore at the production database or reuse the
-production Compose project name. Test backups periodically on an isolated host or network.
+Installer tests use a real controlling PTY with fixture-local paths, mocked root
+ownership, and a fake Docker daemon. They cover interactive-only operation,
+configuration loading, confirmation, credential seeding, registry discovery,
+normalized-model rejection, filesystem boundaries, and safe deletion scope. These
+are not a live privileged installation test. Unit tests and isolated PostgreSQL
+tests cover candidate capture, atomic confirmation, token deadlines under lock
+contention, and recovery records. Supervisor tests exercise real process signals
+with disposable simulated children.
+These tests do not establish a successful production-image rollout, a full Docker
+restart/recovery cycle, real certificate issuance, real TURN relay operation, or
+three-node DNS/TLS federation convergence. Validate those separately in an isolated
+installation before deployment; do not infer readiness from unit-test success.
+
+Three-node container acceptance is not a mode of `deploy/soms.sh`. The production
+script owns one registered instance and project name `soms`. The separate planner
+in `dev/deployment-acceptance/plan.mjs` only checks an explicit three-node plan:
+independent roots, project names, host ports, and caller-supplied `/29` networks.
+It does not select subnets, inspect routes, create networks, or write
+`/etc/soms/compose.yaml`. `materialize.mjs` can write that plan into an existing
+lab parent as three instance directories. It still does not create networks,
+start containers, change ownership, or provision domains. Those remain separate
+reviewed steps.
