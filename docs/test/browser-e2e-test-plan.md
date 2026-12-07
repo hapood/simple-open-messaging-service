@@ -43,12 +43,8 @@ HTTP/UI health, TLS and server/API versions; it does not require local HMR files
 or start services. The local topology and fixed entrances below describe the lab
 only; substitute confirmed node identities/addresses for guided deployments.
 
-For local-lab regression, start the backend and HMR frontend first:
-
-```bash
-npm run dev:be
-npm run dev:fe
-```
+Local browser regression expects an already prepared three-node edge. Do not
+start a separate local three-process lab.
 
 Use the runner with:
 
@@ -1271,9 +1267,9 @@ because they already exist. A continuation of a retained run may reuse the
 fixtures explicitly identified in the progress log; verify their current state
 and do not assume initial roles, friendships, or empty history. At the end of a run, log out every browser context,
 close pages, and remove temporary storage-state files. Delete or disable only
-the accounts created by the run. Do not run `npm run dev:reset` while another
-test run is using the lab; it drops the isolated lab databases and runtime
-state for all three nodes.
+the accounts created by the run. Do not reset or redeploy the prepared
+three-node environment while another test run is using it; that drops its
+isolated databases and runtime state for all three nodes.
 
 If a run is intentionally retained for manual inspection, record the fixture
 prefix, account domains, group IDs visible in the UI, and the exact cleanup

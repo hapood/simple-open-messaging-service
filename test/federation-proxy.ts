@@ -1,8 +1,7 @@
-// A lightweight one-way HTTP relay for the federation e2e: appB → appA. It exists for ONE purpose —
-// fault injection on the resume test. localhost never drops bytes, so to exercise appB's resumable
-// media transport (mid-stream stall → re-request the SAME range, no degradation) the test must inject a
-// truncation. Rather than stub appB's in-process fetch (impossible across processes) or add a test
-// branch to production media handling, this proxy sits on the path and can drop a response mid-stream.
+// A lightweight one-way HTTP relay for federation e2e transport fault injection.
+// A pair normally uses it on appB → appA and can opt into a second relay on appA → appB.
+// Request gates, response holds, and deterministic media truncation exercise real cross-process
+// transport without stubbing application services or adding production test branches.
 //
 // Default behavior is fully transparent: relay the request to appA preserving the original `Host` header
 // (== appB's signed @authority — so RFC9421 signatures still verify at appA) + the body, and pipe the
@@ -59,6 +58,8 @@ export interface S2sProxy {
    * a mirror does not activate a join before the origin confirms GROUP_META. */
   blockStateFeed: (blocked: boolean) => void;
   blockedStateFeedCount: () => number;
+  /** Forwarded state-feed exchanges whose upstream response has not finished. */
+  inFlightStateFeedCount: () => number;
   /** Hold Recognize requests while Health and ordinary traffic continue. */
   blockRecognize: (blocked: boolean) => void;
   blockedRecognizeCount: () => number;
@@ -100,6 +101,7 @@ export function startS2sProxy(appAPort: number): Promise<S2sProxy> {
     const blockedReverseMessages = new Set<() => void>();
     let stateFeedBlocked = false;
     const blockedStateFeeds = new Set<() => void>();
+    const inFlightStateFeeds = new Set<() => void>();
     let recognizeBlocked = false;
     const blockedRecognizes = new Set<() => void>();
     const getFileFixtures = new Map<string, Buffer>();
@@ -164,7 +166,7 @@ export function startS2sProxy(appAPort: number): Promise<S2sProxy> {
         // A bodyless GET can have a normally completed/destroyed IncomingMessage while its response is
         // intentionally held by this proxy. `destroyed` therefore does not mean that the client cancelled
         // the exchange; `aborted` is the signal that makes a queued relay unsafe to resume.
-        if (req.aborted) return;
+        if (req.aborted || res.destroyed) return;
         const fixtureDigest =
           /^\/somfp\/v1\/media\/([a-f0-9]{64})(?:\?|$)/.exec(
             req.url ?? '/',
@@ -217,6 +219,18 @@ export function startS2sProxy(appAPort: number): Promise<S2sProxy> {
           }
           return;
         }
+        let upstreamResponse: http.IncomingMessage | undefined;
+        const finishStateFeed = (): void => {
+          inFlightStateFeeds.delete(cancelStateFeed);
+          res.off('close', cancelStateFeed);
+        };
+        const cancelStateFeed = (): void => {
+          // Stop the upstream too: a disconnected downstream must not leave an
+          // untracked request that can still obtain a later state snapshot.
+          upstreamResponse?.destroy();
+          upstream.destroy();
+          finishStateFeed();
+        };
         const upstream = http.request(
           {
             hostname: '127.0.0.1',
@@ -228,6 +242,15 @@ export function startS2sProxy(appAPort: number): Promise<S2sProxy> {
             headers: { ...req.headers, host: req.headers['host'] },
           },
           (upRes) => {
+            if (isStateFeed) {
+              upstreamResponse = upRes;
+              upRes.once('end', finishStateFeed);
+              upRes.once('close', finishStateFeed);
+              upRes.once('error', () => {
+                res.destroy();
+                cancelStateFeed();
+              });
+            }
             const requestEntry = {
               method: req.method ?? 'GET',
               path: req.url ?? '/',
@@ -292,7 +315,12 @@ export function startS2sProxy(appAPort: number): Promise<S2sProxy> {
             }
           },
         );
+        if (isStateFeed) {
+          inFlightStateFeeds.add(cancelStateFeed);
+          res.once('close', cancelStateFeed);
+        }
         upstream.on('error', () => {
+          if (isStateFeed) finishStateFeed();
           try {
             res.destroy();
           } catch {
@@ -353,10 +381,14 @@ export function startS2sProxy(appAPort: number): Promise<S2sProxy> {
       if (isStateFeed && stateFeedBlocked) {
         const resume = (): void => {
           blockedStateFeeds.delete(resume);
+          res.off('close', cancel);
           relay();
         };
+        const cancel = (): void => {
+          blockedStateFeeds.delete(resume);
+        };
         blockedStateFeeds.add(resume);
-        req.once('aborted', () => blockedStateFeeds.delete(resume));
+        res.once('close', cancel);
         return;
       }
       if (isRecognize && recognizeBlocked) {
@@ -441,6 +473,7 @@ export function startS2sProxy(appAPort: number): Promise<S2sProxy> {
           }
         },
         blockedStateFeedCount: () => blockedStateFeeds.size,
+        inFlightStateFeedCount: () => inFlightStateFeeds.size,
         blockRecognize: (blocked: boolean) => {
           recognizeBlocked = blocked;
           if (!blocked) {
@@ -452,7 +485,13 @@ export function startS2sProxy(appAPort: number): Promise<S2sProxy> {
           if (bytes) getFileFixtures.set(digest, bytes);
           else getFileFixtures.delete(digest);
         },
-        close: () => new Promise<void>((r) => server.close(() => r())),
+        close: () =>
+          new Promise<void>((r) => {
+            for (const cancel of [...inFlightStateFeeds]) cancel();
+            blockedStateFeeds.clear();
+            server.close(() => r());
+            server.closeAllConnections();
+          }),
       });
     });
   });

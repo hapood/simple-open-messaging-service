@@ -42,7 +42,7 @@ describe('group disband task fan-out', () => {
     );
   });
 
-  afterAll(async () => app?.close());
+  afterAll(async () => app.close());
 
   it('marks a hosted group terminal, checkpoints children, and revokes every active member', async () => {
     const owner = await seedUserWithSession(app, 'disband-owner');

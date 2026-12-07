@@ -31,9 +31,9 @@ describe('Health recognition acknowledgement', () => {
 
   afterAll(async () => {
     proxy?.blockRecognize(false);
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
   });
 
   it('establishes acceptance on both peers with one successful Recognize', async () => {

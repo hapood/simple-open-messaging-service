@@ -1,88 +1,87 @@
 /**
- * Shared, stable topology for the interactive federation lab and its external workload runners.
- * Keeping this in one module prevents a runner from silently targeting different domains, ports,
- * or databases than the UI-facing lab.
+ * Topology of the deployed container acceptance lab, read once from the lab parent directory
+ * named with --acceptance. Keeping this in one module prevents a runner from silently targeting
+ * different domains, ports, or databases than the deployed lab.
+ *
+ * Without a lab parent the module exposes a fixed loopback layout. It carries neither database
+ * addresses nor administrator credentials: the unit specs use it as fixture data, and every
+ * workload entry point rejects it through acceptanceParent().
  */
-function configuredDatabasePrefix() {
-  const prefix = process.env.FED_LAB_DATABASE_PREFIX?.trim();
-  if (!prefix) return 'soms_fed_lab';
-  if (!/^[a-z][a-z0-9_]{0,49}$/.test(prefix))
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const NODE_NAMES = ['alpha', 'bravo', 'charlie'];
+
+/** Fixture data for the unit specs. No service listens at these addresses. */
+const FIXTURE_NODES = NODE_NAMES.map((name, index) => ({
+  name,
+  domain: `${name}.test`,
+  backendBaseUrl: `http://127.0.0.1:${3201 + index}`,
+}));
+
+/** The lab parent named by --acceptance; a workload cannot run without it. */
+export function acceptanceParent() {
+  const argument = process.argv.find((value) =>
+    value.startsWith('--acceptance='),
+  );
+  const parent = argument?.slice('--acceptance='.length);
+  if (!parent)
     throw new Error(
-      'FED_LAB_DATABASE_PREFIX must start with a letter and contain at most 50 lowercase letters, digits, or underscores',
+      'the federation workload runs only against a deployed container acceptance lab; pass --acceptance=<lab parent>',
     );
-  return prefix;
+  return parent;
 }
 
-function configuredBackendPorts() {
-  const raw = process.env.FED_LAB_BACKEND_PORTS;
-  if (!raw) return [3201, 3202, 3203];
-  let ports;
-  try {
-    ports = JSON.parse(raw);
-  } catch {
-    throw new Error('FED_LAB_BACKEND_PORTS must be a JSON array');
-  }
-  if (
-    !Array.isArray(ports) ||
-    ports.length !== 3 ||
-    ports.some((port) => !Number.isInteger(port) || port < 1024 || port > 65535)
-  )
-    throw new Error(
-      'FED_LAB_BACKEND_PORTS must contain exactly three valid TCP ports',
+function acceptanceNodes(parent) {
+  const input = JSON.parse(readFileSync(join(parent, 'input.json'), 'utf8'));
+  const byName = new Map(input.dns.nodes.map((node) => [node.name, node]));
+  return NODE_NAMES.map((name) => {
+    const planned = byName.get(name);
+    if (!planned?.domain || !planned.databaseAddress)
+      throw new Error(`Acceptance input is missing ${name}`);
+    const startup = JSON.parse(
+      readFileSync(join(parent, name, 'data', 'startup.json'), 'utf8'),
     );
-  if (new Set(ports).size !== ports.length)
-    throw new Error('FED_LAB_BACKEND_PORTS must contain unique TCP ports');
-  return ports;
+    const database = startup.database;
+    const password = readFileSync(
+      join(parent, name, 'data', 'database_password'),
+      'utf8',
+    ).trim();
+    const url = new URL('postgresql://localhost');
+    url.username = database.user;
+    url.password = password;
+    url.hostname = planned.databaseAddress;
+    url.port = String(database.port);
+    url.pathname = `/${database.name}`;
+    return {
+      name,
+      domain: planned.domain,
+      databaseUrl: url.toString(),
+      adminPasswordFile: join(
+        parent,
+        name,
+        'data',
+        'acceptance_admin_password',
+      ),
+      dataRoot: join(parent, name, 'data'),
+      backendBaseUrl: `https://${planned.domain}:7667`,
+      browserBaseUrl: `https://${planned.domain}:7667`,
+    };
+  });
 }
 
-const backendPorts = configuredBackendPorts();
-const databasePrefix = configuredDatabasePrefix();
+const parent = process.argv
+  .find((value) => value.startsWith('--acceptance='))
+  ?.slice('--acceptance='.length);
 
 export const federationLabNodes = Object.freeze(
-  [
-    {
-      name: 'alpha',
-      domain: 'alpha.test',
-      edgePort: 3101,
-      backendPort: backendPorts[0],
-    },
-    {
-      name: 'bravo',
-      domain: 'bravo.test',
-      edgePort: 3102,
-      backendPort: backendPorts[1],
-    },
-    {
-      name: 'charlie',
-      domain: 'charlie.test',
-      edgePort: 3103,
-      backendPort: backendPorts[2],
-    },
-  ].map((node) =>
+  (parent ? acceptanceNodes(parent) : FIXTURE_NODES).map((node) =>
     Object.freeze({
       ...node,
       transitionDomain: `${node.name}-transition.test`,
-      database: `${databasePrefix}_${node.name}`,
-      backendBaseUrl: `http://127.0.0.1:${node.backendPort}`,
-      browserBaseUrl: `http://localhost:${node.edgePort}`,
     }),
   ),
 );
-
-export const federationLabRoutes = Object.freeze(
-  Object.fromEntries(
-    federationLabNodes.flatMap((node) => [
-      [node.domain, node.backendBaseUrl],
-      [node.transitionDomain, node.backendBaseUrl],
-    ]),
-  ),
-);
-
-export function federationLabDatabaseUrl(baseDatabaseUrl, database) {
-  const url = new URL(baseDatabaseUrl);
-  url.pathname = `/${database}`;
-  return url.toString();
-}
 
 export function federationLabNodeForDomain(domain) {
   const node = federationLabNodes.find(

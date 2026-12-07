@@ -1,5 +1,5 @@
-import 'dotenv/config';
 import { readFile } from 'node:fs/promises';
+import { acceptanceParent } from '../topology.mjs';
 import { connectP2pAuditDatabases, closeP2pAuditDatabases } from './audit.mjs';
 import {
   readFederationAuditSnapshot,
@@ -9,10 +9,18 @@ import {
 // Read-only diagnostic for an interrupted run. It does not claim completed workload coverage
 // and does not trigger lazy profile materialization through client APIs.
 async function main() {
-  if (process.argv.length !== 3)
-    throw new Error('usage: node audit-run.mjs <operations.json>');
-  const log = JSON.parse(await readFile(process.argv[2], 'utf8'));
-  const connections = await connectP2pAuditDatabases(process.env.DATABASE_URL);
+  // --acceptance=<lab parent> selects the container topology; the
+  // diagnostic still takes exactly one run journal.
+  const args = process.argv
+    .slice(2)
+    .filter((argument) => !argument.startsWith('--acceptance='));
+  if (args.length !== 1)
+    throw new Error(
+      'usage: node audit-run.mjs <operations.json> --acceptance=<lab parent>',
+    );
+  acceptanceParent();
+  const log = JSON.parse(await readFile(args[0], 'utf8'));
+  const connections = await connectP2pAuditDatabases();
   try {
     const snapshot = await readFederationAuditSnapshot(connections, log);
     const result = compareFederationSnapshot({

@@ -34,7 +34,7 @@ describe('exact group request decisions through membership transactions', () => 
     // Observe admission atomically without background tasks consuming the rows.
     await app.get(DurableTaskSchedulerService).stop();
   });
-  afterAll(async () => app?.close());
+  afterAll(async () => app.close());
 
   function post(actor: Actor, route: string, body: object) {
     return request(app.getHttpServer())

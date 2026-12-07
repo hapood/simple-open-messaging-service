@@ -15,7 +15,7 @@ describe('group invitations by public address', () => {
     }).compile();
     database = mod.get(DatabaseService);
   });
-  afterAll(async () => mod?.close());
+  afterAll(async () => mod.close());
 
   it('deduplicates an exact address and delegates its supplied snapshot without creating users', async () => {
     const directNs = await seedFederatedPeerNamespace(

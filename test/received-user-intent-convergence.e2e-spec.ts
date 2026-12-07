@@ -34,7 +34,7 @@ describe('received P2P intent convergence', () => {
     received = mod.get(ReceivedUserIntentService);
   });
 
-  afterAll(async () => mod?.close());
+  afterAll(async () => mod.close());
 
   async function pending(suffix: string) {
     const namespaceId = await seedFederatedPeerNamespace(

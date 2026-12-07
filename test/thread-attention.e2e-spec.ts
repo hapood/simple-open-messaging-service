@@ -11,6 +11,7 @@ import {
   vi,
 } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
+import { ClientStateFeedService } from '../src/client-state-feed/client-state-feed.service.js';
 import { DatabaseService } from '../src/database/database.service.js';
 import {
   account,
@@ -105,6 +106,7 @@ describe('transactional thread attention', () => {
     const progress = new ThreadFanoutProgressService(
       db,
       new MessageVisibilityService(db),
+      new ClientStateFeedService(db, {} as never, {} as never),
     );
     await progress.projectActiveAccount(taskId, target, userId);
     expect(await state()).toMatchObject({
@@ -366,7 +368,6 @@ describe('transactional thread attention', () => {
         await ThreadFeedHeadWriter.advanceInTx(tx, userId, {
           threadId,
           messageEndSeq: 10,
-          tombstoneEndSeq: 2,
         });
         throw new Error('rollback');
       }),
@@ -553,7 +554,6 @@ describe('transactional thread attention', () => {
       await ThreadFeedHeadWriter.advanceInTx(tx, userId, {
         threadId,
         messageEndSeq: 2,
-        tombstoneEndSeq: 0,
       });
     });
     expect((await state()).unreadCount).toBe(2);
@@ -875,7 +875,6 @@ describe('transactional thread attention', () => {
         await ThreadFeedHeadWriter.advanceInTx(tx, userId, {
           threadId,
           messageEndSeq: 1,
-          tombstoneEndSeq: 0,
         });
         throw new Error('rollback projection');
       }),

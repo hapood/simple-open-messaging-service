@@ -132,7 +132,7 @@ describe('peer domain re-binding after a completed handshake', () => {
 
   beforeAll(async () => {
     ({ appA, appB, proxy } = await bootFederationPair({
-      env: { FED_E2E_REAL_KEYPAIR: '1' },
+      realKeypair: true,
       // The post-re-bind domain must be routable from the start: appA never restarts,
       // and both subprocesses read the route map at boot.
       extraRoutesOnB: [FED_DOMAIN_B_NEW],
@@ -173,9 +173,9 @@ describe('peer domain re-binding after a completed handshake', () => {
   }, 180_000);
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
   });
 
   it('re-binds only the namespace and certificate representation while preserving all key state', async () => {
@@ -202,12 +202,14 @@ describe('peer domain re-binding after a completed handshake', () => {
       }),
     ).toMatchObject({ domain: FED_DOMAIN_B_NEW });
     // Namespace 0 is the publisher itself: discovery/recognition own its
-    // remote binding; only the local client change feed publishes (0, 0).
+    // remote binding, and it never gets a profile feed.
     expect(
       await appB.database.query.profileNamespaceFeed.findFirst({
         where: eq(profileNamespaceFeed.namespaceId, 0),
       }),
     ).toBeUndefined();
+    // A restart binds its configured domain without a confirmation, so it announces no local
+    // identity change. The admin confirmation endpoint owns that announcement.
     expect(
       await appB.database.query.profileNamespaceChangeFeed.findFirst({
         where: and(
@@ -215,7 +217,7 @@ describe('peer domain re-binding after a completed handshake', () => {
           eq(profileNamespaceChangeFeed.profileNamespaceId, 0),
         ),
       }),
-    ).toBeDefined();
+    ).toBeUndefined();
 
     const response = await fetch(
       `http://127.0.0.1:${appB.port}/somfp/discovery`,

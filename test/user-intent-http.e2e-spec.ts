@@ -25,7 +25,7 @@ describe('P2P request and established-relationship HTTP contract', () => {
   beforeAll(async () => {
     ({ app, database } = await createTestApp());
   });
-  afterAll(async () => app?.close());
+  afterAll(async () => app.close());
 
   const post = (actor: Actor, route: string, body: object) =>
     request(app.getHttpServer())

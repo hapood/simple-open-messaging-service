@@ -122,7 +122,12 @@ test('keeps three administrators and API-provisioned OTP users in memory', async
   globalThis.fetch = fetchMock;
   try {
     const actors = await FederationLabActors.connect({
-      adminPassword: 'bootstrap-password',
+      adminPasswords: new Map(
+        ['alpha', 'bravo', 'charlie'].map((name) => [
+          name,
+          'bootstrap-password',
+        ]),
+      ),
     });
     const user = await actors.createAndLoginUser('alpha', {
       account: 'alpha0001',

@@ -18,7 +18,7 @@ retained profiles keep their target.
 
 ## Start and reconnect
 
-From the repository root, with the federation lab already running:
+From the repository root, with a prepared three-node edge already running:
 
 ```sh
 node test/browser-e2e/driver.mjs
@@ -52,7 +52,7 @@ If `/tmp` cleanup removes HMR status files while the dev servers remain
 running, the frontend lab recreates its session marker and the observers mark
 missing build records as `building`. Run a real rebuild and wait for fresh Web
 and Admin success statuses before testing; an old build is never inferred from
-HTTP 200. Check live processes before starting another `npm run dev:fe`.
+HTTP 200. Check the prepared edge before starting another frontend process.
 
 ### Driver lifetime across tool calls
 
@@ -97,8 +97,8 @@ backend layer is restored. Do not record a product PASS or BUG from that state.
 Inspect the frontend/backend lab logs and live processes before restarting
 anything.
 
-If `npm run dev:be` exits with `applied migration was modified: <version>`, the
-lab is blocked by migration checksum drift. Report the exact version and compare
+If a node exits with `applied migration was modified: <version>`, that node is
+blocked by migration checksum drift. Report the exact version and compare
 `database/migrations/` with the lab database's `schema_migrations`; never reset
 the databases merely to bypass the check. Updating a checksum is an explicit
 lab-maintenance action, not a normal browser-test step: obtain authorization,

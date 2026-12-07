@@ -115,7 +115,6 @@ describe('client state feed + notification feed', () => {
       await ThreadFeedHeadWriter.advanceInTx(tx, recipientId, {
         threadId: thread.id,
         messageEndSeq: 3,
-        tombstoneEndSeq: 0,
       });
     });
     return thread.id;

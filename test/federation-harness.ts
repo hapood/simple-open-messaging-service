@@ -1,10 +1,29 @@
 import { RESTORE_SYSTEM_ACCOUNT_SQL } from './support/database-baseline.js';
 import { execSync } from 'node:child_process';
 import { fork, type ChildProcess } from 'node:child_process';
-import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { dataDirectory } from '../src/common/data-directory.js';
+import { readDatabaseOptions } from '../src/common/runtime-secret.js';
+import { getEncryptedSecret } from '../src/common/settings-secret/encrypted-secret.store.js';
+import { deriveSettingsKey } from '../src/common/settings-secret/settings-secret.js';
+import type { TestDatabaseOptions } from './support/e2e-database-config.js';
+import {
+  prepareTestInstance,
+  type TestStartupOverrides,
+} from './support/e2e-instance.js';
+import {
+  E2E_PROGRAM_ROOT,
+  FEDERATION_APP_MAIN,
+} from './support/program-paths.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -12,13 +31,16 @@ import { Pool } from 'pg';
 import sharp from 'sharp';
 import { openSealedBox } from '../src/federation/sealed-box.js';
 import type { RootKeyEntry } from '../src/federation/federation-certificate.js';
+import {
+  signingPrivateKeySecretKey,
+  type KeypairService,
+} from '../src/federation/keypair.service.js';
 import { databaseSchema } from '../src/database/database-schema.js';
 import type { Database } from '../src/database/database.service.js';
 import { FEDERATION_HISTORY_ACCESS_SETTING_KEY } from '../src/federation/federation-history-access-setting.js';
 import { signingCertificateStatement } from '../src/federation/federation-certificate.js';
 import { startS2sProxy, type S2sProxy } from './federation-proxy.js';
 import { ensureDatabase } from './database.js';
-import { e2eWorkerDatabaseName } from './e2e-database-names.js';
 
 export type { S2sProxy };
 
@@ -55,23 +77,17 @@ export const FED_DOMAIN_B = 'bbb.test';
 export const FED_DOMAIN_C = 'ccc.test';
 
 /** Path to the COMPILED subprocess entry (see ensureCompiledEntry — why it's compiled, not run via tsx). */
-const APP_MAIN = join(
-  process.cwd(),
-  '.e2e-build',
-  'test',
-  'federation-app.main.js',
-);
+const APP_MAIN = FEDERATION_APP_MAIN;
 
 /** Compile the subprocess entry + its deps to .e2e-build/ via tsc, IF missing or stale. Staleness is
  *  gated (any relevant source newer than the build → recompile) so the ~10s compile runs only when needed. */
 export function ensureCompiledEntry(): void {
-  const sources =
-    'src test/federation-app.main.ts test/federation-harness.ts test/federation-proxy.ts test/federation-test-helpers.ts tsconfig.json tsconfig.e2e.json';
+  const sources = 'src test tsconfig.json tsconfig.e2e.json';
   const env = { ...process.env, APP_MAIN, sources };
   const fresh =
     'test -f "${APP_MAIN}" && test -z "$(find ${sources} -newer "${APP_MAIN}" 2>/dev/null)"';
   try {
-    execSync(fresh, { stdio: 'ignore', env });
+    execSync(fresh, { stdio: 'ignore', env, cwd: E2E_PROGRAM_ROOT });
     return; // up-to-date — skip the compile
   } catch {
     // missing or stale → (re)compile below
@@ -82,36 +98,30 @@ export function ensureCompiledEntry(): void {
   // the lock so a worker queued behind the winner skips its own compile.
   execSync(
     `mkdir -p .e2e-build && flock -w 600 .e2e-build/.compile.lock sh -c '${fresh} || npx tsc -p tsconfig.e2e.json'`,
-    { stdio: 'inherit', env },
+    { stdio: 'inherit', env, cwd: E2E_PROGRAM_ROOT },
   );
 }
 
-/** A duck-typed KeypairService held entirely in memory — no file I/O, distinct keys per app. */
-export interface InMemoryKeypair {
-  assertAvailable(): void;
-  getStatus(): { available: true };
-  getKeyId(): string;
-  getPrivateKey(): Uint8Array;
+/**
+ * A `KeypairService` stand-in held entirely in memory — no file I/O, distinct keys per app.
+ * `keyof` yields exactly the public surface of the real service, so a member added to
+ * `KeypairService` must be added here as well. The identity is fixed for the process, which
+ * makes the lifecycle and activation members no-ops, while the persisted rotation operations
+ * fail loudly. Only real-keypair suites exercise rotation with the database-backed service.
+ */
+export interface InMemoryKeypair
+  extends Pick<KeypairService, keyof KeypairService> {
   getPublicKeyB64(): string;
   getRootPublicKeyB64(): string;
-  getSigningKeyCertificates(): Array<{
-    keyId: string;
-    ed25519: string;
-    notBefore: number;
-    notAfter: number;
-    authorizationSignature: string;
-  }>;
   getIdentityEpoch(): number;
-  getIdentityDomain(): string;
-  /** The wire address of a subject in this publisher's local namespace (keypair.service.ts). */
-  localAddress(account: string): { account: string; domain: string };
   getRootKeyFingerprint(): string;
-  waitUntilInitialized(): Promise<void>;
-  getRootGroup(): RootKeyEntry[];
-  getCreatedAt(): number;
-  getRetainedPrivateKey(publicKeyB64: string): Uint8Array | null;
-  isRetainedPublicKey(publicKeyB64: string): boolean;
-  openCardChallenge(publicKey: string, challenge: string): string;
+}
+
+/** The in-memory identity never changes, so a persisted rotation operation has no fixture result. */
+function unsupportedRotation(operation: string): never {
+  throw new Error(
+    `${operation} requires the database-backed KeypairService; start the app with realKeypair`,
+  );
 }
 
 export function makeInMemoryKeypair(domain: string): InMemoryKeypair {
@@ -149,6 +159,12 @@ export function makeInMemoryKeypair(domain: string): InMemoryKeypair {
     notAfter: 253_402_300_799_999,
   };
   return {
+    // The identity is fixed for the process, so the Nest hooks, startup, and a
+    // confirmed-identity reload are no-ops.
+    onModuleInit: async () => undefined,
+    onModuleDestroy: () => undefined,
+    initialize: async () => undefined,
+    activateConfirmedIdentity: async () => undefined,
     assertAvailable: () => undefined,
     getStatus: () => ({ available: true }),
     getKeyId: () => `${domain}/key-1`,
@@ -171,7 +187,23 @@ export function makeInMemoryKeypair(domain: string): InMemoryKeypair {
     localAddress: (account: string) => ({ account, domain }),
     getRootKeyFingerprint: () => rootKeyFingerprint,
     waitUntilInitialized: async () => undefined,
+    maintain: async () => unsupportedRotation('A signing-key maintenance pass'),
+    rotateRoot: async () => unsupportedRotation('A root rotation'),
+    unpublishRoot: async () => unsupportedRotation('Unpublishing a root'),
     getRootGroup: () => rootGroup.map((entry) => ({ ...entry })),
+    getRootEpochs: () => [
+      {
+        id: 1,
+        domain,
+        rootPublicKey: rootPublicKeyB64,
+        notBefore: unsignedCertificate.notBefore,
+        notAfter: unsignedCertificate.notAfter,
+        claimable: true,
+        unpublishedAt: null,
+        signingKeyCount: 1,
+        claimableKeyCount: 1,
+      },
+    ],
     getCreatedAt: () => unsignedCertificate.notBefore,
     getRetainedPrivateKey: (publicKeyB64: string) =>
       retainedKeys.get(publicKeyB64) ?? null,
@@ -223,35 +255,25 @@ export async function makePng(
 
 /** Derive the two per-app DB names from this fork's base fork DB (created by setup-env). */
 function federationDbNames(): { a: string; b: string } {
-  const poolId = process.env.VITEST_POOL_ID ?? '0';
-  return {
-    a: e2eWorkerDatabaseName(poolId, 'a'),
-    b: e2eWorkerDatabaseName(poolId, 'b'),
-  };
-}
-
-/** Resolve both per-app DBs prepared by global setup. Returns the two datasource URLs. */
-export async function ensureFederationDbs(): Promise<{
-  urlA: string;
-  urlB: string;
-}> {
-  if (!process.env.DATABASE_URL) {
+  const worker = readDatabaseOptions().database;
+  if (!/^soms_test_[a-z0-9]+_fork[0-9]+$/.test(worker)) {
     throw new Error(
-      'DATABASE_URL missing — copy .env.example to .env and configure it.',
+      'Federation harness requires an isolated E2E worker database',
     );
   }
-  const base = new URL(process.env.DATABASE_URL);
-  const mkUrl = (db: string): string => {
-    const u = new URL(base.toString());
-    u.pathname = `/${db}`;
-    return u.toString();
-  };
+  return { a: `${worker}_a`, b: `${worker}_b` };
+}
+
+/** Resolve both per-app DBs prepared by global setup with explicit driver options. */
+export async function ensureFederationDbs(): Promise<{
+  optionsA: TestDatabaseOptions;
+  optionsB: TestDatabaseOptions;
+}> {
+  const base = readDatabaseOptions();
   const { a, b } = federationDbNames();
-  const urlA = mkUrl(a);
-  const urlB = mkUrl(b);
-  await ensureDatabase(base.toString(), a);
-  await ensureDatabase(base.toString(), b);
-  return { urlA, urlB };
+  const optionsA = await ensureDatabase(base, a);
+  const optionsB = await ensureDatabase(base, b);
+  return { optionsA, optionsB };
 }
 
 // ─── free-port allocation (so the two subprocesses get distinct loopback ports) ────────────────
@@ -278,29 +300,38 @@ export interface FedApp {
   start: () => Promise<void>;
   stop: () => Promise<void>;
   /** Re-fork the subprocess on the SAME database + data root. `options.domain` boots it under a
-   *  different SOMS_DOMAIN — the domain re-bind path: same persisted identity, new public name. */
+   *  different identity domain — same persisted root identity, new public name. */
   restart: (options?: { domain?: string }) => Promise<void>;
   close: () => Promise<void>;
 }
 
 interface FedAppConfig {
   domain: string;
-  dbUrl: string;
+  dbOptions: TestDatabaseOptions;
   appPort: number;
   portA: number;
   portB: number;
   dataDir: string;
-  /** Extra subprocess env (e.g. real-keypair/lifecycle overrides for the rotation e2e). */
-  env?: Record<string, string>;
+  startup?: TestStartupOverrides;
+  harness?: Partial<FederationProcessConfig>;
 }
 
-/** Boot one app in a subprocess. `start()` forks test/federation-app.main.ts (via tsx) with the app's
- *  env, awaits `FED_APP_READY <port>` on stdout, and exposes a test-process Drizzle client for assertions.
+/** Disposable transport controls are passed by CLI file, not application environment. */
+export interface FederationProcessConfig {
+  domain: string;
+  routes: Record<string, string>;
+  realKeypair: boolean;
+  caFile: string | null;
+  debug: boolean;
+}
+
+/** Boot one app in a subprocess. `start()` forks the compiled entry in the app's
+ *  working directory, awaits `FED_APP_READY <port>`, and exposes a Drizzle client for assertions.
  *  `stop()` SIGTERMs the child (used by the degradation test to force a real ECONNREFUSED); `restart()`
  *  re-forks on the same port (used by the re-handshake test). */
 function makeFedApp(cfg: FedAppConfig): FedApp {
   let currentDomain = cfg.domain;
-  const pool = new Pool({ connectionString: cfg.dbUrl });
+  const pool = new Pool(cfg.dbOptions);
   const database = drizzle({ client: pool, schema: databaseSchema });
   let child: ChildProcess | null = null;
   let stopping = false;
@@ -310,27 +341,35 @@ function makeFedApp(cfg: FedAppConfig): FedApp {
     // Fixture users are inserted by the Vitest process and their password hashes therefore use its
     // pepper. Copy only that test secret into each otherwise-isolated node so the child can verify
     // those hashes. Real deployments generate a distinct pepper per independently writable data root.
-    const parentDataDir =
-      process.env.SOMS_DATA_DIR ?? join(process.cwd(), 'data');
+    const parentDataDir = dataDirectory();
+    const root = dirname(cfg.dataDir);
+    prepareTestInstance(root, cfg.dbOptions, {
+      ...cfg.startup,
+      listener: { ...cfg.startup?.listener, port: cfg.appPort },
+    });
     mkdirSync(cfg.dataDir, { recursive: true });
     copyFileSync(
       join(parentDataDir, 'password-pepper.key'),
       join(cfg.dataDir, 'password-pepper.key'),
     );
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      SOMS_DOMAIN: currentDomain,
-      DATABASE_URL: cfg.dbUrl,
-      APP_PORT: String(cfg.appPort),
-      FED_PORT_A: String(cfg.portA),
-      FED_PORT_B: String(cfg.portB),
-      SOMS_DATA_DIR: cfg.dataDir,
-      LOG_DIR: join(cfg.dataDir, 'logs'),
-      DATABASE_QUERY_LOG: '0',
-      ...cfg.env,
+    const harness: FederationProcessConfig = {
+      realKeypair: false,
+      caFile: null,
+      debug: false,
+      ...cfg.harness,
+      domain: currentDomain,
+      routes: {
+        [FED_DOMAIN_A]: `http://127.0.0.1:${cfg.portA}`,
+        [FED_DOMAIN_B]: `http://127.0.0.1:${cfg.portB}`,
+        ...cfg.harness?.routes,
+      },
     };
-    const startedChild = fork(APP_MAIN, {
-      env,
+    const configFile = join(root, 'harness.json');
+    writeFileSync(configFile, JSON.stringify(harness), { mode: 0o600 });
+    const startedChild = fork(APP_MAIN, ['--harness-config', configFile], {
+      cwd: root,
+      env: {},
+      execArgv: [],
       // fork() requires an IPC channel (the 4th stdio slot); we don't use it — readiness comes via
       // stdout, shutdown via SIGTERM — but the slot must be present. The entry is compiled JS (see
       // ensureCompiledEntry), so no tsx/ts-node loader — plain `node` runs it.
@@ -346,13 +385,13 @@ function makeFedApp(cfg: FedAppConfig): FedApp {
     );
     startedChild.stdout!.on('data', (d: Buffer) => {
       stdoutTail = (stdoutTail + d.toString()).slice(-2000);
-      if (process.env.FED_E2E_DEBUG === '1') {
+      if (cfg.harness?.debug) {
         process.stdout.write(`[${cfg.domain}] ${d}`);
       }
     });
     startedChild.stderr!.on('data', (d: Buffer) => {
       stderrTail = (stderrTail + d.toString()).slice(-4000);
-      if (process.env.FED_E2E_DEBUG === '1') {
+      if (cfg.harness?.debug) {
         process.stderr.write(`[${cfg.domain}] ${d}`);
       }
     });
@@ -456,22 +495,45 @@ function waitForReady(child: ChildProcess, cfg: FedAppConfig): Promise<void> {
   });
 }
 
+/** The plaintext signing key of a REAL-keypair node, for a spec that signs as that node. The key
+ *  is stored encrypted under the settings key of the node's own data directory. */
+export async function readNodeSigningKey(
+  app: FedApp,
+  keyName: string,
+): Promise<string> {
+  const secretKey = signingPrivateKeySecretKey(keyName);
+  const settingsKey = deriveSettingsKey(
+    readFileSync(join(app.dataDir, 'settings.key'), 'utf8').trim(),
+  );
+  const privateKey = await getEncryptedSecret(
+    app.database,
+    secretKey,
+    settingsKey,
+  );
+  if (privateKey === null)
+    throw new Error(`${app.baseUrl} stores no signing key '${secretKey}'`);
+  return privateKey;
+}
+
 // ─── the sanctioned entry: boot the pair on separate DBs + assert isolation ────────────────────
 
 /** Boot appA + appB in separate processes on separate DBs, wired over loopback. Tests call THIS.
  *  A transparent S2S proxy sits on the appB→appA path (appB's discovery[aaa] → proxy → appA); it relays
  *  all traffic verbatim by default and is only USED (fault injection) by the resume test, which calls
- *  `proxy.armGetFileTruncation()`. appA→appB stays direct (no fault test on that leg).
- *  `env` is merged into both subprocesses after the standard harness env, so a spec can opt into
- *  the real database-backed signing-key lifecycle (FED_E2E_REAL_KEYPAIR=1 plus lifecycle overrides).
+ *  `proxy.armGetFileTruncation()`. `proxyAToB` optionally adds the same relay on appA→appB.
+ *  `realKeypair` enables the database-backed signer, with optional file-backed lifecycle timing.
  *
  *  `scheme: 'https'` runs the S2S loopback over TLS (both apps listen with the given cert/key and
- *  verify each other against NODE_EXTRA_CA_CERTS supplied via `env`): the appB→appA leg then routes
+ *  verify each other against `caFile` installed into the test process trust store): appB→appA routes
  *  DIRECT — the plain-http fault-injection proxy cannot relay TLS. `extraRoutesOnB` adds loopback
  *  routes for additional domains hosted by appB (e.g. the post-re-bind domain of the domain-change
  *  spec), wired into BOTH subprocesses. */
 export async function bootFederationPair(options?: {
-  env?: Record<string, string>;
+  proxyAToB?: boolean;
+  realKeypair?: boolean;
+  federation?: TestStartupOverrides['federation'];
+  caFile?: string;
+  debug?: boolean;
   extraRoutesOnB?: string[];
   scheme?: 'http' | 'https';
   appATls?: { cert: string; key: string };
@@ -480,73 +542,116 @@ export async function bootFederationPair(options?: {
   appA: FedApp;
   appB: FedApp;
   proxy: S2sProxy;
+  reverseProxy?: S2sProxy;
 }> {
   ensureCompiledEntry(); // compile the subprocess entry once (staleness-gated)
   const scheme = options?.scheme ?? 'http';
+  if (scheme === 'https' && options?.proxyAToB)
+    throw new Error('bootFederationPair: proxyAToB requires HTTP');
   if (scheme === 'https' && (!options?.appATls || !options?.appBTls))
     throw new Error(
       'bootFederationPair: scheme https requires TLS material for both apps (appATls + appBTls)',
     );
-  const tlsEnv = (tls?: {
-    cert: string;
-    key: string;
-  }): Record<string, string> =>
-    tls ? { FED_E2E_TLS_CERT: tls.cert, FED_E2E_TLS_KEY: tls.key } : {};
-  const { urlA, urlB } = await ensureFederationDbs();
+  const { optionsA, optionsB } = await ensureFederationDbs();
   const [portA, portB] = await Promise.all([pickFreePort(), pickFreePort()]);
   const proxy = await startS2sProxy(portA); // relays appB → appA (portA)
-  const extraRoutes = Object.fromEntries(
-    (options?.extraRoutesOnB ?? []).map((domain) => [
-      domain,
-      `${scheme}://127.0.0.1:${portB}`,
-    ]),
-  );
-  const sharedEnv: Record<string, string> = {
-    FED_E2E_SCHEME: scheme,
-    ...(Object.keys(extraRoutes).length > 0
-      ? { FED_E2E_EXTRA_ROUTES: JSON.stringify(extraRoutes) }
-      : {}),
-  };
-  const poolId = process.env.VITEST_POOL_ID ?? '0';
-  const federationDataRoot = join(
-    process.env.SOMS_DATA_DIR ?? join(process.cwd(), 'data'),
-    'federation',
-  );
-  const dataDirA = join(federationDataRoot, `${poolId}-a`);
-  const dataDirB = join(federationDataRoot, `${poolId}-b`);
-  // Each federation spec truncates this worker's databases after boot. Reset the matching node data
-  // roots at the same boundary so deterministic media fixtures cannot be mistaken for already-local
-  // CAS objects left by an earlier file or test run. restart() deliberately does not clean these paths:
-  // restart coverage must exercise durable on-disk state within the current test pair.
-  rmSync(dataDirA, { recursive: true, force: true });
-  rmSync(dataDirB, { recursive: true, force: true });
-  const appA = makeFedApp({
-    domain: FED_DOMAIN_A,
-    dbUrl: urlA,
-    appPort: portA,
-    portA,
-    portB,
-    dataDir: dataDirA,
-    env: { ...options?.env, ...sharedEnv, ...tlsEnv(options?.appATls) },
-  });
-  // appB routes aaa.test through the proxy (portA field = proxy.port), so its signed media calls can
-  // be fault-injected; bbb.test stays appB's own port. Over TLS the proxy leg is replaced by the
-  // direct appA port — the plain-http relay cannot terminate TLS.
-  const appB = makeFedApp({
-    domain: FED_DOMAIN_B,
-    dbUrl: urlB,
-    appPort: portB,
-    portA: scheme === 'https' ? portA : proxy.port,
-    portB,
-    dataDir: dataDirB,
-    env: { ...options?.env, ...sharedEnv, ...tlsEnv(options?.appBTls) },
-  });
-  // Clean both persistent stores before any lifecycle hook or recovery scheduler can observe them.
-  // Truncating after startup races in-memory recovery work against the replacement fixture state.
-  await truncateFederationDbs(appA, appB);
-  await Promise.all([appA.start(), appB.start()]);
-  await assertSeparateDatabases(appA, appB);
-  return { appA, appB, proxy };
+  let reverseProxy: S2sProxy | undefined;
+  try {
+    if (options?.proxyAToB) reverseProxy = await startS2sProxy(portB);
+    const targetPortB = reverseProxy?.port ?? portB;
+    const extraRoutes = Object.fromEntries(
+      (options?.extraRoutesOnB ?? []).map((domain) => [
+        domain,
+        `${scheme}://127.0.0.1:${portB}`,
+      ]),
+    );
+    const harness = {
+      realKeypair: options?.realKeypair ?? false,
+      caFile: options?.caFile ?? null,
+      debug: options?.debug ?? false,
+    };
+    const startup = (tls?: {
+      cert: string;
+      key: string;
+    }): TestStartupOverrides => ({
+      federation: options?.federation,
+      listener: { tlsCert: tls?.cert ?? null, tlsKey: tls?.key ?? null },
+    });
+    const federationDataRoot = join(process.cwd(), 'federation');
+    const dataDirA = join(federationDataRoot, 'a', 'data');
+    const dataDirB = join(federationDataRoot, 'b', 'data');
+    // Each federation spec truncates this worker's databases after boot. Reset the matching node data
+    // roots at the same boundary so deterministic media fixtures cannot be mistaken for already-local
+    // CAS objects left by an earlier file or test run. restart() deliberately does not clean these paths:
+    // restart coverage must exercise durable on-disk state within the current test pair.
+    rmSync(dataDirA, { recursive: true, force: true });
+    rmSync(dataDirB, { recursive: true, force: true });
+    const appA = makeFedApp({
+      domain: FED_DOMAIN_A,
+      dbOptions: optionsA,
+      appPort: portA,
+      portA,
+      portB: targetPortB,
+      dataDir: dataDirA,
+      startup: startup(options?.appATls),
+      harness: {
+        ...harness,
+        routes: {
+          [FED_DOMAIN_A]: `${scheme}://127.0.0.1:${portA}`,
+          [FED_DOMAIN_B]: `${scheme}://127.0.0.1:${targetPortB}`,
+          ...Object.fromEntries(
+            (options?.extraRoutesOnB ?? []).map((domain) => [
+              domain,
+              `${scheme}://127.0.0.1:${targetPortB}`,
+            ]),
+          ),
+        },
+      },
+    });
+    // appB routes aaa.test through the proxy (portA field = proxy.port), so its signed media calls can
+    // be fault-injected; bbb.test stays appB's own port. Over TLS the proxy leg is replaced by the
+    // direct appA port — the plain-http relay cannot terminate TLS.
+    const appB = makeFedApp({
+      domain: FED_DOMAIN_B,
+      dbOptions: optionsB,
+      appPort: portB,
+      portA: scheme === 'https' ? portA : proxy.port,
+      portB,
+      dataDir: dataDirB,
+      startup: startup(options?.appBTls),
+      harness: {
+        ...harness,
+        routes: {
+          [FED_DOMAIN_A]: `${scheme}://127.0.0.1:${scheme === 'https' ? portA : proxy.port}`,
+          [FED_DOMAIN_B]: `${scheme}://127.0.0.1:${portB}`,
+          ...extraRoutes,
+        },
+      },
+    });
+    // Clean both persistent stores before any lifecycle hook or recovery scheduler can observe them.
+    // Truncating after startup races in-memory recovery work against the replacement fixture state.
+    try {
+      await truncateFederationDbs(appA, appB);
+      // Wait for both nodes either way: a failed boot must not leave its sibling or the relay
+      // running, and the caller only receives the handles once this resolves.
+      const startup = await Promise.allSettled([appA.start(), appB.start()]);
+      const failure = startup.find((result) => result.status === 'rejected');
+      if (failure) throw failure.reason;
+    } catch (error) {
+      await Promise.allSettled([appA.close(), appB.close()]);
+      throw error;
+    }
+    try {
+      await assertSeparateDatabases(appA, appB);
+    } catch (error) {
+      await Promise.allSettled([appA.close(), appB.close()]);
+      throw error;
+    }
+    return { appA, appB, proxy, reverseProxy };
+  } catch (error) {
+    await Promise.allSettled([proxy.close(), reverseProxy?.close()]);
+    throw error;
+  }
 }
 
 /** Three independent processes/databases, with observable signed HTTP on every destination. */
@@ -559,11 +664,10 @@ export async function bootFederationTriple(): Promise<{
   proxyC: S2sProxy;
 }> {
   ensureCompiledEntry();
-  const { urlA, urlB } = await ensureFederationDbs();
-  const poolId = process.env.VITEST_POOL_ID ?? '0';
-  const urlC = await ensureDatabase(
-    process.env.DATABASE_URL!,
-    e2eWorkerDatabaseName(poolId, 'c'),
+  const { optionsA, optionsB } = await ensureFederationDbs();
+  const optionsC = await ensureDatabase(
+    readDatabaseOptions(),
+    federationDbNames().a.replace(/_a$/, '_c'),
   );
   const ports = new Set<number>();
   while (ports.size < 3) ports.add(await pickFreePort());
@@ -575,30 +679,40 @@ export async function bootFederationTriple(): Promise<{
       proxies.push(await startS2sProxy(port));
     }
     const [proxyA, proxyB, proxyC] = proxies;
-    const dataRoot = join(
-      process.env.SOMS_DATA_DIR ?? join(process.cwd(), 'data'),
-      'federation',
-    );
+    const dataRoot = join(process.cwd(), 'federation');
     const nodes = [
-      { domain: FED_DOMAIN_A, dbUrl: urlA, appPort: portA, suffix: 'a' },
-      { domain: FED_DOMAIN_B, dbUrl: urlB, appPort: portB, suffix: 'b' },
-      { domain: FED_DOMAIN_C, dbUrl: urlC, appPort: portC, suffix: 'c' },
+      {
+        domain: FED_DOMAIN_A,
+        dbOptions: optionsA,
+        appPort: portA,
+        suffix: 'a',
+      },
+      {
+        domain: FED_DOMAIN_B,
+        dbOptions: optionsB,
+        appPort: portB,
+        suffix: 'b',
+      },
+      {
+        domain: FED_DOMAIN_C,
+        dbOptions: optionsC,
+        appPort: portC,
+        suffix: 'c',
+      },
     ];
-    for (const { domain, dbUrl, appPort, suffix } of nodes) {
-      const dataDir = join(dataRoot, `${poolId}-${suffix}`);
+    for (const { domain, dbOptions, appPort, suffix } of nodes) {
+      const dataDir = join(dataRoot, suffix, 'data');
       rmSync(dataDir, { recursive: true, force: true });
       apps.push(
         makeFedApp({
           domain,
-          dbUrl,
+          dbOptions,
           appPort,
           portA: proxyA.port,
           portB: proxyB.port,
           dataDir,
-          env: {
-            FED_E2E_EXTRA_ROUTES: JSON.stringify({
-              [FED_DOMAIN_C]: `http://127.0.0.1:${proxyC.port}`,
-            }),
+          harness: {
+            routes: { [FED_DOMAIN_C]: `http://127.0.0.1:${proxyC.port}` },
           },
         }),
       );
@@ -648,9 +762,12 @@ export async function assertSeparateDatabases(
 /** Reset isolated federation fixtures, including profiles and media without account foreign keys.
  *  The LocalFederation identity tables are included: a previous REAL-keypair spec leaves its
  *  compressed-lifetime identity behind, and the next one would load it instead of bootstrapping
- *  with its own env (silently stalling rotation, or failing the skew-budget check at boot). */
+ *  with its own startup settings (stalling rotation or failing the skew-budget check at boot).
+ *  EncryptedSecret goes with them: both boot helpers recreate the node data directories before
+ *  this reset, which replaces the settings key protecting every stored secret, so a leftover row
+ *  would fail the next REAL-keypair boot with an unknown key id. */
 const FEDERATION_TRUNCATE_SQL =
-  'TRUNCATE TABLE "Account", "GroupAccount", "Profile", "MessageThread", "Message", "MessageAsset", "MediaAsset", "S2SKeyCache", "PeerStateFeed", "ProfileNamespaceFeed", "ProfileNamespace", "FileSyncProgress", "ForwardBundle", "LocalFederationRoot", "LocalFederationSigningKey", "LocalFederationSigningState" RESTART IDENTITY CASCADE';
+  'TRUNCATE TABLE "Account", "GroupAccount", "Profile", "MessageThread", "Message", "MessageAsset", "MediaAsset", "S2SKeyCache", "PeerStateFeed", "ProfileNamespaceFeed", "ProfileNamespace", "FileSyncProgress", "ForwardBundle", "LocalFederationRoot", "LocalFederationSigningKey", "LocalFederationSigningState", "EncryptedSecret" RESTART IDENTITY CASCADE';
 const FEDERATION_NAMESPACE_RESET_SQL = `
   DO $$ DECLARE dependent regclass; BEGIN
     FOR dependent IN

@@ -5,5 +5,5 @@
  * `namespaceId: 0`.
  */
 export function localIdentityDomain(): string {
-  return process.env.SOMS_DOMAIN ?? 'e2e-local.test';
+  return 'e2e-local.test';
 }

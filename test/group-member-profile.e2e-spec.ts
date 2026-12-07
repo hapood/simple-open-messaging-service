@@ -6,6 +6,7 @@ import { AppModule } from '../src/app.module.js';
 import { DatabaseService } from '../src/database/database.service.js';
 import {
   groupAccount,
+  identityNamespace,
   groupMeta,
   groupMetaMemberFeed,
   message,
@@ -16,7 +17,6 @@ import {
   relationshipPair,
   threadAudience,
 } from '../src/database/schema.js';
-import { loadFederationConfig } from '../src/federation/federation.config.js';
 import { FederationProfileService } from '../src/federation/federation-profile.service.js';
 import { seedFederatedPeerNamespace } from './seed.js';
 
@@ -27,7 +27,7 @@ describe('exact group-member profile disclosure', () => {
   const memberDomain = `member-home-${suffix}.test`;
   const signerAccount = `signer-${suffix}`;
   const memberAccount = `subject-${suffix}`;
-  const localDomain = loadFederationConfig().domain;
+  let localDomain: string;
   let mod: TestingModule;
   let database: DatabaseService;
   let service: FederationProfileService;
@@ -51,6 +51,12 @@ describe('exact group-member profile disclosure', () => {
     mod = await Test.createTestingModule({ imports: [AppModule] }).compile();
     database = mod.get(DatabaseService);
     service = mod.get(FederationProfileService);
+    const local = await database.db.query.identityNamespace.findFirst({
+      where: eq(identityNamespace.id, 0),
+      columns: { domain: true },
+    });
+    if (!local?.domain) throw new Error('test identity domain is not seeded');
+    localDomain = local.domain;
     signerNs = await seedFederatedPeerNamespace(database.db, signerDomain);
     memberNs = await seedFederatedPeerNamespace(database.db, memberDomain);
     const [group] = await database.db

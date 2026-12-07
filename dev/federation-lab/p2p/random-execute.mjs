@@ -24,7 +24,6 @@ import {
 } from './fixed-scenarios.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFederationAuditSnapshot } from './final-audit.mjs';
-import { executeIdentityTransitionCheckpoint } from './identity-transition.mjs';
 import { LabApiError } from './api-actors.mjs';
 import { mapConcurrent, waitForTaskQueueIdle } from './execute.mjs';
 
@@ -687,7 +686,7 @@ export async function executeRandomP2pWorkload({
   let randomOperations = 0;
   let emptyRounds = 0;
   let snapshot;
-  let identityTransitionsDone = false;
+  let midpointRecorded = false;
   const pace = createAdmissionPacer(operationsPerSecond);
 
   const execute = async (decisions, label, { randomBatch = false } = {}) => {
@@ -785,28 +784,23 @@ export async function executeRandomP2pWorkload({
         (operation) => completed.get(operation.id) ?? operation,
       );
     }
+    // Halfway through the random budget, drain once so membership coverage is recorded from a
+    // settled state.
     if (
-      !identityTransitionsDone &&
+      !midpointRecorded &&
       randomOperations >= Math.ceil(operationCount / 2)
     ) {
       await settleWorkloadOperations({
         operations: log.operations,
         log,
         actors,
-        label: 'identity-transition checkpoint',
+        label: 'midpoint checkpoint',
         drain: true,
         timeoutMs,
         onProgress,
         onLog,
       });
-      await executeIdentityTransitionCheckpoint({
-        actors,
-        log,
-        timeoutMs,
-        onProgress,
-        onLog,
-      });
-      identityTransitionsDone = true;
+      midpointRecorded = true;
       snapshot = await readFederationAuditSnapshot(connections, log, {
         readMediaBytes: false,
       });

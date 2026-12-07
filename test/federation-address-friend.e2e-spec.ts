@@ -49,9 +49,9 @@ describe('federated Address friend requests', () => {
   }, 120_000);
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
   });
 
   it('resolves an explicit own-domain address as a local user', async () => {

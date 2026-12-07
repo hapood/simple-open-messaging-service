@@ -28,7 +28,7 @@ describe('incoming request read watermark', () => {
   });
 
   afterAll(async () => {
-    await app?.close();
+    await app.close();
   });
 
   it('advances request IDs monotonically without treating them as feed positions', async () => {

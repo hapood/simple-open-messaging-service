@@ -31,6 +31,7 @@ import { FederationThreadSourceService } from '../src/federation/federation-thre
 import { GroupRelationshipMutationService } from '../src/group/membership-intent/shared/group-relationship-mutation.service.js';
 import { requireThreadContentLockInTx } from '../src/common/locks/thread-content-lock.js';
 import { truncateTablesForTest } from './support/truncate';
+import type { PendingClientStateFeedUpdate } from '../src/client-state-feed/client-state-feed.service.js';
 
 describe('federation thread synchronization state', () => {
   let mod: TestingModule;
@@ -219,7 +220,7 @@ describe('federation thread synchronization state', () => {
         {} as never,
         {} as never,
       );
-      const updates: Array<{ userId: number; feedId: number }> = [];
+      const updates: PendingClientStateFeedUpdate[] = [];
       await database.db.transaction(async (tx) => {
         expect(
           await mutations.writeMemberRelationshipIntentInTx(
@@ -667,7 +668,7 @@ describe('federation thread synchronization state', () => {
     const [gap] = await database.db
       .select()
       .from(federationThreadHistoryGap)
-      .where(eq(federationThreadHistoryGap.id, window!.gapId));
+      .where(eq(federationThreadHistoryGap.id, window!.gapId!));
     expect(gap).toMatchObject({ startSeq: 1, endSeq: 49 });
     await expect(
       database.db.query.message.findFirst({
@@ -756,7 +757,7 @@ describe('federation thread synchronization state', () => {
     const [gap] = await database.db
       .select()
       .from(federationThreadHistoryGap)
-      .where(eq(federationThreadHistoryGap.id, window!.gapId));
+      .where(eq(federationThreadHistoryGap.id, window!.gapId!));
     expect(gap).toMatchObject({ startSeq: 1, endSeq: 99 });
     expect(await states.require(threadId, namespaceId)).toMatchObject({
       messageProcessedThroughSeq: 100,

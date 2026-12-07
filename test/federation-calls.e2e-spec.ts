@@ -78,9 +78,9 @@ describe('Federated 1:1 calls e2e (two nodes, real signed S2S call relay)', () =
   }, 120_000);
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
   });
 
   /** Poll a predicate until it returns non-null or the timeout elapses (the S2S relay + the debounced

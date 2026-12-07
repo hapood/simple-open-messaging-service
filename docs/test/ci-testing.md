@@ -10,7 +10,7 @@ A successful build is not a substitute for running the corresponding tests.
 | Suite | Entry point | CI location |
 | --- | --- | --- |
 | Native IPC registration / capability contract | `npm run test:native-contracts` | `verify / verify`, before dependency installation |
-| Repository tools, federation lab helpers, deployment, Caddy routing, and conformance validator tests | `npm run test:tooling` | `verify / verify` |
+| Repository tools, deployment acceptance, federation lab helpers, Caddy routing, and conformance validator tests | `npm run test:tooling` | `verify / verify` |
 | Browser automation infrastructure unit tests | `npm run test:browser:unit` | `verify / verify` |
 | Cross-platform automation infrastructure unit tests | `npm run test:cross-platform:unit` | `verify / verify` |
 | Circular-dependency checker and project graph | `npm test --prefix tools/cycle-check`, `npm run check:cycles` | `verify / verify` |
@@ -65,8 +65,9 @@ Makefile guard and must run `npm run test:native-contracts` explicitly.
 - Playwright `federation-*` projects need the dedicated three-node lab.
   PostgreSQL-backed federation integration tests are automated, but those UI
   projects are not equivalent to them and remain outside the default workflow.
-- `npm run federation:test` is the stateful lab workload, not the lab helper
-  unit suite. It is not run automatically against a developer's lab.
+- Stateful three-node acceptance runs against the container environment. It is
+  not part of the default workflow and is not a substitute for PostgreSQL-backed
+  federation integration tests.
 - Windows-native build/runtime validation and Android ABI/runtime matrices are
   not covered by the current Linux, macOS, and arm64 Android build jobs.
 - Native release publication runs the packaging ACL guard, but does not rerun

@@ -35,7 +35,7 @@ describe('permanent group request history and online visibility', () => {
   beforeAll(async () => {
     ({ app, database } = await createTestApp());
   });
-  afterAll(async () => app?.close());
+  afterAll(async () => app.close());
 
   function post(actor: Actor, route: string, body: object) {
     return request(app.getHttpServer())

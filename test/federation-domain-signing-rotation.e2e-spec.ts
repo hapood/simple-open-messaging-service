@@ -71,13 +71,13 @@ describe('federation domain and signing-certificate rotation together', () => {
 
   beforeAll(async () => {
     ({ appA, appB, proxy } = await bootFederationPair({
-      env: {
-        FED_E2E_REAL_KEYPAIR: '1',
-        SOMS_FEDERATION_SIGNING_KEY_LIFETIME_MS: '120000',
-        SOMS_FEDERATION_SUCCESSOR_PREPUBLICATION_MS: '20000',
-        SOMS_FEDERATION_PREDECESSOR_RETENTION_MS: '20000',
-        SOMS_FEDERATION_CLOCK_SKEW_BUDGET_MS: '2000',
-        SOMS_FEDERATION_KEY_REFRESH_POLL_MS: '2000',
+      realKeypair: true,
+      federation: {
+        signingKeyLifetimeMs: 120000,
+        successorPrepublicationMs: 20000,
+        predecessorRetentionMs: 20000,
+        clockSkewBudgetMs: 2000,
+        keyRefreshPollMs: 2000,
       },
       extraRoutesOnB: [NEW_DOMAIN],
     }));
@@ -103,9 +103,9 @@ describe('federation domain and signing-certificate rotation together', () => {
   }, 180_000);
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
   });
 
   it('requires domain approval even when independent key-expiry recovery changes the signing key', async () => {

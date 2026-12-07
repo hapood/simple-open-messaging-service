@@ -29,9 +29,8 @@ describe('ClientStateFeed request-head transport', () => {
   });
 
   afterAll(async () => {
-    feed?.onModuleDestroy();
-    sse?.onModuleDestroy();
-    await database?.onApplicationShutdown();
+    sse.onModuleDestroy();
+    await database.onApplicationShutdown();
   });
 
   async function owner() {

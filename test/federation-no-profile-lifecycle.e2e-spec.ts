@@ -36,9 +36,9 @@ describe('federated no-profile account lifecycle', () => {
   }, 120_000);
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
   });
 
   async function post(app: FedApp, token: string, path: string, body: object) {

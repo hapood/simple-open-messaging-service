@@ -109,7 +109,7 @@ describe('peer runtime observations', () => {
       where: eq(identityNamespace.id, id),
     }))!;
     await service.acceptInbound(
-      peer.domain,
+      peer.domain!,
       peer.rootPublicKey!,
       peer.signingKeyCreatedAt,
     );

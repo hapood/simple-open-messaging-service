@@ -82,7 +82,7 @@ describe('message lookup with retained conversation history', () => {
     ]);
   });
   afterAll(async () => {
-    await mod?.close();
+    await mod.close();
   });
 
   it('forwards the exact text source despite a system message in retained history', async () => {

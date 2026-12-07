@@ -153,7 +153,7 @@ describe('user intent decision', () => {
     vi.restoreAllMocks();
   });
   afterAll(async () => {
-    await app?.close();
+    await app.close();
   });
 
   async function twoUsers(prefixName: string) {

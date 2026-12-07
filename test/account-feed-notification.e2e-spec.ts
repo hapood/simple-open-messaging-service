@@ -102,7 +102,6 @@ describe('account feed notification delivery', () => {
   });
   afterAll(async () => {
     for (const subscription of subscriptions) subscription.unsubscribe();
-    clientFeed.onModuleDestroy();
     sse.onModuleDestroy();
     await database.onApplicationShutdown();
   });

@@ -16,6 +16,7 @@ import {
   FED_DOMAIN_A,
   FED_DOMAIN_B,
   type FedApp,
+  readNodeSigningKey,
   type S2sProxy,
 } from './federation-harness.js';
 import {
@@ -92,7 +93,6 @@ describe('database-backed root-epoch rotation', () => {
       .select({
         keyName: localFederationSigningKey.keyName,
         domain: identityNamespace.domain,
-        privateKey: localFederationSigningKey.privateKey,
         rootPublicKey: localFederationRoot.rootPublicKey,
       })
       .from(localFederationSigningState)
@@ -109,9 +109,10 @@ describe('database-backed root-epoch rotation', () => {
       )
       .innerJoin(identityNamespace, eq(identityNamespace.id, 0));
     if (!key) throw new Error('test sender has no active signing key');
+    const privateKey = await readNodeSigningKey(sender, key.keyName);
     const signer = new SignatureService({
       getKeyId: () => `${key.domain}/${key.keyName}`,
-      getPrivateKey: () => Buffer.from(key.privateKey, 'base64'),
+      getPrivateKey: () => Buffer.from(privateKey, 'base64'),
       getRootPublicKeyB64: () => key.rootPublicKey,
     } as never);
     const method = payload === undefined ? 'GET' : 'POST';
@@ -183,7 +184,7 @@ describe('database-backed root-epoch rotation', () => {
 
   beforeAll(async () => {
     ({ appA, appB, proxy } = await bootFederationPair({
-      env: { FED_E2E_REAL_KEYPAIR: '1' },
+      realKeypair: true,
     }));
     ({ token: aliceToken } = await registerAndLogin(
       appA,
@@ -220,9 +221,9 @@ describe('database-backed root-epoch rotation', () => {
   }, 180_000);
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
   });
 
   it('rotates the root epoch while keeping exactly one claimable local root', async () => {

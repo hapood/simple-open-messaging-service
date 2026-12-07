@@ -64,7 +64,7 @@ describe.each(['origin', 'mirror'] as const)(
       });
     });
     afterAll(async () => {
-      await module?.close();
+      await module.close();
     });
 
     const reconcile = () =>

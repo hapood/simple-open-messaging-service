@@ -97,6 +97,48 @@ test('maps publisher seq 3 to foreign author origin seq 2 without a local target
   );
 });
 
+test('resolves a retained originSeq target in its own server timeline', () => {
+  const key = '!group@alpha.test';
+  const node = { name: 'alpha', domain: 'alpha.test' };
+  const thread = {
+    messages: [
+      {
+        seq: 3,
+        originSeq: 3,
+        creatorAccount: 'alice',
+        creatorDomain: 'alpha.test',
+      },
+      {
+        // The authority row of a remote author keeps that author's local seq.
+        seq: 4,
+        originSeq: 5,
+        creatorAccount: 'carol',
+        creatorDomain: 'charlie.test',
+      },
+    ],
+  };
+  const message = {
+    sourceNamespaceId: 2,
+    sourceDomain: 'charlie.test',
+    content: { quote: { originSeq: 3, digest: 'a'.repeat(64) } },
+  };
+  assert.deepEqual(quoteIdentity(node, message, thread, {}, key), {
+    actor: 'alice@alpha.test',
+    seq: 3,
+  });
+  message.content.quote.originSeq = 4;
+  assert.deepEqual(quoteIdentity(node, message, thread, {}, key), {
+    actor: 'carol@charlie.test',
+    seq: 5,
+  });
+  // Nothing outside the retaining timeline may be consulted for this kind.
+  message.content.quote.originSeq = 9;
+  assert.equal(
+    quoteIdentity(node, message, thread, { alpha: new Map() }, key).unresolved,
+    true,
+  );
+});
+
 test('explicit absent quotes compare equally across nodes and differ from ordinary text', () => {
   for (const name of ['alpha', 'bravo']) {
     const node = { name, domain: `${name}.test` };

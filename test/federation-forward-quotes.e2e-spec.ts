@@ -60,9 +60,9 @@ describe('federated history-forward reply references', () => {
   }, 120_000);
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
   });
 
   async function send(

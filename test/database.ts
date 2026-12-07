@@ -1,19 +1,19 @@
 import { execFileSync } from 'node:child_process';
 import { Client } from 'pg';
 import { RESTORE_SYSTEM_ACCOUNT_SQL } from './support/database-baseline.js';
+import { E2E_PROGRAM_ROOT } from './support/program-paths.js';
+import { join } from 'node:path';
 
-export function databaseUrl(baseUrl: string, database: string): string {
-  const url = new URL(baseUrl);
-  url.pathname = `/${database}`;
-  return url.toString();
-}
+import {
+  testDatabaseOptions,
+  type TestDatabaseOptions,
+} from './support/e2e-database-config.js';
 
 export async function ensureDatabase(
-  baseUrl: string,
+  base: TestDatabaseOptions,
   database: string,
-): Promise<string> {
-  const adminUrl = databaseUrl(baseUrl, 'postgres');
-  const client = new Client({ connectionString: adminUrl });
+): Promise<TestDatabaseOptions> {
+  const client = new Client(testDatabaseOptions(base, 'postgres'));
   await client.connect();
   try {
     const exists = await client.query<{ datallowconn: boolean }>(
@@ -37,7 +37,7 @@ export async function ensureDatabase(
   } finally {
     await client.end();
   }
-  return databaseUrl(baseUrl, database);
+  return testDatabaseOptions(base, database);
 }
 
 /**
@@ -46,10 +46,10 @@ export async function ensureDatabase(
  * are schema baseline; every other public-table row belongs to a previous spec.
  */
 export async function resetE2EWorkerDatabase(
-  url: string,
+  options: TestDatabaseOptions,
   expectedDatabase: string,
 ): Promise<void> {
-  const client = new Client({ connectionString: url });
+  const client = new Client(options);
   await client.connect();
   try {
     const current = await client.query<{ current_database: string }>(
@@ -77,8 +77,8 @@ export async function resetE2EWorkerDatabase(
       // Recreate the independent publisher allocator after truncation.
       await client.query(
         'INSERT INTO "IdentityNamespace" (id, domain, "signingKeyCreatedAt") VALUES (0, $1, 0) ' +
-          'ON CONFLICT (id) DO NOTHING',
-        [process.env.SOMS_DOMAIN ?? 'e2e-local.test'],
+          'ON CONFLICT (id) DO UPDATE SET domain = EXCLUDED.domain',
+        ['e2e-local.test'],
       );
       await client.query(
         'INSERT INTO "ProfileNamespaceFeedHead" (id, "endId") VALUES (0, 0)',
@@ -98,14 +98,13 @@ export async function resetE2EWorkerDatabase(
 }
 
 export async function dropDatabase(
-  baseUrl: string,
+  base: TestDatabaseOptions,
   database: string,
 ): Promise<void> {
   if (!/^[a-zA-Z0-9_]+$/.test(database)) {
     throw new Error(`unsafe test database name: ${database}`);
   }
-  const adminUrl = databaseUrl(baseUrl, 'postgres');
-  const client = new Client({ connectionString: adminUrl });
+  const client = new Client(testDatabaseOptions(base, 'postgres'));
   await client.connect();
   try {
     await client.query(
@@ -119,17 +118,16 @@ export async function dropDatabase(
 }
 
 export async function recreateDatabaseFromTemplate(
-  baseUrl: string,
+  base: TestDatabaseOptions,
   database: string,
   template: string,
-): Promise<string> {
+): Promise<TestDatabaseOptions> {
   for (const name of [database, template]) {
     if (!/^[a-zA-Z0-9_]+$/.test(name)) {
       throw new Error(`unsafe test database name: ${name}`);
     }
   }
-  const adminUrl = databaseUrl(baseUrl, 'postgres');
-  const client = new Client({ connectionString: adminUrl });
+  const client = new Client(testDatabaseOptions(base, 'postgres'));
   await client.connect();
   try {
     // TimescaleDB starts a per-database background worker after migrations. It can reconnect to the
@@ -155,11 +153,14 @@ export async function recreateDatabaseFromTemplate(
   } finally {
     await client.end();
   }
-  return databaseUrl(baseUrl, database);
+  return testDatabaseOptions(base, database);
 }
 
-export async function resetAndMigrateDatabase(url: string): Promise<void> {
-  const client = new Client({ connectionString: url });
+export async function resetAndMigrateDatabase(
+  options: TestDatabaseOptions,
+  root: string,
+): Promise<void> {
+  const client = new Client(options);
   await client.connect();
   try {
     await client.query('DROP SCHEMA IF EXISTS public CASCADE');
@@ -167,8 +168,17 @@ export async function resetAndMigrateDatabase(url: string): Promise<void> {
   } finally {
     await client.end();
   }
-  execFileSync('npm', ['run', 'db:migrate'], {
-    env: { ...process.env, DATABASE_URL: url },
-    stdio: 'inherit',
-  });
+  execFileSync(
+    process.execPath,
+    [
+      join(E2E_PROGRAM_ROOT, 'node_modules/tsx/dist/cli.mjs'),
+      join(E2E_PROGRAM_ROOT, 'scripts/migrate-db.ts'),
+      'migrate',
+    ],
+    {
+      cwd: root,
+      env: {},
+      stdio: 'inherit',
+    },
+  );
 }

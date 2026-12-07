@@ -7,6 +7,7 @@ import {
   it,
   vi,
 } from 'vitest';
+import { EventEmitterModule } from '@nestjs/event-emitter';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { eq } from 'drizzle-orm';
 import { ContentType } from '../src/database/enums.js';
@@ -59,7 +60,9 @@ describe('group origin rejects mirror copies as processing receipts', () => {
 
   beforeAll(async () => {
     module = await Test.createTestingModule({
-      imports: [DatabaseModule],
+      // KeypairService publishes identity activation on the event bus that AppModule provides
+      // globally through EventEmitterModule.forRoot(); a standalone module must provide it itself.
+      imports: [DatabaseModule, EventEmitterModule.forRoot()],
       providers: [
         FederationNamespaceService,
         ProfileNamespaceFeedService,

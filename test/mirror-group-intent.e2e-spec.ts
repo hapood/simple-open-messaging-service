@@ -20,10 +20,7 @@ import { PeerStateFeedService } from '../src/federation/peer-state-feed.service.
 import { GroupRelationshipMutationService } from '../src/group/membership-intent/shared/group-relationship-mutation.service.js';
 import { MemberAuthoredGroupMembershipIntentService } from '../src/group/membership-intent/authored/member-authored-group-membership-intent.service.js';
 import { MirrorGroupMembershipIntentService } from '../src/group/membership-intent/received/mirror-group-membership-intent.service.js';
-import { loadFederationConfig } from '../src/federation/federation.config.js';
 import { seedFederatedPeerNamespace, seedUser } from './seed.js';
-
-const _ownDomain = loadFederationConfig().domain;
 
 const ORIGIN_DOMAIN = `mirror-origin-${process.pid}.example`;
 const GROUP_ACCOUNT = '!mirror-group';
@@ -149,7 +146,7 @@ describe('mirror group intent application', () => {
 
   afterAll(async () => {
     vi.restoreAllMocks();
-    await app?.close();
+    await app.close();
   });
 
   async function member(prefix: string): Promise<MemberRef> {

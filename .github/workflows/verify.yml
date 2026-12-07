@@ -117,9 +117,6 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
-    env:
-      # Disposable service credentials, never a deployed database. The suite creates per-run databases.
-      DATABASE_URL: postgresql://postgres:ci-only-password@localhost:5432/soms_ci
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -133,6 +130,15 @@ jobs:
       - name: Install media tools
         timeout-minutes: 10
         run: sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Write test-only database credentials
+        # Disposable service credentials, never a deployed database. The server
+        # reads them from the working root's data files; the suite then creates
+        # per-run isolated databases.
+        run: |
+          umask 077
+          mkdir -p data
+          printf '%s\n' '{"database":{"host":"localhost","port":5432,"name":"soms_ci","user":"postgres"}}' > data/startup.json
+          printf '%s' 'ci-only-password' > data/database_password
       - name: Build and run PostgreSQL integration tests
         run: |
           npm run build

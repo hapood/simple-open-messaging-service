@@ -108,9 +108,9 @@ describe('federation durable missed transport (two nodes)', () => {
   }, 120_000);
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
   });
 
   afterEach(() => {

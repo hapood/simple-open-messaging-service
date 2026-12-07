@@ -217,8 +217,8 @@ describe('three-node group wire convergence', () => {
   }, 180_000);
 
   afterAll(async () => {
-    await Promise.all([appA?.close(), appB?.close(), appC?.close()]);
-    await Promise.all([proxyA?.close(), proxyB?.close(), proxyC?.close()]);
+    await Promise.all([appA.close(), appB.close(), appC.close()]);
+    await Promise.all([proxyA.close(), proxyB.close(), proxyC.close()]);
   }, 120_000);
 
   it('converges mentions, reply coordinates and authoritative receipts without pulling mirror copies', async () => {

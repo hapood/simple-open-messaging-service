@@ -104,6 +104,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
   let appA: FedApp;
   let appB: FedApp;
   let proxy: S2sProxy;
+  let reverseProxy: S2sProxy | undefined;
   let tokenA: string; // alice @ appA
   let tokenB: string; // bob @ appB
   let bobAddressOnA: NamespacedAddress; // Bob's source-scoped address on appA
@@ -361,10 +362,10 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
     // Persist a small, valid range size so the fixture crosses multiple requests. Inserting before
     // boot means the subprocesses load runtime policy from their own database rather than process
     // env; no restart is needed. SystemSetting survives the harness truncation.
-    const { urlA, urlB } = await ensureFederationDbs();
+    const { optionsA, optionsB } = await ensureFederationDbs();
     await Promise.all(
-      [urlA, urlB].map(async (url) => {
-        const pool = new Pool({ connectionString: url });
+      [optionsA, optionsB].map(async (options) => {
+        const pool = new Pool(options);
         try {
           await pool.query(
             `INSERT INTO "SystemSetting" ("key", "value", "updatedAt")
@@ -382,7 +383,9 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
         }
       }),
     );
-    ({ appA, appB, proxy } = await bootFederationPair());
+    ({ appA, appB, proxy, reverseProxy } = await bootFederationPair({
+      proxyAToB: true,
+    }));
     // Seed alice @ appA + bob @ appB via the real register+login HTTP path (Passport's `local` strategy is
     // now isolated per process, so /auth/login works correctly for each app).
     ({ id: aliceLocalIdA, token: tokenA } = await registerAndLogin(
@@ -416,9 +419,11 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
   }, 120_000);
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    try {
+      await Promise.all([appA.close(), appB.close()]);
+    } finally {
+      await Promise.all([proxy.close(), reverseProxy?.close()]);
+    }
   });
 
   it('temporary resolve establishes trust without creating a stub', async () => {
@@ -949,23 +954,9 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
       .split('/')
       .pop()!
       .replace(/\.[^.]+$/, '');
-    // Both subprocesses share this test checkout's CAS directory. Model physically separate NAS
-    // storage by serving appA's bytes from the S2S proxy and removing the shared shard before appB
-    // localizes it; otherwise appB legitimately deduplicates and never exercises /media/:digest.
+    // The nodes have separate CAS roots. Serve appA's bytes through the proxy
+    // so fault-injection tests can control appB's actual localization stream.
     proxy.setGetFileFixture(digest, bytes);
-    const { rm } = await import('node:fs/promises');
-    const nodePath = await import('node:path');
-    await rm(
-      nodePath.join(
-        process.cwd(),
-        'data',
-        'cas',
-        digest.slice(0, 2),
-        digest.slice(2, 4),
-        digest,
-      ),
-      { force: true },
-    );
     return { url, size, digest };
   }
 
@@ -3791,29 +3782,39 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
     expect(bobRejoin.body.data.status).toBe('OK');
     await vi.waitFor(
       async () => {
-        const [originAudience, mirrorAudience, localState, bobOnMirror] =
-          await Promise.all([
-            appA.database.query.threadAudience.findFirst({
-              where: and(
-                eq(threadAudience.targetNamespaceId, bobAddressOnA.namespaceId),
-                eq(threadAudience.threadId, firstGroupThreadA),
-              ),
-            }),
-            appB.database.query.threadAudience.findFirst({
-              where: eq(threadAudience.threadId, firstMirrorBId),
-            }),
-            appB.database.query.accountThreadState.findFirst({
-              where: and(
-                eq(accountThreadState.accountId, bobLocalIdB),
-                eq(accountThreadState.threadId, firstMirrorBId),
-              ),
-            }),
-            findGroupRelationship(
-              appB.database,
-              firstMirrorGroupBId,
-              bobLocalIdB,
+        const [
+          bobOnOrigin,
+          originAudience,
+          mirrorAudience,
+          localState,
+          bobOnMirror,
+        ] = await Promise.all([
+          findCurrentGroupMemberByAddress(appA, firstGroupThreadA, {
+            account: 'bob',
+            domain: DOM_B,
+          }),
+          appA.database.query.threadAudience.findFirst({
+            where: and(
+              eq(threadAudience.targetNamespaceId, bobAddressOnA.namespaceId),
+              eq(threadAudience.threadId, firstGroupThreadA),
             ),
-          ]);
+          }),
+          appB.database.query.threadAudience.findFirst({
+            where: eq(threadAudience.threadId, firstMirrorBId),
+          }),
+          appB.database.query.accountThreadState.findFirst({
+            where: and(
+              eq(accountThreadState.accountId, bobLocalIdB),
+              eq(accountThreadState.threadId, firstMirrorBId),
+            ),
+          }),
+          findGroupRelationship(
+            appB.database,
+            firstMirrorGroupBId,
+            bobLocalIdB,
+          ),
+        ]);
+        expect(bobOnOrigin).toBeDefined();
         expect(originAudience).toBeDefined();
         expect(mirrorAudience).toBeUndefined();
         expect(localState).toBeDefined();
@@ -3858,16 +3859,32 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
   }, 90_000);
 
   it('allows an immediate mirror leave and rejoin before the origin observes the leave', async () => {
-    // Sink B→A relays so the origin cannot observe the leave — a transport-level
-    // partition with no process lifecycle involved.
-    proxy.blockRelays(true);
+    const stateFeedProxy = reverseProxy!;
+    let rejoinFeedEndId = 0n;
+    const expectOriginMember = async (): Promise<void> => {
+      expect(
+        await findCurrentGroupMemberByAddress(appA, firstGroupThreadA, {
+          account: 'bob',
+          domain: DOM_B,
+        }),
+      ).toBeDefined();
+    };
+    await expectOriginMember();
+    // Gate the actual A→B data path, not B→A wake-up hints. Drain already
+    // forwarded snapshots before authoring the leave; held requests will only
+    // reach B after the leave has been replaced by the compacted rejoin.
+    stateFeedProxy.blockStateFeed(true);
     try {
+      await vi.waitFor(
+        () => expect(stateFeedProxy.inFlightStateFeedCount()).toBe(0),
+        { timeout: 5000, interval: 25 },
+      );
       const leave = await request(appB.baseUrl)
         .post('/api/v1/group/leave')
         .set('Authorization', `Bearer ${tokenB}`)
         .send({ groupId: firstMirrorBId });
       expect(leave.body.code).toBe(BusinessCode.OK);
-      await waitForAcceptedDurableTask(appB.database, leave.body);
+      await waitForAcceptedDurableTask(appB.database, leave.body, 5000);
       expect(
         await appB.database.query.accountThreadState.findFirst({
           where: and(
@@ -3886,6 +3903,8 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
         ).pair,
       ).toMatchObject({ active: false });
 
+      await expectOriginMember();
+
       // A fresh addressed request replaces the unserved leave on the compacted
       // directional key. The local server can author it even though the origin
       // still believes Bob is a member.
@@ -3898,7 +3917,7 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
           snapshot: { displayName: 'fed-group', avatar: null },
         });
       expect(rejoin.body.code).toBe(BusinessCode.OK);
-      await waitForAcceptedDurableTask(appB.database, rejoin.body);
+      await waitForAcceptedDurableTask(appB.database, rejoin.body, 5000);
       const relationship = await findGroupRelationship(
         appB.database,
         firstMirrorGroupBId,
@@ -3927,24 +3946,27 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
       // The observed group-side ACCEPTED immediately satisfies this request
       // locally; the origin still needs to confirm that relationship state.
       expect(pending?.status).toBe('ACCEPTED');
+      const published = await appB.database.query.federationFeedState.findFirst(
+        {
+          where: sql`${federationFeedState.namespaceId} = (SELECT id FROM "IdentityNamespace" WHERE domain = ${DOM_A} AND active)`,
+        },
+      );
+      expect(published).toBeDefined();
+      rejoinFeedEndId = published!.outboundStateFeedEndId;
+      await expectOriginMember();
     } finally {
-      proxy.blockRelays(false);
+      stateFeedProxy.blockStateFeed(false);
     }
-    // The partition degraded B's view of the origin. Wait until a real
-    // user-visible federation request succeeds after the relay is restored;
-    // the availability transition drives the reconnect path that flushes the
-    // compacted mirror rejoin to the origin.
-    await vi.waitFor(
-      async () => {
-        const result = await resolveFederatedCard(appB, tokenB, 'alice', DOM_A);
-        expect(result.event).toBe('resolved');
-        return result;
-      },
-      { timeout: 30_000, interval: 500 },
-    );
 
     await vi.waitFor(
       async () => {
+        const consumed =
+          await appA.database.query.federationFeedState.findFirst({
+            where: sql`${federationFeedState.namespaceId} = (SELECT id FROM "IdentityNamespace" WHERE domain = ${DOM_B} AND active)`,
+          });
+        expect(
+          consumed?.inboundStateFeedPulledThrough ?? 0n,
+        ).toBeGreaterThanOrEqual(rejoinFeedEndId);
         const [originMember, relationship] = await Promise.all([
           findCurrentGroupMemberByAddress(appA, firstGroupThreadA, {
             account: 'bob',
@@ -3980,11 +4002,9 @@ describe('Federation e2e (two nodes, real signed S2S traffic)', () => {
         expect(join?.status).toBe('ACCEPTED');
         expect(relationship.pair?.active).toBe(true);
       },
-      // Feed-head notifications are ephemeral. If the wake-up races appA's restart, the durable
-      // missed-feed sweep is the correctness backstop and may take one scheduler interval.
-      { timeout: 40_000, interval: 150 },
+      { timeout: 5000, interval: 100 },
     );
-  }, 90_000);
+  }, 5_000);
 
   it('rejects an unsupported federated join and clears the mirror pending state', async () => {
     const created = await request(appA.baseUrl)

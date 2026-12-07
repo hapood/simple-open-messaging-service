@@ -1,5 +1,5 @@
 import { Client } from 'pg';
-import { federationLabDatabaseUrl, federationLabNodes } from '../topology.mjs';
+import { federationLabNodes } from '../topology.mjs';
 import { pairKey } from './scenario.mjs';
 
 function normalizeAddress(account, domain) {
@@ -171,18 +171,15 @@ function normalizeNodeIntentRows(rows, users) {
   };
 }
 
-export async function connectP2pAuditDatabases(baseDatabaseUrl) {
-  if (!baseDatabaseUrl)
-    throw new Error('DATABASE_URL is required for P2P audit');
+export async function connectP2pAuditDatabases() {
+  if (federationLabNodes.some((node) => !node.databaseUrl))
+    throw new Error(
+      'the lab topology carries no database addresses; pass --acceptance=<lab parent>',
+    );
   const connections = new Map();
   try {
     for (const node of federationLabNodes) {
-      const client = new Client({
-        connectionString: federationLabDatabaseUrl(
-          baseDatabaseUrl,
-          node.database,
-        ),
-      });
+      const client = new Client({ connectionString: node.databaseUrl });
       await client.connect();
       await client.query(
         'SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY',

@@ -7,6 +7,7 @@ import {
   it,
   vi,
 } from 'vitest';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { and, eq } from 'drizzle-orm';
 import { DatabaseService } from '../src/database/database.service.js';
 import { RequestTransactionCapabilityImpl } from '../src/relationship/request/request-transaction-capability.impl.js';
@@ -39,7 +40,12 @@ describe('P2P thread-keyed relationship revocation', () => {
       enqueueForRequestAttention: vi.fn().mockResolvedValue(undefined),
     } as never);
     const changes = new ProfileNamespaceChangeStore(database);
-    const keys = new KeypairService(database, changes, sse);
+    const keys = new KeypairService(
+      database,
+      changes,
+      sse,
+      new EventEmitter2(),
+    );
     namespaces = new FederationNamespaceService(
       database,
       new ProfileNamespaceFeedService(database, changes),
@@ -59,9 +65,8 @@ describe('P2P thread-keyed relationship revocation', () => {
 
   afterEach(() => vi.restoreAllMocks());
   afterAll(async () => {
-    feed?.onModuleDestroy();
-    sse?.onModuleDestroy();
-    await database?.onApplicationShutdown();
+    sse.onModuleDestroy();
+    await database.onApplicationShutdown();
   });
 
   async function pair() {

@@ -102,7 +102,6 @@ describe('POST /thread/mark-read authoritative state', () => {
       await ThreadFeedHeadWriter.advanceInTx(tx, viewerId, {
         threadId,
         messageEndSeq: 1005,
-        tombstoneEndSeq: 0,
       });
     });
   });

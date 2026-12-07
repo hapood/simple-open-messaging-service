@@ -24,7 +24,7 @@ describe('server group member queries', () => {
   let outsiderId: number;
   let threadId: number;
   let peerId: number;
-  let pairId: number;
+  let pairId: bigint;
   let localGroupAccountId: number;
   const self = 'query-self';
 
@@ -177,7 +177,7 @@ describe('server group member queries', () => {
   });
 
   afterAll(async () => {
-    await module?.close();
+    await module.close();
   });
 
   it('paginates duplicate accounts by namespace without exposing profile content', async () => {

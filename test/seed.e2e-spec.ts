@@ -30,7 +30,7 @@ describe('namespace-scoped relationship fixtures', () => {
     database = app.get(DatabaseService);
   });
   afterAll(async () => {
-    await app?.close();
+    await app.close();
   });
 
   it('seeds local profiles and both accepted directions with their retained revisions, idempotently', async () => {

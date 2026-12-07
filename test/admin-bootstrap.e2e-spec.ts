@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import request from 'supertest';
+import { writeFileSync, rmSync } from 'node:fs';
+import { dataDirectory } from '../src/common/data-directory.js';
+import { readDatabaseOptions } from '../src/common/runtime-secret.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { Pool } from 'pg';
 import { AdminRole } from '../src/database/enums.js';
@@ -17,9 +20,9 @@ import { truncateTablesForTest } from './support/truncate';
  * admin/login endpoint accepts the seeded password.
  *
  * Three branches:
- *   1. ADMIN_BOOTSTRAP_PASSWORD set + no admin → creates Account(account=admin) + Profile + Admin(SUPER_ADMIN, enabled),
+ *   1. admin_bootstrap_password file set + no admin → creates Account(account=admin) + Profile + Admin(SUPER_ADMIN, enabled),
  *      and the password logs in via HTTP admin/login (argon2 round-trip through the real row);
- *   2. ADMIN_BOOTSTRAP_PASSWORD unset + no admin → the app STILL boots, no admin is created (no weak
+ *   2. admin_bootstrap_password file unset + no admin → the app STILL boots, no admin is created (no weak
  *      default), and login is rejected;
  *   3. idempotent → a second boot with the admin already present creates no duplicate.
  */
@@ -30,11 +33,11 @@ const BOOT_PWD = 'bootstrap-e2e-password';
 let cleanup: Pool;
 
 beforeAll(async () => {
-  cleanup = new Pool({ connectionString: process.env.DATABASE_URL });
+  cleanup = new Pool(readDatabaseOptions());
 });
 
 afterAll(async () => {
-  await cleanup?.end();
+  await cleanup.end();
 });
 
 beforeEach(async () => {
@@ -50,8 +53,10 @@ function bootApp() {
 }
 
 describe('AdminBootstrapService (e2e — app self-seeds the bootstrap admin on boot)', () => {
-  it('creates account=admin (SUPER_ADMIN, enabled) when ADMIN_BOOTSTRAP_PASSWORD is set', async () => {
-    process.env.ADMIN_BOOTSTRAP_PASSWORD = BOOT_PWD;
+  it('creates account=admin (SUPER_ADMIN, enabled) when admin_bootstrap_password file is set', async () => {
+    writeFileSync(dataDirectory('admin_bootstrap_password'), BOOT_PWD, {
+      mode: 0o600,
+    });
     const { app, database } = await bootApp();
     try {
       const rows = await database.db
@@ -84,8 +89,8 @@ describe('AdminBootstrapService (e2e — app self-seeds the bootstrap admin on b
     }
   });
 
-  it('boots fine and creates NO admin when ADMIN_BOOTSTRAP_PASSWORD is unset (no weak default)', async () => {
-    delete process.env.ADMIN_BOOTSTRAP_PASSWORD;
+  it('boots fine and creates NO admin when admin_bootstrap_password file is unset (no weak default)', async () => {
+    rmSync(dataDirectory('admin_bootstrap_password'), { force: true });
     const { app, database } = await bootApp();
     try {
       const [bootstrapUser] = await database.db
@@ -105,7 +110,9 @@ describe('AdminBootstrapService (e2e — app self-seeds the bootstrap admin on b
   });
 
   it('is idempotent — a second boot with the admin present creates no duplicate', async () => {
-    process.env.ADMIN_BOOTSTRAP_PASSWORD = BOOT_PWD;
+    writeFileSync(dataDirectory('admin_bootstrap_password'), BOOT_PWD, {
+      mode: 0o600,
+    });
 
     const first = await bootApp();
     const [firstCount] = await first.database.db

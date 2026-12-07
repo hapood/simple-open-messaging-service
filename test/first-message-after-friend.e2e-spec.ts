@@ -65,7 +65,7 @@ describe('First message after friend-add is delivered (single instance)', () => 
   afterEach(async () => {
     // Await application shutdown (including claimed durable work) before the
     // next test can reset its database. Never truncate a running predecessor.
-    await app?.close();
+    await app.close();
   });
 
   it('delivers the FIRST message on a brand-new (empty) P2P thread to the receiver over SSE and persists it', async () => {

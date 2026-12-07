@@ -26,7 +26,7 @@ describe('immutable profile generation time', () => {
     database = mod.get(DatabaseService);
   });
   afterAll(async () => {
-    await mod?.close();
+    await mod.close();
   });
 
   it('stores the full safe-integer range without converting to Date', async () => {

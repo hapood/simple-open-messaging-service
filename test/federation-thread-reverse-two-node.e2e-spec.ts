@@ -178,9 +178,9 @@ describe('federation reverse thread rounds (two nodes)', () => {
   });
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
   });
 
   async function seedHistory(threadId: number, texts: string[]): Promise<void> {

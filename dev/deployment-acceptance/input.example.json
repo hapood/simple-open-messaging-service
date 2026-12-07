@@ -1,0 +1,51 @@
+{
+  "image": "registry.example.invalid/soms:REPLACE_WITH_TEST_BUILD",
+  "reservedHostPorts": [80, 443, 7667, 7668],
+  "nodes": [
+    {
+      "name": "alpha",
+      "root": "/srv/soms-acceptance/alpha",
+      "project": "soms-acceptance-alpha",
+      "hostPort": 17671
+    },
+    {
+      "name": "bravo",
+      "root": "/srv/soms-acceptance/bravo",
+      "project": "soms-acceptance-bravo",
+      "hostPort": 17672
+    },
+    {
+      "name": "charlie",
+      "root": "/srv/soms-acceptance/charlie",
+      "project": "soms-acceptance-charlie",
+      "hostPort": 17673
+    }
+  ],
+  "dns": {
+    "network": "soms-acceptance-shared",
+    "subnet": "192.0.2.0/28",
+    "gateway": "192.0.2.1",
+    "dnsAddress": "192.0.2.2",
+    "image": "coredns/coredns:1.12.0",
+    "nodes": [
+      {
+        "name": "alpha",
+        "domain": "alpha.test",
+        "address": "192.0.2.3",
+        "databaseAddress": "192.0.2.6"
+      },
+      {
+        "name": "bravo",
+        "domain": "bravo.test",
+        "address": "192.0.2.4",
+        "databaseAddress": "192.0.2.7"
+      },
+      {
+        "name": "charlie",
+        "domain": "charlie.test",
+        "address": "192.0.2.5",
+        "databaseAddress": "192.0.2.8"
+      }
+    ]
+  }
+}

@@ -31,6 +31,7 @@ export async function waitForDurableTask(
 export async function waitForAcceptedDurableTask(
   database: Database,
   responseBody: unknown,
+  timeoutMs = 30_000,
 ): Promise<void> {
   const data = readResponseData(responseBody);
   if (
@@ -40,7 +41,7 @@ export async function waitForAcceptedDurableTask(
   )
     return;
   const taskId = readTaskId(responseBody);
-  await waitForDurableTask(database, taskId);
+  await waitForDurableTask(database, taskId, timeoutMs);
 }
 
 export async function waitForAcceptedDurableTasks(

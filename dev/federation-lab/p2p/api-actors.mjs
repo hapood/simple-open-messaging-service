@@ -617,10 +617,11 @@ export class FederationLabActors {
     this.nodes = nodes;
   }
 
-  static async connect({ adminPassword, adminAccount = 'admin' }) {
-    if (!adminPassword) {
+  static async connect({ adminPasswords, adminAccount = 'admin' }) {
+    const passwordFor = (node) => adminPasswords?.get(node.name);
+    if (federationLabNodes.some((node) => !passwordFor(node))) {
       throw new Error(
-        'ADMIN_BOOTSTRAP_PASSWORD is required to connect federation lab administrators',
+        'an administrator password is required for every federation lab node',
       );
     }
     const admins = await Promise.all(
@@ -628,7 +629,7 @@ export class FederationLabActors {
         LabAdminActor.login({
           node,
           account: adminAccount,
-          password: adminPassword,
+          password: passwordFor(node),
         }),
       ),
     );

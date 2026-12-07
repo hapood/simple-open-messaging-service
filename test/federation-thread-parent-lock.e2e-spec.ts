@@ -24,7 +24,7 @@ describe('group business scope and content lock ordering', () => {
     database = mod.get(DatabaseService);
   });
   afterAll(async () => {
-    await mod?.close();
+    await mod.close();
   });
 
   it('reacquires an existing group pair without upgrading against a key-share holder', async () => {

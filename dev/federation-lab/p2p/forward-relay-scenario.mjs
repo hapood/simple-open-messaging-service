@@ -11,8 +11,8 @@ const casPath = (digest) =>
   `/uploads/msg-assets/${digest.slice(0, 2)}/${digest.slice(2, 4)}/${digest}`;
 const casFile = (node, digest) =>
   new URL(
-    `${node.name}/data/cas/${digest.slice(0, 2)}/${digest.slice(2, 4)}/${digest}`,
-    `file://${process.env.FED_LAB_RUNTIME_DIR || new URL('../runtime/', import.meta.url).pathname}/`,
+    `cas/${digest.slice(0, 2)}/${digest.slice(2, 4)}/${digest}`,
+    `file://${node.dataRoot}/`,
   );
 
 async function eventually(label, timeoutMs, inspect) {

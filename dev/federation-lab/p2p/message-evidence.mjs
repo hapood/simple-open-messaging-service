@@ -39,13 +39,20 @@ export function quoteIdentity(node, message, thread, messages, key) {
   const content = parseContent(message.content);
   const quote = content?.quote;
   if (!quote) return null;
+  // A server retains the coordinate kind it received or published. originSeq is
+  // a coordinate in the retaining server's own timeline and is never rewritten
+  // into a local seq; namespaceId qualifies seq inside that publisher
+  // namespace; sourceSeq qualifies the containing message's source namespace.
   const namespaceId =
-    quote.namespaceId ??
-    (quote.sourceSeq === undefined ? 0 : message.sourceNamespaceId);
+    quote.originSeq !== undefined
+      ? 0
+      : (quote.namespaceId ??
+        (quote.sourceSeq === undefined ? 0 : message.sourceNamespaceId));
   const coordinateSeq =
-    quote.namespaceId === undefined
+    quote.originSeq ??
+    (quote.namespaceId === undefined
       ? (quote.sourceSeq ?? quote.seq)
-      : quote.seq;
+      : quote.seq);
   if (coordinateSeq === 0) return { absent: true };
   const target = thread.messages.find((row) =>
     namespaceId === 0
@@ -103,10 +110,15 @@ export function permitsAbsentWithdrawal({
     return identity.actor === actor && identity.seq === authorSeq;
   });
   const state = thread.syncState;
+  // activeGapId and deletionRecoveryThroughSeq were removed from the sync row.
+  // A caught-up mirror with no recoverable gap may omit a withdrawn message it
+  // never materialized. An explicit recovery cursor still means that history
+  // must be present.
   return Boolean(
     original?.isDeleted &&
       authorityThread.deletedSeqs.has(original.seq) &&
-      state?.activeGapId === null &&
+      state != null &&
+      state.activeGapId == null &&
       Array.isArray(thread.historyGaps) &&
       thread.historyGaps.every(
         (gap) =>

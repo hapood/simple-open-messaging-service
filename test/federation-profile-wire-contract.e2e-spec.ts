@@ -201,9 +201,9 @@ describe('profile wire contracts across isolated federation servers', () => {
   }, 120_000);
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
   });
 
   it('validates the actual possession-proof response consumed by public card resolution', async () => {

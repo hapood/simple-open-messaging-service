@@ -1,60 +1,78 @@
-// Runs once before the whole e2e suite: migrate a uniquely named template and
-// clone isolated databases for every worker and federation node.
-import 'dotenv/config';
+// Migrate one run-scoped template, then clone isolated databases for every worker/node.
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { TestProject } from 'vitest/node';
+import { readDatabaseOptions } from '../src/common/runtime-secret.js';
+import { testDatabaseOptions } from './support/e2e-database-config.js';
 import {
   dropDatabase,
-  ensureDatabase,
   recreateDatabaseFromTemplate,
   resetAndMigrateDatabase,
+  ensureDatabase,
 } from './database.js';
 import { E2E_MAX_WORKERS } from './e2e-config.js';
 import {
   e2eTemplateDatabaseName,
   e2eWorkerDatabaseName,
 } from './e2e-database-names.js';
+import { prepareTestInstance } from './support/e2e-instance.js';
 
-export default async function globalSetup(): Promise<() => Promise<void>> {
-  if (!process.env.DATABASE_URL) {
-    throw new Error(
-      'DATABASE_URL missing — copy .env.example to .env and configure it.',
-    );
+declare module 'vitest' {
+  export interface ProvidedContext {
+    e2eRun: { id: string; root: string };
   }
-  const baseUrl = process.env.DATABASE_URL;
-  const templateDatabase = e2eTemplateDatabaseName();
-  const testUrl = await ensureDatabase(baseUrl, templateDatabase);
-  await resetAndMigrateDatabase(testUrl);
+}
 
-  // Clone the fully migrated, empty template before workers start. PostgreSQL
-  // database cloning is both faster and more deterministic than launching a
-  // migration process from every spec while the suite is under load.
-  // PostgreSQL requires the source database to have no competing sessions while CREATE DATABASE
-  // copies it as a template. Parallel clone attempts therefore race with one another and can fail
-  // with 55006 (or wait indefinitely behind a concurrent copy). Build the worker databases in a
-  // deterministic sequence; Vitest still runs the completed databases in parallel afterwards.
-  const runDatabases = [templateDatabase];
-  for (let index = 0; index < E2E_MAX_WORKERS; index++) {
-    const poolId = index + 1;
-    for (const database of [
-      e2eWorkerDatabaseName(String(poolId)),
-      e2eWorkerDatabaseName(String(poolId), 'a'),
-      e2eWorkerDatabaseName(String(poolId), 'b'),
-      e2eWorkerDatabaseName(String(poolId), 'c'),
-    ]) {
-      runDatabases.push(database);
-      await recreateDatabaseFromTemplate(baseUrl, database, templateDatabase);
-    }
-  }
-
-  // Federation specs fork compiled Node processes. Build their entry once,
-  // before Vitest starts its worker pool, so a stale build cannot make every
-  // worker launch its own concurrent TypeScript compilation.
-  const { ensureCompiledEntry } = await import('./federation-harness.js');
-  ensureCompiledEntry();
-
-  return async () => {
-    if (process.env.SOMS_E2E_KEEP_DATABASES === '1') return;
-    for (const database of runDatabases.reverse()) {
-      await dropDatabase(baseUrl, database);
-    }
+export default async function globalSetup(
+  project: TestProject,
+): Promise<() => Promise<void>> {
+  // The invocation working root owns data/startup.json and database_password.
+  // Do not redirect reads to the program installation or a live instance.
+  const base = readDatabaseOptions();
+  const id = randomBytes(6).toString('hex');
+  const root = mkdtempSync(join(tmpdir(), `soms-e2e-${id}-`));
+  const templateDatabase = e2eTemplateDatabaseName(id);
+  const runDatabases: string[] = [];
+  const cleanup = async () => {
+    for (const database of [...runDatabases].reverse())
+      await dropDatabase(base, database);
+    rmSync(root, { recursive: true, force: true });
   };
+  try {
+    const migrationRoot = join(root, 'migration');
+    mkdirSync(migrationRoot, { mode: 0o700 });
+    runDatabases.push(templateDatabase);
+    const templateOptions = await ensureDatabase(base, templateDatabase);
+    prepareTestInstance(migrationRoot, templateOptions);
+    await resetAndMigrateDatabase(templateOptions, migrationRoot);
+
+    // PostgreSQL cannot clone one template concurrently. Workers run in parallel
+    // only after this deterministic clone sequence has finished.
+    for (let index = 0; index < E2E_MAX_WORKERS; index++) {
+      const poolId = String(index + 1);
+      const workerDatabase = e2eWorkerDatabaseName(id, poolId);
+      for (const database of [
+        workerDatabase,
+        ...(['a', 'b', 'c'] as const).map((node) =>
+          e2eWorkerDatabaseName(id, poolId, node),
+        ),
+      ]) {
+        runDatabases.push(database);
+        await recreateDatabaseFromTemplate(base, database, templateDatabase);
+      }
+      prepareTestInstance(
+        join(root, `worker-${poolId}`),
+        testDatabaseOptions(base, workerDatabase),
+      );
+    }
+    const { ensureCompiledEntry } = await import('./federation-harness.js');
+    ensureCompiledEntry();
+    project.provide('e2eRun', { id, root });
+    return cleanup;
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }

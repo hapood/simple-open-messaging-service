@@ -33,7 +33,7 @@ describe('Session-scoped push probe HTTP flow', () => {
     ({ app, database } = await createTestApp());
   });
   afterAll(async () => {
-    await app?.close();
+    await app.close();
   });
 
   it('selects only the authenticated session and rejects other-session receipts', async () => {

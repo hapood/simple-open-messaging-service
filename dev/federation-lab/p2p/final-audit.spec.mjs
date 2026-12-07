@@ -349,6 +349,116 @@ test('compares three-node group messages and quotes after the author origin coor
   );
 });
 
+test('compares one federated quote through the coordinate kind each server retains', () => {
+  const value = fixture();
+  const carol = 'carol@charlie.test';
+  const digest = 'a'.repeat(64);
+  value.validateProfiles = false;
+  value.log.users.push(carol);
+  value.groups.charlie = {
+    groups: new Map([[groupAddress, groupProjection()]]),
+  };
+  value.messages.charlie.set(groupAddress, messageThread());
+  // Alice's message is quoted by Bob. The authority retains the receiver-space
+  // originSeq it received, Bob's server keeps the local seq he replied to, and
+  // a mirror keeps the authority's namespace coordinate.
+  for (const [
+    node,
+    sourceSeq,
+    replySeq,
+    replyOriginSeq,
+    quote,
+    replySourceDomain,
+    sourceSourceDomain,
+  ] of [
+    ['alpha', 1, 4, 8, { originSeq: 1, digest }, 'bravo.test', undefined],
+    ['bravo', 3, 8, 4, { seq: 3, digest }, undefined, 'alpha.test'],
+    [
+      'charlie',
+      2,
+      5,
+      4,
+      { seq: 1, namespaceId: 1, digest },
+      'alpha.test',
+      'alpha.test',
+    ],
+  ]) {
+    const projection = value.groups[node].groups.get(groupAddress);
+    projection.roster.push({ address: carol, role: 'MEMBER', profileRev: 1 });
+    projection.relationships.set(carol, {
+      active: true,
+      groupIntent: 'ACCEPTED',
+      userIntent: 'ACCEPTED',
+    });
+    const local = node === 'bravo';
+    const thread = value.messages[node].get(groupAddress);
+    thread.curSeq = replySeq;
+    Object.assign(thread.messages[0], {
+      contentType: 'PURE_TEXT',
+      content: { text: 'source' },
+      seq: sourceSeq,
+      sourceDomain: sourceSourceDomain,
+      sourceNamespaceId: local ? 1 : 0,
+      publisherNamespaceId: local ? 1 : 0,
+      profileNamespaceId: 0,
+    });
+    thread.messages.push({
+      id: '2',
+      seq: replySeq,
+      originSeq: replyOriginSeq,
+      creatorAccount: 'bob',
+      creatorDomain: 'bravo.test',
+      sourceDomain: replySourceDomain,
+      sourceNamespaceId: local ? 0 : 1,
+      publisherNamespaceId: local ? 0 : 1,
+      profileNamespaceId: local ? 0 : 1,
+      contentType: 'PURE_TEXT',
+      content: { text: 'reply', quote },
+      isDeleted: false,
+      localState: 'READY',
+      profileRev: 1,
+    });
+  }
+  value.log.operations[0].expected = { text: 'source' };
+  value.log.operations.push({
+    id: 'op-2',
+    type: 'SEND_QUOTE',
+    group: groupAddress,
+    actor: bob,
+    status: 'SUCCEEDED',
+    request: { body: { clientMessageId: 'bob-request' } },
+    result: { seq: 8, originSeq: 4 },
+    expected: {
+      text: 'reply',
+      quote: {
+        seq: 3,
+        actor: alice,
+        authorRef: {
+          account: 'alice',
+          publisherNamespaceId: 1,
+          profileNamespaceId: 0,
+        },
+      },
+    },
+  });
+  assert.deepEqual(compareFederationSnapshot(value).failures, []);
+  // A retained coordinate that does not name the quoted author must not pass.
+  value.messages.alpha.get(groupAddress).messages[1].content.quote.originSeq =
+    9;
+  for (const kind of ['MESSAGE_QUOTE_TARGET', 'AUTHOR_MESSAGE_CONTENT']) {
+    assert.ok(
+      compareFederationSnapshot(value).failures.some(
+        (failure) => failure.kind === kind && failure.node === 'alpha',
+      ),
+    );
+  }
+  assert.ok(
+    compareFederationSnapshot(value).failures.some(
+      ({ kind, node }) => kind === 'MESSAGE_CONTENT' && node !== 'alpha',
+    ),
+  );
+});
+
 test('resolves a captured quote author reference after delayed binding arrival without weakening identity checks', () => {
   const value = fixture();
   value.validateProfiles = false;

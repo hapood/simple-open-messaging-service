@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { Client } from 'pg';
+import { readDatabaseOptions } from '../src/common/runtime-secret.js';
 
 // Load the same plain-JavaScript readers used by the standalone lab runner.
 const readerPath = '../dev/federation-lab/p2p/final-audit.mjs';
 const { readFederationAuditSnapshot, profileKey } = await import(readerPath);
-const client = new Client({ connectionString: process.env.DATABASE_URL });
+const client = new Client(readDatabaseOptions());
 const node = { name: 'alpha', domain: '' };
 
 beforeAll(async () => {

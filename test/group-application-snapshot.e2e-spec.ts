@@ -22,7 +22,7 @@ describe('server-owned sent group application snapshots', () => {
   beforeAll(async () => {
     ({ app, database } = await createTestApp());
   });
-  afterAll(async () => app?.close());
+  afterAll(async () => app.close());
 
   it('retains same-round evidence, concludes exact IDs and keeps earlier history', async () => {
     const owner = await seedUserWithSession(app, 'snapshot-group-owner');

@@ -15,6 +15,12 @@ import { admin, adminSession, sessionToken } from '../src/database/schema';
 import { and, eq, isNull } from 'drizzle-orm';
 import { SessionTokenService } from '../src/auth/session-token.service';
 import { AdminRole } from '../src/database/enums';
+import { AdminAuthService } from '../src/admin/admin-auth.service';
+import { resetBootstrapPassword } from '../src/admin/reset-bootstrap-password';
+import { DeploymentIdentityService } from '../src/deployment-identity/deployment-identity.service';
+import { saveEdgeConfig } from '../src/edge/edge-config.store';
+import { createDefaultEdgeConfig } from '../src/edge/edge-config.types';
+import { PasswordHasher } from '../src/auth/password-hasher.service';
 import { TwoFactorService } from '../src/admin/two-factor.service';
 import { ADMIN_SESSION_COOKIE } from '../src/admin/admin-session';
 import { BusinessCode } from '../src/common/business-code';
@@ -51,7 +57,6 @@ describe('Admin authentication HTTP security', () => {
   let fixedWindowPolicies: FixedWindowPolicyService;
 
   beforeAll(async () => {
-    delete process.env.ADMIN_BOOTSTRAP_PASSWORD;
     ({ app, database } = await createTestApp());
     twoFactor = app.get(TwoFactorService);
     kv = app.get(KvStoreService);
@@ -104,6 +109,58 @@ describe('Admin authentication HTTP security', () => {
       .send(body);
     return cookie ? call.set('Cookie', cookie) : call;
   };
+
+  it('operator recovery revokes old sessions and rejects already-authorized initial-password requests', async () => {
+    const id = await seedAdmin('admin');
+    await seedAdmin('other-admin');
+    const oldCookie = cookieFrom(
+      await post('admin/login', { account: 'admin', password: PASSWORD }),
+    );
+    const otherCookie = cookieFrom(
+      await post('admin/login', { account: 'other-admin', password: PASSWORD }),
+    );
+    const [oldSession] = await database.db
+      .select()
+      .from(adminSession)
+      .where(eq(adminSession.adminId, id));
+    const newPassword = 'Recovered-password-123!';
+    const hash = await app.get(PasswordHasher).hash(newPassword);
+    await resetBootstrapPassword(database.db, hash);
+    expect((await post('admin/me', {}, oldCookie)).body.code).toBe(
+      BusinessCode.UNAUTHENTICATED,
+    );
+    expect((await post('admin/me', {}, otherCookie)).body.code).toBe(
+      BusinessCode.OK,
+    );
+    // Simulate a request that passed its guard immediately before recovery committed.
+    await expect(
+      app
+        .get(AdminAuthService)
+        .setInitialPassword(
+          id,
+          Number(oldSession.id),
+          'Attacker-password-123!',
+        ),
+    ).rejects.toMatchObject({ bizCode: BusinessCode.UNAUTHENTICATED });
+    expect(
+      (await post('admin/login', { account: 'admin', password: PASSWORD })).body
+        .code,
+    ).toBe(BusinessCode.INVALID_CREDENTIALS);
+    const recoveredCookie = cookieFrom(
+      await post('admin/login', { account: 'admin', password: newPassword }),
+    );
+    expect(
+      (await post('admin/me', {}, recoveredCookie)).body.data
+        .mustChangePassword,
+    ).toBe(true);
+    const sessions = await database.db
+      .select()
+      .from(adminSession)
+      .where(eq(adminSession.adminId, id));
+    expect(
+      sessions.find((session) => session.id === oldSession.id)?.revokeReason,
+    ).toBe('password_reset');
+  });
 
   it('enrolls TOTP over HTTP, revokes the old session, and completes a challenged login', async () => {
     await seedAdmin('totp-admin');
@@ -491,6 +548,19 @@ describe('Admin authentication HTTP security', () => {
     );
     expect(rejected.body.code).toBe(BusinessCode.INVALID_CREDENTIALS);
 
+    const unavailable = await post(
+      'admin/webauthn/registration/begin',
+      { password: PASSWORD, nickname: 'Laptop' },
+      cookie,
+    );
+    expect(unavailable.body.code).toBe(BusinessCode.WEBAUTHN_NOT_AVAILABLE);
+    await app.get(DeploymentIdentityService).bindDomain('e2e-local.test');
+    await saveEdgeConfig(database.db, {
+      ...createDefaultEdgeConfig(),
+      mode: 'standard',
+      httpsPort: 443,
+      tls: { mode: 'acme-http', acmeEmail: null, dnsProvider: null },
+    });
     const begin = await post(
       'admin/webauthn/registration/begin',
       { password: PASSWORD, nickname: 'Laptop' },
@@ -500,7 +570,7 @@ describe('Admin authentication HTTP security', () => {
     expect(begin.body.data).toMatchObject({
       pendingToken: expect.any(String),
       options: {
-        rp: { id: 'localhost' },
+        rp: { id: 'e2e-local.test' },
         user: { name: 'passkey-admin' },
         challenge: expect.any(String),
       },

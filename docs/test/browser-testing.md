@@ -33,8 +33,8 @@ worker fixtures, not global setup, own environment preparation:
   disables HMR/live reload/watch, and terminates only its owned process group.
   Set `SOMS_PLAYGROUND_PORT` to another local port when the default is occupied;
   the runner still never reuses or stops the existing server.
-- Federation connects to an already prepared `dev:be` + `dev:fe` lab and checks
-  current Web/Admin HMR statuses. It never starts, resets, or stops the lab.
+- Federation connects to an already prepared three-node edge and checks current
+  Web/Admin statuses. It never starts, resets, or stops that environment.
 - Mobile Web changes Chromium viewport and touch emulation. It is not Android
   App testing and does not attach to a device through CDP.
 

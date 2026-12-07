@@ -14,7 +14,7 @@ describe('permanent request history and intent reference storage', () => {
   beforeAll(() => {
     database = new DatabaseService();
   });
-  afterAll(async () => database?.onApplicationShutdown());
+  afterAll(async () => database.onApplicationShutdown());
 
   async function newRequest(
     overrides: Partial<typeof relationshipRequest.$inferInsert> = {},

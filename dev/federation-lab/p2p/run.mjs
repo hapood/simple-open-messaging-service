@@ -1,12 +1,11 @@
-import 'dotenv/config';
 import { createProgressLogger } from './progress-log.mjs';
-import '../diagnostics/preload.mjs';
 import { randomInt } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { appendFile, mkdir, rename, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FederationLabActors } from './api-actors.mjs';
-import { federationLabNodes } from '../topology.mjs';
+import { acceptanceParent, federationLabNodes } from '../topology.mjs';
 import {
   buildGroupCreationPlan,
   buildUserPlan,
@@ -33,10 +32,7 @@ import {
 } from './forward-relay-scenario.mjs';
 
 const p2pDir = dirname(fileURLToPath(import.meta.url));
-const runtimeDir = join(
-  resolve(process.env.FED_LAB_RUNTIME_DIR || join(p2pDir, '..', 'runtime')),
-  'p2p-runs',
-);
+const runtimeDir = join(p2pDir, '..', 'runtime', 'p2p-runs');
 
 function integerOption(name, fallback, minimum, maximum) {
   const prefix = `--${name}=`;
@@ -81,6 +77,7 @@ function assertKnownOptions() {
     '--convergence-timeout-ms=',
     '--convergence-interval-ms=',
     '--convergence-samples=',
+    '--acceptance=',
   ];
   const unknown = process.argv
     .slice(2)
@@ -96,6 +93,24 @@ function assertKnownOptions() {
 
 function hasFlag(name) {
   return process.argv.slice(2).includes(`--${name}`);
+}
+
+async function installAcceptanceTransport() {
+  const { Agent, setGlobalDispatcher } = await import('undici');
+  const { createDeploymentLookup } = await import(
+    '../../deployment-acceptance/dns-lookup.mjs'
+  );
+  const parent = acceptanceParent();
+  const input = JSON.parse(readFileSync(join(parent, 'input.json'), 'utf8'));
+  setGlobalDispatcher(
+    new Agent({
+      connect: {
+        ca: readFileSync(join(parent, 'federation-ca.pem'), 'utf8'),
+        rejectUnauthorized: true,
+        lookup: createDeploymentLookup(input.dns.dnsAddress),
+      },
+    }),
+  );
 }
 
 async function assertLabReady() {
@@ -163,23 +178,32 @@ async function writeJson(runDir, filename, value) {
   await rename(join(runDir, `${filename}.tmp`), join(runDir, filename));
 }
 
+function quotaInteger(value) {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < 0)
+    throw new Error('Quota default is not a safe integer');
+  return number;
+}
+
 function publicUserQuotaDefaults(value) {
   return {
+    maxFileBytes: quotaInteger(value.maxFileBytes),
     dailyMsgLimit: value.dailyMsgLimit,
     dailyRequestLimit: value.dailyRequestLimit,
     dailySignalLimit: value.dailySignalLimit,
     dailyFileLimit: value.dailyFileLimit,
-    dailyFileBytesLimit: Number(value.dailyFileBytesLimit),
+    dailyFileBytesLimit: quotaInteger(value.dailyFileBytesLimit),
   };
 }
 
 function publicFederationQuotaDefaults(value) {
   return {
+    maxFileBytes: quotaInteger(value.maxFileBytes),
     dailyMsgLimit: value.dailyMsgLimit,
     dailyRequestLimit: value.dailyRequestLimit,
     dailySignalLimit: value.dailySignalLimit,
     dailyFileLimit: value.dailyFileLimit,
-    dailyFileBytesLimit: value.dailyFileBytesLimit,
+    dailyFileBytesLimit: quotaInteger(value.dailyFileBytesLimit),
   };
 }
 
@@ -218,18 +242,13 @@ async function main() {
     1,
     0xffff_ffff,
   );
-  const adminPassword = process.env.ADMIN_BOOTSTRAP_PASSWORD;
-  if (!adminPassword) {
-    throw new Error(
-      'ADMIN_BOOTSTRAP_PASSWORD is required; the runner uses it only in memory to call /admin/login on each lab node',
-    );
-  }
-  const baseDatabaseUrl = process.env.DATABASE_URL?.trim();
-  if (!baseDatabaseUrl) {
-    throw new Error(
-      'DATABASE_URL is required; the final pair audit connects read-only to each federation lab database',
-    );
-  }
+  await installAcceptanceTransport();
+  const adminPasswords = new Map(
+    federationLabNodes.map((node) => [
+      node.name,
+      readFileSync(node.adminPasswordFile, 'utf8').trim(),
+    ]),
+  );
   const startedAt = new Date();
   const runId = `${startedAt.toISOString().replaceAll(/[-:.TZ]/g, '')}-${prefix}`;
   const runDir = join(runtimeDir, runId);
@@ -348,7 +367,7 @@ async function main() {
     `[p2p] connecting to ${federationLabNodes.length} nodes; provisioning ${plan.length} users through admin + OTP APIs`,
   );
   await assertLabReady();
-  const actors = await FederationLabActors.connect({ adminPassword });
+  const actors = await FederationLabActors.connect({ adminPasswords });
   const originalRateLimits = new Map();
   let forwardRelayUsers;
   try {
@@ -421,8 +440,7 @@ async function main() {
         return { ...item, threadId: created.threadId };
       },
     );
-    const provisioningConnections =
-      await connectP2pAuditDatabases(baseDatabaseUrl);
+    const provisioningConnections = await connectP2pAuditDatabases();
     try {
       const p2pSnapshot = await readP2pConsistencySnapshot(
         provisioningConnections,
@@ -549,7 +567,7 @@ async function main() {
     logProgress(
       '[p2p] connecting read-only fact observer to three lab databases',
     );
-    workloadConnections = await connectP2pAuditDatabases(baseDatabaseUrl);
+    workloadConnections = await connectP2pAuditDatabases();
     await executeForwardRelayScenario({
       users: forwardRelayUsers,
       connections: workloadConnections,
@@ -633,7 +651,7 @@ async function main() {
   let connections;
   try {
     logProgress('[p2p] connecting read-only auditor to three lab databases');
-    connections = await connectP2pAuditDatabases(baseDatabaseUrl);
+    connections = await connectP2pAuditDatabases();
     // Durable task completion does not include asynchronous peer-state pulls.
     // Resolve profiles only after their relationship authorization has converged.
     const namespaceResolutions = await resolveWorkloadNamespaces({

@@ -99,14 +99,6 @@ describe('client message history gaps', () => {
     const response = await request(app.getHttpServer()).get(
       '/api/v1/docs-json',
     );
-    if (process.env.SOMS_TEST_OPENAPI_PATH) {
-      await (
-        await import('node:fs/promises')
-      ).writeFile(
-        process.env.SOMS_TEST_OPENAPI_PATH,
-        JSON.stringify(response.body),
-      );
-    }
     const schemas = response.body.components.schemas;
     expect(schemas.MessageResponseDto.properties).toHaveProperty('originSeq');
     expect(schemas.MessageResponseDto.properties).toHaveProperty(

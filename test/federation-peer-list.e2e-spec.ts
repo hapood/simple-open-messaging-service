@@ -41,7 +41,7 @@ describe('remote-only federation listing', () => {
         [peerId],
       );
     }
-    await mod?.close();
+    await mod.close();
   });
   it('excludes namespace zero even when explicitly filtered', async () => {
     expect(await lifecycle.list({ skip: 0, take: 20, namespaceId: 0 })).toEqual(

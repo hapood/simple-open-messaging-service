@@ -62,7 +62,7 @@ describe('message history interval subscriptions (PostgreSQL)', () => {
   });
 
   afterAll(async () => {
-    await app?.close();
+    await app.close();
   });
 
   async function seedThread(

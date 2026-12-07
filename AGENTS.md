@@ -70,9 +70,7 @@ runtime without an explicit design.
 - `npm install` installs backend dependencies.
 - `npm install --prefix web && npm install --prefix admin-web` installs both UIs.
 - `npm run build:be` and `npm run build:fe` build the backend and frontends.
-- `npm run dev:be` runs the built backend; `npm run dev:fe` runs frontend HMR in a separate terminal.
-- `npm run dev:fe:built` serves prebuilt frontend assets.
-- `npm run federation:test` resets lab databases and runs the built backend workload with diagnostics.
+- Container acceptance is the three-node verification path. Build the image, place the bundles in the lab environment, and restart the app containers. Do not start a separate local three-process lab.
 - `npm run build` compiles the API; run it with `--prefix web` or
   `--prefix admin-web` to build a UI.
 - `npm run db:migrate` applies existing database migrations; `npm run db:status`
@@ -169,7 +167,9 @@ pull requests through the CLI or API.
 
 ## Security & Configuration
 
-Copy `.env.example` to `.env` and never commit credentials. Treat
-`DATABASE_URL`, bootstrap passwords, signing keys, and DNS provider tokens as
-secrets. Keep `src/database/schema.ts` and SQL migrations in sync. Add deployed
+SOMS reads non-secret startup settings from the working root's
+`data/startup.json`, startup credentials from dedicated private files under
+`data/`, and business configuration from the database. Do not add environment
+configuration readers or a legacy `.env` import path. Never commit database
+passwords, bootstrap passwords, signing keys, or DNS provider tokens. Keep `src/database/schema.ts` and SQL migrations in sync. Add deployed
 schema changes through a new SQL migration; never rewrite one that may already be deployed.

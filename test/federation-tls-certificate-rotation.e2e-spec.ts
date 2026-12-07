@@ -290,7 +290,7 @@ describe('federation survives a TLS certificate replacement', () => {
       scheme: 'https',
       appATls: { cert: join(tmp, 'a.pem'), key: join(tmp, 'a.key') },
       appBTls: { cert: bCertPath, key: bKeyPath },
-      env: { NODE_EXTRA_CA_CERTS: caPem },
+      caFile: caPem,
     }));
     ({ token: aliceToken } = await registerAndLogin(
       appA,
@@ -309,9 +309,9 @@ describe('federation survives a TLS certificate replacement', () => {
   }, 180_000);
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
     rmSync(tmp, { recursive: true, force: true });
   });
 

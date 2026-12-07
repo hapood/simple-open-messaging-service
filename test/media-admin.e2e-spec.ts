@@ -78,7 +78,7 @@ describe('Privacy-safe media administration', () => {
     );
   });
   afterAll(async () => {
-    await module?.close();
+    await module.close();
     if (root) await rm(root, { recursive: true, force: true });
   });
   beforeEach(async () => {

@@ -1,4 +1,7 @@
 import { Logger } from '@nestjs/common';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { dataDirectory } from '../src/common/data-directory.js';
+import { readStartupConfig } from '../src/common/startup-config.js';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { eq } from 'drizzle-orm';
 import {
@@ -26,10 +29,12 @@ import { GroupService } from '../src/group/group.service.js';
 import { seedUser } from './seed.js';
 
 describe('execution measurement with PostgreSQL', () => {
-  const previousSampleRate = process.env.EXECUTION_MEASUREMENT_SAMPLE_RATE;
-  const previousQueryLog = process.env.DATABASE_QUERY_LOG;
-  process.env.EXECUTION_MEASUREMENT_SAMPLE_RATE = '1';
-  process.env.DATABASE_QUERY_LOG = '0';
+  const startupPath = dataDirectory('startup.json');
+  const previousStartup = readFileSync(startupPath, 'utf8');
+  const config = readStartupConfig();
+  config.diagnostics.executionSampleRate = 1;
+  config.logging.query = false;
+  writeFileSync(startupPath, JSON.stringify(config));
 
   let module: TestingModule;
   let database: DatabaseService;
@@ -54,11 +59,7 @@ describe('execution measurement with PostgreSQL', () => {
     disbandHandler.onModuleDestroy();
     await module.close();
     debug.mockRestore();
-    if (previousSampleRate === undefined)
-      delete process.env.EXECUTION_MEASUREMENT_SAMPLE_RATE;
-    else process.env.EXECUTION_MEASUREMENT_SAMPLE_RATE = previousSampleRate;
-    if (previousQueryLog === undefined) delete process.env.DATABASE_QUERY_LOG;
-    else process.env.DATABASE_QUERY_LOG = previousQueryLog;
+    writeFileSync(startupPath, previousStartup);
   });
 
   it('counts a complex business operation and a nested durable task', async () => {

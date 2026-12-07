@@ -289,7 +289,7 @@ describe('mention target resolution across group authority modes', () => {
           senderId,
           mirrorThreadId,
           previous,
-          { lastReadSeq: 0, messageEndSeq: 2, tombstoneEndSeq: 0 },
+          { lastReadSeq: 0, messageEndSeq: 2 },
         ),
       ).toBe(1);
       await tx.delete(message).where(eq(message.threadId, mirrorThreadId));

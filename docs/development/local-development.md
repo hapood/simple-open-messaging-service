@@ -30,19 +30,29 @@ npm install
 npm install --prefix web
 npm install --prefix admin-web
 
-cp .env.example .env
+mkdir -p data
+chmod 700 data
 ```
 
-At minimum, configure a PostgreSQL connection:
+Create `data/startup.json` with non-secret connection settings:
 
-```dotenv
-DATABASE_URL=postgresql://username:password@localhost:5432/soms?schema=public
+```json
+{
+  "mode": "development",
+  "database": { "host": "127.0.0.1", "port": 5432, "name": "soms", "user": "soms" }
+}
 ```
 
-Review [`.env.example`](../../.env.example) for the remaining infrastructure settings. Never commit
-`.env` or credentials. The federation lab overrides `SOMS_DOMAIN` with `alpha.test`, `bravo.test`,
-and `charlie.test`; a repository-level domain is only relevant when running a backend outside the
-lab.
+Store the PostgreSQL password in `data/database_password` using a private editor
+or password-manager file export, and set its permissions to `0600`. Do not pass
+credentials in command arguments or environment variables. SOMS does not load
+`.env`; there is no legacy environment configuration import.
+
+The [startup schema](../../src/common/startup-config.ts) defines validated defaults
+for other startup parameters. Each backend owns its working directory's `data/`;
+program resources remain relative to the installation. Domain identity is
+database-backed, not an environment override. Three-node acceptance uses the
+container environment, not a local process lab.
 
 ## Initialize the Database
 
@@ -51,52 +61,31 @@ npm run db:migrate
 npm run db:status
 ```
 
-These commands operate on the single database named by the root `.env`. They are useful for schema
-maintenance outside the federation lab. The lab backend command automatically creates and migrates
-its isolated `soms_fed_lab_alpha`, `soms_fed_lab_bravo`, and `soms_fed_lab_charlie` databases, so a
-manual migration is not required before `npm run dev:be`.
+These commands operate on the database selected by the working root's
+`data/startup.json` and `data/database_password`. Container acceptance databases
+are created and migrated by that environment, not by these commands.
 
 `database/migrations/0000_base.sql` is the greenfield baseline. It includes database functions,
 triggers, the local namespace, and the internal system account. Future changes must use new
 migration files. `npm run db:baseline` is only for adopting a compatible schema with no migration
 history after reviewing its state.
 
-Set `ADMIN_BOOTSTRAP_PASSWORD` before the first server start to create the initial `admin` account.
-The bootstrap is a no-op after an administrator exists.
+Before the first server start, create a private `data/admin_bootstrap_password`
+file (mode `0600`) to seed the initial `admin` account. The seed does not reset an
+existing account. Configure deployment identity through the administration flow;
+there is no direct identity-binding operator CLI.
 
-## Start the Development Stack
+## Run a three-node environment
 
-Build and run are separate. Launch the backend and frontend in separate terminals;
-there is no combined `dev` command, and backend runtime commands never build automatically.
-
-```bash
-# Build the backend and compiled migration runner.
-npm run build:be
-# Terminal 1: start the three built backend processes.
-npm run dev:be
-```
-
-```bash
-# Terminal 2: start Angular/Vite with HMR through Caddy.
-npm run dev:fe
-```
-
-The browser endpoints are `http://localhost:3101`, `http://localhost:3102`, and
-`http://localhost:3103`; each node's admin console is available below `/admin/`.
-Backend source changes require rebuilding and restarting `dev:be`. Frontend source
-changes are applied through HMR. To inspect static build outputs instead, run
-`npm run build:fe` followed by `npm run dev:fe:built`.
-`dev:fe` does not access PostgreSQL.
+Do not start a local three-process lab. Build the image, deploy it into the
+container acceptance environment, and restart the app containers when the
+bundles change. The checks remain the same federation checks: recognition,
+relationships, messages, and convergence. Only the transport changes: real DNS,
+SRV, and TLS instead of a fixed local route.
 
 `npm run build` remains the backend build entry point. `npm run build:development`
 builds the backend and both frontends without starting processes. Use
 `npm run build:production` for optimized deployment assets without source maps.
-
-See the [federation lab guide](../../dev/federation-lab/README.md) for topology,
-persistent data, browser session isolation, and reset instructions. To remove the
-three lab databases and their runtime state, stop the processes and run
-`npm run dev:reset`. The automated `npm run federation:test` command always resets
-before starting its own backends and collecting diagnostics; build the backend first.
 
 ## Build and Test
 

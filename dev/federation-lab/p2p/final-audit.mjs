@@ -1,8 +1,7 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import {
   federationLabNodeForDomain,
   federationLabNodes,
@@ -23,10 +22,6 @@ import {
   quoteIdentity,
   permitsAbsentWithdrawal,
 } from './message-evidence.mjs';
-
-const labRuntimeDir =
-  process.env.FED_LAB_RUNTIME_DIR ??
-  join(dirname(fileURLToPath(import.meta.url)), '..', 'runtime');
 
 function sorted(value) {
   return [...value].sort();
@@ -184,9 +179,7 @@ export async function readNodeMessageAudit(
         row.digest,
         await readAssetBytes(
           join(
-            labRuntimeDir,
-            node.name,
-            'data',
+            node.dataRoot,
             'cas',
             row.digest.slice(0, 2),
             row.digest.slice(2, 4),
@@ -220,7 +213,7 @@ export async function readAssetBytes(path) {
 async function avatarDigest(node, avatar) {
   if (!avatar) return null;
   if (!avatar.startsWith('/uploads/')) return `invalid:${avatar}`;
-  const path = join(labRuntimeDir, node.name, 'data', avatar.slice(1));
+  const path = join(node.dataRoot, avatar.slice(1));
   if (!existsSync(path)) return `missing:${avatar}`;
   try {
     return createHash('sha256')
@@ -451,9 +444,7 @@ function compareMedia(node, thread, message, expected) {
     if (asset.assetDeleted !== false)
       errors.push(`${asset.digest}: MediaAsset missing/deleted`);
     const path = join(
-      labRuntimeDir,
-      node.name,
-      'data',
+      node.dataRoot,
       'cas',
       asset.digest.slice(0, 2),
       asset.digest.slice(2, 4),
@@ -689,11 +680,17 @@ export function compareFederationSnapshot({
         for (const nodeName of nodeNames) {
           const node = federationLabNodes.find(({ name }) => name === nodeName);
           const thread = p2pMessages[nodeName].get(pair);
-          const message = thread?.messages.find(
-            (row) =>
-              row.originSeq === operation.result.seq &&
-              messageSignature(node, row).creator === operation.actor,
-          );
+          const message = thread?.messages.find((row) => {
+            if (messageSignature(node, row).creator !== operation.actor)
+              return false;
+            // The send receipt is the author's local seq. A remote P2P
+            // authority receipt later stores that peer coordinate in originSeq,
+            // so the author row must be matched by seq, not originSeq.
+            return (
+              authorIdentity(node, row, p2pMessages, pair).seq ===
+              operation.result.seq
+            );
+          });
           const absentWithdrawal =
             !message &&
             withdrawn &&

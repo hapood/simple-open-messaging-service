@@ -44,7 +44,7 @@ describe('concurrent federation key-cache replacement', () => {
         DROP FUNCTION IF EXISTS pause_key_cache_insert();
       `);
     } finally {
-      await mod?.close();
+      await mod.close();
     }
   });
 

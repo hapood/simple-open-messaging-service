@@ -70,7 +70,7 @@ describe('remote member membership intents on the authoritative group', () => {
 
   afterAll(async () => {
     vi.restoreAllMocks();
-    await app?.close();
+    await app.close();
   });
 
   /** An authoritative local group whose remote member already completed the

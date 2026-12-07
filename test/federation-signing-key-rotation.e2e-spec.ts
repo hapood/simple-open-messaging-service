@@ -128,17 +128,17 @@ describe('database-backed signing-key rotation', () => {
 
   beforeAll(async () => {
     ({ appA, appB, proxy } = await bootFederationPair({
-      env: {
-        FED_E2E_REAL_KEYPAIR: '1',
-        SOMS_FEDERATION_SIGNING_KEY_LIFETIME_MS: LIFETIME_MS,
-        SOMS_FEDERATION_SUCCESSOR_PREPUBLICATION_MS: PREPUBLICATION_MS,
-        SOMS_FEDERATION_PREDECESSOR_RETENTION_MS: RETENTION_MS,
-        SOMS_FEDERATION_CLOCK_SKEW_BUDGET_MS: SKEW_MS,
+      realKeypair: true,
+      federation: {
+        signingKeyLifetimeMs: Number(LIFETIME_MS),
+        successorPrepublicationMs: Number(PREPUBLICATION_MS),
+        predecessorRetentionMs: Number(RETENTION_MS),
+        clockSkewBudgetMs: Number(SKEW_MS),
         // Inbound Health is strictly cached-only (never triggers discovery), so the
         // receiver learns the rotated key only through the Health round's coverage-based
         // certificate refresh. Compress that cadence too, or the compressed switch
         // window outruns it.
-        SOMS_FEDERATION_KEY_REFRESH_POLL_MS: '2000',
+        keyRefreshPollMs: 2000,
       },
     }));
     // Capture the bootstrap signer before any rotation event (t0 + 14s at the earliest).
@@ -159,9 +159,9 @@ describe('database-backed signing-key rotation', () => {
   }, 180_000);
 
   afterAll(async () => {
-    await appA?.close();
-    await appB?.close();
-    await proxy?.close();
+    await appA.close();
+    await appB.close();
+    await proxy.close();
   });
 
   it('bootstraps a database-backed identity with a grammar-valid certificate', async () => {

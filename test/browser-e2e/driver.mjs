@@ -14,7 +14,7 @@
 //   {"id":7,"action":"resetUser","user":"alice"}   // wipe profile (fresh identity)
 //   {"id":8,"action":"close"}
 // Configured credentials arrive on a private pipe; OTPs stay in memory.
-// Direct local-lab mode retains explicit environment/tmpfs credential overrides.
+// Direct mode reads its admin credential from an explicit private file.
 import { chromium, expect, request } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import {
@@ -26,7 +26,8 @@ import {
   readdirSync,
   readlinkSync,
 } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
 import readline from 'node:readline';
 import { Socket } from 'node:net';
 
@@ -90,38 +91,39 @@ function validName(name) {
     );
   return name;
 }
-const env = Object.fromEntries(
-  (!deployment && existsSync('.env') ? readFileSync('.env', 'utf8') : '')
-    .split('\n')
-    .filter((l) => l && !l.startsWith('#') && l.includes('='))
-    .map((l) => {
-      const i = l.indexOf('=');
-      // Dotenv-compatible values: strip one pair of matching surrounding quotes.
-      let value = l.slice(i + 1).trim();
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1);
-      }
-      return [l.slice(0, i).trim(), value];
-    }),
-);
-// Temporary lab credential override lives in tmpfs (memory-backed), never in the repo.
-let tmpPw = '';
-try {
-  if (!deployment)
-    tmpPw = readFileSync('/dev/shm/soms-admin-pw', 'utf8').trim();
-} catch {}
-const ADMIN_PASSWORD =
-  process.env.BROWSER_ADMIN_PASSWORD || tmpPw || env.ADMIN_BOOTSTRAP_PASSWORD;
-if (!deployment && ADMIN_PASSWORD) knownSecrets.add(ADMIN_PASSWORD);
+function adminPasswordFile(argv) {
+  const option = '--admin-bootstrap-password-file';
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+  let file = join(root, 'data', 'admin_bootstrap_password');
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    const equals = argument.indexOf('=');
+    const name = equals < 0 ? argument : argument.slice(0, equals);
+    if (name !== option) continue;
+    const value = equals < 0 ? argv[++index] : argument.slice(equals + 1);
+    if (!value?.trim() || value.startsWith('--'))
+      throw new Error(`${option} requires a file path`);
+    file = resolve(value);
+  }
+  return file;
+}
+function readAdminPasswordFile(file) {
+  let value;
+  try {
+    value = readFileSync(file, 'utf8').trim();
+  } catch {
+    throw new Error(`Cannot read admin bootstrap password file: ${file}`);
+  }
+  if (!value || value.includes('\0'))
+    throw new Error(`Invalid admin bootstrap password file: ${file}`);
+  return value;
+}
 function requireAdminPassword(node) {
-  const password = deployment ? credentials[node] : ADMIN_PASSWORD;
-  if (!password)
-    throw new Error(
-      'Set BROWSER_ADMIN_PASSWORD or provide /dev/shm/soms-admin-pw',
-    );
+  const password = deployment
+    ? credentials[node]
+    : readAdminPasswordFile(adminPasswordFile(process.argv.slice(2)));
+  if (!password) throw new Error('No admin credential supplied for this node');
+  knownSecrets.add(password);
   return password;
 }
 
