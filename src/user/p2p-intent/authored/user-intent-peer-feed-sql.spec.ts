@@ -3,8 +3,74 @@ import { describe, expect, it } from 'vitest';
 import { userIntentAcceptanceSql } from './user-intent-acceptance-sql.js';
 import { userIntentRevocationSql } from './user-intent-revocation-sql.js';
 import { userIntentRequestSql } from './user-intent-request-sql.js';
+import { userIntentPeerWriteSql } from './user-intent-peer-feed-sql.js';
+
+import { relationshipIntentPromotionSql } from '../../../common/sql/authored-relationship-intent-sql.js';
 
 const dialect = new PgDialect();
+
+describe('local P2P promotion heads', () => {
+  it.each([0, 7])('refreshes only local author namespace %i', (namespaceId) => {
+    const query = dialect.sqlToQuery(
+      relationshipIntentPromotionSql({
+        author: { account: 'alice', namespaceId },
+        receiver: { account: 'bob', namespaceId: 0 },
+        localHeadThreadId: 20,
+      }),
+    ).sql;
+    expect(query.includes('MAX(m.seq)')).toBe(namespaceId === 0);
+    expect(query.includes('MAX(d."deletionSeq")')).toBe(namespaceId === 0);
+    if (namespaceId === 0) {
+      expect(query).toContain('m."contentType" <> \'SYSTEM\'');
+      expect(query).toContain('d."publisherNamespaceId" = 0');
+    }
+  });
+
+  it('uses the same local tombstone filter for promotion and peer publication', () => {
+    const promotion = dialect.sqlToQuery(
+      relationshipIntentPromotionSql({
+        author: { account: 'alice', namespaceId: 0 },
+        receiver: { account: 'bob', namespaceId: 7 },
+        localHeadThreadId: 20,
+      }),
+    ).sql;
+    const publication = dialect.sqlToQuery(
+      userIntentPeerWriteSql({
+        pairId: 10n,
+        threadId: 20,
+        namespaceId: 7,
+        actorAccount: 'alice',
+        actorNamespaceId: 0,
+        targetAccount: 'bob',
+        targetNamespaceId: 7,
+        ownState: 'accepted',
+        revoked: false,
+        always: true,
+        resultName: 'peer_result',
+      }),
+    ).sql;
+    const tombQuery = (query: string) =>
+      query
+        .match(
+          /SELECT MAX\(d\."deletionSeq"\)[\s\S]*?d\."publisherNamespaceId" = 0/,
+        )?.[0]
+        .replace(/\$\d+/g, '$thread')
+        .replace(/\s+/g, ' ');
+    expect(tombQuery(promotion)).toBeDefined();
+    expect(tombQuery(promotion)).toEqual(tombQuery(publication));
+  });
+
+  it('leaves group promotions unchanged without the P2P opt-in', () => {
+    const query = dialect.sqlToQuery(
+      relationshipIntentPromotionSql({
+        author: { account: 'alice', namespaceId: 0 },
+        receiver: { account: '!group', namespaceId: 0 },
+      }),
+    ).sql;
+    expect(query).not.toContain('"messageEndSeq"');
+    expect(query).not.toContain('"tombstoneEndSeq"');
+  });
+});
 
 describe('protocol statements without client intent replication', () => {
   it.each([0, 7])(

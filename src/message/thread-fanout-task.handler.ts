@@ -236,18 +236,19 @@ export class ThreadFanoutTaskHandler implements OnModuleInit, OnModuleDestroy {
     for (const {
       userId,
       feedId,
-      unreadCountChanged,
+      synchronizationCompleted,
       previewChanged,
     } of heads) {
       try {
         this.sse.onThreadFeedUpdated(userId, {
           threadFeedEndId: feedId,
-          notificationRelevant: unreadCountChanged || previewChanged,
+          notificationRelevant:
+            synchronizationCompleted === true || previewChanged,
         });
       } catch (error) {
         this.logger.warn(`Thread SSE hint failed: ${String(error)}`);
       }
-      if (unreadCountChanged || previewChanged) {
+      if (synchronizationCompleted === true || previewChanged) {
         try {
           await this.push.enqueueForMessage([
             { userId, threadFeedEndId: feedId },

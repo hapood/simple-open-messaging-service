@@ -12,6 +12,8 @@ import {
   SimpleChanges,
   DestroyRef,
   inject,
+  effect,
+  Injector,
   untracked,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
@@ -22,7 +24,13 @@ import {
   conversationAvatarAccount,
   conversationAvatarNamespaceId,
 } from '../user-avatar/conversation-avatar.util';
-import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
+import {
+  conversationAvatarProfile,
+  avatarProfileDemand,
+} from '../../services/avatar-profile-ref';
+import { ProfileRepository } from '../../services/profile-store.service';
+import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
+import { namespaceDisplayDomain } from '../../services/profile-namespace-domain';
 import { IconComponent, AppIconType } from '../icon/icon.component';
 import { UserIdentityLabelComponent } from '../user-identity-label/user-identity-label.component';
 import { SendingTaskIndicatorComponent } from '../message-header/sending-task-indicator.component';
@@ -51,6 +59,39 @@ export class ThreadListItemComponent implements OnChanges {
   readonly unreadCount = input(0);
   readonly name = input('');
   readonly preview = input('');
+  private readonly injector = inject(Injector);
+  private readonly senderName = signal('');
+  private readonly senderDomain = signal<string | null>(null);
+  readonly senderRef = computed(() => {
+    const t = this.thread();
+    if (
+      t.type !== 'GROUP' ||
+      t.unreadCount === -1 ||
+      !t.lastMessagePreview ||
+      t.lastMessagePreview.kind === 'system' ||
+      !t.lastMessageSenderAccount ||
+      t.lastMessageSenderAccount === '$system' ||
+      t.lastMessageSenderNamespaceId == null
+    )
+      return undefined;
+    return {
+      account: t.lastMessageSenderAccount,
+      publisherNamespaceId: t.publisherNamespaceId,
+      profileNamespaceId: t.lastMessageSenderNamespaceId,
+      rev: t.lastMessageSenderProfileRev,
+      linked: t.conversationState === 'ACTIVE',
+      groupAccount: t.account,
+    };
+  });
+  readonly senderPreview = computed(() => {
+    const ref = this.senderRef();
+    const fallback = ref
+      ? `${ref.account}${this.senderDomain() ? '@' + this.senderDomain() : ''}`
+      : '';
+    return ref && this.preview()
+      ? `${this.senderName() || fallback}: ${this.preview()}`
+      : this.preview();
+  });
   readonly time = input('');
   readonly label = input('');
   readonly joinRequests = input(false);
@@ -63,6 +104,12 @@ export class ThreadListItemComponent implements OnChanges {
   readonly navigate = output<KeyboardEvent>();
   readonly pinExitToken = input(0);
   readonly pinExited = output<number>();
+  private unreadAnimation?: Animation;
+  private previousUnread?: { cue: number | undefined; threadId: number };
+  private readonly unreadBadge = viewChild.required<
+    UnreadCountComponent,
+    ElementRef<HTMLElement>
+  >('unreadBadge', { read: ElementRef });
   private pinAnimation?: Animation;
   private overlay?: HTMLElement;
   private lastPinned?: boolean;
@@ -70,9 +117,6 @@ export class ThreadListItemComponent implements OnChanges {
   readonly statusIcons = computed(() => [
     ...(this.joinRequests()
       ? [{ key: 'requests', width: 14, data: 'requests' }]
-      : []),
-    ...(this.unreadCount() > 0 && this.thread().mentionUnread.length
-      ? [{ key: 'mention', width: 14, data: 'mention' }]
       : []),
     ...(this.hasDraft() ? [{ key: 'draft', width: 14, data: 'draft' }] : []),
   ]);
@@ -96,6 +140,68 @@ export class ThreadListItemComponent implements OnChanges {
   }
 
   constructor() {
+    effect((onCleanup) => {
+      const ref = this.senderRef();
+      this.senderName.set('');
+      this.senderDomain.set(null);
+      if (!ref) return;
+      const domain = this.injector
+        .get(ProfileNamespaceRepository)
+        .resolve({
+          publisherNamespaceId: ref.publisherNamespaceId,
+          profileNamespaceId: ref.profileNamespaceId,
+        })
+        .subscribe({
+          next: (value) => this.senderDomain.set(namespaceDisplayDomain(value)),
+          error: () => this.senderDomain.set(null),
+        });
+      // Without an exact pinned revision, render account/domain only.
+      const demand =
+        ref.rev != null && Number.isInteger(ref.rev) && ref.rev > 0
+          ? avatarProfileDemand({ ...ref, rev: ref.rev })
+          : undefined;
+      const profile = demand
+        ? this.injector
+            .get(ProfileRepository)
+            .resolve(demand)
+            .subscribe({
+              next: (value) => this.senderName.set(value?.name ?? ''),
+              error: () => this.senderName.set(''),
+            })
+        : undefined;
+      onCleanup(() => {
+        domain.unsubscribe();
+        profile?.unsubscribe();
+      });
+    });
+    afterRenderEffect(() => {
+      const count = this.unreadCount();
+      const cue = this.thread().unreadCueFeedId;
+      const previous = this.previousUnread;
+      const threadId = this.thread().threadId;
+      this.previousUnread = { cue, threadId };
+      this.unreadAnimation?.cancel();
+      this.unreadAnimation = undefined;
+      // Only service-admitted live delivery cues animate, after keyed placement.
+      // Mounts and recycled identities consume their initial cue without replay.
+      if (
+        !previous ||
+        previous.threadId !== threadId ||
+        cue == null ||
+        cue === previous.cue ||
+        count === 0 ||
+        matchMedia('(prefers-reduced-motion: reduce)').matches
+      )
+        return;
+      this.unreadAnimation = this.unreadBadge().nativeElement.animate(
+        [
+          { transform: 'scale(1)' },
+          { transform: 'scale(1.12)' },
+          { transform: 'scale(1)' },
+        ],
+        { duration: 180, easing: 'ease-out' },
+      );
+    });
     afterRenderEffect(() => {
       const pinned = this.thread().pinned;
       const token = this.pinExitToken();
@@ -158,11 +264,13 @@ export class ThreadListItemComponent implements OnChanges {
     const changed = () => {
       if (!preference.matches) return;
       this.clearPinAnimation();
+      this.unreadAnimation?.cancel();
       if (!this.thread().pinned) this.pinExited.emit(this.pinExitToken());
     };
     preference.addEventListener('change', changed);
     inject(DestroyRef).onDestroy(() => {
       preference.removeEventListener('change', changed);
+      this.unreadAnimation?.cancel();
       this.clearPinAnimation();
     });
   }

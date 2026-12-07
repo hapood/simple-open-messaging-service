@@ -227,12 +227,7 @@
           type="button"
           class="msg-latest"
           (click)="scrollToLatest()"
-          [attr.aria-label]="
-            newMessageCount() > 0
-              ? ('chat.newMessagesAria'
-                | transloco: { count: newMessageCount() })
-              : ('chat.scrollToLatestAria' | transloco)
-          "
+          [attr.aria-label]="'chat.scrollToLatestAria' | transloco"
         >
           <svg
             viewBox="0 0 24 24"
@@ -249,13 +244,6 @@
               stroke-linejoin="round"
             />
           </svg>
-          @if (newMessageCount() > 0) {
-            <app-unread-count
-              class="msg-latest-count"
-              [value]="newMessageLabel()"
-              aria-hidden="true"
-            />
-          }
         </button>
       }
     </div>

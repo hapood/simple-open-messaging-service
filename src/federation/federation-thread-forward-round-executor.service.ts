@@ -1,3 +1,4 @@
+import { enqueueCurrentThreadFanoutsInTx } from '../message/thread-fanout-task.js';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
@@ -136,6 +137,8 @@ export class FederationThreadForwardRoundExecutorService {
                 messageAdvance.target,
                 namespaceId,
               );
+            if (messageBatch || messageAdvance)
+              await enqueueCurrentThreadFanoutsInTx(tx, threadLock);
             signal.throwIfAborted();
           });
           await publish?.();

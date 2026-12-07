@@ -43,6 +43,9 @@ describe('transactional thread attention', () => {
   const readPositions = new ThreadReadPositionService(db, {
     onThreadFeedUpdated: vi.fn(),
   } as never);
+  Object.assign(readPositions, {
+    push: { enqueueForMessage: vi.fn().mockResolvedValue(undefined) },
+  });
   const tasks = new DurableTaskStoreService(db);
   let userId: number;
   let threadId: number;
@@ -476,7 +479,7 @@ describe('transactional thread attention', () => {
         .where(eq(message.seq, seq));
     });
   }
-  it('counts slots only at fanout, including deleted slots and excluding own messages', async () => {
+  it('counts live slots only at fanout, excluding deleted and own messages', async () => {
     expect(await state()).toMatchObject({
       unreadCount: 0,
       lastReadSeq: 0,
@@ -489,19 +492,19 @@ describe('transactional thread attention', () => {
     await put(4, 'already deleted', { isDeleted: true });
     expect((await state()).unreadCount).toBe(0);
     await projectCurrentHeads();
-    expect((await state()).unreadCount).toBe(3);
+    expect((await state()).unreadCount).toBe(2);
     const feedBeforeMaterialization = (await state()).threadFeedId;
     await db.db
       .update(message)
       .set({ localState: 'READY' })
       .where(eq(message.seq, 3));
-    expect((await state()).unreadCount).toBe(3);
+    expect((await state()).unreadCount).toBe(2);
     expect((await state()).threadFeedId).toBe(feedBeforeMaterialization);
     await db.db
       .update(message)
       .set({ localState: 'FAILED' })
       .where(eq(message.seq, 3));
-    expect((await state()).unreadCount).toBe(3);
+    expect((await state()).unreadCount).toBe(2);
     expect((await state()).threadFeedId).toBe(feedBeforeMaterialization);
     await db.db
       .update(message)
@@ -511,7 +514,7 @@ describe('transactional thread attention', () => {
       .update(message)
       .set({ isDeleted: true })
       .where(eq(message.seq, 1));
-    expect((await state()).unreadCount).toBe(3);
+    expect((await state()).unreadCount).toBe(2);
   });
 
   it.each([
@@ -536,15 +539,14 @@ describe('transactional thread attention', () => {
     await projectCurrentHeads();
     expect(await state()).toMatchObject({
       lastReadSeq: 1,
-      unreadCount: 2,
+      unreadCount: 1,
       messageEndSeq: 4,
-      lastMentionSeq: null,
     });
     const settled = await state();
     await projectCurrentHeads();
     expect(await state()).toEqual(settled);
     await run({ threadId, localReadHwm: 0, force: true });
-    expect((await state()).unreadCount).toBe(3);
+    expect((await state()).unreadCount).toBe(2);
   });
 
   it('does not subtract unpublished messages and counts only the later unread suffix', async () => {
@@ -566,12 +568,13 @@ describe('transactional thread attention', () => {
   });
 
   it.each(['USER_RETRACTION', 'MODERATION_REMOVAL'] as const)(
-    'marks preview changes for %s without changing references or unread count',
+    'marks preview changes for %s while retaining references and recounting live unread',
     async (type) => {
       for (let seq = 1; seq <= 7; seq++) await put(seq);
       expect(await projectCurrentHeads()).toEqual({
         unreadCountChanged: true,
         previewChanged: true,
+        synchronizationCompleted: false,
       });
       expect(await projectCurrentHeads()).toEqual({
         unreadCountChanged: false,
@@ -593,16 +596,17 @@ describe('transactional thread attention', () => {
           .where(eq(message.seq, 7));
       });
       expect(await projectCurrentHeads()).toEqual({
-        unreadCountChanged: false,
+        unreadCountChanged: true,
         previewChanged: true,
+        synchronizationCompleted: false,
       });
       expect(await state()).toMatchObject({
-        unreadCount: before.unreadCount,
+        unreadCount: before.unreadCount - 1,
         previewSeqs: before.previewSeqs,
       });
       const delta = await service.queryThreadFeedDelta(userId, {
         after: 0,
-        previewCount: 3,
+        previewCount: 1,
       });
       expect(delta.items[0].previews?.at(-1)).toMatchObject({
         seq: 7,
@@ -611,8 +615,9 @@ describe('transactional thread attention', () => {
       expect(delta.items[0].previews?.at(-1)).not.toHaveProperty('text');
       await retractMention(1, 2);
       expect(await projectCurrentHeads()).toEqual({
-        unreadCountChanged: false,
+        unreadCountChanged: true,
         previewChanged: false,
+        synchronizationCompleted: false,
       });
     },
   );
@@ -623,7 +628,7 @@ describe('transactional thread attention', () => {
       await put(seq, 'own', { creatorAccount: 'reader' });
     expect((await state()).previewSeqs).toEqual([]);
     await projectCurrentHeads();
-    expect((await state()).previewSeqs).toEqual([7, 6, 5]);
+    expect((await state()).previewSeqs).toEqual([7]);
     Object.assign(service, { previews: new ThreadPreviewService(db) });
     const delta = await service.queryThreadFeedDelta(userId, {
       after: 0,
@@ -632,12 +637,12 @@ describe('transactional thread attention', () => {
     expect(delta.items[0].previews?.map((row) => row.seq)).toEqual([7]);
     await retractMention(7, 1);
     await projectCurrentHeads();
-    expect((await state()).previewSeqs).toEqual([7, 6, 5]);
+    expect((await state()).previewSeqs).toEqual([7]);
     const deleted = await service.queryThreadFeedDelta(userId, {
       after: 0,
-      previewCount: 3,
+      previewCount: 1,
     });
-    expect(deleted.items[0].previews?.map((row) => row.seq)).toEqual([5, 6, 7]);
+    expect(deleted.items[0].previews?.map((row) => row.seq)).toEqual([7]);
     expect(deleted.items[0].previews?.at(-1)).toMatchObject({
       seq: 7,
       status: 'USER_RETRACTION',
@@ -649,11 +654,11 @@ describe('transactional thread attention', () => {
     for (let seq = 1; seq <= 8; seq++) await put(seq);
     await projectCurrentHeads();
     await run({ threadId, localReadHwm: 6 });
-    expect((await state()).previewSeqs).toEqual([8, 7, 6]);
+    expect((await state()).previewSeqs).toEqual([8]);
     await projectCurrentHeads();
-    expect((await state()).previewSeqs).toEqual([8, 7, 6]);
+    expect((await state()).previewSeqs).toEqual([8]);
     await run({ threadId, localReadHwm: 0, force: true });
-    expect((await state()).previewSeqs).toEqual([8, 7, 6]);
+    expect((await state()).previewSeqs).toEqual([8]);
     await new ThreadHistoryService(db).clear(threadId, 7);
     expect((await state()).previewSeqs).toEqual([8]);
   });
@@ -665,7 +670,6 @@ describe('transactional thread attention', () => {
     expect(await state()).toMatchObject({
       lastReadSeq: 1,
       unreadCount: 0,
-      lastMentionSeq: null,
       previewSeqs: [1],
     });
     // A new own message advances the content head without adding an unread or preview slot.
@@ -733,7 +737,7 @@ describe('transactional thread attention', () => {
           profileNamespaceId: 0,
           profileRev: 0,
         }),
-        text: '[System message]',
+        presentation: { kind: 'system' },
       }),
     ]);
   });
@@ -805,27 +809,27 @@ describe('transactional thread attention', () => {
       threadFeedId: head,
     });
   });
-  it('maintains insertion MAX and recomputes retracted mentions above lastReadSeq', async () => {
+  it('recounts effective deletion membership once across read and backward-read retries', async () => {
     await useLocalGroupForUserMentions();
     await projectCurrentHeads();
     await put(1, '[@Reader](somfp://user/0/reader)');
     await put(2, '[@Reader](somfp://user/0/reader)');
     await put(3, '[@All](somfp://audience/all)');
     await projectCurrentHeads();
-    expect((await state()).lastMentionSeq).toBe(3);
+    expect((await state()).unreadCount).toBe(3);
     await put(2, '[@Reader](somfp://user/0/reader)');
     await projectCurrentHeads();
-    expect((await state()).lastMentionSeq).toBe(3);
+    expect((await state()).unreadCount).toBe(3);
     await retractMention(3, 1);
     await projectCurrentHeads();
-    expect((await state()).lastMentionSeq).toBe(2);
+    expect((await state()).unreadCount).toBe(2);
     await run({ threadId, localReadHwm: 2 });
     await retractMention(2, 2);
     await projectCurrentHeads();
-    expect((await state()).lastMentionSeq).toBeNull();
+    expect((await state()).unreadCount).toBe(0);
     await run({ threadId, localReadHwm: 0, force: true });
     await projectCurrentHeads();
-    expect((await state()).lastMentionSeq).toBe(1);
+    expect((await state()).unreadCount).toBe(1);
   });
   it('projects coalesced message and tomb heads without creating mention tasks', async () => {
     await put(1, '[@All](somfp://audience/all)');
@@ -835,9 +839,8 @@ describe('transactional thread attention', () => {
     const before = (await state()).threadFeedId;
     await projectCurrentHeads();
     expect(await state()).toMatchObject({
-      lastMentionSeq: 1,
       messageEndSeq: 2,
-      unreadCount: 2,
+      unreadCount: 1,
       threadFeedId: before + 1,
     });
     const after = await state();
@@ -847,7 +850,7 @@ describe('transactional thread attention', () => {
   it('handles new messages and tombs of both old and new mentions in one fanout', async () => {
     await put(1, '[@All](somfp://audience/all)');
     await projectCurrentHeads();
-    expect(await state()).toMatchObject({ lastMentionSeq: 1, unreadCount: 1 });
+    expect(await state()).toMatchObject({ unreadCount: 1 });
     await put(2, '[@All](somfp://audience/all)');
     await put(3, '[@All](somfp://audience/all)');
     await retractMention(1, 1);
@@ -857,8 +860,7 @@ describe('transactional thread attention', () => {
     await projectCurrentHeads();
     expect(await state()).toMatchObject({
       messageEndSeq: 3,
-      unreadCount: 3,
-      lastMentionSeq: 2,
+      unreadCount: 1,
       threadFeedId: before.threadFeedId + 1,
     });
     const settled = await state();
@@ -882,7 +884,6 @@ describe('transactional thread attention', () => {
     expect(await state()).toEqual(before);
     await projectCurrentHeads();
     expect(await state()).toMatchObject({
-      lastMentionSeq: 1,
       messageEndSeq: 1,
       threadFeedId: before.threadFeedId + 1,
     });
@@ -890,10 +891,9 @@ describe('transactional thread attention', () => {
   it('clears a mention below the history boundary without a new content head', async () => {
     await put(1, '[@All](somfp://audience/all)');
     await projectCurrentHeads();
-    expect((await state()).lastMentionSeq).toBe(1);
+    expect((await state()).unreadCount).toBe(1);
     await new ThreadHistoryService(db).clear(threadId, 1);
     expect(await state()).toMatchObject({
-      lastMentionSeq: null,
       messageEndSeq: 1,
     });
   });
@@ -936,7 +936,7 @@ describe('transactional thread attention', () => {
     expect((await state()).unreadCount).toBe(0);
   });
 
-  it('persists visibility bounds without changing projections, feed cursors or tasks', async () => {
+  it('reconciles visibility counts without choosing an older preview or adding tasks', async () => {
     await useLocalGroupForUserMentions();
     await put(1);
     await put(2);
@@ -945,8 +945,7 @@ describe('transactional thread attention', () => {
     const before = await state();
     expect(before).toMatchObject({
       unreadCount: 3,
-      previewSeqs: [3, 2, 1],
-      lastMentionSeq: 3,
+      previewSeqs: [3],
     });
     const beforeOwner = await db.db.select().from(account);
     const beforeTasks = await db.db.select().from(durableTask);
@@ -960,12 +959,11 @@ describe('transactional thread attention', () => {
           .set({ messageVisibleThroughSeq })
           .where(eq(accountThreadState.accountId, userId));
       });
-      expect(await state()).toEqual({
-        ...before,
+      expect(await state()).toMatchObject({
         messageVisibleThroughSeq,
-        updatedAt: expect.any(Date),
+        unreadCount: messageVisibleThroughSeq === 2 ? 2 : 3,
+        previewSeqs: [3],
       });
-      expect(await db.db.select().from(account)).toEqual(beforeOwner);
       expect(await db.db.select().from(durableTask)).toEqual(beforeTasks);
     }
   });

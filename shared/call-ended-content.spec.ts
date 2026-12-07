@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { CALL_OUTCOMES, parseCallEndedContent } from './call-ended-content.js';
-import { deriveMessagePreview } from './message-preview.js';
+import {
+  deriveMessagePreview,
+  deriveMessagePreviewPresentation,
+} from './message-preview.js';
 const base = {
   type: 'CALL_ENDED',
   callId: '550e8400-e29b-41d4-a716-446655440000',
@@ -44,6 +47,16 @@ describe('terminal call system content', () => {
     expect(
       parseCallEndedContent(JSON.stringify({ ...base, ...patch })),
     ).toBeNull();
+  });
+  it.each(CALL_OUTCOMES)('derives a semantic %s call preview', (outcome) => {
+    const content = JSON.stringify({
+      ...base,
+      outcome,
+      ...(outcome === 'completed' ? { connectedAt: 200 } : {}),
+    });
+    expect(deriveMessagePreviewPresentation('SYSTEM', content)).toEqual({
+      kind: outcome === 'completed' ? 'call' : `call-${outcome}`,
+    });
   });
   it('derives the call preview from SYSTEM content', () => {
     expect(

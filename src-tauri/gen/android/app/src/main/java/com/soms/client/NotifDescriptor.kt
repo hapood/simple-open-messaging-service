@@ -13,13 +13,14 @@ data class NotifMessage(
 
 data class NotifDescriptor(
     val tag: String,
+    /** Explicit Rust operation; a zero badge count is still a show while syncing. */
+    val remove: Boolean,
     val title: String,
     val body: String,
     val publicBody: String,
     /** Unread count represented by this notification, independent of dismissal. */
     val count: Int,
-    /** Rust-projected attention metadata; never used to rebuild the body. */
-    val attention: String?,
+    /** Rust decides whether this update may alert. */
     val silent: Boolean?,
     val messages: List<NotifMessage>,
     val target: String,

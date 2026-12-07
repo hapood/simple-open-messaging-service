@@ -1,5 +1,10 @@
 import type { ConversationItem } from './model';
-import type { ThreadFeedSnapshot } from '../../../../shared/thread-attention';
+import {
+  decodeUnreadCount,
+  selectedThreadPreview,
+  type ThreadFeedSnapshot,
+} from '../../../../shared/thread-attention';
+import type { MessagePreviewKind } from '../../../../shared/message-preview';
 import type { NotificationDescriptor } from './notification-descriptor.model';
 import type { WebdbStorage } from './webdb-storage';
 import { avatarBlobDataUrl } from './profile-avatar-bytes';
@@ -19,7 +24,6 @@ export async function threadNotificationIcon(
   return blob ? avatarBlobDataUrl(blob) : '/icons/icon-192.png';
 }
 
-/** Published only after the existing local unread projection succeeds. */
 export interface ThreadNotificationUpdate {
   item: ConversationItem;
   state: Pick<
@@ -27,54 +31,62 @@ export interface ThreadNotificationUpdate {
     'threadFeedId' | 'previews' | 'lastReadSeq' | 'alias'
   > &
     Partial<ThreadFeedSnapshot>;
+  senderName?: string;
+}
+
+export interface ThreadNotificationCopy {
+  lang: string;
+  privateBody: string;
+  retracted: string;
+  removed: string;
+  syncing: string;
+  unread: string;
+  previews: Record<Exclude<MessagePreviewKind, 'text'>, string>;
 }
 
 export function threadNotificationDescriptor(
-  { item, state }: ThreadNotificationUpdate,
+  { item, state, senderName }: ThreadNotificationUpdate,
   previewMode: 'message' | 'private',
-  copy: {
-    lang: string;
-    privateBody: string;
-    retracted: string;
-    removed: string;
-  },
+  copy: ThreadNotificationCopy,
   displayDomain: string | null = null,
 ): NotificationDescriptor {
-  const preview = state.previews
-    ?.filter((p) => p.seq > (item.lastReadSeq ?? state.lastReadSeq))
-    .reduce<
-      NonNullable<ThreadFeedSnapshot['previews']>[number] | undefined
-    >((latest, p) => (!latest || p.seq > latest.seq ? p : latest), undefined);
-  const fallback = preview?.sender.account ?? 'Unknown';
-  const title =
-    state.alias ||
-    item.profile.name ||
-    (displayDomain ? `${item.account}@${displayDomain}` : item.account);
-  const textFor = (
-    preview: NonNullable<ThreadFeedSnapshot['previews']>[number],
-  ) =>
-    preview.status === 'USER_RETRACTION'
-      ? copy.retracted
-      : preview.status === 'MODERATION_REMOVAL'
-        ? copy.removed
-        : preview.text || copy.privateBody;
-  const recent = state.previews?.filter(
-    (p) => p.seq > (item.lastReadSeq ?? state.lastReadSeq),
-  );
-  const text = recent?.length
-    ? recent.map(textFor).join('\n')
-    : preview
-      ? textFor(preview)
-      : copy.privateBody;
+  const unread = decodeUnreadCount(item.unreadCount);
+  const preview = selectedThreadPreview(state);
+  const valid = preview?.status === 'LIVE' ? preview.presentation : undefined;
+  let text =
+    unread.kind === 'syncing'
+      ? copy.syncing
+      : valid
+        ? valid.kind === 'text'
+          ? (valid.text ?? '')
+          : copy.previews[valid.kind].replace(
+              '{{count}}',
+              String(valid.count ?? 0),
+            )
+        : copy.unread.replace('{{count}}', String(unread.count));
+  if (
+    unread.kind === 'known' &&
+    valid &&
+    valid.kind !== 'system' &&
+    item.type === 'GROUP'
+  )
+    text = `${senderName ?? preview!.sender.account}: ${text}`;
   return {
     kind: 'thread-message',
-    title,
-    body: previewMode === 'private' ? copy.privateBody : text,
+    title:
+      state.alias ||
+      item.profile.name ||
+      (displayDomain ? `${item.account}@${displayDomain}` : item.account),
+    body:
+      unread.kind === 'syncing'
+        ? copy.syncing
+        : previewMode === 'private'
+          ? copy.privateBody
+          : text,
     count: item.blocked ? 0 : item.unreadCount,
     lang: copy.lang,
     icon: '/icons/icon-192.png',
     silent: item.muted,
-    ...(item.mentionUnread.length ? { attention: 'mention' as const } : {}),
     previewMode,
     data: {
       target: { kind: 'thread', threadId: item.threadId },

@@ -21,7 +21,6 @@ const snapshot = (feedId: number): ThreadFeedSnapshot => ({
   announcementReadFeedId: 0,
   lastReadSeq: 0,
   unreadCount: feedId,
-  lastMentionSeq: null,
 });
 
 function accountState(cursor: number): AccountState {
@@ -142,7 +141,7 @@ describe('thread feed executor', () => {
       after: 0,
       through: 5,
       take: 100,
-      previewCount: 3,
+      previewCount: 1,
     });
     const repeated = vi.fn();
     for (const target of [5, 4]) {
@@ -154,7 +153,7 @@ describe('thread feed executor', () => {
     expect(repeated).not.toHaveBeenCalled();
   });
 
-  it('uses three previews on every page and shares durable progress', async () => {
+  it('uses one preview on every page and shares durable progress', async () => {
     const db = storage();
     const request = vi
       .fn()
@@ -162,7 +161,7 @@ describe('thread feed executor', () => {
       .mockResolvedValueOnce(page(2, 2));
     await syncThreadFeed(db, 2, request);
     expect(request.mock.calls.map(([body]) => body.previewCount)).toEqual([
-      3, 3,
+      1, 1,
     ]);
     const repeated = vi.fn();
     expect(await syncThreadFeed(db, 2, repeated)).toEqual({
@@ -212,7 +211,7 @@ describe('thread feed executor', () => {
       after: 1,
       through: 2,
       take: 100,
-      previewCount: 3,
+      previewCount: 1,
     });
   });
 

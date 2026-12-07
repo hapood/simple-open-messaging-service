@@ -27,7 +27,7 @@ import {
   ConversationListService,
   ConversationLoadStatus,
 } from '../../services/conversation-list.service';
-import { SessionStateService } from '../../services/session-state.service';
+import { previewPresentation } from './preview-presentation';
 import { ConversationItem, displayThreadName } from '../../services/model';
 import { UserAvatarType } from '../user-avatar/model';
 import {
@@ -41,7 +41,7 @@ import { EmptyStateComponent } from '../empty-state/empty-state.component';
 import { LanguageService } from '../../services/language.service';
 import { formatListTime } from '../message-cards/date-format';
 import { ThreadListItemComponent } from './thread-list-item.component';
-import { UnreadPresentation } from '../../services/unread-presentation.service';
+
 import { ComposerDraftService } from '../../services/composer-draft.service';
 import { hasUnreadGroupJoinRequests } from '../../services/group-join-request-state';
 
@@ -76,7 +76,7 @@ export class ThreadListComponent implements OnInit {
 
   private readonly routeService = inject(RouteService);
   private readonly convList = inject(ConversationListService);
-  private readonly sessionState = inject(SessionStateService);
+
   private readonly transloco = inject(TranslocoService);
   private readonly language = inject(LanguageService);
   private readonly viewport = viewChild(CdkVirtualScrollViewport);
@@ -85,7 +85,7 @@ export class ThreadListComponent implements OnInit {
   readonly trackThread = (_index: number, thread: ConversationItem) =>
     thread.threadId;
   readonly composerDrafts = inject(ComposerDraftService);
-  private readonly unreadPresentation = inject(UnreadPresentation);
+
   private previousItems: ConversationItem[] = [];
   private readonly heldPins = signal(new Map<number, number>());
   readonly pinExitTokens = signal(new Map<number, number>());
@@ -304,10 +304,7 @@ export class ThreadListComponent implements OnInit {
   }
 
   presentedUnread(thread: ConversationItem): number {
-    return this.activeThreadId() === thread.threadId &&
-      this.unreadPresentation.suppresses(thread.threadId)
-      ? 0
-      : thread.unreadCount;
+    return thread.unreadCount;
   }
 
   /** Arrow navigation can reach rows beyond the mounted window; native Enter,
@@ -363,62 +360,13 @@ export class ThreadListComponent implements OnInit {
     return displayThreadName(t);
   }
 
-  /** Backend denormalizes `lastMessagePreview` as an English marker for non-text messages ("[Photo]",
-   *  "[Group invite]", … — see backend derivePreview). Recognize that closed set here and translate it;
-   *  real text previews pass through untouched. Reads the language signal so the row re-evaluates on a
-   *  language switch. The "You:" prefix is shown for the sender's own messages (the missed-summary carries
-   *  `creator`, not the sender's display name, so incoming messages show bare — no "Alice:" prefix). */
-  private static readonly PREVIEW_MARKERS: Readonly<Record<string, string>> = {
-    '[Photo]': 'chat.preview.photo',
-    '[Message retracted]': 'chat.messageRetracted',
-    '[Message removed by administrator]': 'chat.messageRemovedByAdmin',
-    '[Group invite]': 'chat.preview.invite',
-    '[Video]': 'chat.preview.video',
-    '[File]': 'chat.preview.file',
-    '[Voice message]': 'chat.preview.voice',
-    '[File set]': 'chat.preview.fileGroup',
-    '[System message]': 'chat.preview.system',
-    '[Call]': 'call.record.unknown',
-    '[Missed call]': 'call.record.missed',
-    '[Call failed]': 'call.record.failed',
-    '[Call unreachable]': 'call.record.unreachable',
-    '[Call declined]': 'call.record.declined',
-    '[Call cancelled]': 'call.record.cancelled',
-    '[Contact]': 'contactCard.previewLabel',
-    '[Chat history]': 'forward.previewLabel',
-    '[聊天记录]': 'forward.previewLabel',
-  };
-
   previewText(t: ConversationItem): string {
     this.language.lang();
-    const raw = t.lastMessagePreview;
-    const marker = raw
-      ? Object.keys(ThreadListComponent.PREVIEW_MARKERS).find(
-          (candidate) => raw === candidate || raw.startsWith(`${candidate} `),
-        )
-      : undefined;
-    const markerKey = marker
-      ? ThreadListComponent.PREVIEW_MARKERS[marker]
-      : undefined;
-    const markerSuffix = marker && raw ? raw.slice(marker.length) : '';
-    const base =
-      (markerKey
-        ? `${this.transloco.translate(markerKey)}${markerSuffix}`
-        : raw) ?? '';
-    if (
-      !base ||
-      t.lastMessageSenderAccount == null ||
-      t.lastMessageSenderNamespaceId == null
-    )
-      return base;
-    const self = this.sessionState.account();
-    if (
-      self &&
-      t.lastMessageSenderAccount === self.account &&
-      t.lastMessageSenderNamespaceId === self.namespaceId
-    )
-      return this.transloco.translate('chat.youPrefix', { text: base }) ?? '';
-    return base;
+    return previewPresentation(
+      t.unreadCount,
+      t.lastMessagePreview,
+      (key, params) => this.transloco.translate(key, params),
+    );
   }
 
   /** Conversation-list timestamp; reads the language signal so it re-evaluates on a language switch. */
@@ -460,12 +408,12 @@ export class ThreadListComponent implements OnInit {
       this.fmtTime(t.lastMessageAt),
     ];
     const unread = this.presentedUnread(t);
+    if (unread === -1)
+      parts.push(this.transloco.translate('threadList.syncing'));
     if (unread > 0) {
-      const count = unread >= 100 ? '99+' : unread;
-      parts.push(this.transloco.translate('threadList.unreadCount', { count }));
-    }
-    if (unread > 0 && (t.mentionUnread?.length ?? 0) > 0) {
-      parts.push(this.transloco.translate('threadList.mentionedYou'));
+      parts.push(
+        this.transloco.translate('threadList.unreadCount', { count: unread }),
+      );
     }
     if (this.hasUnreadJoinRequests(t))
       parts.push(this.transloco.translate('group.joinRequests'));
@@ -474,7 +422,7 @@ export class ThreadListComponent implements OnInit {
     if (t.muted && !t.blocked)
       parts.push(this.transloco.translate('threadList.muted'));
     if (t.pinned) parts.push(this.transloco.translate('threadList.pinned'));
-    return parts.filter(Boolean).join(', ');
+    return [...new Set(parts.filter(Boolean))].join(', ');
   }
 
   genThreadList() {

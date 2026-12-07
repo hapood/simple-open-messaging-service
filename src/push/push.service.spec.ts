@@ -63,7 +63,6 @@ describe('PushService — identity-only payloads', () => {
       '/definitely-not-present/soms-firebase-service-account.json',
     );
     svc['registrations'] = registrations;
-    svc['hasUnreadForMessagePush'] = vi.fn().mockResolvedValue(true);
   });
 
   const requestSession = (sessionId = 10) => ({
@@ -513,9 +512,8 @@ describe('PushService — identity-only payloads', () => {
     );
   });
 
-  it('does not fallback-push an online unconfirmed session after its unread attention cleared', async () => {
+  it('delivers admitted convergence wakes to an online unconfirmed session without querying counts', async () => {
     sse.isSessionOnline.mockReturnValue(true);
-    svc['hasUnreadForMessagePush'] = vi.fn().mockResolvedValue(false);
     registrations.mockResolvedValue([
       {
         userId: 1,
@@ -529,8 +527,14 @@ describe('PushService — identity-only payloads', () => {
       },
     ]);
     await svc.dispatchForMessage([{ userId: 1, threadFeedEndId: 7 }]);
-    expect(sendNotification).not.toHaveBeenCalled();
-    expect(svc['hasUnreadForMessagePush']).toHaveBeenCalledExactlyOnceWith(1);
+    expect(sendNotification).toHaveBeenCalledOnce();
+    expect(JSON.parse(sendNotification.mock.calls[0][1])).toEqual({
+      type: 'NEW_MESSAGE',
+      threadFeedEndId: '7',
+    });
+    // Zero removes stale cards; syncing reconciles their presentation. Neither
+    // may be suppressed by a server-side unread-count lookup after admission.
+    expect(svc).not.toHaveProperty('hasUnreadForMessagePush');
   });
 
   it('does not wake a revoked or expired authenticated session', async () => {

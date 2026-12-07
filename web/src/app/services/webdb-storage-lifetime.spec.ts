@@ -47,12 +47,12 @@ describe('WebdbStorage terminal lifetime', () => {
     'drains an actual deferred projection before closing handles (%s)',
     async (outcome) => {
       const entered = deferred<void>();
-      const count = deferred<number>();
-      vi.spyOn(storage, 'countUnreadMessageSlots').mockImplementation(() => {
+      const handle = await storage.db();
+      const count = deferred<typeof handle>();
+      vi.spyOn(storage, 'db').mockImplementationOnce(() => {
         entered.resolve();
         return count.promise;
       });
-      const handle = await storage.db();
       const closeHandle = vi.spyOn(handle, 'close');
       const projection = storage.projectThreadAttention(7, {
         account: 'self',
@@ -66,7 +66,7 @@ describe('WebdbStorage terminal lifetime', () => {
       await Promise.resolve();
       expect(closeHandle).not.toHaveBeenCalled();
       expect(closed).not.toHaveBeenCalled();
-      if (outcome === 'resolve') count.resolve(0);
+      if (outcome === 'resolve') count.resolve(handle);
       else count.reject(new Error('count failed'));
       await rejected;
       await closing;
@@ -77,8 +77,9 @@ describe('WebdbStorage terminal lifetime', () => {
 
   it('rejects an active browser result even before the owner starts cleanup', async () => {
     const entered = deferred<void>();
-    const count = deferred<number>();
-    vi.spyOn(storage, 'countUnreadMessageSlots').mockImplementation(() => {
+    const handle = await storage.db();
+    const count = deferred<typeof handle>();
+    vi.spyOn(storage, 'db').mockImplementationOnce(() => {
       entered.resolve();
       return count.promise;
     });
@@ -89,7 +90,7 @@ describe('WebdbStorage terminal lifetime', () => {
     const rejected = expect(pending).rejects.toThrow('lifetime ended');
     await entered.promise;
     lifetime.abort();
-    count.resolve(0);
+    count.resolve(handle);
     await rejected;
     // The gate fences delivery, not transaction execution. Cleanup is still explicit.
     expect(storage.ready()).toBe(false);

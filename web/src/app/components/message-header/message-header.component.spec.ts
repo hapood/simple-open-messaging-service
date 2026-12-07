@@ -33,7 +33,7 @@ import {
  * initializer the badge touches reads them. No detectChanges — only the component's computeds are read
  * (rendering the template would pull in transloco + child components + CDK overlay unnecessarily).
  */
-describe('MessageHeaderComponent — back-button unread badge', () => {
+describe('MessageHeaderComponent — presentation and navigation', () => {
   let comp: MessageHeaderComponent;
   let fixture: ComponentFixture<MessageHeaderComponent>;
   let items: ReturnType<typeof signal<ConversationItem[]>>;
@@ -222,46 +222,15 @@ describe('MessageHeaderComponent — back-button unread badge', () => {
     expectTitle('Other');
   });
 
-  it('sums unread across all threads except the open one', () => {
-    items.set([item(1, 3), item(2, 0), item(3, 5)]);
-    activeThreadId.set(3);
-    expect(comp.otherUnreadCount()).toBe(3); // 3 + 0, thread 3 excluded
-  });
-
-  it('excludes the open thread even when it carries unread (defensive — it is held at 0 while open)', () => {
-    items.set([item(1, 4), item(2, 6)]);
-    activeThreadId.set(2);
-    expect(comp.otherUnreadCount()).toBe(4); // only thread 1
-  });
-
-  it('with no open thread, sums every thread', () => {
-    items.set([item(1, 2), item(2, 7)]);
-    activeThreadId.set(undefined);
-    expect(comp.otherUnreadCount()).toBe(9);
-  });
-
-  it('is 0 when only the open thread has unread', () => {
-    items.set([item(1, 0), item(2, 8)]);
-    activeThreadId.set(2);
-    expect(comp.otherUnreadCount()).toBe(0);
-  });
-
-  it('otherUnreadLabel caps at 99+', () => {
-    items.set(Array.from({ length: 100 }, (_, i) => item(i + 1, 1))); // 100 unread, none open
-    activeThreadId.set(undefined);
-    expect(comp.otherUnreadCount()).toBe(100);
-    expect(comp.otherUnreadLabel()).toBe('99+');
-  });
-
-  it('otherUnreadLabel renders the exact count under 99', () => {
-    items.set([item(1, 42)]);
-    expect(comp.otherUnreadLabel()).toBe('42');
-  });
-
-  it('treats a negative unreadCount as 0 (Math.max guard)', () => {
-    items.set([item(1, -5), item(2, 3)]);
-    activeThreadId.set(undefined);
-    expect(comp.otherUnreadCount()).toBe(3); // -5 → 0, plus 3
+  it('keeps Back accessible without unread numbers or a numeric badge', () => {
+    items.set([item(1, -1), item(2, 10000)]);
+    fixture.componentRef.setInput('userMsgTrd', item(1, -1));
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.querySelector('.back-btn')?.getAttribute('aria-label')).toBe(
+      'Back to chats',
+    );
+    expect(host.querySelector('app-unread-count')).toBeNull();
   });
 
   it('opens friend info directly from More for a P2P conversation', () => {

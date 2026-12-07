@@ -1,3 +1,4 @@
+import { threadNotificationCopy } from './thread-notification-copy';
 import {
   threadNotificationChanged,
   type ThreadFeedSnapshot,
@@ -9,7 +10,7 @@ import {
 } from './thread-notification';
 
 describe('thread notification presentation', () => {
-  it('refreshes on blocking but not on unblocking alone', () => {
+  it('refreshes on blocking but on unblocking', () => {
     const previous = {
       ...update().state,
       blocked: false,
@@ -26,15 +27,10 @@ describe('thread notification presentation', () => {
         blocked: false,
         threadFeedId: blocked.threadFeedId + 1,
       }),
-    ).toBe(false);
+    ).toBe(true);
   });
 
-  const copy = {
-    lang: 'en',
-    privateBody: 'New message',
-    retracted: '[Retracted]',
-    removed: '[Removed]',
-  };
+  const copy = threadNotificationCopy('en');
   function update(): ThreadNotificationUpdate {
     return {
       item: createP2PConversation({
@@ -58,7 +54,6 @@ describe('thread notification presentation', () => {
         groupInviteEndFeedId: 0,
         lastReadSeq: 1,
         unreadCount: 103,
-        lastMentionSeq: null,
         previews: [
           {
             seq: 6,
@@ -122,7 +117,7 @@ describe('thread notification presentation', () => {
       threadNotificationDescriptor(update(), 'message', copy),
     ).toMatchObject({
       count: 101,
-      body: '[Retracted]\n[Removed]',
+      body: '101 unread',
       data: { target: { kind: 'thread', threadId: 7 }, seq: 8, latestSeq: 10 },
     });
   });
@@ -130,13 +125,13 @@ describe('thread notification presentation', () => {
     const value = update();
     value.state.previews!.pop();
     expect(threadNotificationDescriptor(value, 'message', copy).body).toBe(
-      '[Retracted]',
+      '101 unread',
     );
     expect(threadNotificationDescriptor(value, 'private', copy).body).toBe(
       'New message',
     );
   });
-  it('renders the server-provided previews in their original order', () => {
+  it('uses only the maximum selected preview', () => {
     const value = update();
     value.item.lastReadSeq = 0;
     value.state.previews = [6, 7, 8].map((seq) => ({
@@ -144,11 +139,9 @@ describe('thread notification presentation', () => {
       createdAt: '2026-09-09T00:00:00Z',
       sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
       status: 'LIVE' as const,
-      text: String(seq),
+      presentation: { kind: 'text' as const, text: String(seq) },
     }));
-    expect(threadNotificationDescriptor(value, 'message', copy).body).toBe(
-      '6\n7\n8',
-    );
+    expect(threadNotificationDescriptor(value, 'message', copy).body).toBe('8');
   });
   it('truncates at the local read position and clears blocked threads', () => {
     const value = update();
@@ -156,8 +149,44 @@ describe('thread notification presentation', () => {
     value.item.blocked = true;
     expect(threadNotificationDescriptor(value, 'message', copy)).toMatchObject({
       count: 0,
-      body: 'New message',
-      data: { seq: undefined, latestSeq: 10 },
+      body: '101 unread',
+      data: { seq: 8, latestSeq: 10 },
     });
+  });
+  it('represents syncing explicitly and retains zero as the removal command', () => {
+    const value = update();
+    value.item.unreadCount = -1;
+    expect(threadNotificationDescriptor(value, 'message', copy)).toMatchObject({
+      count: -1,
+      body: copy.syncing,
+    });
+    value.item.unreadCount = 0;
+    expect(threadNotificationDescriptor(value, 'message', copy).count).toBe(0);
+  });
+  it('localizes structured media without interpreting literal marker text', () => {
+    const value = update();
+    const base = value.state.previews![1];
+    value.state.previews = [
+      {
+        ...base,
+        status: 'LIVE',
+        presentation: { kind: 'text', text: '[Photo]' },
+      },
+    ];
+    expect(
+      threadNotificationDescriptor(
+        value,
+        'message',
+        threadNotificationCopy('zh'),
+      ).body,
+    ).toBe('[Photo]');
+    value.state.previews[0].presentation = { kind: 'photo' };
+    expect(
+      threadNotificationDescriptor(
+        value,
+        'message',
+        threadNotificationCopy('zh'),
+      ).body,
+    ).not.toBe('[Photo]');
   });
 });

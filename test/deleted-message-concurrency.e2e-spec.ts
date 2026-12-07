@@ -333,17 +333,18 @@ describe('federated message deletion transaction ordering', () => {
       const stored = await database.db.transaction((tx) =>
         previews.readInTx(tx, reader.id, threadId, 5),
       );
-      expect(stored.map((item) => item.seq)).toEqual(reverse ? [] : [1, 2]);
+      // A tomb materialized before publication never occupies the single live preview slot.
+      expect(stored.map((item) => item.seq)).toEqual(reverse ? [] : [2]);
       if (!reverse) {
-        expect(stored[0].deletionType).toBe('USER_RETRACTION');
-        expect(stored[0].content).toBeNull();
+        expect(stored[0].isDeleted).toBe(false);
+        expect(stored[0].deletionType).toBeNull();
       }
       expect(
         await database.db.query.federatedMessageTombstone.findMany(),
       ).toHaveLength(1);
       expect(
         (await database.db.query.accountThreadState.findFirst())?.unreadCount,
-      ).toBe(reverse ? 0 : 2);
+      ).toBe(reverse ? 0 : 1);
       const queued = await database.db.query.durableTask.findMany({
         where: (task, { eq }) => eq(task.taskType, 'FAN_OUT_THREAD_CONTENT'),
       });

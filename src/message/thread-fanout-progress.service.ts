@@ -148,12 +148,6 @@ export class ThreadFanoutProgressService {
       if (lock) await lockAccountFeedAllocatorsInTx(tx, [target.accountId]);
       if (
         lock &&
-        (await this.visibility.findVisibleByThreadSeq(
-          target.accountId,
-          target.threadId,
-          target.messageEndSeq,
-          tx,
-        )) &&
         (await hasEstablishedThreadRelationship(
           tx,
           target.accountId,
@@ -184,14 +178,21 @@ export class ThreadFanoutProgressService {
             bounds.messageVisibleThroughSeq === null
               ? target.messageEndSeq
               : Math.min(target.messageEndSeq, bounds.messageVisibleThroughSeq);
-          if (bounds.messageEndSeq < effectiveMessageEnd) {
-            projected.push({
-              userId: target.accountId,
-              ...(await ThreadFeedHeadWriter.advanceInTx(tx, target.accountId, {
-                threadId: target.threadId,
-                messageEndSeq: effectiveMessageEnd,
-              })),
-            });
+          const change = await ThreadFeedHeadWriter.advanceInTx(
+            tx,
+            target.accountId,
+            {
+              threadId: target.threadId,
+              messageEndSeq: effectiveMessageEnd,
+            },
+          );
+          if (
+            bounds.messageEndSeq < effectiveMessageEnd ||
+            change.unreadCountChanged ||
+            change.previewChanged ||
+            change.synchronizationCompleted
+          ) {
+            projected.push({ userId: target.accountId, ...change });
           }
           const profileChanged = await this.advanceGroupProfileInTx(
             tx,

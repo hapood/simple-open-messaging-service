@@ -5,20 +5,13 @@
       type="button"
       (click)="goBack()"
       [attr.aria-label]="
-        'chat.backUnreadAria' | transloco: { count: otherUnreadCount() }
+        'chat.backAria' | transloco
       "
     >
       <app-icon
         [type]="AppIconType.BACK"
         [style]="{ width: '28px', height: '28px' }"
       ></app-icon>
-      @if (otherUnreadCount() > 0) {
-        <app-unread-count
-          class="back-unread"
-          [value]="otherUnreadLabel()"
-          aria-hidden="true"
-        />
-      }
     </button>
   }
   @if (searchOpen()) {

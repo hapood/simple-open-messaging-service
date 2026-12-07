@@ -716,7 +716,6 @@ describe('user intent decision', () => {
         lastReadSeq: 2,
         unreadCount: 4,
         previewSeqs: [3, 4],
-        lastMentionSeq: 4,
       })
       .where(eq(tables.accountThreadState.threadId, threadId));
     await service.execute({
@@ -730,7 +729,6 @@ describe('user intent decision', () => {
         lastReadSeq: 8,
         unreadCount: 0,
         previewSeqs: [],
-        lastMentionSeq: null,
       });
     }
     const notice = await database.db.query.message.findFirst({
@@ -747,7 +745,6 @@ describe('user intent decision', () => {
       .set({
         unreadCount: 2,
         previewSeqs: [10],
-        lastMentionSeq: 10,
       })
       .where(eq(tables.accountThreadState.threadId, threadId));
     await service.execute({
@@ -761,7 +758,6 @@ describe('user intent decision', () => {
         lastReadSeq: 8,
         unreadCount: 2,
         previewSeqs: [10],
-        lastMentionSeq: 10,
       });
     }
   });
@@ -795,7 +791,6 @@ describe('user intent decision', () => {
           lastReadSeq: 2,
           unreadCount: 4,
           previewSeqs: [3, 4],
-          lastMentionSeq: 4,
         })
         .where(eq(tables.accountThreadState.threadId, threadId));
       const clock = vi
@@ -824,13 +819,11 @@ describe('user intent decision', () => {
                   lastReadSeq: 2,
                   unreadCount: 4,
                   previewSeqs: [3, 4],
-                  lastMentionSeq: 4,
                 }
               : {
                   lastReadSeq: 8,
                   unreadCount: 0,
                   previewSeqs: [],
-                  lastMentionSeq: null,
                 },
           );
         }

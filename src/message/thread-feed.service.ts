@@ -6,7 +6,10 @@ import { BusinessException } from '../common/business.exception.js';
 import type { ThreadFeedQueryDto } from '../dto/message.dto.js';
 import { ThreadPreviewService } from './thread-preview.service.js';
 import { toDisplayText } from '../common/message-entity.js';
-import { deriveMessagePreview } from '../../shared/message-preview.js';
+import {
+  deriveMessagePreviewPresentation,
+  type MessagePreviewPresentation,
+} from '../../shared/message-preview.js';
 import {
   assertThreadAuthor,
   type ThreadAuthor,
@@ -21,7 +24,7 @@ interface ThreadFeedPreview {
     profileRev: number;
   };
   status: 'LIVE' | 'USER_RETRACTION' | 'MODERATION_REMOVAL';
-  text?: string;
+  presentation?: MessagePreviewPresentation;
 }
 
 export interface ThreadFeedState {
@@ -45,7 +48,6 @@ export interface ThreadFeedState {
   lastReadSeq: number;
   announcementReadFeedId: number;
   unreadCount: number;
-  lastMentionSeq: number | null;
   previews?: ThreadFeedPreview[];
 }
 
@@ -104,7 +106,7 @@ export class ThreadFeedService {
                s."joinRequestEndFeedId",
                s."joinRequestReadFeedId", s."groupInviteEndFeedId",
                s."threadProfileRev" AS "profileRev", s."lastReadSeq", s."announcementReadFeedId",
-               s."unreadCount", s."lastMentionSeq", t.type, t."authorityNamespaceId" AS "publisherNamespaceId",
+               s."unreadCount", t.type, t."authorityNamespaceId" AS "publisherNamespaceId",
                CASE WHEN t.type <> 'GROUP' THEN NULL
                  WHEN t."authorityNamespaceId" = 0 THEN 0
                  ELSE origin."peerAssignedLocalNamespaceId" END AS "selfMentionNamespaceId",
@@ -135,9 +137,10 @@ export class ThreadFeedService {
             // The feed head is already account-scoped. Author identity survives
             // body deletion and history clearing; it is not a readable body or
             // an unread preview. Never replace a missing head with an older row.
-            const author = item.messageEndSeq === 0
-              ? undefined
-              : { account: authorAccount, namespaceId: authorNamespaceId };
+            const author =
+              item.messageEndSeq === 0
+                ? undefined
+                : { account: authorAccount, namespaceId: authorNamespaceId };
             assertThreadAuthor(item.messageEndSeq, author);
             return author === undefined ? item : { ...item, author };
           });
@@ -162,7 +165,7 @@ export class ThreadFeedService {
                 status: preview.isDeleted ? preview.deletionType! : 'LIVE',
                 ...(!preview.isDeleted
                   ? {
-                      text: deriveMessagePreview(
+                      presentation: deriveMessagePreviewPresentation(
                         preview.contentType!,
                         preview.content!,
                         toDisplayText,

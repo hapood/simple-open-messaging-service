@@ -137,7 +137,7 @@ mod tests {
                 "threadFeedId":1,"conversationState":"ACTIVE","blocked":false,"alias":null,
                 "profileRev":0,"messageEndSeq":0,                "joinRequestEndFeedId":0,"joinRequestReadFeedId":0,
                 "groupInviteEndFeedId":0,"lastReadSeq":0,"announcementReadFeedId":0,
-                "unreadCount":0,"lastMentionSeq":null,"previews":[]
+                "unreadCount":0,"previews":[]
             }))
             .unwrap(),
             0,
@@ -192,7 +192,7 @@ mod tests {
             "threadFeedId":1,"conversationState":"ACTIVE","blocked":false,"alias":null,
             "profileRev":0,"messageEndSeq":0,            "joinRequestEndFeedId":0,"joinRequestReadFeedId":0,
             "groupInviteEndFeedId":0,"lastReadSeq":0,"announcementReadFeedId":0,
-            "unreadCount":0,"lastMentionSeq":null,"previews":[]
+            "unreadCount":0,"previews":[]
         }))
         .unwrap();
         super::super::thread_store::insert(&conn, 41, &thread, 0).unwrap();

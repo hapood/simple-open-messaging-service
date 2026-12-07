@@ -43,6 +43,7 @@ describe('ThreadReadPositionService', () => {
     'notifies only after a successful commit (rollback: %s)',
     async (rollback) => {
       const onThreadFeedUpdated = vi.fn();
+      const enqueueForMessage = vi.fn().mockResolvedValue(undefined);
       const database = {
         db: {
           transaction: vi.fn().mockImplementation(async () => {
@@ -62,10 +63,12 @@ describe('ThreadReadPositionService', () => {
         } as never,
       );
 
+      Object.assign(service, { push: { enqueueForMessage } });
       const command = service.execute(7, { threadId: 9, localReadHwm: 4 });
       if (rollback) {
         await expect(command).rejects.toThrow('commit rejected');
         expect(onThreadFeedUpdated).not.toHaveBeenCalled();
+        expect(enqueueForMessage).not.toHaveBeenCalled();
       } else {
         await expect(command).resolves.toEqual({
           status: 'APPLIED',
@@ -73,7 +76,11 @@ describe('ThreadReadPositionService', () => {
         });
         expect(onThreadFeedUpdated).toHaveBeenCalledExactlyOnceWith(7, {
           threadFeedEndId: 8,
+          notificationRelevant: true,
         });
+        expect(enqueueForMessage).toHaveBeenCalledExactlyOnceWith([
+          { userId: 7, threadFeedEndId: 8 },
+        ]);
       }
     },
   );

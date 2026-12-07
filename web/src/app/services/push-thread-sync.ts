@@ -8,10 +8,11 @@ import { namespaceDisplayDomain } from './profile-namespace-domain';
 import { PreferenceStorage } from './preference-storage';
 import { syncThreadFeed, type ThreadFeedSyncResult } from './thread-feed-sync';
 import {
-  attentionCountRange,
   attentionSnapshot,
   projectThreadAttention,
   threadNotificationChanged,
+  threadNotificationAlerts,
+  selectedThreadPreview,
 } from '../../../../shared/thread-attention';
 import {
   threadNotificationDescriptor,
@@ -27,7 +28,7 @@ export interface PushThreadResult extends ThreadFeedSyncResult {
   notifications: NotificationDescriptor[];
 }
 
-/** Background projection shares the normal feed drain, storage and optimistic interval-count algorithm. */
+/** Background projection shares the normal feed drain, storage and server-owned unread projection. */
 export async function syncPushThreads(
   storage: WebdbStorage,
   userId: number,
@@ -114,16 +115,22 @@ async function projectNotificationDelta(
     descriptor.silent ||= descriptor.updateExistingOnly;
     return [descriptor];
   });
-  return [
-    ...(await projectNotificationThreads(
-      storage,
-      userId,
-      preferences,
-      copy,
-      selected,
-    )),
-    ...requestDescriptors,
-  ];
+  const messages = await projectNotificationThreads(
+    storage,
+    userId,
+    preferences,
+    copy,
+    selected,
+  );
+  for (const descriptor of messages) {
+    const threadId = (descriptor.data.target as { threadId: number }).threadId;
+    const state = current.get(threadId)!;
+    descriptor.updateExistingOnly =
+      !threadNotificationAlerts(previous.get(threadId), state, 'live') ||
+      (selectedThreadPreview(state)?.seq ?? 0) <= state.localReadSeq;
+    descriptor.silent ||= descriptor.updateExistingOnly;
+  }
+  return [...messages, ...requestDescriptors];
 }
 
 /** Call only with the complete state read after a successful fetch/merge, under
@@ -161,7 +168,11 @@ export async function projectNotificationReconstruction(
       mergedStates,
     )),
     ...requests,
-  ];
+  ].map((descriptor) => ({
+    ...descriptor,
+    silent: true,
+    updateExistingOnly: true,
+  }));
 }
 
 /** Shared content projection; selection belongs to the explicit callers above. */
@@ -173,34 +184,16 @@ async function projectNotificationThreads(
   states: readonly LocalThreadAttention[],
 ): Promise<NotificationDescriptor[]> {
   const notifications: NotificationDescriptor[] = [];
-  const [rows, self, enabled, sound, mode] = await Promise.all([
+  const [rows, enabled, sound, mode] = await Promise.all([
     storage.getThreads(),
-    storage.readAccountState().then((state) => state.selfProfile),
     preferences.get<boolean>('notificationEnabled'),
     preferences.get<boolean>('notificationSound'),
     preferences.get<string>('notificationPreviewMode'),
   ]);
-  const owner = self;
   for (const state of states) {
     const snapshot = attentionSnapshot(state);
     if (!snapshot) continue;
-    const range = attentionCountRange(state);
-    if (!range) continue;
-    let count = 0;
-    if (range.afterSeq !== range.throughSeq) {
-      if (owner?.id !== userId)
-        throw new Error('notification account identity unavailable');
-      count = await storage.countUnreadMessageSlots(
-        state.threadId,
-        range.afterSeq,
-        range.throughSeq,
-        {
-          account: owner.account,
-          namespaceId: owner.namespaceId,
-        },
-      );
-    }
-    const projection = projectThreadAttention(state, count)!;
+    const projection = projectThreadAttention(state);
     // A concurrently deleted local conversation must not produce a fabricated notification.
     const item = rows.find((row) => row.threadId === state.threadId);
     if (!item) continue;
@@ -210,15 +203,44 @@ async function projectNotificationThreads(
         profileNamespaceId: item.publisherNamespaceId,
       },
     ]);
+    const preview = selectedThreadPreview(snapshot);
+    let senderName: string | undefined;
+    if (item.type === 'GROUP' && preview?.status === 'LIVE') {
+      const sender = preview.sender;
+      const profile =
+        sender.profileRev > 0
+          ? await storage.getProfile({
+              publisherNamespaceId: item.publisherNamespaceId,
+              lookup: 'ACCOUNT_PROFILE',
+              target: {
+                profileNamespaceId: sender.profileNamespaceId,
+                account: sender.account,
+                rev: sender.profileRev,
+              },
+            })
+          : undefined;
+      const [senderBinding] = await storage.getProfileNamespaceBindings([
+        {
+          publisherNamespaceId: item.publisherNamespaceId,
+          profileNamespaceId: sender.profileNamespaceId,
+        },
+      ]);
+      const domain = senderBinding
+        ? namespaceDisplayDomain(senderBinding)
+        : null;
+      senderName =
+        profile?.name ||
+        (domain ? `${sender.account}@${domain}` : sender.account);
+    }
     const descriptor = threadNotificationDescriptor(
       {
         item: {
           ...item,
           lastReadSeq: projection.lastReadSeq,
           unreadCount: projection.unreadCount,
-          mentionUnread: projection.hasUnreadMention ? ['me'] : [],
         },
         state: snapshot,
+        senderName,
       },
       mode === 'private' ? 'private' : 'message',
       copy,
@@ -226,7 +248,7 @@ async function projectNotificationThreads(
     );
     descriptor.silent = !!descriptor.silent || sound === false;
     if (enabled !== false) {
-      if (descriptor.count > 0)
+      if (descriptor.count !== 0)
         descriptor.icon = await threadNotificationIcon(storage, item);
       notifications.push(descriptor);
     }

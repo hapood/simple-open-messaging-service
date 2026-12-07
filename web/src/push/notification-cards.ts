@@ -99,7 +99,7 @@ export class BrowserNotificationCards {
     );
     for (const [id, target] of candidates) {
       const descriptor = projection.get(target);
-      if (!descriptor || descriptor.count <= 0) {
+      if (!descriptor || descriptor.count === 0) {
         const card = this.reconstructionCards.get(id);
         this.reconstructionCards.delete(id);
         card?.close();

@@ -1,81 +1,87 @@
-import { describe, expect, it } from 'vitest';
-import {
-  messageAdvanceInterval,
-  readPositionInterval,
-  type ThreadUnreadInterval,
-} from './thread-feed-head.writer.js';
-
-describe('exact thread unread intervals', () => {
-  // Sparse facts include an own message and a tomb; deletion does not remove a slot.
-  const facts = [
-    { seq: 1, own: false, deleted: false },
-    { seq: 3, own: true, deleted: false },
-    { seq: 4, own: false, deleted: true },
-    { seq: 7, own: false, deleted: false },
-  ];
-  const count = (read: number, end: number) =>
-    facts.filter((m) => !m.own && m.seq > read && m.seq <= end).length;
-  const delta = (value: ThreadUnreadInterval | null) =>
-    value ? value.sign * count(value.afterSeq, value.throughSeq) : 0;
-
-  it('matches full counts for every small read/end transition, including force', () => {
-    for (let end = 0; end <= 9; end++) {
-      for (let oldRead = 0; oldRead <= 9; oldRead++) {
-        for (let nextRead = 0; nextRead <= 9; nextRead++) {
-          expect(
-            count(oldRead, end) +
-              delta(readPositionInterval(oldRead, nextRead, end)),
-          ).toBe(count(nextRead, end));
-        }
-        for (let target = 0; target <= 9; target++) {
-          expect(
-            count(oldRead, end) +
-              delta(messageAdvanceInterval(oldRead, end, target)),
-          ).toBe(count(oldRead, Math.max(end, target)));
-        }
-      }
-    }
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ThreadFeedHeadWriter } from './thread-feed-head.writer.js';
+const state = {
+  unreadCount: 3,
+  unreadRevision: 4,
+  currentUnreadRevision: 4,
+  lastReadSeq: 2,
+  messageEndSeq: 5,
+  clearedSeq: null,
+  messageVisibleThroughSeq: null,
+  blocked: false,
+  previewSeqs: [5],
+  previewDeletedSeqs: [],
+  threadProfileRev: 0,
+  profileSourceId: null,
+};
+afterEach(() => vi.restoreAllMocks());
+describe('revision-fenced interval accounting', () => {
+  it('counts only the newly published interval when membership is unchanged', async () => {
+    const count = vi
+      .spyOn(ThreadFeedHeadWriter, 'recountInTx')
+      .mockResolvedValue(2);
+    expect(
+      await ThreadFeedHeadWriter.countInTx({} as never, 1, 2, state, 2, 7),
+    ).toBe(5);
+    expect(count).toHaveBeenCalledWith({}, 1, 2, 5, 7);
   });
-
-  it('converges whether read or fanout executes first', () => {
-    for (let oldRead = 0; oldRead <= 9; oldRead++) {
-      for (let nextRead = 0; nextRead <= 9; nextRead++) {
-        const initial = count(oldRead, 4);
-        const readFirst =
-          initial +
-          delta(readPositionInterval(oldRead, nextRead, 4)) +
-          delta(messageAdvanceInterval(nextRead, 4, 9));
-        const fanoutFirst =
-          initial +
-          delta(messageAdvanceInterval(oldRead, 4, 9)) +
-          delta(readPositionInterval(oldRead, nextRead, 9));
-        expect(readFirst).toBe(count(nextRead, 9));
-        expect(fanoutFirst).toBe(readFirst);
-      }
-    }
+  it('subtracts only the newly read portion and adds backward reads', async () => {
+    const count = vi
+      .spyOn(ThreadFeedHeadWriter, 'recountInTx')
+      .mockResolvedValue(2);
+    expect(
+      await ThreadFeedHeadWriter.countInTx({} as never, 1, 2, state, 4, 5),
+    ).toBe(1);
+    expect(count).toHaveBeenLastCalledWith({}, 1, 2, 2, 4);
+    expect(
+      await ThreadFeedHeadWriter.countInTx({} as never, 1, 2, state, 0, 5),
+    ).toBe(5);
+    expect(count).toHaveBeenLastCalledWith({}, 1, 2, 0, 2);
   });
-
-  it('does not count tomb transitions twice or subtract unpublished slots', () => {
-    expect(count(0, 4)).toBe(2);
-    expect(readPositionInterval(4, 9, 4)).toBeNull();
-    expect(messageAdvanceInterval(9, 4, 7)).toBeNull();
-    expect(readPositionInterval(9, 7, 4)).toBeNull();
-    expect(messageAdvanceInterval(0, 7, 4)).toBeNull();
-  });
-
-  it('does not impose a count or sequence cap of 100', () => {
-    expect(messageAdvanceInterval(0, 0, 1000)).toEqual({
-      afterSeq: 0,
-      throughSeq: 1000,
-      sign: 1,
-    });
-  });
-
-  it.each([-1, 0.5, NaN, Infinity, 2_147_483_648])(
-    'rejects invalid coordinate %s',
-    (value) => {
-      expect(() => messageAdvanceInterval(value, 0, 1)).toThrow(RangeError);
-      expect(() => readPositionInterval(0, value, 1)).toThrow(RangeError);
+  it.each([{ unreadCount: -1 }, { currentUnreadRevision: 5 }])(
+    'recounts the entire interval for %j',
+    async (patch) => {
+      const count = vi
+        .spyOn(ThreadFeedHeadWriter, 'recountInTx')
+        .mockResolvedValue(1);
+      expect(
+        await ThreadFeedHeadWriter.countInTx(
+          {} as never,
+          1,
+          2,
+          { ...state, ...patch },
+          4,
+          5,
+        ),
+      ).toBe(1);
+      expect(count).toHaveBeenCalledWith({}, 1, 2, 4, 5);
     },
   );
+  it('never adds or subtracts a syncing sentinel', async () => {
+    vi.spyOn(ThreadFeedHeadWriter, 'recountInTx').mockResolvedValue(-1);
+    expect(
+      await ThreadFeedHeadWriter.countInTx({} as never, 1, 2, state, 0, 5),
+    ).toBe(-1);
+  });
+  it('clips arithmetic to clear and visible bounds', async () => {
+    const count = vi
+      .spyOn(ThreadFeedHeadWriter, 'recountInTx')
+      .mockResolvedValue(1);
+    expect(
+      await ThreadFeedHeadWriter.countInTx(
+        {} as never,
+        1,
+        2,
+        {
+          ...state,
+          clearedSeq: 3,
+          messageVisibleThroughSeq: 4,
+          unreadCount: 1,
+        },
+        10,
+        5,
+      ),
+    ).toBe(0);
+    expect(count).toHaveBeenCalledWith({}, 1, 2, 3, 4);
+  });
 });

@@ -84,9 +84,6 @@ describe('separate thread and group meta records', () => {
       muted: false,
       pinned: false,
       pinnedAt: null,
-      projectedUnreadCount: 0,
-      mentionMe: false,
-      mentionAll: false,
     });
   });
 
@@ -141,8 +138,9 @@ describe('separate thread and group meta records', () => {
           createdAt: '2026-01-02T03:04:05Z',
           senderAccount: 'sender',
           senderProfileNamespaceId: 9,
+          senderProfileRev: 1,
           status,
-          text,
+          presentation: text === null ? null : { kind: 'text', text },
         },
         { threadId: current.threadId, ...createGroupMeta() },
         {
@@ -155,7 +153,8 @@ describe('separate thread and group meta records', () => {
       expect(restored).toMatchObject({
         messageEndSeq: 20,
         lastMessageSeq: 4,
-        lastMessagePreview: expected,
+        lastMessagePreview:
+          status === 'LIVE' && text !== null ? { kind: 'text', text } : null,
         lastMessageAt: Date.parse('2026-01-02T03:04:05Z'),
         lastMessageSenderAccount: 'sender',
         lastMessageSenderNamespaceId: 9,

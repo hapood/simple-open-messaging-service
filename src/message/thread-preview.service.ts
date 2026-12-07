@@ -82,7 +82,7 @@ export class ThreadPreviewService {
         CASE WHEN m."isDeleted" THEN NULL ELSE m."contentType" END AS "contentType",
         CASE WHEN m."isDeleted" THEN NULL ELSE m.content::text END AS content
       FROM "AccountThreadState" s
-      JOIN "Message" m ON m."threadId" = s."threadId" AND m.seq = ANY(s."previewSeqs"[1:${take}])
+      JOIN "Message" m ON m."threadId" = s."threadId" AND m.seq = ANY(s."previewSeqs"[1:1])
       LEFT JOIN "DeletedMessage" d
         ON d."threadId" = m."threadId"
         AND d."messageSeq" = m.seq
@@ -92,6 +92,8 @@ export class ThreadPreviewService {
         AND federated."messageSeq" = m."originSeq"
         AND federated.consumed = true
       WHERE s."accountId" = ${accountId} AND s."threadId" = ${threadId} AND NOT s.blocked
+        AND m.seq > COALESCE((SELECT "clearedSeq" FROM "MessageThread" WHERE id = s."threadId"), 0)
+        AND m.seq <= LEAST(s."messageEndSeq", COALESCE(s."messageVisibleThroughSeq", s."messageEndSeq"))
       ORDER BY m.seq ASC`);
     for (const row of result.rows) {
       if (row.isDeleted && row.deletionType === null)

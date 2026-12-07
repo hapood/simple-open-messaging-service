@@ -32,11 +32,7 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service.js';
-import {
-  accountThreadState,
-  sessionToken,
-  account as user,
-} from '../database/schema.js';
+import { sessionToken, account as user } from '../database/schema.js';
 import {
   clearPushRegistration,
   pushRegistrationFields,
@@ -673,21 +669,6 @@ export class PushService implements OnModuleDestroy {
     );
   }
 
-  /** Recheck unread attention just before an unconfirmed live SSE session gets FCM. */
-  private async hasUnreadForMessagePush(userId: number): Promise<boolean> {
-    const rows = await this.database.db
-      .select({ id: accountThreadState.id })
-      .from(accountThreadState)
-      .where(
-        and(
-          eq(accountThreadState.accountId, userId),
-          gt(accountThreadState.unreadCount, 0),
-        ),
-      )
-      .limit(1);
-    return rows.length > 0;
-  }
-
   /** Encrypt for the subscription and authenticate with the managed VAPID keypair. */
   private async sendWebPush(
     sub: { endpoint: string; keys: { p256dh: string; auth: string } },
@@ -751,30 +732,10 @@ export class PushService implements OnModuleDestroy {
       const candidates = tokens.filter((token) =>
         this.canDeliverMessageOutOfBand(token, now, heads.get(token.userId)!),
       );
-      const unread = new Map<number, Promise<boolean>>();
-      const eligible = await Promise.all(
-        candidates.map(async (token) => {
-          if (!this.sse.isSessionOnline(token.userId, token.sessionId))
-            return true;
-          let check = unread.get(token.userId);
-          if (!check) {
-            check = this.hasUnreadForMessagePush(token.userId).catch(
-              (error: unknown) => {
-                // Fail open: an unread lookup failure must not make a lost SSE wake permanent.
-                this.logger.warn(
-                  `Message push unread check failed: ${String(error)}`,
-                );
-                return true;
-              },
-            );
-            unread.set(token.userId, check);
-          }
-          return check;
-        }),
-      );
-      const deliverableTokens = candidates.filter(
-        (_, index) => eligible[index],
-      );
+      // These are already admitted preview/completion/read-convergence wakes.
+      // Unknown counts need reconciliation, and zero must remove stale cards.
+      // Only an exact-session feed receipt can suppress delivery, not a count.
+      const deliverableTokens = candidates;
       if (deliverableTokens.length === 0) {
         this.logger.debug(
           `Message push skipped: registrations=${tokens.length}, eligible=0`,

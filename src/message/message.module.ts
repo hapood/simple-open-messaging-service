@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { PushModule } from '../push/push.module.js';
 import { MediaProgressService } from './media-progress.service.js';
 import { HistoryIntervalEventsService } from './history-interval-events.service.js';
 import { EventEmitterModule } from '@nestjs/event-emitter';
@@ -30,6 +31,7 @@ import { ContactCardProfileService } from './contact-card/contact-card-profile.s
     ContactCardProfileService,
   ],
   imports: [
+    PushModule,
     EventEmitterModule,
     LinkPreviewModule,
     DurableTaskModule,

@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { threadNotificationCopy } from './thread-notification-copy';
 
 import { LoginConnection } from './session/login-connection';
 import { WorkerShortJsonTransport } from './worker-short-json-transport';
@@ -231,12 +232,7 @@ async function synchronizeNotifications(
     target,
     requestThreadFeed,
     preferences,
-    {
-      lang: language,
-      privateBody: locale.settings.notifNewMessage,
-      retracted: '[' + locale.chat.messageRetracted + ']',
-      removed: '[' + locale.chat.messageRemovedByAdmin + ']',
-    },
+    threadNotificationCopy(language),
   );
   if (openedUserId === userId) {
     const feedIds = new Map(

@@ -5,6 +5,108 @@ const MESSAGE_PREVIEW_MAX_LENGTH = 200;
 
 type DisplayText = (text: string) => string;
 
+/** Semantic presentation data; literal text never doubles as a media marker. */
+export type MessagePreviewKind =
+  | 'text'
+  | 'photo'
+  | 'video'
+  | 'file'
+  | 'voice'
+  | 'file-set'
+  | 'contact'
+  | 'history'
+  | 'system'
+  | 'call'
+  | 'call-missed'
+  | 'call-failed'
+  | 'call-unreachable'
+  | 'call-declined'
+  | 'call-cancelled';
+
+export interface MessagePreviewPresentation {
+  kind: MessagePreviewKind;
+  text?: string;
+  count?: number;
+}
+
+export function deriveMessagePreviewPresentation(
+  contentType: string,
+  content: string,
+  toDisplayText: DisplayText = (text) => text,
+): MessagePreviewPresentation {
+  const plain = () => ({
+    kind: 'text' as const,
+    text: deriveMessagePreview(contentType, content, toDisplayText),
+  });
+  let value: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(content);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+      value = parsed as Record<string, unknown>;
+  } catch {
+    // Malformed optional metadata still has a meaningful type placeholder.
+  }
+  switch (contentType) {
+    case 'IMAGE':
+      return { kind: 'photo' };
+    case 'VIDEO':
+      return { kind: 'video' };
+    case 'FILE':
+      return { kind: 'file' };
+    case 'AUDIO':
+      return { kind: 'voice' };
+    case 'GALLERY':
+      return {
+        kind: 'file-set',
+        ...(Array.isArray(value['items']) && value['items'].length > 0
+          ? { count: value['items'].length }
+          : {}),
+      };
+    case 'CONTACT_CARD':
+      return {
+        kind: 'contact',
+        ...(typeof value['displayName'] === 'string' && value['displayName'].trim()
+          ? {
+              text: value['displayName']
+                .trim()
+                .slice(0, MESSAGE_PREVIEW_MAX_LENGTH),
+            }
+          : {}),
+      };
+    case 'FORWARD': {
+      const first = Array.isArray(value['summaryLines'])
+        ? value['summaryLines'].find(
+            (line): line is string => typeof line === 'string',
+          )
+        : undefined;
+      const text = first
+        ?.replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, MESSAGE_PREVIEW_MAX_LENGTH);
+      return { kind: 'history', ...(text ? { text } : {}) };
+    }
+    case 'SYSTEM': {
+      if (!parseCallEndedContent(content)) return { kind: 'system' };
+      switch (value['outcome']) {
+        case 'missed':
+          return { kind: 'call-missed' };
+        case 'failed':
+          return { kind: 'call-failed' };
+        case 'unreachable':
+          return { kind: 'call-unreachable' };
+        case 'declined':
+          return { kind: 'call-declined' };
+        case 'cancelled':
+          return { kind: 'call-cancelled' };
+        default:
+          return { kind: 'call' };
+      }
+    }
+    default:
+      return plain();
+  }
+}
+
 /**
  * Derive the stable, unlocalized conversation-list preview for persisted message content.
  * This module is consumed directly by both the API and Web client so newly introduced content
@@ -50,7 +152,7 @@ function contactCardPreview(content: string): string {
   try {
     const value = JSON.parse(content) as { displayName?: unknown };
     const name =
-      typeof value.displayName === 'string' ? value.displayName.trim() : '';
+      typeof value['displayName'] === 'string' ? value['displayName'].trim() : '';
     return name ? `[Contact] ${name}` : '[Contact]';
   } catch {
     return '[Contact]';
@@ -86,8 +188,8 @@ function fileSetPreview(content: string): string {
     const value = JSON.parse(content) as {
       items?: Array<{ kind?: unknown }>;
     };
-    if (!value.items?.length) return '[File set]';
-    return `[File set · ${value.items.length}]`;
+    if (!value['items']?.length) return '[File set]';
+    return `[File set · ${value['items'].length}]`;
   } catch {
     return '[File set]';
   }
@@ -96,8 +198,8 @@ function fileSetPreview(content: string): string {
 function forwardPreview(content: string): string {
   try {
     const value = JSON.parse(content) as { summaryLines?: unknown };
-    const first = Array.isArray(value.summaryLines)
-      ? value.summaryLines.find(
+    const first = Array.isArray(value['summaryLines'])
+      ? value['summaryLines'].find(
           (line): line is string => typeof line === 'string',
         )
       : undefined;

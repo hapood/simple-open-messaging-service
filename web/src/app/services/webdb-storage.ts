@@ -1,3 +1,4 @@
+import type { MessagePreviewPresentation } from '../../../../shared/message-preview';
 import { BusinessCode } from './biz-code';
 import { DatabaseOperationGate } from '../lib/database-operation-gate';
 export { DatabaseOperationLifetimeEndedError } from '../lib/database-operation-gate';
@@ -77,7 +78,6 @@ import {
 } from './message-range';
 import {
   advanceLocalAttentionRead,
-  attentionCountRange,
   mergeThreadAttention,
   attentionSnapshot,
   projectThreadAttention,
@@ -279,7 +279,7 @@ type LocalThreadStatePreview = {
   senderProfileNamespaceId: number;
   senderProfileRev: number;
   status: ThreadPreview['status'];
-  text: string | null;
+  presentation: MessagePreviewPresentation | null;
 };
 
 function storeThreadPreview(
@@ -294,7 +294,7 @@ function storeThreadPreview(
     senderProfileNamespaceId: preview.sender.profileNamespaceId,
     senderProfileRev: preview.sender.profileRev,
     status: preview.status,
-    text: preview.text ?? null,
+    presentation: preview.presentation ?? null,
   };
 }
 
@@ -308,7 +308,7 @@ function restoreThreadPreview(row: LocalThreadStatePreview): ThreadPreview {
       profileRev: row.senderProfileRev,
     },
     status: row.status,
-    ...(row.text === null ? {} : { text: row.text }),
+    ...(row.presentation === null ? {} : { presentation: row.presentation }),
   };
 }
 
@@ -335,7 +335,6 @@ function withStoredPreview(
     lastReadSeq,
     announcementReadFeedId,
     unreadCount,
-    lastMentionSeq,
     localReadSeq,
   } = state;
   return {
@@ -356,37 +355,10 @@ function withStoredPreview(
     lastReadSeq,
     announcementReadFeedId,
     unreadCount,
-    lastMentionSeq,
     localReadSeq,
     profileAccount,
     previews: row ? [restoreThreadPreview(row)] : [],
   };
-}
-
-/** Attention facts a projection is derived from. Comparing them inside the write transaction
- *  implements a compare-and-set: derived columns are persisted only against the exact facts the
- *  projection was computed from, so a result computed before a concurrent feed merge or local read
- *  advance can never overwrite the newer projection state. */
-function attentionFactsUnchanged(
-  snapshotRow: LocalThreadState,
-  snapshotPreview: LocalThreadStatePreview | undefined,
-  currentRow: LocalThreadState,
-  currentPreview: LocalThreadStatePreview | undefined,
-): boolean {
-  return (
-    snapshotRow.threadFeedId === currentRow.threadFeedId &&
-    snapshotRow.lastReadSeq === currentRow.lastReadSeq &&
-    snapshotRow.unreadCount === currentRow.unreadCount &&
-    snapshotRow.lastMentionSeq === currentRow.lastMentionSeq &&
-    snapshotRow.localReadSeq === currentRow.localReadSeq &&
-    snapshotPreview?.seq === currentPreview?.seq &&
-    snapshotPreview?.createdAt === currentPreview?.createdAt &&
-    snapshotPreview?.status === currentPreview?.status &&
-    snapshotPreview?.text === currentPreview?.text &&
-    snapshotPreview?.senderAccount === currentPreview?.senderAccount &&
-    snapshotPreview?.senderProfileNamespaceId ===
-      currentPreview?.senderProfileNamespaceId
-  );
 }
 
 export interface WebdbSchema extends DBSchema {
@@ -427,7 +399,7 @@ export interface WebdbSchema extends DBSchema {
   };
 }
 
-const IDB_FORMAT_VERSION = 2;
+const IDB_FORMAT_VERSION = 3;
 
 /** The cache cannot serve this build right now for a reason that does not evidence damage:
  *  it is absent, enumeration is unsupported, storage access was refused, or its lifetime ended.
@@ -618,13 +590,13 @@ export interface ThreadAttentionProjection {
   threadId: number;
   lastReadSeq: number;
   unreadCount: number;
-  mentionUnread: Array<'all' | 'me'>;
   /** Coordinate of this exact displayed preview, not the resource head. */
   lastMessageSeq: number | null;
-  lastMessagePreview: string | null;
+  lastMessagePreview: MessagePreviewPresentation | null;
   lastMessageAt: number | null;
   lastMessageSenderAccount: string | null;
   lastMessageSenderNamespaceId: number | null;
+  lastMessageSenderProfileRev: number | null;
 }
 
 export class WebdbStorage implements AccountStateStorage {
@@ -2239,13 +2211,6 @@ export class WebdbStorage implements AccountStateStorage {
         },
       );
     const core = await this.db();
-    // Facts-first two-phase projection. The attention facts (thread state row + preview row) and
-    // the message-DB slot count live in two databases, so they cannot share one transaction.
-    // Instead: read one consistent core snapshot, count outside any core transaction, then
-    // persist the derived columns only when the committed facts still match that snapshot
-    // (compare-and-set). A mismatch means a concurrent feed merge / local read just committed
-    // newer facts. Its committed wake dirties the caller's projection lane for another pass;
-    // this attempt fails rather than persisting or returning an obsolete projection.
     const snapshotTx = core.transaction(
       ['threads', 'threadPreviews', 'threadResourceSync'],
       'readonly',
@@ -2261,52 +2226,13 @@ export class WebdbStorage implements AccountStateStorage {
     if (!stored)
       throw new Error('cannot reproject thread attention before state exists');
     const state = withStoredPreview(stored, preview, targets);
-    const range = attentionCountRange(state);
-    const count = await this.countUnreadMessageSlots(
-      threadId,
-      range.afterSeq,
-      range.throughSeq,
-      self,
-    );
-    const projection = projectThreadAttention(state, count);
+    const projection = projectThreadAttention(state);
     const result: ThreadAttentionProjection = {
       threadId,
       lastReadSeq: projection.lastReadSeq,
       unreadCount: projection.unreadCount,
-      mentionUnread: projection.hasUnreadMention ? ['me'] : [],
       ...projectThreadPreview(preview),
     };
-    const writeTx = core.transaction(
-      ['threads', 'threadPreviews', 'threadResourceSync'],
-      'readwrite',
-    );
-    const current = await writeTx.objectStore('threads').get(threadId);
-    const currentPreview = await writeTx
-      .objectStore('threadPreviews')
-      .get(threadId);
-    if (!current) {
-      await writeTx.done;
-      throw new Error('cannot persist thread projection before state exists');
-    }
-    const currentTargets = await writeTx
-      .objectStore('threadResourceSync')
-      .get(threadId);
-    if (
-      targets?.messageEndSeq !== currentTargets?.messageEndSeq ||
-      !attentionFactsUnchanged(stored, preview, current, currentPreview)
-    ) {
-      await writeTx.done;
-      throw new Error(
-        'thread attention projection conflicted with concurrent facts',
-      );
-    }
-    await writeTx.objectStore('threads').put({
-      ...current,
-      projectedUnreadCount: result.unreadCount,
-      mentionMe: result.mentionUnread.includes('me'),
-      mentionAll: result.mentionUnread.includes('all'),
-    });
-    await writeTx.done;
     return result;
   }
 
@@ -3428,16 +3354,22 @@ export class WebdbStorage implements AccountStateStorage {
   }
 
   async setMessageMediaStatus(
-    threadId: number, seq: number, status: import('./model').MediaStatus,
+    threadId: number,
+    seq: number,
+    status: import('./model').MediaStatus,
   ): Promise<boolean> {
     return this.runMessageOperation(async () => {
       if (isTauri() && this.currentUserId != null)
         return tauriInvoke<boolean>('native_db_set_message_media_status', {
-          userId: Number(this.currentUserId), threadId, seq, status,
+          userId: Number(this.currentUserId),
+          threadId,
+          seq,
+          status,
         });
       const tx = (await this.db()).transaction('messages', 'readwrite');
       const row = await tx.store.get([threadId, seq]);
-      const changed = !!row && isCachedMessageBody(row) && row.mediaStatus !== status;
+      const changed =
+        !!row && isCachedMessageBody(row) && row.mediaStatus !== status;
       if (changed && row && isCachedMessageBody(row))
         await tx.store.put({ ...row, mediaStatus: status });
       await tx.done;
@@ -3497,11 +3429,7 @@ export class WebdbStorage implements AccountStateStorage {
           messages.map((message) => message.threadId),
         )) {
           this.messageDbCommitted.next({ userId: Number(userId), threadId });
-          if (
-            messages.some(
-              (row) => row.threadId === threadId,
-            )
-          )
+          if (messages.some((row) => row.threadId === threadId))
             this.wakeTombstoneCutoff(threadId);
         }
       }
@@ -3868,11 +3796,20 @@ export class WebdbStorage implements AccountStateStorage {
 
   async getTombstoneCutoff(threadId: number): Promise<number> {
     return this.runMessageOperation(async () => {
-      const tx = (await this.db()).transaction(['messages', 'messageRanges'], 'readonly');
-      const key = IDBKeyRange.bound([threadId, -Infinity], [threadId, Infinity]);
+      const tx = (await this.db()).transaction(
+        ['messages', 'messageRanges'],
+        'readonly',
+      );
+      const key = IDBKeyRange.bound(
+        [threadId, -Infinity],
+        [threadId, Infinity],
+      );
       const last = await tx.objectStore('messages').openKeyCursor(key, 'prev');
       const ranges = await tx.objectStore('messageRanges').getAll(key);
-      const cutoff = ranges.reduce((max, range) => Math.max(max, range.right), last?.primaryKey[1] ?? 0);
+      const cutoff = ranges.reduce(
+        (max, range) => Math.max(max, range.right),
+        last?.primaryKey[1] ?? 0,
+      );
       await tx.done;
       return cutoff;
     });

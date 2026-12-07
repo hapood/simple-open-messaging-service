@@ -33,8 +33,7 @@ fn seed_group_thread(conn: &mut Connection, user_id: i64, meta_end: &str) {
         "threadFeedId": 5, "alias": null, "messageEndSeq": 0,
         "joinRequestEndFeedId": 0,
         "joinRequestReadFeedId": -1, "groupInviteEndFeedId": 0, "lastReadSeq": 0,
-        "announcementReadFeedId": 0, "unreadCount": 0, "lastMentionSeq": null,
-        "previews": [],
+        "announcementReadFeedId": 0, "unreadCount": 0, "previews": [],
     }))
     .unwrap();
     super::super::client_state::ensure_thread_identity(&tx, user_id, &snapshot).unwrap();
@@ -152,8 +151,7 @@ fn seed_p2p_thread(conn: &mut Connection, user_id: i64, tombstone_end: i64) {
         "threadFeedId": 5, "alias": null, "messageEndSeq": 0,
         "joinRequestEndFeedId": 0,
         "joinRequestReadFeedId": -1, "groupInviteEndFeedId": 0, "lastReadSeq": 0,
-        "announcementReadFeedId": 0, "unreadCount": 0, "lastMentionSeq": null,
-        "previews": [],
+        "announcementReadFeedId": 0, "unreadCount": 0, "previews": [],
     }))
     .unwrap();
     super::super::client_state::ensure_thread_identity(&tx, user_id, &snapshot).unwrap();

@@ -287,11 +287,6 @@ app-chat-input.msg-composer--dialog-hidden {
   bottom: calc(66px + var(--soms-content-bottom-reserve, 0px));
 }
 
-.msg-latest-count {
-  flex: 0 0 auto;
-  align-self: center;
-}
-
 @keyframes msg-latest-enter {
   from {
     opacity: 0;

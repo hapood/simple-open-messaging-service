@@ -1,6 +1,12 @@
 # Shared Native Notification Content
 
-Status: implemented; OS-device visual validation remains outstanding.
+Status: preceding implementation; OS-device visual validation remains outstanding.
+
+The active replacement contract is [Gap-aware unread projection](gap-aware-unread.md).
+It supersedes the count, mention, invalid-preview, localization, and notification
+admission rules below: server-only counts, explicit syncing, no unread mention
+marker, semantic localized previews, and unread-count fallback without selecting
+older content. Validation results below refer to the preceding implementation.
 
 ## Audit and confirmed decisions
 

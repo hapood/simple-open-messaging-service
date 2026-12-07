@@ -77,6 +77,30 @@ describe('transactional thread fanout queue', () => {
       });
     });
 
+  it('restarts a pending same-head retry checkpoint when coverage work coalesces', async () => {
+    const id = await enqueue(10);
+    await database.db
+      .update(durableTask)
+      .set({ checkpoint: { phase: 'FEED', afterAccountId: 42 } })
+      .where(eq(durableTask.id, id));
+    expect(await enqueue(10)).toBe(id);
+    const task = await store.claim(id);
+    expect(task?.checkpoint).toEqual({});
+  });
+
+  it('admits an equal-head successor after claim and yields with a fresh recipient scan', async () => {
+    const id = await enqueue(10);
+    await store.claim(id);
+    await progress.save(id, { phase: 'FEED', afterAccountId: 42 });
+    const successor = await enqueue(10);
+    expect(successor).not.toBe(id);
+    expect(
+      await progress.yieldToNewer(id, { threadId, messageEndSeq: 10 }),
+    ).toBe(true);
+    const task = await store.claim(successor);
+    expect(task?.checkpoint).toEqual({});
+  });
+
   const federationType = DurableTaskType.FAN_OUT_FEDERATION_THREAD_CONTENT;
   const enqueueBoth = (messageEndSeq: number, tombstoneEndSeq = 0) =>
     database.db.transaction(async (tx) => {
@@ -231,10 +255,7 @@ describe('transactional thread fanout queue', () => {
         .set({ messageVisibleThroughSeq: 0 })
         .where(eq(accountThreadState.threadId, threadId));
     if (reason === 'already projected')
-      await database.db
-        .update(accountThreadState)
-        .set({ messageEndSeq: 2 })
-        .where(eq(accountThreadState.threadId, threadId));
+      await progress.projectAccount(task.id, target);
     if (reason === 'relationship removed')
       await database.db
         .delete(relationshipPair)
@@ -248,8 +269,19 @@ describe('transactional thread fanout queue', () => {
         .delete(messageThread)
         .where(eq(messageThread.id, threadId));
     }
+    // Clearing suppresses unread/preview changes, but the new head still needs a feed wake.
     expect(await progress.projectAccount(task.id, target)).toEqual({
-      projected: [],
+      projected:
+        reason === 'cleared'
+          ? [
+              {
+                userId: target.accountId,
+                unreadCountChanged: false,
+                previewChanged: false,
+                synchronizationCompleted: false,
+              },
+            ]
+          : [],
       clientUpdates: [],
     });
     expect(
@@ -749,7 +781,7 @@ describe('transactional thread fanout queue', () => {
     ).toEqual([next]);
   });
 
-  it('does not yield to an equal target or an unclaimed old task', async () => {
+  it('yields to an equal-head successor that may carry changed coverage', async () => {
     const first = await enqueue(5);
     await store.claim(first);
     const next = await enqueue(5);
@@ -758,7 +790,7 @@ describe('transactional thread fanout queue', () => {
         threadId,
         messageEndSeq: 5,
       }),
-    ).toBe(false);
+    ).toBe(true);
     await store.markSucceeded(first);
     const trailing = await enqueue(6);
     expect(trailing).toBe(next);

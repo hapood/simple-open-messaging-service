@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ThreadFeedService } from './thread-feed.service.js';
-import { mentionsAccount } from './thread-feed-head.writer.js';
 
 describe('thread feed database previews', () => {
   function setup() {
@@ -48,12 +47,13 @@ describe('thread feed database previews', () => {
                 announcementReadFeedId: 2,
                 unreadCount: 1,
                 lastReadSeq: 0,
-                lastMentionSeq: null,
               },
             ],
           },
     );
-    const transaction = vi.fn((run: (tx: unknown) => unknown) => run({ execute }));
+    const transaction = vi.fn((run: (tx: unknown) => unknown) =>
+      run({ execute }),
+    );
     const db = { db: { transaction } };
     const service = new ThreadFeedService(db as never);
     Object.assign(service, { previews: { limit: 3, readInTx: read } });
@@ -92,7 +92,7 @@ describe('thread feed database previews', () => {
         createdAt: '2026-09-08T00:00:00.000Z',
         sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
         status: 'LIVE',
-        text: 'hello',
+        presentation: { kind: 'text', text: 'hello' },
       },
       {
         seq: 2,
@@ -149,7 +149,10 @@ describe('thread feed database previews', () => {
       previewCount: 2,
     });
     expect(result.items[0].publisherNamespaceId).toBe(7);
-    expect(result.items[0].author).toEqual({ account: 'author', namespaceId: 12 });
+    expect(result.items[0].author).toEqual({
+      account: 'author',
+      namespaceId: 12,
+    });
     expect(result.items[0]).not.toHaveProperty('domain');
     expect(result.items[0].previews?.map((preview) => preview.sender)).toEqual([
       { account: 'peer', profileNamespaceId: 0, profileRev: 3 },
@@ -159,37 +162,67 @@ describe('thread feed database previews', () => {
 
   it('omits author at zero and reads head author in the same read-only snapshot', async () => {
     const { service, execute, transaction } = setup();
-    execute.mockResolvedValueOnce({ rows: [{ threadFeedEndId: 10 }] })
-      .mockResolvedValueOnce({ rows: [{
-        threadId: 7, threadFeedId: 10, messageEndSeq: 0,
-        authorAccount: null, authorNamespaceId: null,
-      }] });
+    execute
+      .mockResolvedValueOnce({ rows: [{ threadFeedEndId: 10 }] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            threadId: 7,
+            threadFeedId: 10,
+            messageEndSeq: 0,
+            authorAccount: null,
+            authorNamespaceId: null,
+          },
+        ],
+      });
     const result = await service.queryThreadFeedDelta(1, { after: 0 });
     expect(result.items[0]).not.toHaveProperty('author');
     expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
-      isolationLevel: 'repeatable read', accessMode: 'read only',
+      isolationLevel: 'repeatable read',
+      accessMode: 'read only',
     });
   });
 
   it('returns the system author rather than filtering it or falling back to a peer', async () => {
     const { service, execute } = setup();
-    execute.mockResolvedValueOnce({ rows: [{ threadFeedEndId: 10 }] })
-      .mockResolvedValueOnce({ rows: [{
-        threadId: 7, threadFeedId: 10, messageEndSeq: 3,
-        authorAccount: '$system', authorNamespaceId: 0,
-      }] });
+    execute
+      .mockResolvedValueOnce({ rows: [{ threadFeedEndId: 10 }] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            threadId: 7,
+            threadFeedId: 10,
+            messageEndSeq: 3,
+            authorAccount: '$system',
+            authorNamespaceId: 0,
+          },
+        ],
+      });
     const result = await service.queryThreadFeedDelta(1, { after: 0 });
-    expect(result.items[0].author).toEqual({ account: '$system', namespaceId: 0 });
+    expect(result.items[0].author).toEqual({
+      account: '$system',
+      namespaceId: 0,
+    });
   });
 
   it('rejects a nonzero head whose exact author is missing', async () => {
     const { service, execute } = setup();
-    execute.mockResolvedValueOnce({ rows: [{ threadFeedEndId: 10 }] })
-      .mockResolvedValueOnce({ rows: [{
-        threadId: 7, threadFeedId: 10, messageEndSeq: 4,
-        authorAccount: null, authorNamespaceId: null,
-      }] });
-    await expect(service.queryThreadFeedDelta(1, { after: 0 })).rejects.toThrow('author');
+    execute
+      .mockResolvedValueOnce({ rows: [{ threadFeedEndId: 10 }] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            threadId: 7,
+            threadFeedId: 10,
+            messageEndSeq: 4,
+            authorAccount: null,
+            authorNamespaceId: null,
+          },
+        ],
+      });
+    await expect(service.queryThreadFeedDelta(1, { after: 0 })).rejects.toThrow(
+      'author',
+    );
   });
 
   it('renders mention entities as display text in previews, not wire markup', async () => {
@@ -213,7 +246,9 @@ describe('thread feed database previews', () => {
       after: 0,
       previewCount: 1,
     });
-    expect(result.items[0].previews?.[0]?.text).toBe('@Reader hi @All');
+    expect(result.items[0].previews?.[0]?.presentation?.text).toBe(
+      '@Reader hi @All',
+    );
   });
 
   it('takes one newest entry and rejects counts above the configured limit', async () => {
@@ -228,50 +263,5 @@ describe('thread feed database previews', () => {
         service.queryThreadFeedDelta(1, { after: 0, previewCount }),
       ).rejects.toMatchObject({ bizCode: 10000 });
     expect(execute).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe('thread mention semantics', () => {
-  const content = (text: string) => JSON.stringify({ text });
-  it.each([
-    [0, 0, true],
-    [12, 12, true],
-    [12, 15, false],
-    [12, 0, false],
-    [0, 12, false],
-    [12, null, false],
-    [0, null, false],
-  ] as const)(
-    'matches group-origin identities (token=%s, viewer=%s)',
-    (target, viewer, expected) => {
-      expect(
-        mentionsAccount(content(`[@Reader](somfp://user/${target}/reader)`), {
-          account: 'reader',
-          namespaceId: viewer,
-        }),
-      ).toBe(expected);
-    },
-  );
-  it('does not derive identity from labels, another account, escaped text, or case folding', () => {
-    const self = { account: 'reader', namespaceId: 12 };
-    for (const text of [
-      '[@Reader](somfp://user/12/other)',
-      String.raw`\[@Reader](somfp://user/12/reader)`,
-      '[@Reader](somfp://user/12/Reader)',
-      'plain text',
-    ])
-      expect(mentionsAccount(content(text), self)).toBe(false);
-    expect(
-      mentionsAccount(
-        content('[@Unrelated label](somfp://user/12/reader)'),
-        self,
-      ),
-    ).toBe(true);
-    expect(
-      mentionsAccount(content('[@All](somfp://audience/all)'), {
-        account: 'reader',
-        namespaceId: null,
-      }),
-    ).toBe(true);
   });
 });

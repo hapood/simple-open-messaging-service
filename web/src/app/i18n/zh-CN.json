@@ -684,6 +684,7 @@
       "file": "[文件]",
       "voice": "[语音消息]",
       "fileGroup": "[文件集]",
+      "fileGroupCount": "[文件集 · {{count}}]",
       "system": "[系统消息]"
     },
     "mediaCount": {
@@ -711,9 +712,8 @@
     },
     "sendAria": "发送",
     "callAria": "发起语音通话",
-    "backUnreadAria": "返回会话列表，其他会话有 {{count}} 条未读消息",
+    "backAria": "返回会话列表",
     "scrollToLatestAria": "回到最新消息",
-    "newMessagesAria": "回到 {{count}} 条新消息",
     "jumpToUnreadAria": "跳到本次进入前的第一条未读消息",
     "unreadDivider": "未读消息",
     "serverGapPending": "部分历史消息暂时缺失",
@@ -812,7 +812,7 @@
     "muted": "已静音",
     "pinned": "已置顶",
     "unreadCount": "{{count}} 条未读",
-    "mentionedYou": "有人提到了你"
+    "syncing": "同步中…"
   },
   "errors": {
     "removedFromGroup": "你已被移出 {{group}}",

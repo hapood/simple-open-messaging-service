@@ -205,12 +205,12 @@ class SomsMessagingService : FirebaseMessagingService() {
                     ensureChannel(ctx)
                     val nm = ContextCompat.getSystemService(ctx, NotificationManager::class.java)
                         ?: return result.put("status", "notExecuted").toString()
-                    if (descriptor.count > 0 && (!NotificationManagerCompat.from(ctx).areNotificationsEnabled() ||
+                    if (!descriptor.remove && (!NotificationManagerCompat.from(ctx).areNotificationsEnabled() ||
                             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                                 nm.getNotificationChannel(CHANNEL_MESSAGES)?.importance == NotificationManager.IMPORTANCE_NONE))) {
                         return result.put("status", "rejected").toString()
                     }
-                    if (descriptor.count == 0) {
+                    if (descriptor.remove) {
                         submitted = true
                         nm.cancel(descriptor.tag, platformId)
                     } else {

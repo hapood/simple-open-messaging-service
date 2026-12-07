@@ -391,8 +391,10 @@ Successful message pages additionally include `gaps` and nullable `resolvedAncho
   relationship returns the normal business result `{ status: 'REJECTED', reason: 'THREAD_NOT_FOUND' }`.
 - Ordinary requests preserve a monotonic cursor. `force: true` permits rollback;
   ordinary clients omit it.
-- The HTTP business transaction atomically adjusts the exact persisted unread count and read position.
-  No count cap applies; `999+` is a client presentation choice.
+- The HTTP business transaction atomically updates read position and the server-owned unread
+  projection. Recoverable gaps intersecting the remaining unread interval produce `unreadCount: -1`;
+  otherwise the count is exact for eligible, stored, nondeleted messages. Terminal gaps do not block
+  counting. No count cap applies; `9999+` is only a client display format.
 - After commit, the server publishes an SSE hint for clients to pull the thread feed.
 
 ### POST `/thread-feed`
@@ -405,9 +407,10 @@ Successful message pages additionally include `gaps` and nullable `resolvedAncho
   `conversationState`, `blocked`, nullable `role`, `profileAccount`, `profileRev`,
   `messageEndSeq`, `tombstoneEndSeq`, nullable decimal-string `groupMetaFeedEndId`,
   `joinRequestEndFeedId`, `joinRequestReadFeedId`, `groupInviteEndFeedId`,
-  `lastReadSeq`, `announcementReadFeedId`, `unreadCount`, nullable `lastMentionSeq`, and nullable `alias`.
+  `lastReadSeq`, `announcementReadFeedId`, `unreadCount`, and nullable `alias`.
   There is no nested `profile` object or wire `threadProfileRev` field.
-  `lastMentionSeq` is nullable; clients compare it with their local read position.
+  Unread mention attention is not part of this contract. Clients display the server-owned count
+  without local interval correction. `-1` is a syncing state and must never participate in arithmetic.
   `selfMentionNamespaceId` places the viewing account's home in the group origin's
   namespace space: `0` for a local group, the origin's peer-assigned positive
   namespace for a remote group, or `null` for P2P or an unavailable binding.
@@ -417,10 +420,14 @@ Successful message pages additionally include `gaps` and nullable `resolvedAncho
   or cache migration compatibility is provided. Cache schema versions remain `1`.
   `joinRequestReadFeedId` is `-1` for non-managers; otherwise a join-request
   notification is unread when it is smaller than `joinRequestEndFeedId`.
-- `previewCount` defaults to zero and cannot exceed three. When requested,
+- `previewCount` defaults to zero and cannot exceed one. When requested,
   `previews` is required (possibly empty). Previews include sequence, sender identity
-  and profile revision, timestamp, and live/retracted/removed status; deleted entries
-  contain no original message text. Clients persist only the greatest-sequence preview.
+  and profile revision, timestamp, and live/retracted/removed status. Live entries carry
+  structured `presentation: { kind, text?, count? }` for client localization, rather than English
+  placeholder markers. Deleted entries contain no original presentation. Clients persist only
+  the greatest-sequence preview and never fall back to an older preview when it is invalidated.
+  Missing/invalid previews display localized unread-count fallback when count is positive,
+  syncing when count is unknown, and an empty subtitle when count is zero.
 - Initial consumption uses `after: 0`; omitted through captures the current head.
   Subsequent pages reuse through. Persist items and scannedThrough atomically.
 - Rows are compacted by account/thread and ordered by threadFeedId. An empty
@@ -430,8 +437,9 @@ Successful message pages additionally include `gaps` and nullable `resolvedAncho
   `{ threadFeedEndId }` as a wake hint. Content and unread state share each snapshot.
 - Backend and clients require coordinated cutover; there are no old delta aliases.
 
-See [unified thread feed](../design/thread-feed.md) for transaction,
-task coalescing, and optimistic client correction semantics.
+See [gap-aware unread projection](../design/gap-aware-unread.md) for count completeness,
+preview, and notification semantics, and [unified thread feed](../design/thread-feed.md)
+for pagination and transaction background.
 
 ---
 

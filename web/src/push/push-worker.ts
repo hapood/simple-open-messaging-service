@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { threadNotificationCopy } from '../app/services/thread-notification-copy';
 import { parseNotificationOpening } from '../../../shared/notification-opening';
 import { BrowserNotificationCards } from './notification-cards';
 import { API_PREFIX } from '../app/services/constants';
@@ -271,12 +272,7 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
                 storage,
                 data.userId!,
                 preferences,
-                {
-                  lang: language,
-                  privateBody: locale.settings.notifNewMessage,
-                  retracted: '[' + locale.chat.messageRetracted + ']',
-                  removed: '[' + locale.chat.messageRemovedByAdmin + ']',
-                },
+                threadNotificationCopy(language),
                 await storage.getThreadStates(),
               );
               if ((await activeCache())?.id !== cache.id) return;
@@ -338,11 +334,11 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
               entry.feedId <= since ||
               !notificationKey(entry.descriptor?.data) ||
               !Number.isInteger(entry.descriptor.count) ||
-              entry.descriptor.count < 0
+              entry.descriptor.count < -1
             )
               continue;
             if (
-              entry.descriptor.count <= 0 ||
+              entry.descriptor.count === 0 ||
               (known && isActiveMessage(entry.descriptor.data, activeChat))
             )
               await cards.remove(notificationKey(entry.descriptor.data)!);
@@ -495,12 +491,7 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
                 (await preferences.get<string>('language')) ??
                 scope.navigator.language;
               const locale = language?.startsWith('zh') ? zh : en;
-              const copy = {
-                lang: language,
-                privateBody: locale.settings.notifNewMessage,
-                retracted: '[' + locale.chat.messageRetracted + ']',
-                removed: '[' + locale.chat.messageRemovedByAdmin + ']',
-              };
+              const copy = threadNotificationCopy(language);
               const stateResult =
                 stateTarget === undefined
                   ? undefined
@@ -664,7 +655,7 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
                   continue;
                 if (!(await current())) return;
                 if (
-                  descriptor.count <= 0 ||
+                  descriptor.count === 0 ||
                   (known && isActiveMessage(descriptor.data, activeChat))
                 )
                   await cards.remove(notificationKey(descriptor.data)!);

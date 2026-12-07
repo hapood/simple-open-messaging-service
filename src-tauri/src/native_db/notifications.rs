@@ -41,7 +41,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::attention::{read_state, LocalThreadAttention};
-use super::messages::{count_unread_message_slots, MessageCountOwner};
+use super::messages::MessageCountOwner;
 use crate::login_connection::DatabaseWork;
 
 /// Metadata and image bytes travel separately across JNI. Images are encoded files, not pixels.
@@ -72,7 +72,6 @@ pub(crate) struct NotificationThread {
     pub(crate) message_end_seq: i32,
     pub(crate) unread_count: i64,
     pub(crate) last_read_seq: i32,
-    pub(crate) has_unread_mention: bool,
     pub(crate) muted: bool,
     pub(crate) title: String,
     pub(crate) is_group: bool,
@@ -80,33 +79,16 @@ pub(crate) struct NotificationThread {
 }
 
 fn projected_count(
-    conn: &Connection,
-    user_id: i64,
+    _conn: &Connection,
+    _user_id: i64,
     state: &LocalThreadAttention,
-    owner: Option<&MessageCountOwner>,
+    _owner: Option<&MessageCountOwner>,
 ) -> Result<i64, String> {
     let server = state
         .server
         .as_ref()
         .ok_or("missing notification snapshot")?;
-    let local = state.local_read_seq.unwrap_or(server.last_read_seq);
-    let after = server.message_end_seq.min(local.min(server.last_read_seq));
-    let through = server.message_end_seq.min(local.max(server.last_read_seq));
-    let delta = if after == through {
-        0
-    } else {
-        count_unread_message_slots(
-            conn,
-            user_id,
-            state.thread_id,
-            after,
-            through,
-            owner.ok_or("missing notification account identity")?,
-        )?
-    };
-    Ok((i64::from(server.unread_count)
-        + i64::from((server.last_read_seq - local).signum()) * delta)
-        .max(0))
+    Ok(i64::from(server.unread_count))
 }
 
 fn sender_profile(
@@ -286,7 +268,7 @@ mod tests {
             "createdAt": "2026-01-01T00:00:00Z",
             "sender": {"account":"peer","profileNamespaceId":0,"profileRev":rev},
             "status": status,
-            "text": text,
+            "presentation": {"kind":"text","text":text},
         }))
         .unwrap()
     }
@@ -294,6 +276,7 @@ mod tests {
     fn state(local: i32) -> LocalThreadAttention {
         LocalThreadAttention {
             notification_changed: true,
+            notification_silent: false,
             thread_id: 7,
             local_read_seq: Some(local),
             server: Some(ThreadFeedSnapshot {
@@ -319,8 +302,7 @@ mod tests {
                 last_read_seq: 2,
                 announcement_read_feed_id: 0,
                 unread_count: 8,
-                last_mention_seq: Some(5),
-                previews: vec![
+                    previews: vec![
                     preview(5, 1, "USER_RETRACTION", None),
                     preview(6, 1, "LIVE", Some("hello")),
                 ],
@@ -346,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn notification_count_rebases_live_non_self_slots_but_not_deletion_markers() {
+    fn notification_count_is_server_owned_regardless_of_local_reads() {
         let conn = db();
         for (seq, account) in [(3, "peer"), (4, "me"), (5, "peer")] {
             let payload = if seq == 5 {
@@ -365,17 +347,17 @@ mod tests {
         };
         assert_eq!(
             projected_count(&conn, 1, &state(5), Some(&owner)).unwrap(),
-            7
+            8
         );
         assert_eq!(
             projected_count(&conn, 1, &state(20), Some(&owner)).unwrap(),
-            7
+            8
         );
         let mut rollback = state(2);
         rollback.server.as_mut().unwrap().last_read_seq = 5;
         assert_eq!(
             projected_count(&conn, 1, &rollback, Some(&owner)).unwrap(),
-            9
+            8
         );
     }
 
@@ -420,10 +402,10 @@ mod tests {
         let metadata: Value = serde_json::from_str(&batch.metadata).unwrap();
         assert_eq!(batch.avatars, vec![bytes]);
         assert_eq!(metadata["threads"][0]["previews"][0]["avatarIndex"], 0);
-        assert_eq!(metadata["threads"][0]["previews"][1]["avatarIndex"], 0);
+        assert_eq!(metadata["threads"][0]["previews"].as_array().unwrap().len(), 1);
         assert_eq!(
             metadata["threads"][0]["previews"][0]["status"],
-            "USER_RETRACTION"
+            "LIVE"
         );
         assert!(!batch.metadata.contains(&digest));
         save(&conn, &state(5));
@@ -433,7 +415,7 @@ mod tests {
             metadata["threads"][0]["previews"].as_array().unwrap().len(),
             1
         );
-        assert_eq!(metadata["threads"][0]["hasUnreadMention"], false);
+        assert!(metadata["threads"][0].get("hasUnreadMention").is_none());
     }
 
     #[test]
@@ -579,7 +561,7 @@ mod tests {
         let mut blocked = state(2);
         blocked.server.as_mut().unwrap().blocked = true;
         save(&conn, &blocked);
-        conn.execute("UPDATE threads SET unread_count=8 WHERE user_id=1", []).unwrap();
+        conn.execute("UPDATE threads SET server_unread_count=8 WHERE user_id=1", []).unwrap();
         let batch = assemble(&mut conn, 1, vec![blocked], None).unwrap();
         assert_eq!(batch.unread_total, 8);
         assert_eq!(batch.threads.len(), 1);
@@ -595,7 +577,7 @@ mod tests {
     fn no_consumed_states_means_no_notification_even_if_database_has_unread() {
         let mut conn = db();
         save(&conn, &state(2));
-        conn.execute("UPDATE threads SET unread_count=17 WHERE user_id=1", []).unwrap();
+        conn.execute("UPDATE threads SET server_unread_count=17 WHERE user_id=1", []).unwrap();
         let batch = assemble(&mut conn, 1, vec![], None).unwrap();
         assert_eq!(batch.unread_total, 17);
         assert_eq!(batch.login_session_id, "");
@@ -728,8 +710,9 @@ fn assemble_selected(
             .ok_or("missing delivered notification snapshot")?
             .previews
             .iter()
-            .filter(|preview| !server.blocked && preview.seq > local)
-            .take(5)
+            .max_by_key(|preview| preview.seq)
+            .filter(|_| !server.blocked)
+            .into_iter()
         {
             let preview = serde_json::to_value(preview)
                 .map_err(|e| format!("encode notification preview: {e}"))?;
@@ -807,8 +790,7 @@ fn assemble_selected(
             message_end_seq: server.message_end_seq,
             unread_count: count,
             last_read_seq: local,
-            has_unread_mention: server.last_mention_seq.is_some_and(|seq| seq > local),
-            muted: thread["muted"].as_bool().unwrap_or(false),
+            muted: thread["muted"].as_bool().unwrap_or(false) || delivered.notification_silent,
             title,
             is_group: server.kind == "GROUP",
             previews,

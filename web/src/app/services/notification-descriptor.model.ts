@@ -25,8 +25,6 @@ export interface NotificationDescriptor {
   lang: string;
   /** Client-selected notification icon; null lets the platform use its default. */
   icon: string | null;
-  /** Optional attention reason for platform-specific emphasis. */
-  attention?: 'mention';
   /** Quiet update (no sound). */
   silent?: boolean;
   /** Read/metadata convergence may update an OS instance but cannot recreate a dismissed card. */

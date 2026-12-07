@@ -1,7 +1,8 @@
 import { of } from 'rxjs';
+import { ProfileRepository } from '../../services/profile-store.service';
 import { CdkVirtualScrollViewport } from '@angular/cdk/scrolling';
 import { ThreadListItemComponent } from './thread-list-item.component';
-import { FlipCountComponent } from '../message-header/flip-count.component';
+import { UnreadCountComponent } from '../unread-count/unread-count.component';
 import { SendingTaskIndicatorComponent } from '../message-header/sending-task-indicator.component';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import type { Mock } from 'vitest';
@@ -73,6 +74,10 @@ describe('ThreadListComponent', () => {
       imports: [ThreadListComponent],
       providers: [
         provideZonelessChangeDetection(),
+        {
+          provide: ProfileRepository,
+          useValue: { resolve: vi.fn(() => of({ name: 'Sender profile' })) },
+        },
         { provide: ForegroundPresentation, useValue: { focused } },
         {
           provide: ProfileNamespaceRepository,
@@ -322,7 +327,9 @@ describe('ThreadListComponent', () => {
     const list = await renderLargeList();
     items.update((threads) =>
       threads.map((thread, index) =>
-        index === 0 ? { ...thread, pinned: true, unreadCount: 8 } : thread,
+        index === 0
+          ? { ...thread, pinned: true, unreadCount: 8, unreadCueFeedId: 10 }
+          : thread,
       ),
     );
     await settleViewport();
@@ -331,8 +338,8 @@ describe('ThreadListComponent', () => {
     );
     const originalRow = first.injector.get(ThreadListItemComponent);
     const originalCount = first
-      .query(By.directive(FlipCountComponent))
-      .injector.get(FlipCountComponent);
+      .query(By.directive(UnreadCountComponent))
+      .injector.get(UnreadCountComponent);
     const destroyed = vi.fn();
     first.injector.get(DestroyRef).onDestroy(destroyed);
     expect(originalRow.pinVisible()).toBe(true);
@@ -346,8 +353,8 @@ describe('ThreadListComponent', () => {
     expect(next.injector.get(ThreadListItemComponent).pinVisible()).toBe(false);
     expect(
       next
-        .query(By.directive(FlipCountComponent))
-        .injector.get(FlipCountComponent),
+        .query(By.directive(UnreadCountComponent))
+        .injector.get(UnreadCountComponent),
     ).not.toBe(originalCount);
     expect(
       list.elementRef.nativeElement.querySelector('.pin-corner-badge.visible'),
@@ -369,6 +376,9 @@ describe('ThreadListComponent', () => {
     expect(returnedPin).not.toBeNull();
     expect(getComputedStyle(returnedPin!).opacity).toBe('1');
     expect(returnedPin!.getAnimations()).toHaveLength(0);
+    expect(
+      returnedHost.querySelector('.unread-badge')!.getAnimations(),
+    ).toHaveLength(0);
     expect(
       list.elementRef.nativeElement
         .querySelector('.unread-badge')
@@ -524,12 +534,11 @@ describe('ThreadListComponent', () => {
     expect(comp.pinExitTokens().size).toBe(0);
   });
 
-  it('flips unread to zero while the badge fades and removes obsolete status icons immediately', async () => {
+  it('hides zero without a numeric flip and removes obsolete status icons immediately', async () => {
     const thread: ConversationItem = {
       ...p2p(1, 1),
       muted: true,
       unreadCount: 8,
-      mentionUnread: ['me'],
     };
     items.set([thread]);
     status.set(ConversationLoadStatus.READY);
@@ -538,26 +547,20 @@ describe('ThreadListComponent', () => {
     const host: HTMLElement = fixture.nativeElement;
     const badge = host.querySelector<HTMLElement>('.unread-badge')!;
     const mute = host.querySelector('[data-motion-key="mute"]');
-    const mention = host.querySelector('[data-motion-key="mention"]');
+    expect(host.querySelector('[data-motion-key="mention"]')).toBeNull();
     items.set([{ ...thread, muted: false, unreadCount: 0 }]);
     fixture.detectChanges();
     expect(badge.classList.contains('visible')).toBe(false);
-    expect(badge.querySelector('.face[aria-hidden="false"]')?.textContent).toBe(
-      '0',
-    );
-    expect(
-      badge.querySelector('app-flip-count')?.getAnimations({ subtree: true })
-        .length,
-    ).toBeGreaterThan(0);
-    expect(badge.getAnimations().length).toBeGreaterThan(0);
+    expect(badge.querySelector('app-flip-count')).toBeNull();
+    expect(getComputedStyle(badge).visibility).toBe('hidden');
+    expect(badge.getAnimations()).toHaveLength(0);
     expect(host.querySelector('[data-motion-key="mute"]')).toBeNull();
     expect(host.querySelector('[data-motion-key="mention"]')).toBeNull();
     items.set([thread]);
     fixture.detectChanges();
     expect(host.querySelector('[data-motion-key="mute"]')).not.toBeNull();
     expect(host.querySelector('[data-motion-key="mute"]')).not.toBe(mute);
-    expect(host.querySelector('[data-motion-key="mention"]')).not.toBeNull();
-    expect(host.querySelector('[data-motion-key="mention"]')).not.toBe(mention);
+    expect(host.querySelector('[data-motion-key="mention"]')).toBeNull();
   });
 
   it('rejects an obsolete exit token after repin and a new unpin', async () => {
@@ -616,7 +619,7 @@ describe('ThreadListComponent', () => {
     expect(document.body.querySelector('[data-pin-exit]')).toBeNull();
   });
 
-  it('suppresses only the presented unread badge and announcement, retaining durable counts', async () => {
+  it('keeps server unread visible and announced even in the active focused thread', async () => {
     const item = { ...p2p(1, 1), unreadCount: 8 };
     items.set([item]);
     status.set(ConversationLoadStatus.READY);
@@ -631,8 +634,12 @@ describe('ThreadListComponent', () => {
     const host: HTMLElement = fixture.nativeElement;
     expect(
       host.querySelector('.thread-item')?.classList.contains('unread'),
-    ).toBe(false);
-    expect(comp.accessibleLabel(item)).not.toContain('8 unread');
+    ).toBe(true);
+    expect(comp.accessibleLabel(item)).toContain(
+      TestBed.inject(TranslocoService).translate('threadList.unreadCount', {
+        count: 8,
+      }),
+    );
     expect(items()[0].unreadCount).toBe(8);
     focused.set(false);
     fixture.detectChanges();
@@ -641,6 +648,155 @@ describe('ThreadListComponent', () => {
     ).toBe(true);
     presentation.clear(owner);
     focused.set(true);
+  });
+
+  it('scales only after a committed live cue, not historical head/count advances or syncing completion', async () => {
+    const thread = { ...p2p(1, 1), unreadCount: 1, messageEndSeq: 1 };
+    items.set([thread]);
+    status.set(ConversationLoadStatus.READY);
+    fixture.detectChanges();
+    await settleViewport();
+    const badge: HTMLElement =
+      fixture.nativeElement.querySelector('.unread-badge');
+    expect(badge.getAnimations()).toHaveLength(0);
+    items.set([{ ...thread, unreadCount: 2, messageEndSeq: 2 }]);
+    fixture.detectChanges();
+    expect(badge.getAnimations()).toHaveLength(0);
+    // Admission is driven by the cue even when the count and head stay unchanged.
+    items.set([
+      { ...thread, unreadCount: 2, messageEndSeq: 2, unreadCueFeedId: 10 },
+    ]);
+    expect(badge.getAnimations()).toHaveLength(0);
+    fixture.detectChanges();
+    expect(badge.getAnimations()).toHaveLength(1);
+    const previousAnimation = badge.getAnimations()[0];
+    items.set([
+      { ...thread, unreadCount: 2, messageEndSeq: 2, unreadCueFeedId: 11 },
+    ]);
+    fixture.detectChanges();
+    expect(previousAnimation.playState).toBe('idle');
+    expect(badge.getAnimations()).toHaveLength(1);
+    expect(
+      fixture.nativeElement.querySelector('.thread-item').getAnimations(),
+    ).toHaveLength(0);
+    items.set([{ ...thread, unreadCount: 3, messageEndSeq: 2 }]);
+    fixture.detectChanges();
+    expect(badge.getAnimations()).toHaveLength(0);
+    items.set([{ ...thread, unreadCount: -1 }]);
+    fixture.detectChanges();
+    expect(badge.textContent?.trim()).toBe('···');
+    expect(comp.accessibleLabel(items()[0])).not.toContain('-1');
+    items.set([{ ...thread, unreadCount: 4, messageEndSeq: 4 }]);
+    fixture.detectChanges();
+    expect(badge.getAnimations()).toHaveLength(0);
+  });
+
+  it('uses the exact group sender revision without conversation aliases and suppresses the prefix while syncing', async () => {
+    const resolve = TestBed.inject(ProfileRepository).resolve;
+    const group = {
+      ...createGroupConversation({
+        threadId: 1,
+        account: 'team',
+        publisherNamespaceId: 7,
+        profileRev: 0,
+      }),
+      alias: 'Conversation alias',
+      lastMessagePreview: { kind: 'text' as const, text: 'Hello' },
+      lastMessageSenderAccount: 'sender',
+      lastMessageSenderNamespaceId: 9,
+      lastMessageSenderProfileRev: 12,
+    };
+    items.set([group]);
+    status.set(ConversationLoadStatus.READY);
+    fixture.detectChanges();
+    await settleViewport();
+    const row = fixture.debugElement.query(
+      By.directive(ThreadListItemComponent),
+    ).componentInstance as ThreadListItemComponent;
+    expect(resolve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        publisherNamespaceId: 7,
+        groupAccount: 'team',
+        target: { profileNamespaceId: 9, account: 'sender', rev: 12 },
+      }),
+    );
+    expect(row.senderPreview()).toBe('Sender profile: Hello');
+    vi.mocked(resolve).mockClear();
+    for (const rev of [undefined, null, 0]) {
+      items.set([{ ...group, lastMessageSenderProfileRev: rev }]);
+      fixture.detectChanges();
+      expect(row.senderRef()?.rev).toBe(rev);
+      expect(row.senderPreview()).toBe('sender@remote.example: Hello');
+      expect(resolve).not.toHaveBeenCalled();
+    }
+    items.set([{ ...group, unreadCount: -1 }]);
+    fixture.detectChanges();
+    expect(row.senderPreview()).not.toContain('Sender profile');
+  });
+
+  it('disables unread scale and syncing breathing for reduced motion', async () => {
+    const realMatchMedia = window.matchMedia.bind(window);
+    vi.stubGlobal('matchMedia', (query: string) =>
+      query === '(prefers-reduced-motion: reduce)'
+        ? {
+            matches: true,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }
+        : realMatchMedia(query),
+    );
+    const thread = { ...p2p(1, 1), unreadCount: 1, messageEndSeq: 1 };
+    items.set([thread]);
+    status.set(ConversationLoadStatus.READY);
+    fixture.detectChanges();
+    await settleViewport();
+    items.set([
+      { ...thread, unreadCount: 2, messageEndSeq: 2, unreadCueFeedId: 10 },
+    ]);
+    fixture.detectChanges();
+    const badge: HTMLElement =
+      fixture.nativeElement.querySelector('.unread-badge');
+    expect(badge.getAnimations()).toHaveLength(0);
+    // CSS owns breathing; verify its reduced-motion rule independently of the JS media stub.
+    const styles = [...document.querySelectorAll('style')]
+      .map((style) => style.textContent)
+      .join('');
+    expect(styles).toMatch(
+      /prefers-reduced-motion: reduce[\s\S]*syncing[\s\S]*animation: none/,
+    );
+  });
+
+  it.each([9999, 10000])('caps only visual unread at %s', async (count) => {
+    items.set([{ ...p2p(1, 1), unreadCount: count }]);
+    status.set(ConversationLoadStatus.READY);
+    fixture.detectChanges();
+    await settleViewport();
+    expect(
+      fixture.nativeElement.querySelector('.unread-badge').textContent.trim(),
+    ).toBe(count === 9999 ? '9999' : '9999+');
+    expect(comp.accessibleLabel(items()[0])).toContain(String(count));
+    expect(items()[0].unreadCount).toBe(count);
+  });
+
+  it('prioritizes syncing and localizes semantic previews and unavailable fallbacks', () => {
+    const tr = TestBed.inject(TranslocoService);
+    for (const lang of ['en', 'zh-CN']) {
+      tr.setActiveLang(lang);
+      const thread = p2p(1, 1);
+      thread.unreadCount = 4;
+      expect(comp.previewText(thread)).toBe(
+        tr.translate('threadList.unreadCount', { count: 4 }),
+      );
+      thread.lastMessagePreview = { kind: 'file-set', count: 3 };
+      expect(comp.previewText(thread)).toBe(
+        tr.translate('chat.preview.fileGroupCount', { count: 3 }),
+      );
+      thread.unreadCount = -1;
+      expect(comp.previewText(thread)).toBe(tr.translate('threadList.syncing'));
+      thread.unreadCount = 0;
+      thread.lastMessagePreview = null;
+      expect(comp.previewText(thread)).toBe('');
+    }
   });
 
   /** Empty profile projection; identity coordinates are available before profile hydration. */
@@ -662,7 +818,7 @@ describe('ThreadListComponent', () => {
     expect(comp.previewText(thread)).toBe('');
     thread.messageEndSeq = 0;
     expect(comp.previewText(thread)).toBe('');
-    thread.lastMessagePreview = 'previous preview';
+    thread.lastMessagePreview = { kind: 'text', text: 'previous preview' };
     thread.messageEndSeq = 6;
     expect(comp.previewText(thread)).toBe('previous preview');
   });
@@ -672,7 +828,7 @@ describe('ThreadListComponent', () => {
     async (preview) => {
       const thread = {
         ...p2p(1, 11),
-        lastMessagePreview: preview,
+        lastMessagePreview: { kind: 'text' as const, text: preview },
         lastMessageAt: Date.now() - 86400000,
       };
       items.set([thread]);
@@ -795,16 +951,16 @@ describe('ThreadListComponent', () => {
   });
 
   it.each([
-    ['[File set] · 4', '[文件集] · 4'],
-    ['[System message]', '[系统消息]'],
-    ['[Missed call]', '未接来电'],
-    ['[Contact] Alice', '[名片] Alice'],
-  ])('localizes the shared preview marker %s', (preview, expected) => {
+    ['[Photo]', '[Photo]'],
+    ['[System message]', '[System message]'],
+    ['[Missed call]', '[Missed call]'],
+    ['[Contact] Alice', '[Contact] Alice'],
+  ])('preserves literal marker text %s', (preview, expected) => {
     TestBed.inject(TranslocoService).setActiveLang('zh-CN');
     expect(
       comp.previewText({
         ...p2p(1, 11),
-        lastMessagePreview: preview,
+        lastMessagePreview: { kind: 'text' as const, text: preview },
       }),
     ).toBe(expected);
   });
@@ -823,7 +979,7 @@ describe('ThreadListComponent', () => {
       muted: true,
       pinned: true,
       blocked: true,
-      lastMessagePreview: 'Latest message',
+      lastMessagePreview: { kind: 'text' as const, text: 'Latest message' },
       profile: {
         ...p2p(1, 11).profile,
         name: 'A very long conversation name',
@@ -846,8 +1002,14 @@ describe('ThreadListComponent', () => {
     );
     expect(row.getAttribute('aria-label')).toContain('remote.example');
     expect(row.getAttribute('aria-label')).toContain(blockedLabel);
-    expect(row.getAttribute('aria-label')).toContain('99+');
-    expect(row.querySelector('.unread-badge')?.textContent?.trim()).toBe('99+');
+    expect(row.getAttribute('aria-label')).toContain(
+      TestBed.inject(TranslocoService).translate('threadList.unreadCount', {
+        count: 1000,
+      }),
+    );
+    expect(row.querySelector('.unread-badge')?.textContent?.trim()).toBe(
+      '1000',
+    );
     expect(row.querySelector('.thread-blocked')?.textContent?.trim()).toContain(
       blockedLabel,
     );
@@ -927,7 +1089,7 @@ describe('ThreadListComponent', () => {
         muted: true,
         blocked: false,
         pinned: true,
-        lastMessagePreview: 'Hello there',
+        lastMessagePreview: { kind: 'text', text: 'Hello there' },
       },
     ]);
     status.set(ConversationLoadStatus.READY);
@@ -950,12 +1112,11 @@ describe('ThreadListComponent', () => {
     ).toBe('Hello there');
   });
 
-  it('shows a separate @ badge only while the conversation has an unread mention', async () => {
+  it('never shows unread mention attention', async () => {
     items.set([
       {
         ...p2p(1, 11),
         unreadCount: 2,
-        mentionUnread: ['me'],
       },
     ]);
     status.set(ConversationLoadStatus.READY);
@@ -965,16 +1126,12 @@ describe('ThreadListComponent', () => {
     const row = fixture.nativeElement.querySelector(
       '.thread-item',
     ) as HTMLElement;
-    expect(
-      row.querySelector('.thread-status-icon--mention')?.textContent?.trim(),
-    ).toBe('@');
+    expect(row.querySelector('.thread-status-icon--mention')).toBeNull();
     expect(row.querySelector('.unread-badge')?.textContent?.trim()).toBe('2');
-    expect(row.getAttribute('aria-label')).toContain(
-      TestBed.inject(TranslocoService).translate('threadList.mentionedYou'),
-    );
+    expect(row.getAttribute('aria-label')).not.toContain('Mentioned you');
   });
 
-  it('fits requests, mention and draft icons in a narrow row without replacing the preview', async () => {
+  it('fits requests and draft icons in a narrow row without replacing the preview', async () => {
     const host: HTMLElement = fixture.nativeElement;
     host.style.width = '320px';
     const group = createGroupConversation({
@@ -995,8 +1152,7 @@ describe('ThreadListComponent', () => {
         joinRequestReadFeedId: 4,
         joinRequestEndFeedId: 5,
         unreadCount: 2,
-        mentionUnread: ['me'],
-        lastMessagePreview: 'Canonical message preview',
+        lastMessagePreview: { kind: 'text', text: 'Canonical message preview' },
         lastMessageAt: Date.now(),
       },
     ]);
@@ -1016,15 +1172,15 @@ describe('ThreadListComponent', () => {
         '.thread-status-group .thread-status-icon',
       ),
     ];
-    expect(icons).toHaveLength(3);
+    expect(icons).toHaveLength(2);
     await vi.waitFor(() =>
-      expect(getComputedStyle(icons[2].parentElement!).opacity).toBe('1'),
+      expect(getComputedStyle(icons[1].parentElement!).opacity).toBe('1'),
     );
     const time = row.querySelector<HTMLElement>('.thread-time')!;
     const bounds = icons.map((icon) => icon.getBoundingClientRect());
     for (let i = 0; i < bounds.length - 1; i++)
       expect(bounds[i].right).toBeLessThanOrEqual(bounds[i + 1].left);
-    expect(bounds[2].right).toBeLessThanOrEqual(
+    expect(bounds[1].right).toBeLessThanOrEqual(
       time.getBoundingClientRect().left,
     );
     expect(time.getBoundingClientRect().right).toBeLessThanOrEqual(
@@ -1055,7 +1211,6 @@ describe('ThreadListComponent', () => {
         joinRequestReadFeedId: 4,
         joinRequestEndFeedId: 5,
         unreadCount: 2,
-        mentionUnread: ['me'],
       },
     ]);
     status.set(ConversationLoadStatus.READY);
@@ -1074,12 +1229,10 @@ describe('ThreadListComponent', () => {
     const statusGroup = badge.closest('.thread-status-group')!;
     expect(statusGroup).not.toBeNull();
     expect(statusGroup.getAttribute('aria-hidden')).toBe('true');
-    expect(statusGroup.querySelectorAll('.thread-status-icon')).toHaveLength(2);
+    expect(statusGroup.querySelectorAll('.thread-status-icon')).toHaveLength(1);
     expect(
-      statusGroup
-        .querySelector('.thread-status-icon--mention')
-        ?.textContent?.trim(),
-    ).toBe('@');
+      statusGroup.querySelector('.thread-status-icon--mention'),
+    ).toBeNull();
     comp.composerDrafts.save({
       threadId: 1,
       plainText: 'Draft text',
@@ -1091,7 +1244,7 @@ describe('ThreadListComponent', () => {
       [...statusGroup.querySelectorAll('[data-motion-key]')].map((element) =>
         element.getAttribute('data-motion-key'),
       ),
-    ).toEqual(['requests', 'mention', 'draft']);
+    ).toEqual(['requests', 'draft']);
     const pencil = fixture.debugElement.query(
       By.css('.thread-status-icon--draft app-icon'),
     ).componentInstance as IconComponent;

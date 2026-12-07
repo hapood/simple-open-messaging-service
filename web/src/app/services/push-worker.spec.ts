@@ -1,3 +1,5 @@
+/// <reference lib="webworker" />
+import { threadNotificationCopy } from './thread-notification-copy';
 import { installPushWorker } from '../../push/push-worker';
 import { WebdbStorage } from './webdb-storage';
 import { SessionLifecycleService } from './session-lifecycle.service';
@@ -88,7 +90,6 @@ describe('Push Service Worker entry', () => {
                 lastReadSeq: 0,
                 announcementReadFeedId: 0,
                 unreadCount: 1,
-                lastMentionSeq: null,
                 previews: [
                   {
                     seq: 1,
@@ -99,7 +100,7 @@ describe('Push Service Worker entry', () => {
                       profileRev: 1,
                     },
                     status: 'LIVE',
-                    text: 'Hello',
+                    presentation: { kind: 'text', text: 'Hello' },
                   },
                 ],
               },
@@ -580,7 +581,7 @@ describe('Push Service Worker entry', () => {
     expect(fetchSpy.mock.calls[0][0]).toBe('/api/v1/thread-feed');
     expect(
       JSON.parse(String(fetchSpy.mock.calls[0][1]?.body)).previewCount,
-    ).toBe(3);
+    ).toBe(1);
     expect(show).toHaveBeenCalledWith(
       'peer@test',
       expect.objectContaining({
@@ -897,12 +898,7 @@ describe('Push Service Worker entry', () => {
       1,
       async () => (await fetch('/api/v1/thread-feed')).json(),
       preferences,
-      {
-        lang: 'en',
-        privateBody: 'New message',
-        retracted: '[Retracted]',
-        removed: '[Removed]',
-      },
+      threadNotificationCopy('en'),
     );
     await dispatch('message', {
       data: {
@@ -966,12 +962,7 @@ describe('Push Service Worker entry', () => {
       1,
       async () => (await fetch('/api/v1/thread-feed')).json(),
       preferences,
-      {
-        lang: 'en',
-        privateBody: 'New message',
-        retracted: '[Retracted]',
-        removed: '[Removed]',
-      },
+      threadNotificationCopy('en'),
     );
     await dispatch('message', {
       data: {
@@ -1024,12 +1015,7 @@ describe('Push Service Worker entry', () => {
       1,
       async () => (await fetch('/api/v1/thread-feed')).json(),
       preferences,
-      {
-        lang: 'en',
-        privateBody: 'New message',
-        retracted: '[Retracted]',
-        removed: '[Removed]',
-      },
+      threadNotificationCopy('en'),
     );
     await dispatch('message', {
       data: {
@@ -1062,12 +1048,7 @@ describe('Push Service Worker entry', () => {
       1,
       async () => (await fetch('/api/v1/thread-feed')).json(),
       preferences,
-      {
-        lang: 'en',
-        privateBody: 'New message',
-        retracted: '[Retracted]',
-        removed: '[Removed]',
-      },
+      threadNotificationCopy('en'),
     );
     await dispatch('message', {
       data: {
@@ -1095,12 +1076,7 @@ describe('Push Service Worker entry', () => {
       1,
       async () => (await fetch('/api/v1/thread-feed')).json(),
       preferences,
-      {
-        lang: 'en',
-        privateBody: 'New message',
-        retracted: '[Retracted]',
-        removed: '[Removed]',
-      },
+      threadNotificationCopy('en'),
     );
     show.mockRejectedValueOnce(new Error('OS unavailable'));
     const completed = {
@@ -1282,12 +1258,7 @@ describe('Push Service Worker entry', () => {
   });
 
   it('explicit reconstruction includes unchanged merged states while an empty delta stays empty', async () => {
-    const copy = {
-      lang: 'en',
-      privateBody: 'New message',
-      retracted: '[Retracted]',
-      removed: '[Removed]',
-    };
+    const copy = threadNotificationCopy('en');
     const first = await syncPushThreads(
       storage,
       userId,
@@ -1319,7 +1290,7 @@ describe('Push Service Worker entry', () => {
       copy,
       merged,
     );
-    expect(rebuilt).toEqual(first.notifications);
+    expect(rebuilt).toEqual(first.notifications.map((descriptor) => ({ ...descriptor, silent: true, updateExistingOnly: true })));
     expect(
       await projectNotificationReconstruction(
         storage,
@@ -1352,12 +1323,7 @@ describe('Push Service Worker entry', () => {
       1,
       async () => await (await fetch('/api/v1/thread-feed')).json(),
       preferences,
-      {
-        lang: 'en',
-        privateBody: 'New message',
-        retracted: '[Retracted]',
-        removed: '[Removed]',
-      },
+      threadNotificationCopy('en'),
     );
     expect(pageResult.notifications).toHaveLength(1);
     fetchSpy.mockClear();

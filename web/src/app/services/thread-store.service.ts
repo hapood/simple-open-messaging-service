@@ -52,6 +52,7 @@ import {
   attentionSnapshot,
   mergeThreadAttention,
   threadNotificationChanged,
+  threadNotificationAlerts,
   type LocalThreadAttention,
   type ThreadFeedSnapshot,
   type ThreadAliasApplied,
@@ -676,7 +677,6 @@ export class ThreadRepository {
               ...item,
               lastReadSeq: current.lastReadSeq,
               unreadCount: current.unreadCount,
-              mentionUnread: current.mentionUnread,
               lastMessageSeq: current.lastMessageSeq,
               lastMessagePreview: current.lastMessagePreview,
               lastMessageAt: current.lastMessageAt,
@@ -888,7 +888,6 @@ export class ThreadRepository {
             visible: isThreadListFeedId(item.threadFeedId),
             lastReadSeq: null,
             unreadCount: 0,
-            mentionUnread: [],
           }),
         );
     }
@@ -913,6 +912,22 @@ export class ThreadRepository {
           attentionSnapshot(this.threadStates.get(stored.threadId)),
           delivered,
         );
+      const before = attentionSnapshot(this.threadStates.get(stored.threadId));
+      if (
+        emitLive &&
+        before &&
+        delivered &&
+        delivered.threadFeedId > before.threadFeedId &&
+        threadNotificationAlerts(before, delivered, 'live')
+      ) {
+        this._items.update((items) =>
+          items.map((item) =>
+            item.threadId === stored.threadId
+              ? { ...item, unreadCueFeedId: delivered.threadFeedId }
+              : item,
+          ),
+        );
+      }
       let state = this.threadStates.get(stored.threadId) ?? stored;
       if (delivered) state = mergeThreadAttention(state, delivered);
       const local = Math.max(
@@ -996,12 +1011,12 @@ export class ThreadRepository {
           // Feed-owned heads are applied synchronously by applyThreadStates,
           // never by a later attention read (which may follow a local acknowledgement).
           unreadCount: projection.unreadCount,
-          mentionUnread: projection.mentionUnread,
           lastMessageSeq: projection.lastMessageSeq,
           lastMessagePreview: projection.lastMessagePreview,
           lastMessageAt: projection.lastMessageAt,
           lastMessageSenderAccount: projection.lastMessageSenderAccount,
           lastMessageSenderNamespaceId: projection.lastMessageSenderNamespaceId,
+          lastMessageSenderProfileRev: projection.lastMessageSenderProfileRev,
         };
         projected = changed;
         return changed;

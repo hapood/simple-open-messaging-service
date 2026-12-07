@@ -623,6 +623,7 @@ export const accountThreadState = pgTable(
     threadFeedId: integer().notNull().default(0),
     messageEndSeq: integer().notNull().default(0),
     unreadCount: integer().default(0).notNull(),
+    unreadRevision: integer().default(0).notNull(),
     /** Latest eligible local message sequences, descending; includes tomb slots. */
     previewSeqs: integer()
       .array()
@@ -633,7 +634,6 @@ export const accountThreadState = pgTable(
       .array()
       .notNull()
       .default(sql`'{}'::integer[]`),
-    lastMentionSeq: integer(),
     /** Manager-side GroupRequestProjection watermarks for this group thread,
      * one fan-out end per direction: applications and invitations. Read stays
      * behind end until the manager consumes the pending request list. */
@@ -709,8 +709,12 @@ export const accountThreadState = pgTable(
       sql`${table.messageEndSeq} >= 0`,
     ),
     check(
+      'AccountThreadState_unreadRevision_check',
+      sql`${table.unreadRevision} >= 0`,
+    ),
+    check(
       'AccountThreadState_unreadCount_check',
-      sql`${table.unreadCount} >= 0`,
+      sql`${table.unreadCount} >= -1`,
     ),
     check(
       'AccountThreadState_lastReadSeq_check',
@@ -727,10 +731,6 @@ export const accountThreadState = pgTable(
     check(
       'AccountThreadState_profileSourceId_check',
       sql`${table.profileSourceId} IS NULL OR ${table.profileSourceId} > 0`,
-    ),
-    check(
-      'AccountThreadState_lastMentionSeq_check',
-      sql`${table.lastMentionSeq} IS NULL OR ${table.lastMentionSeq} > 0`,
     ),
     foreignKey({
       columns: [table.accountId],
@@ -794,6 +794,7 @@ export const messageThread = pgTable(
     authorityNamespaceId: integer().default(0).notNull(),
     /** Invalidates federation work captured before an effective authorization transition. */
     authorizationEpoch: integer().default(0).notNull(),
+    unreadRevision: integer().default(1).notNull(),
     /** Whether this thread can admit federation rounds and incoming content heads. */
     federationRoundsEnabled: boolean().default(false).notNull(),
   },
@@ -821,6 +822,10 @@ export const messageThread = pgTable(
       foreignColumns: [identityNamespace.id],
       name: 'MessageThread_authorityNamespaceId_fkey',
     }).onDelete('restrict'),
+    check(
+      'MessageThread_unreadRevision_check',
+      sql`${table.unreadRevision} >= 1`,
+    ),
     check(
       'MessageThread_authorizationEpoch_check',
       sql`${table.authorizationEpoch} >= 0`,
@@ -2233,7 +2238,10 @@ export const groupMeta = pgTable(
       name: 'GroupMeta_threadId_fkey',
     }).onDelete('cascade'),
     check('GroupMeta_metaEndId_check', sql`${table.metaEndId} >= 0`),
-    check('GroupMeta_clientMetaEndId_check', sql`${table.clientMetaEndId} >= 0`),
+    check(
+      'GroupMeta_clientMetaEndId_check',
+      sql`${table.clientMetaEndId} >= 0`,
+    ),
     check('GroupMeta_profileRev_check', sql`${table.profileRev} >= 0`),
     check('GroupMeta_metaTargetId_check', sql`${table.metaTargetId} >= 0`),
     check(
@@ -2266,10 +2274,14 @@ export const clientGroupMetaFeed = pgTable(
     threadId: integer().notNull(),
     feedId: integer().notNull(),
     operation: varchar({ length: 31 })
-      .$type<import('../../shared/client-group-meta.js').ClientGroupMetaFact['operation']>()
+      .$type<
+        import('../../shared/client-group-meta.js').ClientGroupMetaFact['operation']
+      >()
       .notNull(),
     body: jsonb()
-      .$type<import('../../shared/client-group-meta.js').ClientGroupMetaFact['body']>()
+      .$type<
+        import('../../shared/client-group-meta.js').ClientGroupMetaFact['body']
+      >()
       .notNull(),
     createdAt: timestamp({ precision: 3, withTimezone: true, mode: 'date' })
       .default(sql`CURRENT_TIMESTAMP`)
@@ -2280,28 +2292,50 @@ export const clientGroupMetaFeed = pgTable(
       .notNull(),
     /** Optional source version for profile/announcement replay detection, not a client cursor. */
     sourceFeedId: integer(),
-    originCreatedAt: timestamp({ precision: 3, withTimezone: true, mode: 'date' }),
+    originCreatedAt: timestamp({
+      precision: 3,
+      withTimezone: true,
+      mode: 'date',
+    }),
   },
   (table) => [
     primaryKey({ columns: [table.threadId, table.operation] }),
-    uniqueIndex('ClientGroupMetaFeed_thread_feed_key').on(table.threadId, table.feedId),
+    uniqueIndex('ClientGroupMetaFeed_thread_feed_key').on(
+      table.threadId,
+      table.feedId,
+    ),
     foreignKey({
       columns: [table.threadId],
       foreignColumns: [groupMeta.threadId],
       name: 'ClientGroupMetaFeed_threadId_fkey',
     }).onDelete('cascade'),
     check('ClientGroupMetaFeed_feedId_check', sql`${table.feedId} > 0`),
-    check('ClientGroupMetaFeed_sourceFeedId_check', sql`${table.sourceFeedId} IS NULL OR ${table.sourceFeedId} > 0`),
-    check('ClientGroupMetaFeed_operation_check', sql`${table.operation} IN ('GROUP_MEMBER_COUNT', 'GROUP_PROFILE', 'GROUP_ANNOUNCEMENT')`),
-    check('ClientGroupMetaFeed_body_check', sql`jsonb_typeof(${table.body}) = 'object' AND ${table.body} <> '{}'::jsonb`),
-    check('ClientGroupMetaFeed_count_check', sql`${table.operation} <> 'GROUP_MEMBER_COUNT' OR COALESCE(
+    check(
+      'ClientGroupMetaFeed_sourceFeedId_check',
+      sql`${table.sourceFeedId} IS NULL OR ${table.sourceFeedId} > 0`,
+    ),
+    check(
+      'ClientGroupMetaFeed_operation_check',
+      sql`${table.operation} IN ('GROUP_MEMBER_COUNT', 'GROUP_PROFILE', 'GROUP_ANNOUNCEMENT')`,
+    ),
+    check(
+      'ClientGroupMetaFeed_body_check',
+      sql`jsonb_typeof(${table.body}) = 'object' AND ${table.body} <> '{}'::jsonb`,
+    ),
+    check(
+      'ClientGroupMetaFeed_count_check',
+      sql`${table.operation} <> 'GROUP_MEMBER_COUNT' OR COALESCE(
       jsonb_typeof(${table.body} -> 'memberCount') = 'number'
       AND (${table.body} - 'memberCount') = '{}'::jsonb
       AND (${table.body} ->> 'memberCount')::numeric BETWEEN 0 AND 2147483647
       AND trunc((${table.body} ->> 'memberCount')::numeric) = (${table.body} ->> 'memberCount')::numeric
-      AND ${table.sourceFeedId} IS NULL AND ${table.originCreatedAt} IS NULL, false)`),
-    check('ClientGroupMetaFeed_time_check', sql`${table.createdAt} >= '1970-01-01'::timestamptz AND
-      (${table.originCreatedAt} IS NULL OR ${table.originCreatedAt} >= '1970-01-01'::timestamptz)`),
+      AND ${table.sourceFeedId} IS NULL AND ${table.originCreatedAt} IS NULL, false)`,
+    ),
+    check(
+      'ClientGroupMetaFeed_time_check',
+      sql`${table.createdAt} >= '1970-01-01'::timestamptz AND
+      (${table.originCreatedAt} IS NULL OR ${table.originCreatedAt} >= '1970-01-01'::timestamptz)`,
+    ),
   ],
 );
 

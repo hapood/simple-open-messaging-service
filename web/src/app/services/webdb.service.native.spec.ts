@@ -241,7 +241,6 @@ describe('WebdbService native SQLite routing', () => {
       conversationState: 'ACTIVE',
       lastReadSeq: null,
       unreadCount: 0,
-      mentionUnread: [],
       lastMessagePreview: null,
       lastMessageSenderAccount: null,
       lastMessageSenderNamespaceId: null,

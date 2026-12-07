@@ -115,7 +115,7 @@ export class ConversationListService {
     const item = this.repo.items().find((t) => t.threadId === threadId);
     const latestSeq = item?.messageEndSeq;
     const unreadCount = item?.unreadCount ?? 0;
-    if (unreadCount > 0 && typeof latestSeq === 'number') {
+    if (unreadCount !== 0 && typeof latestSeq === 'number') {
       const cursor = this.repo.readCursorState(threadId);
       const effectiveLastReadSeq =
         cursor.effectiveLastReadSeq ?? item?.lastReadSeq ?? null;

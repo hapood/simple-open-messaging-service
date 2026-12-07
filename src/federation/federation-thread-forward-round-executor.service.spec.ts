@@ -1,4 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { enqueueCurrentThreadFanoutsInTx } from '../message/thread-fanout-task.js';
+vi.mock('../message/thread-fanout-task.js', () => ({
+  enqueueCurrentThreadFanoutsInTx: vi.fn().mockResolvedValue(undefined),
+}));
+beforeEach(() => vi.mocked(enqueueCurrentThreadFanoutsInTx).mockClear());
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { BusinessCode } from '../common/business-code.js';
 import { S2sResponseError } from './federation-errors.js';
 import { FederationThreadForwardRoundExecutorService } from './federation-thread-forward-round-executor.service.js';
@@ -174,6 +179,7 @@ describe('FederationThreadForwardRoundExecutorService', () => {
         h.inboundMessageCommits.applyTombstonesInTransaction,
       ).not.toHaveBeenCalled();
       expect(h.messageAdvance).not.toHaveBeenCalled();
+      expect(enqueueCurrentThreadFanoutsInTx).not.toHaveBeenCalled();
       expect(h.deletionAdvance).not.toHaveBeenCalled();
       expect(h.publishMessage).not.toHaveBeenCalled();
       expect(
@@ -201,6 +207,13 @@ describe('FederationThreadForwardRoundExecutorService', () => {
         16 * 1024 * 1024,
       );
       expect(h.messageAdvance).toHaveBeenCalledWith(h.tx, 31, 100, 100, 7);
+      expect(enqueueCurrentThreadFanoutsInTx).toHaveBeenCalledExactlyOnceWith(
+        h.tx,
+        expect.objectContaining({ threadId: 31, tx: h.tx }),
+      );
+      expect(h.messageAdvance.mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(enqueueCurrentThreadFanoutsInTx).mock.invocationCallOrder[0],
+      );
     },
   );
   it('commits a message page and its cursor independently', async () => {
@@ -219,6 +232,10 @@ describe('FederationThreadForwardRoundExecutorService', () => {
       16 * 1024 * 1024,
     );
     expect(h.messageAdvance).toHaveBeenCalledWith(h.tx, 31, 60, 100, 7);
+    expect(enqueueCurrentThreadFanoutsInTx).toHaveBeenCalledOnce();
+    expect(h.messageAdvance.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(enqueueCurrentThreadFanoutsInTx).mock.invocationCallOrder[0],
+    );
     expect(h.deletionAdvance).not.toHaveBeenCalled();
     expect(h.epochLock).toHaveBeenCalledWith(h.tx, 31, 4);
     expect(h.publishMessage).not.toHaveBeenCalled();
@@ -244,6 +261,7 @@ describe('FederationThreadForwardRoundExecutorService', () => {
     );
     expect(h.deletionAdvance).toHaveBeenCalledWith(h.tx, 31, 4, 9, 7);
     expect(h.messageAdvance).not.toHaveBeenCalled();
+    expect(enqueueCurrentThreadFanoutsInTx).not.toHaveBeenCalled();
     expect(h.epochLock).toHaveBeenCalledWith(h.tx, 31, 4);
     expect(
       h.inboundMessageCommits.applyTombstonesInTransaction,
@@ -414,5 +432,6 @@ describe('FederationThreadForwardRoundExecutorService', () => {
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(h.database.db.transaction).not.toHaveBeenCalled();
     expect(h.messageAdvance).not.toHaveBeenCalled();
+    expect(enqueueCurrentThreadFanoutsInTx).not.toHaveBeenCalled();
   });
 });

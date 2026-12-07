@@ -1,7 +1,5 @@
-import {
-  ApiProperty,
-  PickType,
-} from '@nestjs/swagger';
+import type { MessagePreviewPresentation } from '../../shared/message-preview.js';
+import { ApiProperty, PickType } from '@nestjs/swagger';
 import { ContentType, MessageDeleteType } from '../database/enums.js';
 import { MEDIA_STATUS, MediaStatus } from '../common/media-status.js';
 
@@ -100,7 +98,8 @@ export class ThreadFeedPreviewDto {
   };
   @ApiProperty({ enum: ['LIVE', 'USER_RETRACTION', 'MODERATION_REMOVAL'] })
   status!: 'LIVE' | 'USER_RETRACTION' | 'MODERATION_REMOVAL';
-  @ApiProperty({ required: false }) text?: string;
+  @ApiProperty({ required: false, type: Object })
+  presentation?: MessagePreviewPresentation;
 }
 
 /** Committed private label and its account-scoped feed coordinate. */
@@ -181,18 +180,11 @@ export class ThreadFeedStateDto {
 
   @ApiProperty({
     example: 3,
-    minimum: 0,
-    description: 'Exact persisted unread count',
+    minimum: -1,
+    description:
+      'Committed unread count; -1 means recoverable history is syncing',
   })
   unreadCount!: number;
-
-  @ApiProperty({
-    type: Number,
-    nullable: true,
-    description:
-      'Latest projected surviving mention seq; clients decide whether to display attention',
-  })
-  lastMentionSeq!: number | null;
 }
 
 export class ThreadFeedPageDto {

@@ -41,6 +41,7 @@ export function userIntentAcceptanceSql(input: UserIntentAcceptanceInput): SQL {
         namespaceId: input.targetNamespaceId,
       },
       threadId: input.threadId,
+      refreshLocalHeads: true,
       status: 'ACCEPTED',
       note: input.note,
       statusChangedAt: input.acceptedAt,
@@ -63,6 +64,7 @@ export function userIntentAcceptanceSql(input: UserIntentAcceptanceInput): SQL {
         AND NOT EXISTS (SELECT 1 FROM authored)
     ), reverse_upgrade AS (
       ${relationshipIntentPromotionSql({
+        localHeadThreadId: input.threadId,
         author: {
           account: input.targetAccount,
           namespaceId: input.targetNamespaceId,

@@ -41,7 +41,7 @@ describe('complete thread-feed structure projection', () => {
       messageEndSeq: 5,
       lastMessageAt: 100,
       unreadCount: 4,
-      lastMessagePreview: 'hello',
+      lastMessagePreview: { kind: 'text' as const, text: 'hello' },
     };
     const blocked = applyThreadStateSnapshot(
       withContent,
@@ -52,7 +52,7 @@ describe('complete thread-feed structure projection', () => {
       blocked: true,
       messageEndSeq: 5,
       unreadCount: 4,
-      lastMessagePreview: 'hello',
+      lastMessagePreview: { kind: 'text' as const, text: 'hello' },
     });
     expect(applyThreadStateSnapshot(blocked, firstSnapshot, 2)).toBe(blocked);
   });

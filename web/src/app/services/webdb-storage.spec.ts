@@ -201,7 +201,7 @@ describe('shared background storage', () => {
         senderProfileNamespaceId: 0,
         senderProfileRev: 3,
         status: 'USER_RETRACTION',
-        text: null,
+        presentation: null,
       },
     ]);
     await storage.advanceThreadRead(7, 8);
@@ -243,14 +243,14 @@ describe('shared background storage', () => {
           createdAt: '2026-01-01T00:00:00.000Z',
           sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
           status: 'LIVE',
-          text: 'Independent preview',
+          presentation: { kind: 'text', text: 'Independent preview' },
         },
       ],
     });
     await storage.mergeThreadStates([state], 1);
     const expected = {
       lastMessageSeq: 1,
-      lastMessagePreview: 'Independent preview',
+      lastMessagePreview: { kind: 'text' as const, text: 'Independent preview' },
       lastMessageAt: Date.parse('2026-01-01T00:00:00.000Z'),
       lastMessageSenderAccount: 'peer',
       lastMessageSenderNamespaceId: 0,
@@ -282,51 +282,25 @@ describe('shared background storage', () => {
     });
   });
 
-  it('rejects a projection when its preview changes during the slot count', async () => {
+  it('reads committed server counts without consulting message slots or persisting derived columns', async () => {
     await storage.openForUser(userId);
-    const state = threadFeedSnapshot(7, {
-      profileAccount: 'peer',
-      publisherNamespaceId: 0,
-      profileRev: 1,
-      messageEndSeq: 20,
-      previews: [
-        {
-          seq: 4,
-          createdAt: '2026-01-01T00:00:00.000Z',
-          sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
-          status: 'LIVE',
-          text: 'Old preview',
-        },
-      ],
-    });
-    await storage.mergeThreadStates([state], 1);
-    // The browser counts in another database. Change the preview between its
-    // facts snapshot and compare-and-set without changing any thread columns.
-    vi.spyOn(storage, 'countUnreadMessageSlots').mockImplementationOnce(
-      async () => {
-        const db = await storage.db();
-        const preview = (await db.get('threadPreviews', 7))!;
-        await db.put('threadPreviews', {
-          ...preview,
-          seq: 5,
-          text: 'New preview',
-        });
-        return 0;
-      },
+    await storage.mergeThreadStates(
+      [threadFeedSnapshot(7, { unreadCount: -1, publisherNamespaceId: 0, profileAccount: 'peer', profileRev: 0 })],
+      1,
     );
-    const owner = { account: 'self', namespaceId: 0 };
-    await expect(storage.projectThreadAttention(7, owner)).rejects.toThrow(
-      'conflicted with concurrent facts',
-    );
-    expect(await storage.projectThreadAttention(7, owner)).toMatchObject({
-      lastMessageSeq: 5,
-      lastMessagePreview: 'New preview',
-    });
-    expect((await storage.getThreads())[0]).toMatchObject({
-      messageEndSeq: 20,
-      lastMessageSeq: 5,
-      lastMessagePreview: 'New preview',
-    });
+    await storage.advanceThreadRead(7, 100);
+    const slots = vi.spyOn(storage, 'countUnreadMessageSlots');
+    expect(
+      await storage.projectThreadAttention(7, {
+        account: 'self',
+        namespaceId: 0,
+      }),
+    ).toMatchObject({ unreadCount: -1, lastReadSeq: 100 });
+    expect(slots).not.toHaveBeenCalled();
+    const row = await (await storage.db()).get('threads', 7);
+    expect(row).not.toHaveProperty('projectedUnreadCount');
+    expect(row).not.toHaveProperty('mentionMe');
+    expect((await storage.getThreads())[0].unreadCount).toBe(-1);
   });
 
   it('does not publish a partial page when a required preview array is absent', async () => {
@@ -460,7 +434,7 @@ describe('shared background storage', () => {
                 profileRev: 1,
               },
               status: 'LIVE',
-              text: 'hello',
+              presentation: { kind: 'text', text: 'hello' },
             },
           ],
         }),

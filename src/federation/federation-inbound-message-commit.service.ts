@@ -5,7 +5,6 @@ import { BusinessException } from '../common/business.exception.js';
 import type { DatabaseTransaction } from '../database/database.service.js';
 import { MessageDeleteType } from '../database/enums.js';
 import { DeletedMessageService } from '../message/deleted-message.service.js';
-import { enqueueMessageFanoutsInTx } from '../message/thread-fanout-task.js';
 import {
   FederationInboundMessagePageService,
   type PreparedMessageWrite,
@@ -64,11 +63,6 @@ export class FederationInboundMessageCommitService {
       right < left
     )
       throw new Error('invalid processed message interval');
-    const head = await tx.execute<{ seq: number }>(sql`
-      SELECT COALESCE(MAX(seq), 0)::integer AS seq FROM "Message"
-      WHERE "threadId" = ${threadId}
-    `);
-    const previousSeq = head.rows[0]?.seq ?? 0;
     const effects = await this.pages.applyPrepared(
       tx,
       params.messages,
@@ -106,20 +100,6 @@ export class FederationInboundMessageCommitService {
       SET "curSeq" = GREATEST("curSeq", ${Math.max(...writtenSeqs)})
       WHERE id = ${threadId}
     `);
-    const next = await tx.execute<{ seq: number; tombstoneEndSeq: number }>(sql`
-      SELECT COALESCE(MAX(message.seq), 0)::integer AS seq, thread."tombstoneEndSeq"
-      FROM "MessageThread" thread
-      LEFT JOIN "Message" message ON message."threadId" = thread.id
-      WHERE thread.id = ${threadId}
-      GROUP BY thread.id, thread."tombstoneEndSeq"
-    `);
-    if (next.rows[0] && next.rows[0].seq > previousSeq) {
-      await enqueueMessageFanoutsInTx(tx, threadLock, {
-        threadId,
-        messageEndSeq: next.rows[0].seq,
-        tombstoneEndSeq: next.rows[0].tombstoneEndSeq,
-      });
-    }
     return effects;
   }
 

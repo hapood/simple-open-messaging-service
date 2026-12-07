@@ -56,5 +56,4 @@ export const thread: ConversationItem = {
   pinned: false,
   pinnedAt: null,
   unreadCount: 0,
-  mentionUnread: [],
 };

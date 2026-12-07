@@ -243,7 +243,8 @@ describe('three-node group wire convergence', () => {
             eq(tables.accountThreadState.accountId, carol.id),
           ),
         });
-        expect(stateC?.lastMentionSeq).toBe(targetC.seq);
+        expect(stateC?.messageEndSeq).toBeGreaterThanOrEqual(targetC.seq);
+        expect(stateC).not.toHaveProperty('lastMentionSeq');
       },
       { timeout: 20_000, interval: 100 },
     );
@@ -253,7 +254,7 @@ describe('three-node group wire convergence', () => {
         eq(tables.accountThreadState.accountId, bob.id),
       ),
     });
-    expect(stateB?.lastMentionSeq ?? 0).toBe(0);
+    expect(stateB).not.toHaveProperty('lastMentionSeq');
 
     const replyText = `reply-${randomUUID()}`;
     const sent = await post(appB, bob.token, 'send-message', {

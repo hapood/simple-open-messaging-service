@@ -1,3 +1,4 @@
+import { enqueueCurrentThreadFanoutsInTx } from '../message/thread-fanout-task.js';
 import { Injectable, Logger } from '@nestjs/common';
 import {
   requireThreadContentLockInTx,
@@ -463,7 +464,10 @@ export class FederationThreadSyncStateService {
 
     const endSeq = params.beforeSeq - 1;
     const scannedThrough = params.scannedThrough;
-    if (scannedThrough < params.throughSeq || scannedThrough >= params.beforeSeq) {
+    if (
+      scannedThrough < params.throughSeq ||
+      scannedThrough >= params.beforeSeq
+    ) {
       throw new Error('reverse batch is outside the active reverse window');
     }
 
@@ -671,6 +675,7 @@ export class FederationThreadSyncStateService {
         ),
       );
 
+    await enqueueCurrentThreadFanoutsInTx(tx, threadLock);
     return scannedThrough;
   }
 
@@ -735,6 +740,10 @@ export class FederationThreadSyncStateService {
           eq(federationThreadSyncState.namespaceId, params.namespaceId),
         ),
       );
+    await enqueueCurrentThreadFanoutsInTx(
+      tx,
+      await requireThreadContentLockInTx(tx, params.threadId),
+    );
     return updated.rows;
   }
 

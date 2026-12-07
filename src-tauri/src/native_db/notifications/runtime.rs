@@ -510,7 +510,7 @@ mod tests {
             message_end_seq: 42,
             unread_count: 1,
             last_read_seq: 0,
-            has_unread_mention: false,
+
             muted: false,
             title: "Peer".into(),
             is_group: false,

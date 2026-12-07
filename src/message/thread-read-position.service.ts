@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { PushService } from '../push/push.service.js';
 import { sql } from 'drizzle-orm';
 import { BusinessCode } from '../common/business-code.js';
 import {
@@ -16,10 +17,7 @@ import {
   type BusinessRejection,
   rejectBusinessCommand,
 } from '../common/business-command-result.js';
-import {
-  ThreadFeedHeadWriter,
-  readPositionInterval,
-} from './thread-feed-head.writer.js';
+import { ThreadFeedHeadWriter } from './thread-feed-head.writer.js';
 import { MeasureBusinessOperation } from '../diagnostics/execution-measurement.js';
 
 const logger = new Logger('ThreadReadPositionService');
@@ -31,6 +29,8 @@ export type ThreadReadPositionResult =
 /** Synchronously commits one local account's viewport read position. */
 @Injectable()
 export class ThreadReadPositionService {
+  @Inject(PushService) private readonly push!: PushService;
+
   constructor(
     private readonly database: DatabaseService,
     private readonly sse: SseService,
@@ -75,7 +75,16 @@ export class ThreadReadPositionService {
     if (committed.applied) {
       this.sse.onThreadFeedUpdated(accountId, {
         threadFeedEndId: committed.threadFeedEndId,
+        notificationRelevant: true,
       });
+      // Read convergence must also reach sleeping sessions to remove stale cards.
+      try {
+        await this.push.enqueueForMessage([
+          { userId: accountId, threadFeedEndId: committed.threadFeedEndId },
+        ]);
+      } catch (error) {
+        logger.warn(`Read convergence push hint failed: ${String(error)}`);
+      }
     }
     return committed.outcome;
   }
@@ -99,19 +108,8 @@ async function resolveReadPositionInTx(
   const result = await tx.execute<{
     bound: number;
     lastReadSeq: number;
-    minimumReadSeq: number;
   }>(sql`
-    SELECT visible.bound, s."lastReadSeq",
-      COALESCE((
-        SELECT max(LEAST(g."endSeq"::bigint + g."messageSeqOffset", visible.bound))::integer
-        FROM "FederationThreadHistoryGap" g
-        JOIN "IdentityNamespace" ns ON ns.id = g."namespaceId"
-        WHERE g."threadId" = t.id AND g.recoverable = true
-          AND ns."retiredAt" IS NULL
-          AND (ns.id = 0 OR ns.active = true)
-          AND g."startSeq"::bigint + g."messageSeqOffset" <= visible.bound
-          AND g."endSeq"::bigint + g."messageSeqOffset" > COALESCE(t."clearedSeq", 0)
-      ), 0) AS "minimumReadSeq"
+    SELECT visible.bound, s."lastReadSeq"
     FROM "AccountThreadState" s JOIN "MessageThread" t ON t.id = s."threadId"
     JOIN "Account" a ON a.id = s."accountId" AND a.availability = 'AVAILABLE'
     CROSS JOIN LATERAL (
@@ -129,12 +127,6 @@ async function resolveReadPositionInTx(
   const effectiveReadSeq = request.force
     ? requestedReadSeq
     : Math.max(row.lastReadSeq, requestedReadSeq);
-  if (!historyInitialization && effectiveReadSeq < row.minimumReadSeq) {
-    logger.debug(
-      `Clamp read position for account ${accountId}, thread ${request.threadId}: ${effectiveReadSeq} -> ${row.minimumReadSeq} (recoverable history boundary)`,
-    );
-    return row.minimumReadSeq;
-  }
   return effectiveReadSeq;
 }
 
@@ -146,7 +138,12 @@ async function tryApplyReadPositionInTx(
   historyInitialization = false,
 ): Promise<number | undefined> {
   await requireThreadContentLockInTx(tx, request.threadId, threadLock);
-  const localReadHwm = await resolveReadPositionInTx(tx, accountId, request, historyInitialization);
+  const localReadHwm = await resolveReadPositionInTx(
+    tx,
+    accountId,
+    request,
+    historyInitialization,
+  );
   if (localReadHwm === undefined) return undefined;
   const state = await ThreadFeedHeadWriter.readStateInTx(
     tx,
@@ -154,34 +151,21 @@ async function tryApplyReadPositionInTx(
     request.threadId,
   );
   if (!state) throw new Error('Read projection state disappeared while locked');
-  const lastMentionSeq = await ThreadFeedHeadWriter.resolveMentionInTx(
+  const unreadCount = await ThreadFeedHeadWriter.countInTx(
     tx,
     accountId,
     request.threadId,
     state,
-    {
-      lastReadSeq: localReadHwm,
-      messageEndSeq: state.messageEndSeq,
-    },
+    localReadHwm,
+    state.messageEndSeq,
   );
-  const unreadCount =
-    state.unreadCount +
-    (await ThreadFeedHeadWriter.unreadDeltaInTx(
-      tx,
-      accountId,
-      request.threadId,
-      readPositionInterval(
-        state.lastReadSeq,
-        localReadHwm,
-        state.messageEndSeq,
-      ),
-    ));
   const result = await tx.execute<{ lastReadSeq: number }>(sql`
     UPDATE "AccountThreadState" SET "lastReadSeq" =
       CASE WHEN ${request.force === true} THEN ${localReadHwm}
         ELSE GREATEST("lastReadSeq", ${localReadHwm}) END,
       "unreadCount" = ${unreadCount},
-      "lastMentionSeq" = ${lastMentionSeq}, "updatedAt" = CURRENT_TIMESTAMP
+      "unreadRevision" = ${state.currentUnreadRevision},
+      "updatedAt" = CURRENT_TIMESTAMP
     WHERE "accountId" = ${accountId} AND "threadId" = ${request.threadId}
     RETURNING "lastReadSeq"`);
   if (!result.rows[0])
@@ -199,8 +183,11 @@ export async function initializeHistoryReadPositionInTx(
   localReadHwm: number,
 ): Promise<number> {
   const result = await tryApplyReadPositionInTx(
-    tx, threadLock, accountId,
-    { threadId: threadLock.threadId, localReadHwm }, true,
+    tx,
+    threadLock,
+    accountId,
+    { threadId: threadLock.threadId, localReadHwm },
+    true,
   );
   if (result === undefined)
     throw new Error('Expected read-position projection does not exist');

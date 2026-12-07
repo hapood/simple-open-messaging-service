@@ -160,8 +160,6 @@ export async function resetUserIntentThreadStateInTx(
         ELSE "AccountThreadState"."unreadCount" END,
       "previewSeqs" = CASE WHEN ${options.activate} THEN '{}'::integer[]
         ELSE "AccountThreadState"."previewSeqs" END,
-      "lastMentionSeq" = CASE WHEN ${options.activate} THEN NULL
-        ELSE "AccountThreadState"."lastMentionSeq" END,
       "updatedAt" = CURRENT_TIMESTAMP
     RETURNING "accountId"
   `);

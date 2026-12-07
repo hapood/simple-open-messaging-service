@@ -7,12 +7,15 @@ import {
   account,
   federationFeedState,
   message,
+  messageThread,
+  deletedMessage,
   peerStateFeed,
   profileTable,
   relationshipRequest,
   relationshipIntent,
 } from '../src/database/schema.js';
 import { UserIntentService } from '../src/user/p2p-intent/authored/user-intent.service.js';
+import type { PendingClientStateFeedUpdate } from '../src/client-state-feed/client-state-feed.service.js';
 import {
   ReceivedUserIntentService,
   type ReceivedUserIntentCommand,
@@ -118,6 +121,173 @@ describe('received P2P intent convergence', () => {
     };
     return { local, peer, readFeed, readHead, readIntents, command };
   }
+
+  it('does not restart a local request or announce arrival for a head-only refresh', async () => {
+    const [author, recipient] = await database.db
+      .insert(account)
+      .values([
+        { account: 'head-retry-author', updatedAt: new Date() },
+        { account: 'head-retry-recipient', updatedAt: new Date() },
+      ])
+      .returning();
+    const target = { account: recipient.account, namespaceId: 0, domain: '' };
+    const send = (updates: PendingClientStateFeedUpdate[]) =>
+      database.db.transaction((tx) =>
+        authored.executeInTx(
+          tx,
+          {
+            userId: author.id,
+            target,
+            decision: 'REQUESTED',
+            note: 'original',
+            snapshot: { displayName: 'Recipient', avatar: null },
+          },
+          updates,
+        ),
+      );
+    const readRounds = () =>
+      database.db.query.relationshipRequest.findMany({
+        where: and(
+          eq(relationshipRequest.authorAccount, author.account),
+          eq(relationshipRequest.receiverAccount, recipient.account),
+        ),
+      });
+    const readRecipient = () =>
+      database.db.query.account.findFirst({
+        where: eq(account.id, recipient.id),
+      });
+    const firstUpdates: PendingClientStateFeedUpdate[] = [];
+    await send(firstUpdates);
+    expect(
+      firstUpdates.some((update) => update.kind === 'personal-request-arrival'),
+    ).toBe(true);
+    const rounds = await readRounds();
+    expect(rounds).toHaveLength(1);
+    const requestEndId = (await readRecipient())!.requestEndId;
+    const pair = await findP2PRelationship(database.db, author.id, target);
+    const threadId = pair.pair!.threadId!;
+    await database.db.insert(message).values({
+      threadId,
+      seq: 4,
+      contentType: 'PURE_TEXT',
+      content: JSON.stringify({ text: 'history' }),
+      creatorAccount: author.account,
+      payloadDigest: 'b'.repeat(64),
+    });
+    await database.db
+      .update(messageThread)
+      .set({ curSeq: 4 })
+      .where(eq(messageThread.id, threadId));
+    const retryUpdates: PendingClientStateFeedUpdate[] = [];
+    await send(retryUpdates);
+    expect(
+      retryUpdates.some((update) => update.kind === 'personal-request-arrival'),
+    ).toBe(false);
+    expect((await readRecipient())!.requestEndId).toEqual(requestEndId);
+    expect(await readRounds()).toEqual(rounds);
+    const intent = await database.db.query.relationshipIntent.findFirst({
+      where: and(
+        eq(relationshipIntent.authorAccount, author.account),
+        eq(relationshipIntent.receiverAccount, recipient.account),
+      ),
+    });
+    expect(intent).toMatchObject({ requestId: rounds[0].id, messageEndSeq: 4 });
+  });
+
+  it.each(['repeat', 'accept'] as const)(
+    'persists current local heads on %s without replacing request history or remote heads',
+    async (action) => {
+      const { local, peer, readFeed, readIntents, command } = await pending(
+        `heads-${action}`,
+      );
+      const before = (await readIntents()).find(
+        (row) => row.authorNamespaceId === 0,
+      )!;
+      const pair = await findP2PRelationship(database.db, local.id, peer);
+      const threadId = pair.pair!.threadId!;
+      await database.db.insert(message).values([
+        {
+          threadId,
+          seq: 4,
+          contentType: 'PURE_TEXT',
+          content: JSON.stringify({ text: 'history' }),
+          creatorAccount: local.account,
+          payloadDigest: 'a'.repeat(64),
+        },
+        {
+          threadId,
+          seq: 8,
+          contentType: 'SYSTEM',
+          content: '{}',
+          creatorAccount: '$system',
+        },
+      ]);
+      await database.db
+        .update(messageThread)
+        .set({ curSeq: 8, tombstoneEndSeq: 3 })
+        .where(eq(messageThread.id, threadId));
+      await database.db.insert(deletedMessage).values({
+        threadId,
+        deletionSeq: 3,
+        messageSeq: 4,
+        type: 'USER_RETRACTION',
+      });
+      if (action === 'repeat') {
+        await database.db.transaction((tx) =>
+          authored.executeInTx(
+            tx,
+            {
+              userId: local.id,
+              target: peer,
+              decision: 'REQUESTED',
+              note: 'replacement must not win',
+              snapshot: { displayName: 'Changed recipient', avatar: null },
+            },
+            [],
+          ),
+        );
+      } else {
+        await database.db.transaction((tx) =>
+          received.applyInTx(
+            tx,
+            {
+              ...command,
+              body: {
+                ...command.body,
+                status: 'ACCEPTED',
+                messageEndSeq: 91,
+                tombstoneEndSeq: 17,
+              },
+            },
+            [],
+            new Set(),
+          ),
+        );
+      }
+      const intents = await readIntents();
+      const ours = intents.find((row) => row.authorNamespaceId === 0)!;
+      expect(ours).toMatchObject({
+        messageEndSeq: 4,
+        tombstoneEndSeq: 3,
+        note: before.note,
+        profileRev: before.profileRev,
+      });
+      expect((await readFeed())?.body).toMatchObject({
+        messageEndSeq: 4,
+        tombstoneEndSeq: 3,
+      });
+      if (action === 'repeat') {
+        expect(ours.statusChangedAt).toEqual(before.statusChangedAt);
+        expect(ours.expiresAt).toEqual(before.expiresAt);
+        expect(ours.requestId).toEqual(before.requestId);
+      } else {
+        expect(ours.status).toBe('ACCEPTED');
+        expect(
+          intents.find((row) => row.authorNamespaceId !== 0),
+        ).toMatchObject({ messageEndSeq: 91, tombstoneEndSeq: 17 });
+      }
+    },
+  );
 
   it('atomically publishes its own new revoke on rejection, without departure effects or terminal echoes', async () => {
     const { local, peer, readFeed, readHead, readIntents, command } =

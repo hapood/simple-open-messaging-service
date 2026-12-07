@@ -41,12 +41,12 @@ function attentionProjection(unreadCount: number): ThreadAttentionProjection {
     threadId: 7,
     lastReadSeq: 0,
     unreadCount,
-    mentionUnread: [],
     lastMessageSeq: unreadCount + 1,
-    lastMessagePreview: String(unreadCount),
+    lastMessagePreview: { kind: 'text' as const, text: String(unreadCount) },
     lastMessageAt: 1,
     lastMessageSenderAccount: 'peer',
     lastMessageSenderNamespaceId: 0,
+    lastMessageSenderProfileRev: 1,
   };
 }
 
@@ -490,13 +490,13 @@ describe('ThreadRepository public projections', () => {
     expect(repo.items()[0].unreadCount).toBe(0);
     expect(repo.items()[0]).toMatchObject({
       lastMessageSeq: 1,
-      lastMessagePreview: '0',
+      lastMessagePreview: { kind: 'text' as const, text: '0' },
     });
     trailing.resolve(attentionProjection(3));
     await vi.waitFor(() => expect(repo.items()[0].unreadCount).toBe(3));
     expect(repo.items()[0]).toMatchObject({
       lastMessageSeq: 4,
-      lastMessagePreview: '3',
+      lastMessagePreview: { kind: 'text' as const, text: '3' },
     });
     expect(webdb.projectThreadAttention).toHaveBeenLastCalledWith(7, {
       account: 'self',
@@ -512,7 +512,7 @@ describe('ThreadRepository public projections', () => {
     expect(repo.items()[0].unreadCount).toBe(3);
     expect(repo.items()[0]).toMatchObject({
       lastMessageSeq: 4,
-      lastMessagePreview: '3',
+      lastMessagePreview: { kind: 'text' as const, text: '3' },
     });
     refresh.resolve(attentionProjection(4));
     await vi.waitFor(() => expect(repo.items()[0].unreadCount).toBe(4));
@@ -531,18 +531,18 @@ describe('ThreadRepository public projections', () => {
     expect(repo.items()[0]).toMatchObject({
       messageEndSeq: 20,
       lastMessageSeq: 1,
-      lastMessagePreview: '0',
+      lastMessagePreview: { kind: 'text' as const, text: '0' },
     });
     pending.resolve({
       ...attentionProjection(0),
       lastMessageSeq: 4,
-      lastMessagePreview: '[Message retracted]',
+      lastMessagePreview: { kind: 'text' as const, text: '[Message retracted]' },
     });
     await vi.waitFor(() =>
       expect(repo.items()[0]).toMatchObject({
         messageEndSeq: 20,
         lastMessageSeq: 4,
-        lastMessagePreview: '[Message retracted]',
+        lastMessagePreview: { kind: 'text' as const, text: '[Message retracted]' },
       }),
     );
     webdb.projectThreadAttention.mockResolvedValueOnce({
@@ -563,7 +563,7 @@ describe('ThreadRepository public projections', () => {
     );
   });
 
-  it('coalesces live notifications with the latest committed snapshot', async () => {
+  it('does not notify for count-only page commits', async () => {
     const { repo, load, commit, webdb } = setup();
     await load();
     const first = deferred<ThreadAttentionProjection>();
@@ -586,13 +586,8 @@ describe('ThreadRepository public projections', () => {
       expect(notify).not.toHaveBeenCalled();
       expect(repo.items()[0].unreadCount).toBe(0);
       trailing.resolve(attentionProjection(2));
-      await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
-      expect(notify.mock.calls[0][0]).toMatchObject([
-        {
-          item: { threadId: 7, unreadCount: 2 },
-          state: { threadFeedId: 3, messageEndSeq: 3 },
-        },
-      ]);
+      await vi.waitFor(() => expect(repo.items()[0].unreadCount).toBe(2));
+      expect(notify).not.toHaveBeenCalled();
     } finally {
       subscription.unsubscribe();
     }

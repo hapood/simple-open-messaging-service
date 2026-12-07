@@ -220,7 +220,7 @@ fn test_thread_snapshot(kind: &str, feed: i64, lifecycle: &str) -> serde_json::V
         "profileAccount":account,"profileRev":3,
         "alias":null,"messageEndSeq":0,        "joinRequestEndFeedId":0,"joinRequestReadFeedId":-1,
         "groupInviteEndFeedId":0,"lastReadSeq":0,"announcementReadFeedId":0,
-        "unreadCount":0,"lastMentionSeq":null,"previews":[],
+        "unreadCount":0,"previews":[],
     })
 }
 
@@ -242,13 +242,13 @@ fn commit_test_thread_state(conn: &mut Connection, body: &serde_json::Value) {
 fn native_thread_state_restores_history_and_ignores_old_snapshots() {
     let mut conn = profile_cache_db();
     commit_test_thread_state(&mut conn, &test_thread_snapshot("P2P", 5, "ACTIVE"));
-    conn.execute("UPDATE threads SET unread_count=4 WHERE thread_id=52", [])
+    conn.execute("UPDATE threads SET server_unread_count=4 WHERE thread_id=52", [])
         .unwrap();
     let mut current = test_thread_snapshot("P2P", 6, "READ_ONLY");
     current["previews"] = serde_json::json!([{
         "seq": 1, "createdAt": "1970-01-01T00:00:00.900Z",
         "sender": {"account":"bob", "profileNamespaceId":0, "profileRev":3},
-        "status":"LIVE", "text":"Latest preview",
+        "status":"LIVE", "presentation":{"kind":"text","text":"Latest preview"},
     }]);
     commit_test_thread_state(&mut conn, &current);
     let mut stale = test_thread_snapshot("P2P", 5, "ACTIVE");
@@ -265,20 +265,20 @@ fn native_thread_state_restores_history_and_ignores_old_snapshots() {
     assert_eq!(thread["profileRev"], 3);
     assert_eq!(thread["blocked"], true);
     assert_eq!(thread["lastMessageAt"], 900);
-    assert_eq!(thread["lastMessagePreview"], "Latest preview");
+    assert_eq!(thread["lastMessagePreview"], serde_json::json!({"kind":"text","text":"Latest preview"}));
     assert_eq!(thread["lastMessageSenderAccount"], "bob");
     assert_eq!(thread["lastMessageSenderNamespaceId"], 0);
-    assert_eq!(thread["unreadCount"], 4);
-    for (status, text) in [
+    assert_eq!(thread["unreadCount"], 0);
+    for (status, _text) in [
         ("USER_RETRACTION", "[Message retracted]"),
         ("MODERATION_REMOVAL", "[Message removed by administrator]"),
     ] {
-        conn.execute("UPDATE thread_previews SET status=?1,text=NULL", [status])
+        conn.execute("UPDATE thread_previews SET status=?1,presentation=NULL", [status])
             .unwrap();
         let item = super::client_state::read_threads(&conn, 1)
             .unwrap()
             .remove(0);
-        assert_eq!(item["lastMessagePreview"], text);
+        assert!(item["lastMessagePreview"].is_null());
         assert_eq!(item["lastMessageAt"], 900);
     }
     conn.execute("DELETE FROM thread_previews", []).unwrap();
@@ -624,7 +624,7 @@ fn deleting_a_thread_clears_its_state_preview_and_meta_together() {
     snapshot["previews"] = serde_json::json!([{
         "seq": 2, "createdAt": "2026-01-01T00:00:00Z",
         "sender": {"account":"bob","profileNamespaceId":0,"profileRev":1},
-        "status":"LIVE", "text":"hello"
+        "status":"LIVE", "presentation":{"kind":"text","text":"hello"}
     }]);
     commit_test_thread_state(&mut conn, &snapshot);
     super::client_state::delete_thread(&mut conn, 1, 52).unwrap();
@@ -884,7 +884,7 @@ fn native_group_meta_preserves_member_addresses_and_commits_cursor() {
         "profileAccount":"!mirror","profileRev":0,
         "alias":null,"messageEndSeq":0,        "joinRequestEndFeedId":0,"joinRequestReadFeedId":-1,
         "groupInviteEndFeedId":0,"lastReadSeq":0,"announcementReadFeedId":0,
-        "unreadCount":0,"lastMentionSeq":null,"previews":[],
+        "unreadCount":0,"previews":[],
     });
     let tx = conn.transaction().unwrap();
     let mirror: super::attention::ThreadFeedSnapshot =

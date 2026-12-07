@@ -1,1 +1,1 @@
-export const THREAD_PREVIEW_LIMIT = 3;
+export const THREAD_PREVIEW_LIMIT = 1;

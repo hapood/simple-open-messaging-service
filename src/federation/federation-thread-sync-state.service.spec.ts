@@ -1,5 +1,10 @@
 import { Logger } from '@nestjs/common';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { enqueueCurrentThreadFanoutsInTx } from '../message/thread-fanout-task.js';
+vi.mock('../message/thread-fanout-task.js', () => ({
+  enqueueCurrentThreadFanoutsInTx: vi.fn().mockResolvedValue(undefined),
+}));
+beforeEach(() => vi.mocked(enqueueCurrentThreadFanoutsInTx).mockClear());
 vi.mock('../common/locks/thread-content-lock.js', () => ({
   lockThreadContentInTx: vi.fn().mockResolvedValue(true),
   requireThreadContentLockInTx: vi.fn(
@@ -533,7 +538,9 @@ describe('FederationThreadSyncStateService reverse closure commit', () => {
     const deleteWhere = vi.fn().mockResolvedValue(undefined);
     const remove = vi.fn().mockReturnValue({ where: deleteWhere });
     const update = vi.fn().mockReturnValue({
-      set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }),
+      set: vi
+        .fn()
+        .mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }),
     });
     const writeMessages = vi.fn().mockResolvedValue(undefined);
 
@@ -556,6 +563,13 @@ describe('FederationThreadSyncStateService reverse closure commit', () => {
 
     expect(writeMessages).toHaveBeenCalledOnce();
     expect(remove).toHaveBeenCalledWith(federationThreadHistoryGap);
+    expect(enqueueCurrentThreadFanoutsInTx).toHaveBeenCalledOnce();
+    expect(deleteWhere.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(enqueueCurrentThreadFanoutsInTx).mock.invocationCallOrder[0],
+    );
+    expect(writeMessages.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(enqueueCurrentThreadFanoutsInTx).mock.invocationCallOrder[0],
+    );
   });
 
   it('skips messages with no matching gap when already processed or a gap exists to the right', async () => {
@@ -586,7 +600,9 @@ describe('FederationThreadSyncStateService reverse closure commit', () => {
       .fn()
       .mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) });
     const update = vi.fn().mockReturnValue({
-      set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }),
+      set: vi
+        .fn()
+        .mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }),
     });
     const observed: Array<number | null> = [];
     const writeMessages = vi.fn(async (_lock, resolveOffset) => {
@@ -625,7 +641,9 @@ describe('FederationThreadSyncStateService reverse closure commit', () => {
     const values = vi.fn().mockReturnValue({ onConflictDoUpdate });
     const insert = vi.fn().mockReturnValue({ values });
     const update = vi.fn().mockReturnValue({
-      set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }),
+      set: vi
+        .fn()
+        .mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }),
     });
     const observed: Array<number | null> = [];
     const writeMessages = vi.fn(async (_lock, resolveOffset) => {
@@ -661,7 +679,9 @@ describe('FederationThreadSyncStateService reverse closure commit', () => {
   });
 
   it('fails the batch when a message falls in an unrecoverable gap', async () => {
-    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
     const execute = vi
       .fn()
       .mockResolvedValueOnce({ rows: [{ authorizationEpoch: 7, curSeq: 200 }] })
@@ -725,6 +745,10 @@ describe('FederationThreadSyncStateService reverse closure commit', () => {
 
     expect(intervals).toEqual([{ left: 0, right: 40 }]);
     expect(update).toHaveBeenCalledWith(federationThreadSyncState);
+    expect(enqueueCurrentThreadFanoutsInTx).toHaveBeenCalledOnce();
+    expect(where.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(enqueueCurrentThreadFanoutsInTx).mock.invocationCallOrder[0],
+    );
   });
 });
 

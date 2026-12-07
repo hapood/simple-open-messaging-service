@@ -64,12 +64,6 @@
               [style]="{ width: '14px', height: '14px' }"
             />
           </span>
-        } @else {
-          <span
-            class="thread-status-icon thread-status-icon--mention"
-            [title]="'threadList.mentionedYou' | transloco"
-            >&#64;</span
-          >
         }
       </ng-template>
       <app-motion-rail
@@ -122,7 +116,7 @@
             [interactive]="false"
             [identity]="item.threadId"
             [suppressed]="active()"
-            [bio]="preview()"
+            [bio]="senderPreview()"
             [messageCount]="messageCount()"
             [uploadCount]="uploadCount()"
             [failedCount]="failedCount()"
@@ -132,9 +126,10 @@
       }
       <app-unread-count
         class="unread-badge"
-        [class.visible]="unreadCount() > 0"
+        #unreadBadge
+        [class.visible]="unreadCount() !== 0"
         [muted]="item.muted"
-        [value]="unreadCount() >= 100 ? '99+' : unreadCount()"
+        [value]="unreadCount()"
         aria-hidden="true"
       />
     </span>

@@ -16,6 +16,8 @@ import { dataDirectory } from '../common/data-directory.js';
 
 vi.mock('../common/data-directory.js', () => ({
   dataDirectory: vi.fn(),
+  configDirectory: (...segments: string[]) =>
+    join('/tmp/opencode/garbage-test-config', ...segments),
 }));
 
 const tmpKey = '00000000-0000-4000-8000-000000000001';

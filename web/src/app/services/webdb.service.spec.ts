@@ -5,7 +5,6 @@ import { deleteDB, openDB } from 'idb';
 import { createMessageDeletionMarker } from '../../../../shared/message-tomb';
 import {
   advanceLocalAttentionRead,
-  attentionCountRange,
   attentionSnapshot,
   mergeThreadAttention,
   projectThreadAttention,
@@ -146,7 +145,6 @@ describe('WebdbService', () => {
         groupInviteEndFeedId: 0,
         lastReadSeq: 100,
         unreadCount: 8,
-        lastMentionSeq: 104,
         announcementReadFeedId: 0,
         previews: [],
       };
@@ -179,7 +177,6 @@ describe('WebdbService', () => {
           groupInviteEndFeedId: 0,
           lastReadSeq: 0,
           unreadCount: 0,
-          lastMentionSeq: null,
           previews: [],
           announcementReadFeedId: 0,
         },
@@ -210,7 +207,6 @@ describe('WebdbService', () => {
         lastReadSeq: 110,
         announcementReadFeedId: 0,
         unreadCount: 2,
-        lastMentionSeq: null,
         previews: [],
       };
       await webdb.mergeThreadStates(
@@ -253,7 +249,6 @@ describe('WebdbService', () => {
         groupInviteEndFeedId: 0,
         lastReadSeq: 100,
         unreadCount: 8,
-        lastMentionSeq: null,
         announcementReadFeedId: 0,
         previews: [],
       };
@@ -312,13 +307,12 @@ describe('WebdbService', () => {
         groupInviteEndFeedId: 0,
         lastReadSeq: 100,
         unreadCount: 8,
-        lastMentionSeq: null,
         announcementReadFeedId: 0,
         previews: [],
       };
       await expect(
         webdb.mergeThreadStates(
-          [snapshot, { ...snapshot, threadId: 8, unreadCount: -1 }],
+          [snapshot, { ...snapshot, threadId: 8, unreadCount: -2 }],
           1,
         ),
       ).rejects.toThrow('unread count');
@@ -777,7 +771,6 @@ describe('WebdbService', () => {
         lastReadSeq: 0,
         unreadCount: 6,
         announcementReadFeedId: 0,
-        lastMentionSeq: 3,
       };
       let state = advanceLocalAttentionRead(
         mergeThreadAttention(undefined, snapshot),
@@ -789,17 +782,9 @@ describe('WebdbService', () => {
         { ...snapshot, threadFeedId: 3 },
       ]) {
         state = mergeThreadAttention(state, incoming);
-        const range = attentionCountRange(state)!;
-        const count = await webdb.countUnreadMessageSlots(
-          range.threadId,
-          range.afterSeq,
-          range.throughSeq,
-          owner,
-        );
-        expect(projectThreadAttention(state, count)).toMatchObject({
+        expect(projectThreadAttention(state)).toMatchObject({
           lastReadSeq: 3,
           unreadCount: 5,
-          hasUnreadMention: false,
         });
       }
       await webdb.putCachedMessages([{ ...base, seq: 7 }]);
@@ -1454,7 +1439,6 @@ describe('WebdbService', () => {
         lastReadSeq: 3,
         announcementReadFeedId: 0,
         unreadCount: 5,
-        lastMentionSeq: null,
         previews: [],
       };
       const delivered: unknown[] = [];

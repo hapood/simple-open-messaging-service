@@ -241,7 +241,7 @@ describe('mention target resolution across group authority modes', () => {
           senderId,
           mirrorThreadId,
         );
-        expect(state.selfMentionNamespaceId).toBe(assigned);
+        expect(state).not.toHaveProperty('selfMentionNamespaceId');
       });
       const feed = await new ThreadFeedService(database).queryThreadFeedDelta(
         senderId,
@@ -278,20 +278,16 @@ describe('mention target resolution across group authority modes', () => {
           }),
         ),
       );
-      const previous = await ThreadFeedHeadWriter.readStateInTx(
-        tx,
-        senderId,
-        mirrorThreadId,
-      );
+      // Mention content is preserved but has no separate unread-attention policy.
       expect(
-        await ThreadFeedHeadWriter.resolveMentionInTx(
+        await ThreadFeedHeadWriter.recountInTx(
           tx,
           senderId,
           mirrorThreadId,
-          previous,
-          { lastReadSeq: 0, messageEndSeq: 2 },
+          0,
+          2,
         ),
-      ).toBe(1);
+      ).toBe(2);
       await tx.delete(message).where(eq(message.threadId, mirrorThreadId));
     });
   });
@@ -308,7 +304,7 @@ describe('mention target resolution across group authority modes', () => {
         senderId,
         authorityThreadId,
       );
-      expect(state.selfMentionNamespaceId).toBe(0);
+      expect(state).not.toHaveProperty('selfMentionNamespaceId');
       await tx
         .delete(accountThreadState)
         .where(eq(accountThreadState.threadId, authorityThreadId));

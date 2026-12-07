@@ -55,6 +55,6 @@ describe('database preview lifecycle', () => {
   });
 
   it('uses the fixed server preview capacity', () => {
-    expect(THREAD_PREVIEW_LIMIT).toBe(3);
+    expect(THREAD_PREVIEW_LIMIT).toBe(1);
   });
 });

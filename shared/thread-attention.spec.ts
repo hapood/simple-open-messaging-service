@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   advanceLocalAttentionRead,
-  attentionCountRange,
+  decodeUnreadCount,
   mergeThreadAttention,
   projectThreadAttention,
+  threadNotificationChanged,
+  threadNotificationAlerts,
   type ThreadFeedSnapshot,
 } from './thread-attention.js';
 
@@ -28,179 +30,126 @@ const snapshot: ThreadFeedSnapshot = {
   announcementReadFeedId: 0,
   lastReadSeq: 100,
   unreadCount: 8,
-  lastMentionSeq: 104,
 };
-const initial = () => mergeThreadAttention(undefined, snapshot);
 
-describe('shared attention reconciliation', () => {
-  it('rejects missing or invalid viewer mention namespace instead of applying a fallback', () => {
-    for (const value of [undefined, -1, '12']) {
+describe('server-owned gap-aware attention', () => {
+  it('accepts only the syncing sentinel or exact nonnegative integer counts', () => {
+    expect(decodeUnreadCount(-1)).toEqual({ kind: 'syncing' });
+    expect(decodeUnreadCount(10000)).toEqual({ kind: 'known', count: 10000 });
+    for (const count of [-2, -0.5, NaN, Infinity, 2147483648])
       expect(() =>
-        mergeThreadAttention(undefined, {
-          ...snapshot,
-          selfMentionNamespaceId: value,
-        } as unknown as ThreadFeedSnapshot),
-      ).toThrow('Invalid thread structure');
+        mergeThreadAttention(undefined, { ...snapshot, unreadCount: count }),
+      ).toThrow();
+  });
+  it('preserves local progress without optimistic arithmetic, including unknown counts', () => {
+    for (const unreadCount of [-1, 0, 8, 10000]) {
+      const state = advanceLocalAttentionRead(
+        mergeThreadAttention(undefined, { ...snapshot, unreadCount }),
+        250,
+      );
+      expect(projectThreadAttention(state)).toMatchObject({
+        unreadCount,
+        lastReadSeq: 250,
+      });
+      const next = mergeThreadAttention(state, {
+        ...snapshot,
+        unreadCount,
+        threadFeedId: 2,
+        lastReadSeq: 240,
+      });
+      expect(next.localReadSeq).toBe(250);
+      expect(projectThreadAttention(next).unreadCount).toBe(unreadCount);
     }
-    expect(initial().selfMentionNamespaceId).toBeNull();
   });
-  it('rejects missing announcement coordinates', () => {
-    const missing = { ...snapshot } as Record<string, unknown>;
-    delete missing['announcementReadFeedId'];
-    expect(() =>
-      mergeThreadAttention(undefined, missing as unknown as ThreadFeedSnapshot),
-    ).toThrow('announcement read position');
-  });
-  it('bounds corrections by the published message head, even when local history is newer', () => {
-    const state = advanceLocalAttentionRead(initial(), 250);
-    expect(attentionCountRange(state)).toEqual({
-      threadId: 7,
-      afterSeq: 100,
-      throughSeq: 200,
-    });
-    const beyond = mergeThreadAttention(state, {
+  it('rejects stale snapshots even at the same content head', () => {
+    const state = mergeThreadAttention(undefined, {
       ...snapshot,
-      threadFeedId: 2,
-      lastReadSeq: 240,
+      threadFeedId: 3,
+      unreadCount: -1,
     });
-    expect(attentionCountRange(beyond)).toEqual({
-      threadId: 7,
-      afterSeq: 200,
-      throughSeq: 200,
-    });
-    expect(projectThreadAttention(beyond, 0)?.lastReadSeq).toBe(250);
-  });
-  it('initializes the local position only once', () => {
-    const state = initial();
-    expect(state).toEqual({
-      ...snapshot,
-      localReadSeq: 100,
-    });
-    expect(projectThreadAttention(state, 0)).toMatchObject({
-      unreadCount: 8,
-      hasUnreadMention: true,
-    });
-  });
-  it('subtracts known message-slot count rather than seq distance', () => {
-    const state = advanceLocalAttentionRead(initial(), 105);
-    expect(attentionCountRange(state)).toEqual({
-      threadId: 7,
-      afterSeq: 100,
-      throughSeq: 105,
-    });
-    expect(projectThreadAttention(state, 3)).toMatchObject({
-      unreadCount: 5,
-      hasUnreadMention: false,
-    });
-  });
-  it('rebases each newer snapshot without double subtraction', () => {
-    const state = advanceLocalAttentionRead(initial(), 105);
-    const next = mergeThreadAttention(state, {
-      ...snapshot,
-      threadFeedId: 2,
-      messageEndSeq: 200,
-      tombstoneEndSeq: 0,
-      alias: null,
-      groupMetaFeedEndId: null,
-      lastReadSeq: 103,
-      unreadCount: 6,
-    });
-    expect(projectThreadAttention(state, 3)?.unreadCount).toBe(5);
-    expect(projectThreadAttention(next, 1)?.unreadCount).toBe(5);
-    expect(next.localReadSeq).toBe(105);
-  });
-  it('adds messages back when the remote read position is ahead, without overwriting local progress', () => {
-    const state = advanceLocalAttentionRead(initial(), 105);
-    const next = mergeThreadAttention(state, {
-      ...snapshot,
-      threadFeedId: 2,
-      messageEndSeq: 200,
-      tombstoneEndSeq: 0,
-      alias: null,
-      groupMetaFeedEndId: null,
-      lastReadSeq: 110,
-      unreadCount: 2,
-      lastMentionSeq: 108,
-    });
-    expect(next.localReadSeq).toBe(110);
-    expect(projectThreadAttention(next, 0)).toMatchObject({
-      unreadCount: 2,
-      hasUnreadMention: false,
-    });
-  });
-  it('accepts a server rollback by feed ID, not by read seq', () => {
-    const next = mergeThreadAttention(initial(), {
-      ...snapshot,
-      threadFeedId: 2,
-      messageEndSeq: 200,
-      tombstoneEndSeq: 0,
-      alias: null,
-      groupMetaFeedEndId: null,
-      lastReadSeq: 95,
-      unreadCount: 12,
-    });
-    expect(next.localReadSeq).toBe(100);
-    expect(projectThreadAttention(next, 4)?.unreadCount).toBe(8);
-  });
-  it('ignores duplicate and older snapshots even with a greater read position', () => {
-    const state = advanceLocalAttentionRead(initial(), 105);
-    for (const threadFeedId of [1])
-      expect(
-        mergeThreadAttention(state, {
-          ...snapshot,
-          threadFeedId,
-          lastReadSeq: 200,
-        }),
-      ).toBe(state);
-    expect(state.localReadSeq).toBe(105);
-  });
-  it('requires a positive server feed ID before creating local state', () => {
-    expect(() =>
-      mergeThreadAttention(undefined, { ...snapshot, threadFeedId: 0 }),
-    ).toThrow('feed ID');
-  });
-  it('advances local progress independently of the server position and never regresses it', () => {
-    const state = mergeThreadAttention(initial(), {
-      ...snapshot,
-      threadFeedId: 2,
-      messageEndSeq: 200,
-      tombstoneEndSeq: 0,
-      alias: null,
-      groupMetaFeedEndId: null,
-      lastReadSeq: 110,
-    });
-    expect(state.localReadSeq).toBe(110);
-    const next = advanceLocalAttentionRead(state, 105);
-    expect(next).toBe(state);
-    expect(advanceLocalAttentionRead(state, 110)).toBe(state);
-    expect(advanceLocalAttentionRead(state, 104)).toBe(state);
-  });
-  it('clamps only the lower bound and never applies the old 1000 cap', () => {
-    const state = mergeThreadAttention(initial(), {
-      ...snapshot,
-      threadFeedId: 2,
-      unreadCount: 1205,
-    });
-    expect(projectThreadAttention(state, 0)?.unreadCount).toBe(1205);
+    expect(mergeThreadAttention(state, snapshot)).toBe(state);
     expect(
-      projectThreadAttention(advanceLocalAttentionRead(initial(), 120), 10)
-        ?.unreadCount,
-    ).toBe(0);
+      mergeThreadAttention(state, { ...snapshot, threadFeedId: 4 }).unreadCount,
+    ).toBe(8);
   });
-  it('can recompute against changed local deletion facts without changing either position', () => {
-    const state = advanceLocalAttentionRead(initial(), 105);
-    expect(projectThreadAttention(state, 3)?.unreadCount).toBe(5);
-    expect(projectThreadAttention(state, 2)?.unreadCount).toBe(6);
+  it('does not reconcile every count change but reconciles syncing transitions and zero removal', () => {
+    expect(
+      threadNotificationChanged(snapshot, { ...snapshot, unreadCount: 9 }),
+    ).toBe(false);
+    expect(
+      threadNotificationChanged(snapshot, { ...snapshot, unreadCount: -1 }),
+    ).toBe(false);
+    expect(
+      threadNotificationChanged({ ...snapshot, unreadCount: -1 }, snapshot),
+    ).toBe(true);
+    expect(
+      threadNotificationChanged(snapshot, { ...snapshot, unreadCount: 0 }),
+    ).toBe(true);
+    expect(
+      threadNotificationAlerts(
+        { ...snapshot, unreadCount: -1 },
+        snapshot,
+        'live',
+      ),
+    ).toBe(false);
   });
-  it('rejects cross-thread snapshots and invalid interval counts', () => {
-    expect(() =>
-      mergeThreadAttention(initial(), { ...snapshot, threadId: 8 }),
-    ).toThrow('another thread');
-    expect(() => projectThreadAttention(initial(), 1)).toThrow(
-      'interval count',
+  it('reconciles preview invalidation without choosing an older preview or alerting', () => {
+    const preview = {
+      seq: 200,
+      createdAt: '2026-01-01',
+      sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
+      status: 'LIVE' as const,
+      presentation: { kind: 'text' as const, text: 'hello' },
+    };
+    const before = { ...snapshot, previews: [preview] };
+    const next = {
+      ...before,
+      previews: [
+        {
+          ...preview,
+          status: 'USER_RETRACTION' as const,
+          presentation: undefined,
+        },
+      ],
+    };
+    expect(threadNotificationChanged(before, next)).toBe(true);
+    expect(threadNotificationAlerts(before, next, 'live')).toBe(false);
+    expect(
+      threadNotificationAlerts(
+        before,
+        {
+          ...before,
+          messageEndSeq: 201,
+          previews: [{ ...preview, seq: 201 }],
+        },
+        'live',
+      ),
+    ).toBe(true);
+    const recoveredTail = {
+      ...before,
+      messageEndSeq: 201,
+      previews: [{ ...preview, seq: 201 }],
+    };
+    const recovering = { ...before, unreadCount: -1 };
+    expect(threadNotificationChanged(recovering, recoveredTail)).toBe(true);
+    expect(threadNotificationAlerts(recovering, recoveredTail, 'live')).toBe(
+      false,
     );
-    expect(() => advanceLocalAttentionRead(initial(), -1)).toThrow(
-      'local read position',
+    expect(
+      threadNotificationAlerts(undefined, recoveredTail, 'reconstruction'),
+    ).toBe(false);
+    expect(
+      threadNotificationAlerts(null, recoveredTail, 'reconstruction'),
+    ).toBe(false);
+    expect(threadNotificationAlerts(undefined, recoveredTail, 'live')).toBe(
+      true,
     );
+    expect(
+      threadNotificationAlerts(
+        before,
+        { ...recoveredTail, unreadCount: -1 },
+        'live',
+      ),
+    ).toBe(false);
   });
 });

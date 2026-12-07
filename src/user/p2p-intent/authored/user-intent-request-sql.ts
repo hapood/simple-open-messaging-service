@@ -24,6 +24,7 @@ export function userIntentRequestSql(input: UserIntentRequestInput) {
         namespaceId: input.targetNamespaceId,
       },
       threadId: input.threadId,
+      refreshLocalHeads: true,
       status: 'REQUESTED',
       note: input.note,
       statusChangedAt: input.statusChangedAt,

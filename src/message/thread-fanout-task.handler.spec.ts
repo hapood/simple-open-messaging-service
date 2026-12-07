@@ -178,7 +178,7 @@ describe('durable thread fanout handler', () => {
     });
   });
 
-  it('marks only count or preview changes as receipt-bearing SSE hints', async () => {
+  it('marks only synchronization completion or preview changes as receipt-bearing SSE hints', async () => {
     const h = setup();
     h.participants.getActiveParticipantUserIds.mockResolvedValue(
       [1, 2, 3].map((userId) => ({
@@ -192,6 +192,7 @@ describe('durable thread fanout handler', () => {
         {
           userId,
           unreadCountChanged: userId === 2,
+          synchronizationCompleted: userId === 2,
           previewChanged: userId === 3,
         },
       ],

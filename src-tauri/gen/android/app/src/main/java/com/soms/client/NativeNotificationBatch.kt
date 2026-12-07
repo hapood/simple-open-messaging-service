@@ -38,11 +38,11 @@ class NativeNotificationBatch(
             }
             NotifDescriptor(
                 tag = notificationId,
+                remove = remove,
                 title = if (remove) "" else content.getString("title"),
                 body = if (remove) "" else content.getString("body"),
                 publicBody = if (remove) "" else content.getString("publicBody"),
                 count = if (remove) 0 else content.getInt("count"),
-                attention = if (!remove && content.getBoolean("hasUnreadMention")) "mention" else null,
                 silent = remove || content.getBoolean("silent"), messages = messages,
                 target = target.toString(),
                 latestSeq = if (!remove && target.getString("kind") == "thread") {

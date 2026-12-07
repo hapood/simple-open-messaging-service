@@ -11,12 +11,24 @@ import { sql, type SQL } from 'drizzle-orm';
 export function relationshipIntentPromotionSql(params: {
   author: { account: string; namespaceId: number };
   receiver: { account: string; namespaceId: number };
+  /** P2P callers hold the thread lock; never refresh a remote author's heads. */
+  localHeadThreadId?: number;
 }): SQL {
   return sql`
       UPDATE "RelationshipIntent" SET
         status = 'ACCEPTED'::"RelationshipIntentStatus",
         "statusChangedAt" = CURRENT_TIMESTAMP,
         "expiresAt" = NULL,
+        ${
+          params.localHeadThreadId !== undefined &&
+          params.author.namespaceId === 0
+            ? sql`"messageEndSeq" = COALESCE((SELECT MAX(m.seq) FROM "Message" m
+              WHERE m."threadId" = ${params.localHeadThreadId} AND m."contentType" <> 'SYSTEM'), 0),
+            "tombstoneEndSeq" = COALESCE((SELECT MAX(d."deletionSeq") FROM "DeletedMessage" d
+              JOIN "Message" m ON m."threadId" = d."threadId" AND m.seq = d."messageSeq"
+              WHERE d."threadId" = ${params.localHeadThreadId} AND d."publisherNamespaceId" = 0), 0),`
+            : sql``
+        }
         "updatedAt" = CURRENT_TIMESTAMP
       WHERE "authorAccount" = ${params.author.account} AND "authorNamespaceId" = ${params.author.namespaceId}
         AND "receiverAccount" = ${params.receiver.account} AND "receiverNamespaceId" = ${params.receiver.namespaceId}
@@ -39,6 +51,8 @@ export function authoredIntentWriteSql(
     statusChangedAt: Date;
     expiresAt: Date | null;
     requestId?: bigint | null;
+    /** Refresh live P2P heads without starting a new request round. */
+    refreshLocalHeads?: boolean;
     /** Explicit profile revision selected by an authorized revocation command. */
     profileRev?: number;
   } & (
@@ -124,6 +138,10 @@ export function authoredIntentWriteSql(
         "updatedAt" = CURRENT_TIMESTAMP
       WHERE (EXCLUDED.status = 'REQUESTED' AND "RelationshipIntent".status = 'REQUESTED'
            AND "RelationshipIntent"."expiresAt" <= EXCLUDED."statusChangedAt")
+         OR (${params.refreshLocalHeads === true && params.author.namespaceId === 0}
+           AND EXCLUDED.status <> 'REVOKED'
+           AND ("RelationshipIntent"."messageEndSeq" IS DISTINCT FROM EXCLUDED."messageEndSeq"
+             OR "RelationshipIntent"."tombstoneEndSeq" IS DISTINCT FROM EXCLUDED."tombstoneEndSeq"))
          OR "RelationshipIntent".status IS DISTINCT FROM EXCLUDED.status
          OR ("RelationshipIntent".status <> 'REQUESTED' AND "RelationshipIntent".note IS DISTINCT FROM EXCLUDED.note)
          OR ("RelationshipIntent".status <> 'REQUESTED' AND "RelationshipIntent"."expiresAt" IS DISTINCT FROM EXCLUDED."expiresAt")

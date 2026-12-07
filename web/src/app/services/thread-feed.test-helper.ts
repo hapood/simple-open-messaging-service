@@ -46,7 +46,6 @@ export function threadFeedSnapshot(
     announcementReadFeedId: 0,
     lastReadSeq: 0,
     unreadCount: 0,
-    lastMentionSeq: null,
     previews: [],
     ...fields,
   };

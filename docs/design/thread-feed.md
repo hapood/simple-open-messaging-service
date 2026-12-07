@@ -1,5 +1,12 @@
 # Unified Thread Feed
 
+> The unread, mention-attention, preview presentation, and notification sections
+> below describe the preceding implementation. The active replacement contract is
+> [Gap-aware unread projection](gap-aware-unread.md). In particular, clients no
+> longer optimistically correct counts, recoverable unread gaps use `-1`, and
+> unread mention attention is removed. Feed pagination and coordinate separation
+> remain applicable unless explicitly superseded.
+
 The backend unified feed, differential counts, database preview references, and
 client tomb storage/query contract are implemented.
 

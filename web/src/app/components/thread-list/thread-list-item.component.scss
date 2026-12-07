@@ -97,11 +97,6 @@ app-user-identity-label {
   &--warning {
     color: var(--app-warning);
   }
-  &--mention {
-    color: var(--app-action-primary);
-    font-size: 13px;
-    font-weight: 700;
-  }
 }
 .thread-msg {
   flex: 1 1 auto;
@@ -135,14 +130,9 @@ app-user-identity-label {
 }
 .unread-badge {
   flex: 0 0 auto;
-  opacity: 0;
-  transform: scale(0.6);
-  transition:
-    opacity 180ms ease,
-    transform 180ms ease;
+  visibility: hidden;
   &.visible {
-    opacity: 1;
-    transform: scale(1);
+    visibility: visible;
   }
 }
 .pin-corner-badge {

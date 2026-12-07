@@ -168,7 +168,6 @@ import {
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import { namespaceDisplayDomain } from '../../services/profile-namespace-domain';
 import { AppIconType } from '../icon/model';
-import { UnreadCountComponent } from '../unread-count/unread-count.component';
 import {
   PopupType,
   RouteService,
@@ -246,7 +245,6 @@ let nativeComposerContextSequence = Date.now() * 1000;
     ChatboxPopupComponent,
     DemandAvatarComponent,
     SnapshotAvatarComponent,
-    UnreadCountComponent,
     TranslocoModule,
   ],
   templateUrl: './friend-message.component.html',
@@ -515,10 +513,8 @@ export class MessageThreadComponent implements OnDestroy {
   readonly atBottom = this.scrollState.atBottom;
   /** Incoming message signals received while the user is reading history. Cleared only after the viewport
    *  reaches the visible newest zone, not merely the kernel's much wider newer-prefetch threshold. */
-  readonly newMessageCount = this.scrollState.newMessageCount;
   /** The frozen unread boundary is above the visible viewport; shown as the upward counterpart to latest. */
   readonly unreadBoundaryAbove = this.scrollState.unreadBoundaryAbove;
-  readonly newMessageLabel = this.scrollState.newMessageLabel;
   /** True while the kernel fetches the initial batch on a thread open (or re-init on switch). Used only to
    *  keep the empty-thread state hidden until init settles; ChatPane owns the switch-loading spinner. */
   readonly windowJumpState = signal<'idle' | 'loading' | 'missing' | 'failed'>(

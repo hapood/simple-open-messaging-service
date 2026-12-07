@@ -199,6 +199,7 @@ async function enqueueCoalescedThreadTaskInTx<T extends { threadId: number }>(
     const merged = merge(previous, target);
     const updated = await updatePendingTaskInTx(tx, pending.id, {
       payload: { ...merged },
+      checkpoint: {},
     });
     if (updated) return updated.taskId;
   }
@@ -353,6 +354,7 @@ async function yieldCoalescedThreadFanoutInTx<T extends { threadId: number }>(
     .update(durableTask)
     .set({
       payload: { ...merge(target, newer) },
+      checkpoint: {},
     })
     .where(eq(durableTask.id, next.id));
   const updated = await tx
@@ -388,7 +390,7 @@ export async function yieldThreadFanoutInTx(
     DurableTaskType.FAN_OUT_THREAD_CONTENT,
     doneCheckpoint,
     parseThreadFanoutTarget,
-    (newer, current) => newer.messageEndSeq > current.messageEndSeq,
+    () => true,
     (current, newer) => ({
       threadId: current.threadId,
       messageEndSeq: Math.max(current.messageEndSeq, newer.messageEndSeq),

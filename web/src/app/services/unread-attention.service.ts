@@ -46,7 +46,7 @@ export class UnreadAttentionService {
     typeof document !== 'undefined' ? document.title : 'SOMS';
   private readonly focused = inject(ForegroundPresentation).focused;
   private readonly unreadTotal = computed(() =>
-    this.convList.items().reduce((sum, item) => sum + item.unreadCount, 0),
+    this.convList.items().reduce((sum, item) => sum + Math.max(0, item.unreadCount), 0),
   );
   private navigationQueue: Promise<void> = Promise.resolve();
   private readonly browserAdapter?: BrowserNotificationAdapter;

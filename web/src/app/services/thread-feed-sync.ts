@@ -6,7 +6,7 @@ import type {
 } from '../../../../shared/thread-attention';
 import { assertThreadAuthor } from '../../../../shared/thread-author';
 
-const THREAD_FEED_PREVIEW_COUNT = 3;
+const THREAD_FEED_PREVIEW_COUNT = 1;
 
 export interface ThreadFeedSyncResult {
   states: LocalThreadAttention[];

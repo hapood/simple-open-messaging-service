@@ -18,14 +18,13 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('FederationInboundMessageCommitService', () => {
   it.each([true, false])(
-    'fans out only a page advancing the visible tail (tail=%s)',
+    'persists actual rows and leaves post-coverage admission to the round (tail=%s)',
     async (tail) => {
       vi.mocked(enqueueMessageFanoutsInTx).mockClear();
       const writtenSeq = tail ? 99 : 40;
       const tx = {
         execute: vi
           .fn()
-          .mockResolvedValueOnce({ rows: [{ seq: tail ? 40 : 99 }] })
           .mockResolvedValueOnce({ rows: [{ seq: writtenSeq }] })
           .mockResolvedValueOnce({ rows: [] })
           .mockResolvedValueOnce({ rows: [{ seq: 99, tombstoneEndSeq: 7 }] }),
@@ -60,17 +59,7 @@ describe('FederationInboundMessageCommitService', () => {
         kind: 'message',
         message: { seq: writtenSeq, localState: 'READY' },
       });
-      expect(enqueueMessageFanoutsInTx).toHaveBeenCalledTimes(tail ? 1 : 0);
-      if (tail)
-        expect(enqueueMessageFanoutsInTx).toHaveBeenCalledWith(
-          tx,
-          expect.anything(),
-          {
-            threadId: 31,
-            messageEndSeq: 99,
-            tombstoneEndSeq: 7,
-          },
-        );
+      expect(enqueueMessageFanoutsInTx).not.toHaveBeenCalled();
     },
   );
   it.each(['USER_RETRACTION', 'MODERATION_REMOVAL'] as const)(
@@ -134,7 +123,6 @@ describe('FederationInboundMessageCommitService', () => {
     const tx = {
       execute: vi
         .fn()
-        .mockResolvedValueOnce({ rows: [{ seq: 0 }] })
         .mockResolvedValueOnce({ rows: [{ seq: 40 }] })
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [{ seq: 40, tombstoneEndSeq: 0 }] }),
@@ -166,7 +154,7 @@ describe('FederationInboundMessageCommitService', () => {
       messages: [{ item: { seq: 40 } }] as never,
     });
 
-    const query = dialect.sqlToQuery(tx.execute.mock.calls[1]![0] as SQL);
+    const query = dialect.sqlToQuery(tx.execute.mock.calls[0]![0] as SQL);
     expect(query.sql).toContain('staged."publisherNamespaceId"');
     expect(query.params).toContain(22);
   });

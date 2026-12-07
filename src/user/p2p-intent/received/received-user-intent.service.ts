@@ -454,6 +454,9 @@ export class ReceivedUserIntentService {
       (intent.status === 'REQUESTED' &&
         context.localIntent?.status === 'ACCEPTED');
     if (publishConfirmation) {
+      // Under the existing thread lock, persist the same current local heads
+      // that confirmation publication reads. This also covers a retained local
+      // acceptance; never derive or overwrite the remote author's heads here.
       // The wireIntent body carries epoch-millisecond numbers (state feed §4.1),
       // so the timestamp converts in SQL — a raw timestamptz string would
       // fail the peer's envelope validation and freeze its pull cursor.
@@ -465,13 +468,19 @@ export class ReceivedUserIntentService {
           note: string | null;
           statusChangedAt: string;
         }>(sql`
-          SELECT status, "profileNamespaceId", "profileRev", note,
-            floor(extract(epoch FROM "statusChangedAt") * 1000)::bigint AS "statusChangedAt"
-          FROM "RelationshipIntent"
+          UPDATE "RelationshipIntent" SET
+            "messageEndSeq" = COALESCE((SELECT MAX(m.seq) FROM "Message" m
+              WHERE m."threadId" = ${threadId} AND m."contentType" <> 'SYSTEM'), 0),
+            "tombstoneEndSeq" = COALESCE((SELECT MAX(d."deletionSeq") FROM "DeletedMessage" d
+              JOIN "Message" m ON m."threadId" = d."threadId" AND m.seq = d."messageSeq"
+              WHERE d."threadId" = ${threadId} AND d."publisherNamespaceId" = 0), 0),
+            "updatedAt" = CURRENT_TIMESTAMP
           WHERE "authorAccount" = ${context.localUser.account}
-            AND "authorNamespaceId" = ${context.localUser.namespaceId}
+            AND "authorNamespaceId" = 0
             AND "receiverAccount" = ${context.peer.account}
             AND "receiverNamespaceId" = ${context.peer.namespaceId}
+          RETURNING status, "profileNamespaceId", "profileRev", note,
+            floor(extract(epoch FROM "statusChangedAt") * 1000)::bigint AS "statusChangedAt"
         `)
       ).rows;
       if (!ours) throw new Error('local relationship direction disappeared');

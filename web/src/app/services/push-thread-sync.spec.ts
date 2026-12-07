@@ -1,9 +1,13 @@
+import { threadNotificationCopy } from './thread-notification-copy';
 import { WebdbStorage } from './webdb-storage';
 import { prepareTestSessionCache } from './session/session-cache.test-helper';
 import type { SessionCacheDescriptor } from './session/session-identity';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { syncThreadFeed } from './thread-feed-sync';
-import { projectNotificationReconstruction, syncPushThreads } from './push-thread-sync';
+import {
+  projectNotificationReconstruction,
+  syncPushThreads,
+} from './push-thread-sync';
 import type { Message } from './model';
 import {
   attentionSnapshot,
@@ -15,12 +19,7 @@ describe('Push thread-feed synchronization', () => {
   let storage: WebdbStorage;
   let session: SessionCacheDescriptor;
   const userId = 9307;
-  const copy = {
-    lang: 'en',
-    privateBody: 'New message',
-    retracted: '[Retracted]',
-    removed: '[Removed]',
-  };
+  const copy = threadNotificationCopy('en');
   const preferences = { get: async <T>(): Promise<T | undefined> => undefined };
   function snapshot(feed = 1): ThreadFeedSnapshot {
     return {
@@ -41,12 +40,11 @@ describe('Push thread-feed synchronization', () => {
       announcementReadFeedId: 0,
       lastReadSeq: 0,
       unreadCount: 7,
-      lastMentionSeq: 7,
       previews: [5, 6, 7].map((seq) => ({
         seq,
         createdAt: '2026-09-09T00:00:00Z',
         sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
-        text: String(seq),
+        presentation: { kind: 'text' as const, text: String(seq) },
         status:
           seq === 7
             ? 'MODERATION_REMOVAL'
@@ -90,25 +88,39 @@ describe('Push thread-feed synchronization', () => {
 
   it('does not invent a counterpart when the local conversation was removed', async () => {
     vi.spyOn(storage, 'getThreads').mockResolvedValue([]);
-    const result = await syncPushThreads(storage, userId, 1, async () => page(), preferences, copy);
+    const result = await syncPushThreads(
+      storage,
+      userId,
+      1,
+      async () => page(),
+      preferences,
+      copy,
+    );
     expect(result.cursor).toBe(1);
     expect(result.notifications).toEqual([]);
   });
 
-  it('requests three previews, keeps one in the database, and never repeats a consumed target', async () => {
+  it('requests one selected preview, keeps one in the database, and never repeats a consumed target', async () => {
     const request = vi.fn().mockResolvedValue(page());
-    const result = await syncPushThreads(storage, userId, 1, request, preferences, copy);
+    const result = await syncPushThreads(
+      storage,
+      userId,
+      1,
+      request,
+      preferences,
+      copy,
+    );
     expect(result.error).toBeUndefined();
     expect(request).toHaveBeenCalledWith({
       after: 0,
       through: 1,
       take: 100,
-      previewCount: 3,
+      previewCount: 1,
     });
     expect(result.states[0].threadFeedId).toBe(1);
     expect(result.notifications[0]).toMatchObject({
       count: 7,
-      body: '5\n[Retracted]\n[Removed]',
+      body: '7 unread',
     });
     expect(
       attentionSnapshot((await storage.getThreadStates())[0])?.previews?.map(
@@ -116,9 +128,13 @@ describe('Push thread-feed synchronization', () => {
       ),
     ).toEqual([7]);
     const reconstruction = await projectNotificationReconstruction(
-      storage, userId, preferences, copy, await storage.getThreadStates(),
+      storage,
+      userId,
+      preferences,
+      copy,
+      await storage.getThreadStates(),
     );
-    expect(reconstruction[0]).toMatchObject({ count: 7, body: '[Removed]' });
+    expect(reconstruction[0]).toMatchObject({ count: 7, body: '7 unread' });
     request.mockClear();
     expect(
       await syncPushThreads(storage, userId, 1, request, preferences, copy),
@@ -127,7 +143,14 @@ describe('Push thread-feed synchronization', () => {
   });
 
   it('continues after a service-worker push when the page worker starts', async () => {
-    await syncPushThreads(storage, userId, 1, async () => page(), preferences, copy);
+    await syncPushThreads(
+      storage,
+      userId,
+      1,
+      async () => page(),
+      preferences,
+      copy,
+    );
     await storage.close();
     storage = new WebdbStorage(() => null, new SessionLifecycleService());
     storage.bindSessionCache(session);
@@ -142,25 +165,31 @@ describe('Push thread-feed synchronization', () => {
           createdAt: '2026-09-09T00:00:00Z',
           sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
           status: 'LIVE' as const,
-          text: 'next',
+          presentation: { kind: 'text' as const, text: 'next' },
         },
       ],
     };
     const request = vi.fn().mockResolvedValue(page(next));
-    const result = await syncPushThreads(storage, userId, 2, request, preferences, copy);
+    const result = await syncPushThreads(
+      storage,
+      userId,
+      2,
+      request,
+      preferences,
+      copy,
+    );
     expect(request).toHaveBeenCalledWith({
       after: 1,
       through: 2,
       take: 100,
-      previewCount: 3,
+      previewCount: 1,
     });
     expect(result.notifications).toHaveLength(1);
     expect(result.notifications[0].body).toBe('next');
     const repeated = vi.fn();
     expect(
-      (
-        await syncPushThreads(storage, userId, 2, repeated, preferences, copy)
-      ).notifications,
+      (await syncPushThreads(storage, userId, 2, repeated, preferences, copy))
+        .notifications,
     ).toEqual([]);
     expect(repeated).not.toHaveBeenCalled();
   });
@@ -169,16 +198,30 @@ describe('Push thread-feed synchronization', () => {
     const request = vi
       .fn()
       .mockResolvedValue(page({ ...snapshot(), alias: 'Offline label' }));
-    const first = await syncPushThreads(storage, userId, 1, request, preferences, copy);
+    const first = await syncPushThreads(
+      storage,
+      userId,
+      1,
+      request,
+      preferences,
+      copy,
+    );
     expect(first.notifications[0].title).toBe('Offline label');
     request.mockResolvedValue(page({ ...snapshot(2), alias: null }));
-    const cleared = await syncPushThreads(storage, userId, 2, request, preferences, copy);
+    const cleared = await syncPushThreads(
+      storage,
+      userId,
+      2,
+      request,
+      preferences,
+      copy,
+    );
     expect(cleared.cursor).toBe(2);
     expect(cleared.notifications).toEqual([]);
     expect((await storage.getThreads())[0].alias).toBeNull();
   });
 
-  it('rebases the server count using local read progress, excluding deletion markers and own messages', async () => {
+  it('retains server count despite local reads and deletion markers', async () => {
     const message: Message = {
       profileNamespaceId: 1,
       publisherNamespaceId: 0,
@@ -201,7 +244,6 @@ describe('Push thread-feed synchronization', () => {
         messageEndSeq: 2,
         author: { account: 'me', namespaceId: 0 },
         unreadCount: 2,
-        lastMentionSeq: null,
       },
     ]);
     await storage.putCachedMessages([
@@ -227,17 +269,155 @@ describe('Push thread-feed synchronization', () => {
       1,
     );
     await storage.advanceThreadRead(7, 2);
-    const result = await syncPushThreads(storage, userId, 2, async () => page(snapshot(2)), preferences, copy);
+    const result = await syncPushThreads(
+      storage,
+      userId,
+      2,
+      async () => page(snapshot(2)),
+      preferences,
+      copy,
+    );
     expect(result.error).toBeUndefined();
     expect(result.states).toHaveLength(1);
-    expect(result.notifications[0]).toMatchObject({
-      count: 7,
-      attention: 'mention',
-    });
+    expect(result.notifications).toEqual([]);
     expect((await storage.getThreadStates())[0]).toMatchObject({
       localReadSeq: 2,
       unreadCount: 7,
       lastReadSeq: 0,
+    });
+  });
+
+  it('silently reconciles completeness and clears zero without notifying each count change', async () => {
+    await syncPushThreads(
+      storage,
+      userId,
+      1,
+      async () => page(),
+      preferences,
+      copy,
+    );
+    const syncing = await syncPushThreads(
+      storage,
+      userId,
+      2,
+      async () => page({ ...snapshot(2), unreadCount: -1 }),
+      preferences,
+      copy,
+    );
+    expect(syncing.notifications).toEqual([]);
+    const complete = await syncPushThreads(
+      storage,
+      userId,
+      3,
+      async () => page(snapshot(3)),
+      preferences,
+      copy,
+    );
+    expect(complete.notifications[0]).toMatchObject({
+      count: 7,
+      silent: true,
+      updateExistingOnly: true,
+    });
+    const intermediate = await syncPushThreads(
+      storage,
+      userId,
+      4,
+      async () => page({ ...snapshot(4), unreadCount: 8 }),
+      preferences,
+      copy,
+    );
+    expect(intermediate.notifications).toEqual([]);
+    const zero = await syncPushThreads(
+      storage,
+      userId,
+      5,
+      async () => page({ ...snapshot(5), unreadCount: 0 }),
+      preferences,
+      copy,
+    );
+    expect(zero.notifications[0]).toMatchObject({ count: 0, silent: true });
+  });
+
+  it('alerts a new incoming thread but silently reconstructs the same bootstrap state', async () => {
+    const incoming = {
+      ...snapshot(1),
+      previews: [
+        {
+          seq: 7,
+          createdAt: '2026-09-09T00:00:00Z',
+          sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
+          status: 'LIVE' as const,
+          presentation: { kind: 'text' as const, text: 'New conversation' },
+        },
+      ],
+    };
+    const live = await syncPushThreads(
+      storage,
+      userId,
+      1,
+      async () => page(incoming),
+      preferences,
+      copy,
+    );
+    expect(live.notifications[0]).toMatchObject({
+      body: 'New conversation',
+      silent: false,
+      updateExistingOnly: false,
+    });
+    const restored = await projectNotificationReconstruction(
+      storage,
+      userId,
+      preferences,
+      copy,
+      await storage.getThreadStates(),
+    );
+    expect(restored[0]).toMatchObject({
+      body: 'New conversation',
+      silent: true,
+      updateExistingOnly: true,
+    });
+  });
+
+  it('never alerts a recovered tail even when completion changes its preview', async () => {
+    const tail = {
+      ...snapshot(2),
+      messageEndSeq: 8,
+      unreadCount: 8,
+      previews: [
+        {
+          seq: 8,
+          createdAt: '2026-09-09T00:00:00Z',
+          sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
+          status: 'LIVE' as const,
+          presentation: { kind: 'text' as const, text: 'Recovered' },
+        },
+      ],
+    };
+    const bootstrap = await syncPushThreads(
+      storage,
+      userId,
+      1,
+      async () => page({ ...snapshot(1), unreadCount: -1 }),
+      preferences,
+      copy,
+    );
+    expect(bootstrap.notifications[0]).toMatchObject({
+      silent: true,
+      updateExistingOnly: true,
+    });
+    const completion = await syncPushThreads(
+      storage,
+      userId,
+      2,
+      async () => page(tail),
+      preferences,
+      copy,
+    );
+    expect(completion.notifications[0]).toMatchObject({
+      body: 'Recovered',
+      count: 8,
+      silent: true,
+      updateExistingOnly: true,
     });
   });
 
@@ -302,7 +482,14 @@ describe('Push thread-feed synchronization', () => {
       .fn()
       .mockResolvedValueOnce(page(snapshot(), 2))
       .mockRejectedValueOnce(new Error('offline'));
-    const result = await syncPushThreads(storage, userId, 2, request, preferences, copy);
+    const result = await syncPushThreads(
+      storage,
+      userId,
+      2,
+      request,
+      preferences,
+      copy,
+    );
     expect(result).toMatchObject({
       cursor: 1,
       consumed: true,

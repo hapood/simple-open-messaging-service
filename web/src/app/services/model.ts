@@ -1,3 +1,4 @@
+import type { MessagePreviewPresentation } from '../../../../shared/message-preview';
 import type { ThreadStateSnapshot } from '../../../../shared/thread-state';
 import type { components } from './api-types';
 import type { AvatarProfileRef } from './avatar-profile-ref';
@@ -189,14 +190,15 @@ type ConversationItemBase = {
   lastReadSeq?: number | null;
   announcementReadFeedId?: number;
   unreadCount: number;
+  /** Live preview publication only; never inferred from count or bootstrap changes. */
+  unreadCueFeedId?: number;
   // Preview fields are joined from one independent preview record.
   /** Coordinate of the displayed preview; absent only on unprojected items. Never a message head. */
   lastMessageSeq?: number | null;
-  lastMessagePreview?: string | null;
+  lastMessagePreview?: MessagePreviewPresentation | null;
   lastMessageSenderAccount?: string | null;
   lastMessageSenderNamespaceId?: number | null;
-  /** Distinct mention kinds among the server's bounded unread sample. */
-  mentionUnread: Array<'all' | 'me'>;
+  lastMessageSenderProfileRev?: number | null;
   /** Manager-only join-application projection coordinates from the thread head. */
   joinRequestEndFeedId?: number;
   /** -1 disables manager attention; zero is the pre-first-application position. */
@@ -277,7 +279,6 @@ export function createP2PConversation(
     conversationState: 'ACTIVE',
     lastReadSeq: null,
     unreadCount: 0,
-    mentionUnread: [],
     lastMessageSeq: null,
     lastMessagePreview: null,
     lastMessageSenderAccount: null,
@@ -325,7 +326,6 @@ export function createGroupConversation(
     conversationState: 'ACTIVE',
     lastReadSeq: null,
     unreadCount: 0,
-    mentionUnread: [],
     lastMessageSeq: null,
     lastMessagePreview: null,
     lastMessageSenderAccount: null,

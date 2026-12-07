@@ -23,15 +23,11 @@ CREATE TABLE threads (
   group_invite_end_feed_id INTEGER NOT NULL,
   server_last_read_seq INTEGER NOT NULL,
   announcement_read_feed_id INTEGER NOT NULL,
-  server_unread_count INTEGER NOT NULL,
-  last_mention_seq INTEGER,
+  server_unread_count INTEGER NOT NULL CHECK(server_unread_count >= -1),
   local_read_seq INTEGER NOT NULL,
   muted INTEGER NOT NULL DEFAULT 0,
   pinned INTEGER NOT NULL DEFAULT 0,
   pinned_at INTEGER,
-  mention_me INTEGER NOT NULL DEFAULT 0,
-  mention_all INTEGER NOT NULL DEFAULT 0,
-  unread_count INTEGER NOT NULL DEFAULT 0,
   last_read_seq INTEGER,
   role TEXT CHECK(role IN ('OWNER','ADMIN','MEMBER')),
   PRIMARY KEY(user_id,thread_id),
@@ -52,7 +48,7 @@ CREATE TABLE thread_previews (
   sender_namespace_id INTEGER NOT NULL,
   sender_profile_rev INTEGER NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('LIVE', 'USER_RETRACTION', 'MODERATION_REMOVAL')),
-  text TEXT,
+  presentation TEXT,
   PRIMARY KEY (user_id, thread_id),
   FOREIGN KEY (user_id, thread_id) REFERENCES threads(user_id, thread_id)
     ON DELETE CASCADE
@@ -87,14 +83,10 @@ pub(super) fn validate_schema(conn: &Connection) -> Result<(), String> {
         "server_last_read_seq",
         "announcement_read_feed_id",
         "server_unread_count",
-        "last_mention_seq",
         "local_read_seq",
         "muted",
         "pinned",
         "pinned_at",
-        "mention_me",
-        "mention_all",
-        "unread_count",
         "last_read_seq",
         "role",
     ];
@@ -145,10 +137,10 @@ pub(super) fn insert(
           thread_feed_id,conversation_state,blocked,alias,thread_profile_rev,
           join_request_end_feed_id,join_request_read_feed_id,group_invite_end_feed_id,
           server_last_read_seq,announcement_read_feed_id,server_unread_count,
-          last_mention_seq,local_read_seq,
+          local_read_seq,
           role,self_mention_namespace_id,deleted_hwm)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,
-           ?17,?18,?19,?20,0)",
+           ?17,?18,?19,0)",
         params![
             user_id,
             snapshot.thread_id,
@@ -166,7 +158,6 @@ pub(super) fn insert(
             snapshot.last_read_seq,
             snapshot.announcement_read_feed_id,
             snapshot.unread_count,
-            snapshot.last_mention_seq,
             local_read_seq,
             snapshot.role,
             snapshot.self_mention_namespace_id,
@@ -199,19 +190,18 @@ pub(super) fn read(
            preview.seq AS preview_seq,
            preview.created_at AS preview_created_at,muted,pinned,pinned_at,
            CASE preview.status
-             WHEN 'LIVE' THEN COALESCE(preview.text,'')
-             WHEN 'USER_RETRACTION' THEN '[Message retracted]'
-             WHEN 'MODERATION_REMOVAL' THEN '[Message removed by administrator]'
+             WHEN 'LIVE' THEN preview.presentation
            END AS last_message_preview,
+           preview.sender_profile_rev AS last_message_sender_profile_rev,
            preview.sender_account AS last_message_sender_account,
-           preview.sender_namespace_id AS last_message_sender_namespace_id,mention_me,mention_all,
-           unread_count,last_read_seq,role,
+           preview.sender_namespace_id AS last_message_sender_namespace_id,
+           server_unread_count AS unread_count,last_read_seq,role,
            thread_feed_id,conversation_state,blocked,alias,thread_profile_rev,
            targets.message_end_seq,targets.tombstone_end_seq,
            CASE WHEN kind='GROUP' THEN targets.group_meta_feed_end_id ELSE NULL END AS group_meta_feed_end_id,
            join_request_end_feed_id,join_request_read_feed_id,group_invite_end_feed_id,
            server_last_read_seq,announcement_read_feed_id,server_unread_count,
-           last_mention_seq,local_read_seq,self_mention_namespace_id
+           local_read_seq,self_mention_namespace_id
          FROM threads JOIN thread_resource_sync targets
            ON targets.user_id=threads.user_id AND targets.thread_id=threads.thread_id
          LEFT JOIN group_meta meta
@@ -232,10 +222,10 @@ pub(super) fn read(
                 "muted": row.get::<_, bool>("muted")?, "pinned": row.get::<_, bool>("pinned")?,
                 "pinnedAt": row.get::<_, Option<i64>>("pinned_at")?,
                 "lastMessageSeq": row.get::<_, Option<i64>>("preview_seq")?,
-                "lastMessagePreview": row.get::<_, Option<String>>("last_message_preview")?,
+                "lastMessagePreview": row.get::<_, Option<String>>("last_message_preview")?.map(|value| serde_json::from_str::<Value>(&value).map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error)))).transpose()?,
+                "lastMessageSenderProfileRev": row.get::<_, Option<i64>>("last_message_sender_profile_rev")?,
                 "lastMessageSenderAccount": row.get::<_, Option<String>>("last_message_sender_account")?,
                 "lastMessageSenderNamespaceId": row.get::<_, Option<i64>>("last_message_sender_namespace_id")?,
-                "mentionUnread": [],
                 "unreadCount": row.get::<_, i64>("unread_count")?,
                 "lastReadSeq": row.get::<_, Option<i64>>("last_read_seq")?,
                 "role": row.get::<_, Option<String>>("role")?,
@@ -253,14 +243,9 @@ pub(super) fn read(
                 "serverLastReadSeq": row.get::<_, i64>("server_last_read_seq")?,
                 "announcementReadFeedId": row.get::<_, i64>("announcement_read_feed_id")?,
                 "serverUnreadCount": row.get::<_, i64>("server_unread_count")?,
-                "lastMentionSeq": row.get::<_, Option<i64>>("last_mention_seq")?,
                 "localReadSeq": row.get::<_, i64>("local_read_seq")?,
                 "selfMentionNamespaceId": row.get::<_, Option<i64>>("self_mention_namespace_id")?,
             });
-            let mut mentions = Vec::new();
-            if row.get::<_, bool>("mention_me")? { mentions.push("me"); }
-            if row.get::<_, bool>("mention_all")? { mentions.push("all"); }
-            item["mentionUnread"] = serde_json::json!(mentions);
             if kind == "GROUP" {
                 item["meta"] = serde_json::json!({
                     "memberCount": row.get::<_, i64>("group_member_count")?,
@@ -325,8 +310,7 @@ pub(crate) fn insert_test_thread(
         "threadFeedId": 1, "alias": null, "messageEndSeq": 0,
         "joinRequestEndFeedId": 0, "joinRequestReadFeedId": -1,
         "groupInviteEndFeedId": 0, "lastReadSeq": 0,
-        "announcementReadFeedId": 0, "unreadCount": 0, "lastMentionSeq": null,
-        "previews": [],
+        "announcementReadFeedId": 0, "unreadCount": 0, "previews": [],
     }))
     .unwrap();
     insert(conn, user_id, &snapshot, 0).unwrap();
@@ -363,7 +347,7 @@ mod tests {
             "messageEndSeq":4,"joinRequestEndFeedId":0,
             "joinRequestReadFeedId":0,"groupInviteEndFeedId":0,
             "lastReadSeq":0,"announcementReadFeedId":0,
-            "unreadCount":2,"lastMentionSeq":null,"previews":[]
+            "unreadCount":2,"previews":[]
         });
         let snapshot: super::super::attention::ThreadFeedSnapshot =
             serde_json::from_value(input.clone()).unwrap();
@@ -401,14 +385,13 @@ mod tests {
         );
         assert_eq!(restored["meta"]["memberCount"], 2);
         assert_eq!(restored["messageEndSeq"], 4);
-        // Feed facts initialize independently from the derived list counters.
-        // The subsequent attention commit owns their projection.
+        // List counts are exactly the server feed facts.
         assert_eq!(restored["serverUnreadCount"], 2);
-        assert_eq!(restored["unreadCount"], 0);
+        assert_eq!(restored["unreadCount"], 2);
         assert!(restored["lastReadSeq"].is_null());
         assert_eq!(restored["localReadSeq"], 0);
         assert_eq!(restored.get("lastMessageSeq"), Some(&Value::Null));
-        assert_eq!(restored["mentionUnread"], serde_json::json!([]));
+        assert!(restored.get("mentionUnread").is_none());
         assert_eq!(restored["meta"]["announcementFeedId"], Value::Null);
         assert_eq!(restored["meta"]["recoveryAnnouncementFeedId"], Value::Null);
         assert_eq!(restored["profileRev"], 3);

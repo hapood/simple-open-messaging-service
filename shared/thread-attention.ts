@@ -1,3 +1,4 @@
+import type { MessagePreviewPresentation } from './message-preview.js';
 import {
   isThreadStateSnapshot,
   type ThreadStateSnapshot,
@@ -24,7 +25,6 @@ export interface ThreadFeedSnapshot extends ThreadStateSnapshot {
   /** Account-local acknowledgement in the group-meta coordinate space. */
   announcementReadFeedId: number;
   unreadCount: number;
-  lastMentionSeq: number | null;
   previews?: Array<{
     seq: number;
     createdAt: string;
@@ -34,7 +34,7 @@ export interface ThreadFeedSnapshot extends ThreadStateSnapshot {
       profileRev: number;
     };
     status: 'LIVE' | 'USER_RETRACTION' | 'MODERATION_REMOVAL';
-    text?: string;
+    presentation?: MessagePreviewPresentation;
   }>;
 }
 
@@ -81,9 +81,7 @@ export function mergeThreadAttention(
     throw new Error('Invalid attention join request read position');
   coordinate(incoming.lastReadSeq, 'server read position');
   coordinate(incoming.announcementReadFeedId, 'announcement read position');
-  coordinate(incoming.unreadCount, 'unread count');
-  if (incoming.lastMentionSeq !== null)
-    coordinate(incoming.lastMentionSeq, 'mention position', 1);
+  decodeUnreadCount(incoming.unreadCount);
   if (current && current.threadId !== incoming.threadId)
     throw new Error('Attention snapshot belongs to another thread');
   if (current && incoming.threadFeedId <= current.threadFeedId) return current;
@@ -112,63 +110,24 @@ export function advanceLocalAttentionRead(
   };
 }
 
-/** A position may lead the current message head locally; only range
- * calculations clamp it because deletion facts are known only through that
- * head. */
-function boundedReadSeq(position: number, messageEndSeq: number): number {
-  return Math.min(position, messageEndSeq);
+/** Decode the only valid wire sentinel before presentation or aggregation. */
+export type UnreadState =
+  | { kind: 'syncing' }
+  | { kind: 'known'; count: number };
+
+export function decodeUnreadCount(count: number): UnreadState {
+  coordinate(count, 'unread count', -1);
+  return count === -1 ? { kind: 'syncing' } : { kind: 'known', count };
 }
 
-function effectiveReadSeq(current: LocalThreadAttention): number {
-  return Math.max(current.lastReadSeq, current.localReadSeq);
-}
-
-/** Count known eligible message slots between server and local read positions. */
-export function attentionCountRange(current: LocalThreadAttention) {
-  const serverReadSeq = boundedReadSeq(
-    current.lastReadSeq,
-    current.messageEndSeq,
-  );
-  const localReadSeq = boundedReadSeq(
-    current.localReadSeq,
-    current.messageEndSeq,
-  );
-  return {
-    threadId: current.threadId,
-    afterSeq: Math.min(serverReadSeq, localReadSeq),
-    throughSeq: Math.max(serverReadSeq, localReadSeq),
-  };
-}
-
-/** Rebase from the raw server count, never from an already-corrected badge. */
-export function projectThreadAttention(
-  current: LocalThreadAttention,
-  intervalCount: number,
-) {
-  const range = attentionCountRange(current);
-  if (
-    !Number.isInteger(intervalCount) ||
-    intervalCount < 0 ||
-    intervalCount > range.throughSeq - range.afterSeq
-  )
-    throw new Error('Invalid attention interval count');
-  const serverReadSeq = current.lastReadSeq;
-  const localReadSeq = current.localReadSeq;
-  const unreadDelta =
-    localReadSeq > serverReadSeq
-      ? -intervalCount
-      : serverReadSeq > localReadSeq
-        ? intervalCount
-        : 0;
-  const unreadCount = Math.max(0, current.unreadCount + unreadDelta);
-  const readSeq = effectiveReadSeq(current);
+/** Viewport progress never changes the server-owned count. */
+export function projectThreadAttention(current: LocalThreadAttention) {
+  decodeUnreadCount(current.unreadCount);
   return {
     threadId: current.threadId,
     threadFeedId: current.threadFeedId,
-    lastReadSeq: readSeq,
-    unreadCount,
-    hasUnreadMention:
-      current.lastMentionSeq !== null && current.lastMentionSeq > readSeq,
+    lastReadSeq: Math.max(current.lastReadSeq, current.localReadSeq),
+    unreadCount: current.unreadCount,
   };
 }
 
@@ -178,17 +137,51 @@ export type ThreadAliasApplied = Pick<
   'threadId' | 'threadFeedId' | 'alias'
 >;
 
-/** Metadata-only feed revisions must not re-alert existing unread messages. */
+/** Reconcile only preview/completeness transitions and card removal, not each history page. */
 export function threadNotificationChanged(
   previous: ThreadFeedSnapshot | null | undefined,
   next: ThreadFeedSnapshot,
 ): boolean {
   return (
     !previous ||
-    (!previous.blocked && next.blocked) ||
-    previous.messageEndSeq !== next.messageEndSeq ||
-    previous.lastReadSeq !== next.lastReadSeq ||
-    previous.unreadCount !== next.unreadCount ||
-    previous.lastMentionSeq !== next.lastMentionSeq
+    previous.blocked !== next.blocked ||
+    (previous.unreadCount !== 0 && next.unreadCount === 0) ||
+    (previous.unreadCount === -1 && next.unreadCount >= 0) ||
+    JSON.stringify(selectedThreadPreview(previous)) !==
+      JSON.stringify(selectedThreadPreview(next))
+  );
+}
+
+export function selectedThreadPreview(
+  state: Pick<ThreadFeedSnapshot, 'previews'>,
+) {
+  return state.previews?.reduce<
+    NonNullable<ThreadFeedSnapshot['previews']>[number] | undefined
+  >(
+    (latest, preview) =>
+      !latest || preview.seq > latest.seq ? preview : latest,
+    undefined,
+  );
+}
+
+/** Conservative alert admission, not proof of live-source provenance. Feed delivery
+ * alone cannot distinguish a previously unknown historical tail from a live message.
+ * Recovery completion and below-head fills never alert. The caller supplies its
+ * live-consumption or reconstruction context: an absent prior row can also be a
+ * genuinely new incoming conversation, so absence alone must not suppress it. */
+export function threadNotificationAlerts(
+  previous: ThreadFeedSnapshot | null | undefined,
+  next: ThreadFeedSnapshot,
+  context: 'live' | 'reconstruction',
+): boolean {
+  const preview = selectedThreadPreview(next);
+  return (
+    context === 'live' &&
+    previous?.unreadCount !== -1 &&
+    next.unreadCount > 0 &&
+    !next.blocked &&
+    preview?.status === 'LIVE' &&
+    preview.seq > (previous?.messageEndSeq ?? 0) &&
+    preview.seq > next.lastReadSeq
   );
 }

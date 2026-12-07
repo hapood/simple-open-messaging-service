@@ -4548,12 +4548,10 @@ export interface components {
             /** @description Highest displayed group announcement feed coordinate */
             announcementReadFeedId: number;
             /**
-             * @description Exact persisted unread count
+             * @description Committed unread count; -1 means syncing
              * @example 3
              */
             unreadCount: number;
-            /** @description Latest projected surviving mention seq; clients decide whether to display attention */
-            lastMentionSeq: number | null;
         };
         ThreadFeedPageDto: {
             threadFeedEndId: number;
@@ -4564,7 +4562,7 @@ export interface components {
         };
         ThreadFeedQueryDto: {
             /**
-             * @description Number of memory previews, up to 3.
+             * @description Number of selected previews, up to 1.
              * @default 0
              */
             previewCount: number;

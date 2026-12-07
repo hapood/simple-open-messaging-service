@@ -256,14 +256,13 @@ import { TransferSceneComponent } from '../transfer-scene.component';
         </section>
         <section id="threads">
           <h2>Thread item transitions</h2>
-          <code>ThreadListItemComponent · MotionRail · FlipCount</code>
+          <code>ThreadListItemComponent · MotionRail · UnreadCount</code>
           <div class="controls">
-            <button (click)="unread.set(unread() + 1)">New unread</button
+            <button (click)="newUnread()">New unread</button
             ><button (click)="unread.set(0)">Mark read</button>
             <button (click)="toggle('pinned')">Pin / unpin</button
             ><button (click)="toggle('muted')">Mute / unmute</button>
-            <button (click)="mention()">Toggle mention</button
-            ><button (click)="draft.set(!draft())">Draft</button>
+            <button (click)="draft.set(!draft())">Draft</button>
             <button (click)="requests.set(!requests())">Join requests</button>
             <button (click)="sending.set(sending() ? 0 : 3)">
               Sending count
@@ -413,12 +412,12 @@ export class EffectsPageComponent {
     this.thread.update((value) => ({ ...value, [key]: !value[key] }));
     if (key === 'pinned') this.pinToken.update((value) => value + 1);
   }
-  mention() {
+  newUnread() {
+    this.unread.update((value) => Math.max(0, value) + 1);
     this.thread.update((value) => ({
       ...value,
-      mentionUnread: value.mentionUnread.length ? [] : ['me'],
+      unreadCueFeedId: (value.unreadCueFeedId ?? 0) + 1,
     }));
-    this.unread.set(Math.max(1, this.unread()));
   }
   pulse(item: typeof this.sample, preview: HTMLElement) {
     const host = preview.querySelector('app-msg-text-row');

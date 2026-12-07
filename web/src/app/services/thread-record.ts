@@ -1,3 +1,4 @@
+import type { MessagePreviewPresentation } from '../../../../shared/message-preview';
 import type { ThreadResourceTargets } from './thread-resource-sync';
 import type { LocalThreadAttention } from '../../../../shared/thread-attention';
 import type {
@@ -27,7 +28,6 @@ export interface LocalThreadState {
   localReadSeq: number;
   announcementReadFeedId: number;
   unreadCount: number;
-  lastMentionSeq: number | null;
   /** Durable deletion progress, initialized only when this thread is created. */
   deletedHwm: number;
   /** Known history ceiling; null until learned by the message source. */
@@ -35,9 +35,6 @@ export interface LocalThreadState {
   muted: boolean;
   pinned: boolean;
   pinnedAt: number | null;
-  projectedUnreadCount: number;
-  mentionMe: boolean;
-  mentionAll: boolean;
 }
 
 /** Apply only operation-supplied fields to the latest row in the write transaction. */
@@ -99,7 +96,6 @@ export function threadAttentionFields(state: LocalThreadAttention) {
     localReadSeq: state.localReadSeq,
     announcementReadFeedId: state.announcementReadFeedId,
     unreadCount: state.unreadCount,
-    lastMentionSeq: state.lastMentionSeq,
   };
 }
 
@@ -114,9 +110,6 @@ export function createLocalThreadState(
     muted: false,
     pinned: false,
     pinnedAt: null,
-    projectedUnreadCount: 0,
-    mentionMe: false,
-    mentionAll: false,
   };
 }
 
@@ -130,23 +123,20 @@ export interface ThreadPreviewView {
   createdAt: string;
   senderAccount: string;
   senderProfileNamespaceId: number;
+  senderProfileRev: number;
   status: 'LIVE' | 'USER_RETRACTION' | 'MODERATION_REMOVAL';
-  text: string | null;
+  presentation: MessagePreviewPresentation | null;
 }
 
 export function projectThreadPreview(preview: ThreadPreviewView | undefined) {
   return {
     lastMessageSeq: preview?.seq ?? null,
-    lastMessagePreview: preview
-      ? preview.status === 'LIVE'
-        ? (preview.text ?? '')
-        : preview.status === 'USER_RETRACTION'
-          ? '[Message retracted]'
-          : '[Message removed by administrator]'
-      : null,
+    lastMessagePreview:
+      preview?.status === 'LIVE' ? preview.presentation : null,
     lastMessageAt: preview ? Date.parse(preview.createdAt) : null,
     lastMessageSenderAccount: preview?.senderAccount ?? null,
     lastMessageSenderNamespaceId: preview?.senderProfileNamespaceId ?? null,
+    lastMessageSenderProfileRev: preview?.senderProfileRev ?? null,
   };
 }
 
@@ -177,11 +167,7 @@ export function restoreThread(
     conversationState: row.conversationState,
     lastReadSeq: row.localReadSeq,
     announcementReadFeedId: row.announcementReadFeedId,
-    unreadCount: row.projectedUnreadCount,
-    mentionUnread: [
-      ...(row.mentionMe ? ['me' as const] : []),
-      ...(row.mentionAll ? ['all' as const] : []),
-    ],
+    unreadCount: row.unreadCount,
     joinRequestEndFeedId: row.joinRequestEndFeedId,
     joinRequestReadFeedId: row.joinRequestReadFeedId,
     groupInviteEndFeedId: row.groupInviteEndFeedId,

@@ -684,6 +684,7 @@
       "file": "[File]",
       "voice": "[Voice message]",
       "fileGroup": "[File set]",
+      "fileGroupCount": "[File set · {{count}}]",
       "system": "[System message]"
     },
     "mediaCount": {
@@ -711,9 +712,8 @@
     },
     "sendAria": "Send",
     "callAria": "Start voice call",
-    "backUnreadAria": "Back to chats, {{count}} unread messages elsewhere",
+    "backAria": "Back to chats",
     "scrollToLatestAria": "Scroll to latest message",
-    "newMessagesAria": "Scroll to {{count}} new messages",
     "jumpToUnreadAria": "Jump to the first message that was unread on entry",
     "unreadDivider": "Unread messages",
     "serverGapPending": "Some history is temporarily unavailable",
@@ -812,7 +812,7 @@
     "muted": "Muted",
     "pinned": "Pinned",
     "unreadCount": "{{count}} unread",
-    "mentionedYou": "Mentioned you"
+    "syncing": "Syncing…"
   },
   "errors": {
     "removedFromGroup": "You were removed from {{group}}",

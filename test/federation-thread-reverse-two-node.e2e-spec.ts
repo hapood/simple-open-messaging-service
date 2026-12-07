@@ -898,7 +898,6 @@ describe('federation reverse thread rounds (two nodes)', () => {
             tombstoneEndSeq: true,
             unreadCount: true,
             previewSeqs: true,
-            lastMentionSeq: true,
           },
         });
         expect(head).toBeDefined();

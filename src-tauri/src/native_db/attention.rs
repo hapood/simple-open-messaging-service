@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 use super::client_state::{ClientGroupMetaApply, ClientGroupMetaPage};
-use super::messages::{count_unread_message_slots, MessageCountOwner};
+use super::messages::MessageCountOwner;
 use super::{parse_json, spawn_owned_database};
 use crate::login_connection::DatabaseWork;
 use crate::login_request::LoginRequest;
@@ -209,7 +209,7 @@ pub(crate) async fn native_db_set_active_thread(
 
 fn feed_request(cursor: i32, through: i32) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&serde_json::json!({
-        "after": cursor, "through": through, "take": 100, "previewCount": 3,
+        "after": cursor, "through": through, "take": 100, "previewCount": 1,
     }))
     .map_err(|e| format!("encode thread feed request: {e}"))
 }
@@ -1293,7 +1293,7 @@ async fn sync_thread_feed_intent(
             let body = if let Some(through) = through {
                 feed_request(cursor, through)?
             } else {
-                serde_json::to_vec(&serde_json::json!({"after":cursor,"take":100,"previewCount":3}))
+                serde_json::to_vec(&serde_json::json!({"after":cursor,"take":100,"previewCount":1}))
                     .map_err(|e| e.to_string())?
             };
             let response = intent
@@ -1369,7 +1369,7 @@ pub(crate) struct ThreadPreview {
     sender: ThreadPreviewSender,
     status: ThreadPreviewStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
+    presentation: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -1414,8 +1414,6 @@ pub(crate) struct ThreadFeedSnapshot {
     pub(super) last_read_seq: i32,
     pub(super) announcement_read_feed_id: i32,
     pub(super) unread_count: i32,
-    #[serde(deserialize_with = "required_nullable")]
-    pub(super) last_mention_seq: Option<i32>,
     pub(super) previews: Vec<ThreadPreview>,
 }
 
@@ -1433,6 +1431,8 @@ pub(crate) struct LocalThreadAttention {
     /// Transient eligibility from the consumed page; never part of the durable snapshot.
     #[serde(skip)]
     pub(super) notification_changed: bool,
+    #[serde(skip)]
+    pub(super) notification_silent: bool,
     pub(super) thread_id: i32,
     pub(super) server: Option<ThreadFeedSnapshot>,
     pub(super) local_read_seq: Option<i32>,
@@ -1475,7 +1475,32 @@ impl Serialize for LocalThreadAttention {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum UnreadState { Syncing, Known(i32) }
+
+impl UnreadState {
+    pub(super) fn decode(count: i32) -> Result<Self, String> {
+        match count {
+            -1 => Ok(Self::Syncing),
+            0.. => Ok(Self::Known(count)),
+            _ => Err("invalid unread count".into()),
+        }
+    }
+}
+
 fn validate_snapshot(state: &ThreadFeedSnapshot) -> Result<(), String> {
+    UnreadState::decode(state.unread_count)?;
+    for preview in &state.previews {
+        if preview.status == ThreadPreviewStatus::Live {
+            let value = preview.presentation.as_ref().ok_or("live preview missing presentation")?;
+            let kind = value.get("kind").and_then(Value::as_str).ok_or("invalid preview kind")?;
+            if !matches!(kind, "text" | "photo" | "video" | "file" | "voice" | "file-set" | "contact" | "history" | "system" | "call" | "call-missed" | "call-failed" | "call-unreachable" | "call-declined" | "call-cancelled")
+                || (kind == "text" && !value.get("text").is_some_and(Value::is_string))
+                || (kind == "file-set" && !value.get("count").is_some_and(Value::is_u64)) {
+                return Err("invalid preview presentation".into());
+            }
+        }
+    }
     let valid_author = match (state.message_end_seq, &state.author) {
         (0, None) => true,
         (seq, Some(author)) if seq > 0 => {
@@ -1506,8 +1531,7 @@ fn validate_snapshot(state: &ThreadFeedSnapshot) -> Result<(), String> {
         || state.group_invite_end_feed_id < 0
         || state.last_read_seq < 0
         || state.announcement_read_feed_id < 0
-        || state.unread_count < 0
-        || state.last_mention_seq.is_some_and(|seq| seq <= 0)
+        || state.unread_count < -1
     {
         return Err("invalid attention snapshot".into());
     }
@@ -1527,13 +1551,14 @@ pub(super) fn read_state(
                 message_end_seq,
                 join_request_end_feed_id, join_request_read_feed_id,
                 group_invite_end_feed_id, server_last_read_seq, announcement_read_feed_id,
-                server_unread_count, last_mention_seq, local_read_seq, self_mention_namespace_id
+                server_unread_count, local_read_seq, self_mention_namespace_id
          FROM threads JOIN thread_resource_sync targets USING(user_id,thread_id)
          WHERE threads.user_id=?1 AND threads.thread_id=?2",
             params![user_id, thread_id],
             |row| {
                 Ok(LocalThreadAttention {
                     notification_changed: false,
+                    notification_silent: true,
                     thread_id,
                     server: Some(ThreadFeedSnapshot {
                         thread_id,
@@ -1555,7 +1580,6 @@ pub(super) fn read_state(
                         last_read_seq: row.get("server_last_read_seq")?,
                         announcement_read_feed_id: row.get("announcement_read_feed_id")?,
                         unread_count: row.get("server_unread_count")?,
-                        last_mention_seq: row.get("last_mention_seq")?,
                         previews: Vec::new(),
                     }),
                     local_read_seq: Some(row.get("local_read_seq")?),
@@ -1567,6 +1591,7 @@ pub(super) fn read_state(
     let Some(mut state) = state else {
         return Ok(LocalThreadAttention {
             notification_changed: false,
+            notification_silent: true,
             thread_id,
             server: None,
             local_read_seq: None,
@@ -1575,7 +1600,7 @@ pub(super) fn read_state(
     let preview = conn
         .query_row(
             "SELECT seq, created_at, sender_account, sender_namespace_id,
-                sender_profile_rev, status, text
+                sender_profile_rev, status, presentation
          FROM thread_previews WHERE user_id=?1 AND thread_id=?2",
             params![user_id, thread_id],
             |row| {
@@ -1586,13 +1611,13 @@ pub(super) fn read_state(
                     row.get(3)?,
                     row.get(4)?,
                     row.get::<_, String>(5)?,
-                    row.get(6)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| format!("read thread preview: {e}"))?;
-    if let Some((seq, created_at, account, namespace_id, profile_rev, status, text)) = preview {
+    if let Some((seq, created_at, account, namespace_id, profile_rev, status, presentation)) = preview {
         let status = serde_json::from_value(serde_json::Value::String(status))
             .map_err(|e| format!("decode thread preview status: {e}"))?;
         state.server.as_mut().unwrap().previews.push(ThreadPreview {
@@ -1604,7 +1629,7 @@ pub(super) fn read_state(
                 profile_rev,
             },
             status,
-            text,
+            presentation: presentation.map(parse_json).transpose()?,
         });
     }
     Ok(state)
@@ -1630,7 +1655,7 @@ pub(super) fn write_state(
            join_request_end_feed_id=?12,join_request_read_feed_id=?13,
            group_invite_end_feed_id=?14,server_last_read_seq=?15,
            announcement_read_feed_id=?16,server_unread_count=?17,
-           last_mention_seq=?18,local_read_seq=?19,self_mention_namespace_id=?20
+           local_read_seq=?18,self_mention_namespace_id=?19
          WHERE user_id=?1 AND thread_id=?2 AND kind=?4
            AND authority_namespace_id=?5 AND subject_account=?9",
             params![
@@ -1651,7 +1676,6 @@ pub(super) fn write_state(
                 server.last_read_seq,
                 server.announcement_read_feed_id,
                 server.unread_count,
-                server.last_mention_seq,
                 local_read_seq,
                 server.self_mention_namespace_id,
             ],
@@ -1670,14 +1694,14 @@ pub(super) fn write_state(
         conn.execute(
             "INSERT INTO thread_previews (
                user_id, thread_id, seq, created_at, sender_account,
-               sender_namespace_id, sender_profile_rev, status, text
+               sender_namespace_id, sender_profile_rev, status, presentation
              ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
              ON CONFLICT(user_id,thread_id) DO UPDATE SET
                (seq, created_at, sender_account,
-                sender_namespace_id, sender_profile_rev, status, text) =
+                sender_namespace_id, sender_profile_rev, status, presentation) =
                (excluded.seq, excluded.created_at, excluded.sender_account,
                 excluded.sender_namespace_id,
-                excluded.sender_profile_rev, excluded.status, excluded.text)",
+                excluded.sender_profile_rev, excluded.status, excluded.presentation)",
             params![
                 user_id,
                 state.thread_id,
@@ -1687,7 +1711,7 @@ pub(super) fn write_state(
                 preview.sender.namespace_id,
                 preview.sender.profile_rev,
                 status,
-                preview.text
+                preview.presentation.as_ref().map(Value::to_string)
             ],
         )
         .map_err(|e| format!("write thread preview: {e}"))?;
@@ -1728,20 +1752,30 @@ fn merge_states(
             if state.local_read_seq.is_none() {
                 state.local_read_seq = Some(snapshot.last_read_seq);
             }
-            let notification_changed = state.server.as_ref().is_none_or(|old| {
+            // Live first observations may alert. Reconstruction separately restricts
+            // delivery to observed card instances and forces silent presentation.
+            let notification_silent = snapshot.unread_count == -1 || state.server.as_ref().is_some_and(|old| {
+                old.unread_count == -1
+                    || snapshot.previews.iter().map(|p| p.seq).max() <= old.previews.iter().map(|p| p.seq).max()
+            });
+            let initial_preview = snapshot.unread_count > 0 && snapshot.previews.iter()
+                .max_by_key(|preview| preview.seq)
+                .is_some_and(|preview| preview.status == ThreadPreviewStatus::Live
+                    && preview.seq > snapshot.last_read_seq);
+            let notification_changed = state.server.as_ref().map_or(initial_preview, |old| {
                 // Blocking removes an existing card. Unblocking alone must not replay
                 // historical messages; another message/read change can refresh normally.
                 (!old.blocked && snapshot.blocked)
-                    || old.message_end_seq != snapshot.message_end_seq
-                    || old.last_read_seq != snapshot.last_read_seq
-                    || old.unread_count != snapshot.unread_count
-                    || old.last_mention_seq != snapshot.last_mention_seq
+                    || old.previews.iter().max_by_key(|p| p.seq) != snapshot.previews.iter().max_by_key(|p| p.seq)
+                    || (old.unread_count == -1 && snapshot.unread_count >= 0)
+                    || (old.unread_count != 0 && snapshot.unread_count == 0)
             });
             // The validated snapshot flows to the identity writer directly;
             // no intermediate JSON shape is constructed or reparsed.
             super::client_state::ensure_thread_identity(&tx, user_id, &snapshot)?;
             state.server = Some(snapshot);
             state.notification_changed = notification_changed;
+            state.notification_silent = notification_silent;
             write_state(&tx, user_id, &state)?;
         }
         merged.insert(state.thread_id, state);
@@ -1795,27 +1829,12 @@ pub(crate) struct ThreadAttentionProjection {
     thread_id: i32,
     last_read_seq: i32,
     unread_count: i32,
-    mention_unread: Vec<&'static str>,
     last_message_seq: Option<i32>,
-    last_message_preview: Option<String>,
+    last_message_preview: Option<Value>,
     last_message_at: Option<i64>,
     last_message_sender_account: Option<String>,
     last_message_sender_namespace_id: Option<i32>,
-}
-
-fn attention_count_range(state: &LocalThreadAttention) -> Result<(i32, i32), String> {
-    let server = state.server.as_ref().ok_or("attention snapshot missing")?;
-    let local_read_seq = state
-        .local_read_seq
-        .ok_or("attention read position missing")?;
-    let effective_read_seq = server
-        .message_end_seq
-        .min(server.last_read_seq.max(local_read_seq));
-    let server_read_seq = server.message_end_seq.min(server.last_read_seq);
-    Ok((
-        server_read_seq.min(effective_read_seq),
-        server_read_seq.max(effective_read_seq),
-    ))
+    last_message_sender_profile_rev: Option<i32>,
 }
 
 pub(super) fn preview_timestamp_millis(value: &str) -> Option<i64> {
@@ -1826,50 +1845,31 @@ pub(super) fn preview_timestamp_millis(value: &str) -> Option<i64> {
 
 fn project_thread_attention(
     state: &LocalThreadAttention,
-    interval_count: i64,
 ) -> Result<ThreadAttentionProjection, String> {
     let server = state.server.as_ref().ok_or("attention snapshot missing")?;
     let local_read_seq = state
         .local_read_seq
         .ok_or("attention read position missing")?;
-    let (after_seq, through_seq) = attention_count_range(state)?;
-    if interval_count < 0 || interval_count > i64::from(through_seq - after_seq) {
-        return Err("invalid attention interval count".into());
-    }
-    let effective_read_seq = server
-        .message_end_seq
-        .min(server.last_read_seq.max(local_read_seq));
-    let server_read_seq = server.message_end_seq.min(server.last_read_seq);
-    let unread = if effective_read_seq > server_read_seq {
-        (server.unread_count - interval_count as i32).max(0)
-    } else {
-        server.unread_count.max(0)
-    };
-    let has_mention = server
-        .last_mention_seq
-        .is_some_and(|seq| seq > effective_read_seq);
+    let effective_read_seq = server.message_end_seq.min(server.last_read_seq.max(local_read_seq));
+    let preview = server.previews.iter().max_by_key(|preview| preview.seq);
     Ok(ThreadAttentionProjection {
         thread_id: state.thread_id,
         last_read_seq: effective_read_seq,
-        unread_count: unread,
-        mention_unread: if has_mention { vec!["me"] } else { vec![] },
-        last_message_seq: server.previews.last().map(|preview| preview.seq),
-        last_message_preview: server.previews.last().map(|preview| match preview.status {
-            ThreadPreviewStatus::Live => preview.text.clone().unwrap_or_default(),
-            ThreadPreviewStatus::UserRetraction => "[Message retracted]".into(),
-            ThreadPreviewStatus::ModerationRemoval => "[Message removed by administrator]".into(),
-        }),
+        unread_count: server.unread_count,
+        last_message_sender_profile_rev: preview.map(|preview| preview.sender.profile_rev),
+        last_message_seq: preview.map(|preview| preview.seq),
+        last_message_preview: preview.filter(|p| p.status == ThreadPreviewStatus::Live).and_then(|p| p.presentation.clone()),
         last_message_at: server
             .previews
-            .last()
+            .iter().max_by_key(|preview| preview.seq)
             .and_then(|preview| preview_timestamp_millis(&preview.created_at)),
         last_message_sender_account: server
             .previews
-            .last()
+            .iter().max_by_key(|preview| preview.seq)
             .map(|preview| preview.sender.account.clone()),
         last_message_sender_namespace_id: server
             .previews
-            .last()
+            .iter().max_by_key(|preview| preview.seq)
             .map(|preview| preview.sender.namespace_id),
     })
 }
@@ -1878,7 +1878,7 @@ fn project_attention(
     conn: &mut Connection,
     user_id: i64,
     thread_id: i32,
-    self_identity: &MessageCountOwner,
+    _self_identity: &MessageCountOwner,
 ) -> Result<ThreadAttentionProjection, String> {
     if thread_id <= 0 {
         return Err("invalid local attention projection".into());
@@ -1890,28 +1890,11 @@ fn project_attention(
     if state.server.is_none() {
         return Err("cannot project attention before its feed snapshot".into());
     }
-    let (after_seq, through_seq) = attention_count_range(&state)?;
-    let count = count_unread_message_slots(
-        &tx,
-        user_id,
-        thread_id,
-        after_seq,
-        through_seq,
-        self_identity,
-    )?;
-    let projection = project_thread_attention(&state, count)?;
+    let projection = project_thread_attention(&state)?;
     tx.execute(
-        "UPDATE threads SET unread_count=?3,last_read_seq=?4,mention_me=?5,mention_all=0
-         WHERE user_id=?1 AND thread_id=?2",
-        params![
-            user_id,
-            thread_id,
-            projection.unread_count,
-            projection.last_read_seq,
-            projection.mention_unread.contains(&"me"),
-        ],
-    )
-    .map_err(|e| format!("write attention projection: {e}"))?;
+        "UPDATE threads SET last_read_seq=?3 WHERE user_id=?1 AND thread_id=?2",
+        params![user_id, thread_id, projection.last_read_seq],
+    ).map_err(|e| format!("write read projection: {e}"))?;
     tx.commit()
         .map_err(|e| format!("commit attention projection: {e}"))?;
     Ok(projection)
@@ -2054,7 +2037,7 @@ mod tests {
             assert_eq!(restored["messageEndSeq"], 300);
             for item in [&projected, &restored] {
                 assert_eq!(item["lastMessageSeq"], 4);
-                assert_eq!(item["lastMessagePreview"], expected);
+                assert_eq!(item["lastMessagePreview"], if expected == "message" { serde_json::json!({"kind":"text","text":"message"}) } else { Value::Null });
             }
         }
         next.thread_feed_id = 5;
@@ -2072,12 +2055,65 @@ mod tests {
     }
 
     #[test]
+    fn live_first_observation_can_alert_only_with_an_unread_preview() {
+        let mut conn = db();
+        let mut value = snapshot(1, 0);
+        value.unread_count = 3;
+        value.previews = vec![preview(10)];
+        let merged = merge_states(&mut conn, 1, vec![value], None).unwrap();
+        assert!(merged[0].notification_changed);
+        assert!(!merged[0].notification_silent);
+
+        let mut empty = db();
+        let value = snapshot(1, 0);
+        assert!(!merge_states(&mut empty, 1, vec![value], None).unwrap()[0].notification_changed);
+    }
+
+    #[test]
+    fn syncing_and_count_corrections_preserve_server_authority() {
+        let mut conn = db();
+        let mut value = snapshot(1, 0);
+        value.unread_count = -1;
+        merge_states(&mut conn, 1, vec![value.clone()], None).unwrap();
+        advance_read(&mut conn, 1, 7, 99).unwrap();
+        let state = read_state(&conn, 1, 7).unwrap();
+        assert_eq!(project_thread_attention(&state).unwrap().unread_count, -1);
+        value.thread_feed_id = 2;
+        value.unread_count = 8;
+        let merged = merge_states(&mut conn, 1, vec![value.clone()], None).unwrap();
+        assert!(merged[0].notification_changed);
+        assert!(merged[0].notification_silent);
+        value.thread_feed_id = 3;
+        value.unread_count = 12;
+        assert!(!merge_states(&mut conn, 1, vec![value.clone()], None).unwrap()[0].notification_changed);
+        value.thread_feed_id = 4;
+        value.unread_count = 0;
+        assert!(merge_states(&mut conn, 1, vec![value.clone()], None).unwrap()[0].notification_changed);
+        value.thread_feed_id = 5;
+        value.unread_count = -1;
+        assert!(!merge_states(&mut conn, 1, vec![value.clone()], None).unwrap()[0].notification_changed);
+        value.thread_feed_id = 6;
+        value.unread_count = 3;
+        value.previews = vec![preview(10)];
+        let completed = merge_states(&mut conn, 1, vec![value.clone()], None).unwrap();
+        assert!(completed[0].notification_changed);
+        assert!(completed[0].notification_silent);
+        let projected = serde_json::to_value(project_thread_attention(&completed[0]).unwrap()).unwrap();
+        let restored = super::super::thread_store::read(&conn, 1, 7).unwrap().unwrap();
+        for item in [&projected, &restored] {
+            assert_eq!(item["lastMessageSenderProfileRev"], value.previews[0].sender.profile_rev);
+        }
+        value.unread_count = -2;
+        assert!(validate_snapshot(&value).is_err());
+    }
+
+    #[test]
     fn notification_previews_are_returned_but_only_latest_is_persisted() {
         let mut conn = db();
         let mut snapshot = snapshot(1, 0);
         let mut tomb = preview(9);
         tomb.status = ThreadPreviewStatus::UserRetraction;
-        tomb.text = None;
+        tomb.presentation = None;
         super::super::thread_resource_sync::advance(&conn, 1, 7, 0, 2, "0").unwrap();
         snapshot.last_read_seq = 5;
         snapshot.previews = vec![preview(4), tomb.clone(), preview(6)];
@@ -2089,7 +2125,7 @@ mod tests {
         );
         let persisted: (i32, String, Option<String>) = conn
             .query_row(
-                "SELECT seq, status, text FROM thread_previews WHERE user_id=1 AND thread_id=7",
+                "SELECT seq, status, presentation FROM thread_previews WHERE user_id=1 AND thread_id=7",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -2176,7 +2212,7 @@ mod tests {
         assert_eq!(
             body,
             serde_json::json!({
-                "after": 3, "through": 8, "take": 100, "previewCount": 3,
+                "after": 3, "through": 8, "take": 100, "previewCount": 1,
             })
         );
     }
@@ -2303,7 +2339,7 @@ mod tests {
             "createdAt": "2026-01-01T00:00:00Z",
             "sender": {"account":"peer","profileNamespaceId":0,"profileRev":0},
             "status": "LIVE",
-            "text": "message"
+            "presentation": {"kind":"text","text":"message"}
         }))
         .unwrap()
     }
@@ -2332,7 +2368,6 @@ mod tests {
             last_read_seq: seq,
             announcement_read_feed_id: 0,
             unread_count: 8,
-            last_mention_seq: None,
             previews: vec![],
         }
     }
@@ -2608,11 +2643,10 @@ mod tests {
                     "author": { "account": "bob", "namespaceId": 0 },
                     "joinRequestEndFeedId": 0, "joinRequestReadFeedId": -1,
                     "groupInviteEndFeedId": 0, "lastReadSeq": 0,
-                    "announcementReadFeedId": 0, "unreadCount": 2, "lastMentionSeq": null,
-                    "previews": [{
+                    "announcementReadFeedId": 0, "unreadCount": 2, "previews": [{
                         "seq": 7, "createdAt": "2026-10-15T00:00:00.000Z",
                         "sender": {"account": "bob", "profileNamespaceId": 0, "profileRev": 3},
-                        "status": "LIVE", "text": "hello",
+                        "status": "LIVE", "presentation": {"kind":"text","text":"hello"},
                     }],
                 }],
             },
@@ -2673,7 +2707,7 @@ mod tests {
         feed.previews = vec![serde_json::from_value(serde_json::json!({
             "seq": 1, "createdAt": "2026-01-01T00:00:00Z",
             "sender": {"account": "alice", "profileNamespaceId": 2, "profileRev": 3},
-            "status": "LIVE", "text": "Hello",
+            "status": "LIVE", "presentation": {"kind":"text","text":"Hello"},
         }))
         .unwrap()];
         let wire = serde_json::to_value(&feed).unwrap();
@@ -2741,7 +2775,7 @@ mod tests {
     #[test]
     fn nullable_snapshot_fields_still_must_be_present() {
         let snapshot = serde_json::to_value(snapshot(1, 0)).unwrap();
-        for key in ["alias", "role", "lastMentionSeq"] {
+        for key in ["alias", "role"] {
             let mut missing = snapshot.clone();
             missing.as_object_mut().unwrap().remove(key);
             assert!(
@@ -2781,7 +2815,7 @@ mod tests {
         let mut first = snapshot(1, 0);
         first.alias = Some("Private".into());
         assert!(
-            merge_states(&mut conn, 1, vec![first.clone()], Some(1)).unwrap()[0]
+            !merge_states(&mut conn, 1, vec![first.clone()], Some(1)).unwrap()[0]
                 .notification_changed
         );
         let mut cleared = first.clone();
