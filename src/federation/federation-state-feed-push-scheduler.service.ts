@@ -45,7 +45,8 @@ export class FederationStateFeedPushSchedulerService
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
-    await this.keypair.waitUntilInitialized();
+    await this.keypair.initialize();
+    if (!this.keypair.getStatus().available) return;
     await this.stateFeedPush.pushDomains(
       await this.peerLifecycle.listTrustedPeerDomains(),
     );

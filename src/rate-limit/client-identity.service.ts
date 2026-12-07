@@ -6,17 +6,19 @@ import {
   type NormalizedClientAddress,
 } from './client-address.js';
 import { parseTrustedProxyConfig } from './trusted-proxy.js';
-import { backendSocketPath } from '../common/http-listener.js';
+import { readStartupConfig } from '../common/startup-config.js';
 
 /** Request-facing adapter around the pure address parser. */
 @Injectable()
 export class ClientIdentityService {
   private readonly trustedProxyCidrs: readonly string[];
-  private readonly unixListener = Boolean(backendSocketPath());
+  private readonly unixListener: boolean;
 
   constructor() {
+    const { listener } = readStartupConfig();
+    this.unixListener = listener.socketPath !== null;
     this.trustedProxyCidrs = parseTrustedProxyConfig(
-      process.env.TRUSTED_PROXY_CIDRS,
+      listener.trustedProxyCidrs.join(','),
     ).cidrs;
   }
 

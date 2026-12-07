@@ -70,7 +70,6 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     items: [
       { to: '/dashboard', key: 'dashboard', icon: LayoutDashboard, end: true },
-      { to: '/deployment', key: 'deployment', icon: Rocket, highlight: true },
     ],
   },
   {
@@ -112,6 +111,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     labelKey: 'nav.group.services',
     items: [
+      { to: '/deployment', key: 'deployment', icon: Rocket, highlight: true },
       { to: '/push', key: 'push', icon: Bell },
       { to: '/media', key: 'media', icon: HardDrive },
       { to: '/garbage', key: 'garbage', icon: HardDrive },

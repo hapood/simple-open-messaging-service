@@ -90,6 +90,8 @@ export const AUDIT_ACTIONS = {
     'chunkDigestEnabled',
   ],
   'settings.otp-ttl.save': ['ttlMinutes'],
+  // Never capture the TURN shared secret or arbitrary URL values from unvalidated input.
+  'settings.turn.save': ['ttlSeconds'],
   'diagnostics.gc': [],
   'diagnostics.delete': [],
   'logs.output_level.set': ['level'],

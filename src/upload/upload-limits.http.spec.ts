@@ -77,7 +77,7 @@ describe('upload HTTP limits', () => {
   });
   beforeEach(() => vi.clearAllMocks());
   afterAll(async () => {
-    await app?.close();
+    await app.close();
   });
 
   it('accepts a complete 4 MiB binary chunk despite the 1 MiB global limit', async () => {

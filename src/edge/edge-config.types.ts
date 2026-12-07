@@ -1,3 +1,5 @@
+import type { IdentityDraft } from '../deployment-identity/deployment-identity.types.js';
+
 export type EdgeMode =
   | 'bootstrap'
   | 'standard'
@@ -17,8 +19,8 @@ export type EdgeBootstrapAccess = 'all' | 'loopback';
 
 export interface EdgeTlsConfig {
   mode: EdgeTlsMode;
-  acmeEmail?: string | null;
-  dnsProvider?: EdgeDnsProvider | null;
+  acmeEmail: string | null;
+  dnsProvider: EdgeDnsProvider | null;
 }
 
 export interface EdgeConfig {
@@ -31,16 +33,19 @@ export interface EdgeConfig {
   adminLanOnly: boolean;
   bootstrapPort: number;
   bootstrapAccess: EdgeBootstrapAccess;
-  updatedAt: string;
+  updatedAt: number;
 }
 
 export interface EdgePendingApply {
   applyId: string;
   confirmTokenHash: string;
+  phase: 'loading' | 'awaiting-confirmation' | 'rolling-back';
+  identityDraft: IdentityDraft | null;
+  previousIdentityDomain: string | null;
   config: EdgeConfig;
   previousConfig: EdgeConfig;
-  createdAt: string;
-  deadlineAt: string;
+  createdAt: number;
+  deadlineAt: number;
 }
 
 export interface EdgeApplyResult {
@@ -48,8 +53,8 @@ export interface EdgeApplyResult {
   confirmToken: string;
   config: EdgeConfig;
   previousConfig: EdgeConfig;
-  createdAt: string;
-  deadlineAt: string;
+  createdAt: number;
+  deadlineAt: number;
 }
 
 export interface EdgeDnsCredentialsSummary {
@@ -60,7 +65,7 @@ export interface EdgeDnsCredentialsSummary {
 
 export const DEFAULT_BOOTSTRAP_PORT = 7667;
 
-export function createDefaultEdgeConfig(now = new Date()): EdgeConfig {
+export function createDefaultEdgeConfig(now = Date.now()): EdgeConfig {
   return {
     mode: 'bootstrap',
     webDomain: null,
@@ -75,7 +80,7 @@ export function createDefaultEdgeConfig(now = new Date()): EdgeConfig {
     adminLanOnly: false,
     bootstrapPort: DEFAULT_BOOTSTRAP_PORT,
     bootstrapAccess: 'all',
-    updatedAt: now.toISOString(),
+    updatedAt: now,
   };
 }
 

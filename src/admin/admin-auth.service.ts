@@ -27,7 +27,6 @@ import {
   type WebAuthnCredentialView,
 } from './webauthn.service.js';
 import { type AuthenticationResponseJSON } from '@simplewebauthn/server';
-import { WEBAUTHN_CONFIG } from './webauthn.config.js';
 import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
 import type { AdminPrincipal } from './admin-session.js';
@@ -578,7 +577,7 @@ export class AdminAuthService implements OnModuleInit {
         HttpStatus.OK,
       );
     return {
-      available: WEBAUTHN_CONFIG.available,
+      available: await this.webAuthn.isAvailable(),
       enabled: adminRow.webauthnEnabled,
       credentialCount: await this.webAuthn.countCredentials(adminId),
     };
@@ -981,16 +980,42 @@ export class AdminAuthService implements OnModuleInit {
   ): Promise<void> {
     const hash = await this.passwordHasher.hash(newPassword);
     await this.database.db.transaction(async (tx) => {
-      const [row] = await tx
-        .select({
-          userId: user.id,
-          mustChangePassword: user.mustChangePassword,
-        })
+      const owner = await tx.query.admin.findFirst({
+        where: eq(admin.id, adminId),
+        columns: { userId: true },
+      });
+      const [row] = owner
+        ? await tx
+            .select({
+              userId: user.id,
+              mustChangePassword: user.mustChangePassword,
+            })
+            .from(user)
+            .where(eq(user.id, owner.userId))
+            .for('no key update')
+        : [];
+      // Account -> Admin matches session issuance and operator recovery.
+      const [profile] = await tx
+        .select({ userId: admin.userId })
         .from(admin)
-        .innerJoin(user, eq(user.id, admin.userId))
         .where(eq(admin.id, adminId))
-        .for('no key update')
-        .limit(1);
+        .for('no key update');
+      const session = await tx.query.adminSession.findFirst({
+        where: and(
+          eq(adminSession.id, BigInt(currentSessionId)),
+          eq(adminSession.adminId, adminId),
+          isNull(adminSession.revokedAt),
+          gt(adminSession.expiresAt, new Date()),
+        ),
+      });
+      // A request may have passed its guard before an operator reset revoked it.
+      // Recheck after acquiring the account lock, before changing the password.
+      if (!session || profile?.userId !== row?.userId) {
+        throw new BusinessException(
+          BusinessCode.UNAUTHENTICATED,
+          'session expired',
+        );
+      }
       if (!row) {
         throw new BusinessException(
           BusinessCode.UNAUTHENTICATED,

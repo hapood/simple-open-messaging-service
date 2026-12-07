@@ -1,5 +1,5 @@
 import { Writable } from 'node:stream';
-import { optionalIntEnv } from '../common/env.js';
+import { readStartupConfig } from '../common/startup-config.js';
 
 /**
  * A single structured log record, as the parsed pino JSON line. pino serializes the level as its
@@ -111,7 +111,7 @@ export function atOrAbove(level: string, min: string): boolean {
   return (LEVEL_RANK[level] ?? 0) >= (LEVEL_RANK[min] ?? 0);
 }
 
-const RING_SIZE = optionalIntEnv('LOG_RING_BUFFER_SIZE', 2000);
+const RING_SIZE = readStartupConfig().logging.ringBufferSize;
 
 /** The single process-wide store, referenced by both the pino factory and the Nest provider. */
 export const logStreamStore = new LogStreamStore(RING_SIZE);

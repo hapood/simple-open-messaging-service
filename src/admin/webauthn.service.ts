@@ -19,7 +19,8 @@ import {
 } from '../database/database.service.js';
 import { admin, webAuthnCredential } from '../database/schema.js';
 import { jwtConstants } from '../auth/constants.js';
-import { WEBAUTHN_CONFIG } from './webauthn.config.js';
+import { loadWebAuthnConfig } from './webauthn.config.js';
+import { DeploymentIdentityService } from '../deployment-identity/deployment-identity.service.js';
 import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
 
@@ -69,7 +70,28 @@ export class WebAuthnService {
   constructor(
     private readonly database: DatabaseService,
     private readonly jwtService: JwtService,
+    private readonly deploymentIdentity: DeploymentIdentityService,
   ) {}
+
+  async isAvailable(): Promise<boolean> {
+    return (await this.configuration()).available;
+  }
+
+  private async configuration() {
+    return loadWebAuthnConfig(await this.deploymentIdentity.getOriginInfo());
+  }
+
+  private async requireConfiguration() {
+    const config = await this.configuration();
+    if (!config.available) {
+      throw new BusinessException(
+        BusinessCode.WEBAUTHN_NOT_AVAILABLE,
+        'passkeys require a confirmed HTTPS domain configuration',
+        HttpStatus.OK,
+      );
+    }
+    return config;
+  }
 
   // ── registration (enrollment) ────────────────────────────────────────────────
 
@@ -83,13 +105,14 @@ export class WebAuthnService {
     options: PublicKeyCredentialCreationOptionsJSON;
     pendingToken: string;
   }> {
+    const config = await this.requireConfiguration();
     const existing = await this.database.db.query.webAuthnCredential.findMany({
       where: eq(webAuthnCredential.adminId, adminId),
       columns: { credentialId: true, transports: true },
     });
     const options = await generateRegistrationOptions({
       rpName: 'SOMS Admin',
-      rpID: WEBAUTHN_CONFIG.rpId,
+      rpID: config.rpId,
       // userID is the stable per-RP handle the authenticator keys the credential to; adminId is stable +
       // unique. It is NOT displayed (the authenticator never shows it) and is scoped to this RP.
       userID: Buffer.from(String(adminId)),
@@ -133,6 +156,7 @@ export class WebAuthnService {
     deviceType: string | null;
     backed: boolean;
   }> {
+    const config = await this.requireConfiguration();
     const pending = this.verifyRegPending(pendingToken);
     if (!pending || pending.sub !== adminId) {
       throw new BusinessException(
@@ -146,8 +170,8 @@ export class WebAuthnService {
       verification = await verifyRegistrationResponse({
         response,
         expectedChallenge: pending.challenge,
-        expectedOrigin: WEBAUTHN_CONFIG.allowedOrigins,
-        expectedRPID: [WEBAUTHN_CONFIG.rpId],
+        expectedOrigin: config.allowedOrigins,
+        expectedRPID: [config.rpId],
         requireUserVerification: true,
       });
     } catch {
@@ -215,6 +239,7 @@ export class WebAuthnService {
     options: PublicKeyCredentialRequestOptionsJSON;
     pendingToken: string;
   }> {
+    const config = await this.requireConfiguration();
     const creds = await this.database.db.query.webAuthnCredential.findMany({
       where: eq(webAuthnCredential.adminId, adminId),
       columns: { credentialId: true, transports: true },
@@ -227,7 +252,7 @@ export class WebAuthnService {
       );
     }
     const options = await generateAuthenticationOptions({
-      rpID: WEBAUTHN_CONFIG.rpId,
+      rpID: config.rpId,
       allowCredentials: creds.map((c) => ({
         id: c.credentialId,
         type: 'public-key',
@@ -257,6 +282,8 @@ export class WebAuthnService {
     binding?: string,
     db: Database | DatabaseTransaction = this.database.db,
   ): Promise<{ ok: boolean }> {
+    const config = await this.configuration();
+    if (!config.available) return { ok: false };
     const pending = this.verifyAssertPending(pendingToken);
     if (!pending || pending.sub !== adminId || pending.binding !== binding)
       return { ok: false };
@@ -272,8 +299,8 @@ export class WebAuthnService {
       const verification = await verifyAuthenticationResponse({
         response,
         expectedChallenge: pending.challenge,
-        expectedOrigin: WEBAUTHN_CONFIG.allowedOrigins,
-        expectedRPID: [WEBAUTHN_CONFIG.rpId],
+        expectedOrigin: config.allowedOrigins,
+        expectedRPID: [config.rpId],
         credential: {
           id: response.id,
           publicKey: new Uint8Array(row.publicKey),

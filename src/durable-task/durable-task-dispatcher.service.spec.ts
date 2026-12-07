@@ -4,6 +4,13 @@ import { beginDatabaseRoundTrip } from '../diagnostics/execution-measurement.js'
 import { DurableTaskDispatcherService } from './durable-task-dispatcher.service.js';
 import type { DurableTask } from './durable-task.types.js';
 
+const startup = vi.hoisted(() => ({ sampleRate: 0 }));
+vi.mock('../common/startup-config.js', () => ({
+  readStartupConfig: () => ({
+    diagnostics: { executionSampleRate: startup.sampleRate },
+  }),
+}));
+
 const task = {
   id: 1n,
   kind: 'MUTATION',
@@ -18,6 +25,7 @@ const task = {
   resultCode: null,
   lastError: null,
   createdAt: new Date(),
+  updatedAt: new Date(),
   startedAt: new Date(),
   completedAt: null,
 } satisfies DurableTask;
@@ -57,8 +65,7 @@ describe('DurableTaskDispatcherService', () => {
   });
 
   it('establishes a measured task execution context when sampled', async () => {
-    const previousSampleRate = process.env.EXECUTION_MEASUREMENT_SAMPLE_RATE;
-    process.env.EXECUTION_MEASUREMENT_SAMPLE_RATE = '1';
+    startup.sampleRate = 1;
     const log = vi
       .spyOn(Logger.prototype, 'debug')
       .mockImplementation(() => {});
@@ -86,9 +93,7 @@ describe('DurableTaskDispatcherService', () => {
       );
     } finally {
       log.mockRestore();
-      if (previousSampleRate === undefined)
-        delete process.env.EXECUTION_MEASUREMENT_SAMPLE_RATE;
-      else process.env.EXECUTION_MEASUREMENT_SAMPLE_RATE = previousSampleRate;
+      startup.sampleRate = 0;
     }
   });
 });

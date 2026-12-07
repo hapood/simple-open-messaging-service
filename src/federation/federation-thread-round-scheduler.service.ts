@@ -150,7 +150,8 @@ export class FederationThreadRoundSchedulerService
   }
 
   async onApplicationBootstrap(): Promise<void> {
-    await this.keypair.waitUntilInitialized();
+    await this.keypair.initialize();
+    if (!this.keypair.getStatus().available) return;
     await this.recoverPendingRounds();
     const peers = await this.database.db.query.identityNamespace.findMany({
       where: and(

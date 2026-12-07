@@ -93,6 +93,10 @@ function harness() {
   const quota = { assertCanPullMessages: vi.fn().mockResolvedValue(undefined) };
   const events = new EventEmitter2();
   const runtime = new FederationPeerRuntimeService(events);
+  const keypair = {
+    initialize: vi.fn().mockResolvedValue(undefined),
+    getStatus: vi.fn().mockReturnValue({ available: true }),
+  };
   const scheduler = new FederationThreadRoundSchedulerService(
     database as never,
     states as never,
@@ -103,15 +107,13 @@ function harness() {
     statePull as never,
     denials as never,
     sources as never,
-    {
-      initialize: vi.fn().mockResolvedValue(undefined),
-      waitUntilInitialized: vi.fn().mockResolvedValue(undefined),
-    } as never,
+    keypair as never,
     quota as never,
     runtime,
   );
   return {
     scheduler,
+    keypair,
     runtime,
     quota,
     states,
@@ -130,6 +132,27 @@ function harness() {
 afterEach(() => vi.restoreAllMocks());
 
 describe('FederationThreadRoundSchedulerService', () => {
+  it('skips round recovery and peer drains when the local identity is unavailable', async () => {
+    const h = harness();
+    h.keypair.getStatus.mockReturnValue({ available: false });
+    try {
+      await h.scheduler.onApplicationBootstrap();
+
+      expect(h.keypair.initialize).toHaveBeenCalledOnce();
+      expect(h.keypair.getStatus).toHaveBeenCalledOnce();
+      expect(h.database.db.select).not.toHaveBeenCalled();
+      expect(
+        h.database.db.query.identityNamespace.findMany,
+      ).not.toHaveBeenCalled();
+      expect(h.statePull.pullStateFromPeer).not.toHaveBeenCalled();
+      expect(h.forward.runMessages).not.toHaveBeenCalled();
+      expect(h.forward.runTombstones).not.toHaveBeenCalled();
+      expect(h.reverse.run).not.toHaveBeenCalled();
+    } finally {
+      await h.scheduler.onModuleDestroy();
+    }
+  });
+
   it.each(['P2P', 'GROUP'] as const)(
     'routes ordinary %s message advertisements to reverse and wakes the deletion cutoff',
     async (kind) => {

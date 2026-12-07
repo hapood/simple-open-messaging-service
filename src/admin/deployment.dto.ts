@@ -1,5 +1,7 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsIn,
   IsInt,
@@ -28,6 +30,7 @@ export class BindDeploymentIdentityDto {
   force?: boolean;
 }
 
+// Request-only omissions are normalized to explicit nulls by the controller.
 export class EdgeTlsConfigDto {
   @IsIn(['internal', 'acme-http', 'acme-dns'])
   mode!: EdgeTlsMode;
@@ -86,6 +89,7 @@ export class EdgeDnsCredentialsInputDto {
   values!: Record<string, string>;
 }
 
+// Missing/null credentials retain saved secrets; this is not a resolved config.
 export class ApplyEdgeConfigDto {
   @ValidateNested()
   @Type(() => EdgeConfigInputDto)
@@ -105,4 +109,15 @@ export class ConfirmEdgeApplyDto {
   @IsString()
   @IsNotEmpty()
   confirmToken!: string;
+}
+
+export class PreflightDnsDto {
+  @IsArray()
+  @ArrayMaxSize(5)
+  @IsString({ each: true })
+  domains!: string[];
+
+  @IsOptional()
+  @IsString()
+  identityDomain?: string;
 }

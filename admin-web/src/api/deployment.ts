@@ -1,6 +1,10 @@
 import { request } from './client';
 
-export type EdgeMode = 'bootstrap' | 'standard' | 'single-port' | 'behind-proxy';
+export type EdgeMode =
+  | 'bootstrap'
+  | 'standard'
+  | 'single-port'
+  | 'behind-proxy';
 export type EdgeTlsMode = 'internal' | 'acme-http' | 'acme-dns';
 export type EdgeDnsProvider =
   | 'cloudflare'
@@ -12,8 +16,8 @@ export type EdgeBootstrapAccess = 'all' | 'loopback';
 
 export interface EdgeTlsConfig {
   mode: EdgeTlsMode;
-  acmeEmail?: string | null;
-  dnsProvider?: EdgeDnsProvider | null;
+  acmeEmail: string | null;
+  dnsProvider: EdgeDnsProvider | null;
 }
 
 export interface EdgeConfig {
@@ -26,15 +30,15 @@ export interface EdgeConfig {
   adminLanOnly: boolean;
   bootstrapPort: number;
   bootstrapAccess: EdgeBootstrapAccess;
-  updatedAt: string;
+  updatedAt: number;
 }
 
 export interface EdgePendingApplyView {
   applyId: string;
   config: EdgeConfig;
   previousConfig: EdgeConfig;
-  createdAt: string;
-  deadlineAt: string;
+  createdAt: number;
+  deadlineAt: number;
 }
 
 export interface EdgeApplyResponse extends EdgePendingApplyView {
@@ -94,4 +98,33 @@ export function confirmEdgeApply(body: {
 
 export function rollbackEdgeConfig(): Promise<EdgeConfig> {
   return request<EdgeConfig>('/admin/deployment/edge/rollback', {});
+}
+
+export interface PreflightDnsDomainResult {
+  domain: string;
+  a: string[];
+  aaaa: string[];
+  cname: string[];
+}
+
+export interface PreflightDnsSrvRecord {
+  host: string;
+  port: number;
+  priority: number;
+  weight: number;
+}
+
+export interface PreflightDnsResponse {
+  domains: PreflightDnsDomainResult[];
+  srv: {
+    query: string;
+    records: PreflightDnsSrvRecord[];
+  } | null;
+}
+
+export function preflightDeploymentDns(body: {
+  domains: string[];
+  identityDomain?: string;
+}): Promise<PreflightDnsResponse> {
+  return request<PreflightDnsResponse>('/admin/deployment/preflight-dns', body);
 }

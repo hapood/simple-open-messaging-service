@@ -2,8 +2,6 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import { FederationThreadContentHeadService } from './federation-thread-content-head.service.js';
 
-process.env.SOMS_DOMAIN ??= 'local.test';
-
 function transaction(options?: {
   messageEndSeq?: number | null;
   tombstoneEndSeq?: number;

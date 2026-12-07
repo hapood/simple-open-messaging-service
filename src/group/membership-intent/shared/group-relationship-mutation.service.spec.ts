@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GroupRelationshipMutationService } from './group-relationship-mutation.service.js';
 
-process.env.SOMS_DOMAIN ??= 'chat.example';
-
 function queryResult<T>(value: T) {
   const query: Record<string, unknown> = {};
   for (const method of ['from', 'innerJoin', 'where', 'limit'])

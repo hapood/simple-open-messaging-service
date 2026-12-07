@@ -7,12 +7,12 @@ import { fileURLToPath, URL } from 'node:url';
 
 function automationBuildStatusPlugin(enabled: boolean): Plugin {
   const statusDirectory = resolve(
-    process.env.SOMS_HMR_STATUS_DIR || '/tmp/soms-browser-e2e/status',
+    process.env.FED_LAB_HMR_STATUS_DIR || '/tmp/soms-browser-e2e/status',
   );
   const statusPath = resolve(statusDirectory, 'admin.json');
   let buildId = 0;
   let startedAt = new Date().toISOString();
-  const sessionId = process.env.SOMS_HMR_SESSION_ID || null;
+  const sessionId = process.env.FED_LAB_HMR_SESSION_ID || null;
   let recoveryTimer: ReturnType<typeof setInterval> | undefined;
 
   const writeStatus = (

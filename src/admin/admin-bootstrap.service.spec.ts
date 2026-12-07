@@ -1,4 +1,13 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+
+vi.mock('../auth/password-hasher.service.js', () => ({
+  PasswordHasher: class {
+    hash = vi.fn().mockResolvedValue('hashed-bootstrap-password');
+  },
+}));
 import { AdminBootstrapService } from './admin-bootstrap.service.js';
 import { AdminRole } from '../database/enums.js';
 import { PasswordHasher } from '../auth/password-hasher.service.js';
@@ -64,22 +73,33 @@ function makeService(opts: {
     transaction: async (fn: (tx: typeof database.db) => unknown) =>
       fn(database.db),
   });
-  const svc = new AdminBootstrapService(
-    database as never,
-    new PasswordHasher(),
-  );
-  return { svc, findUnique, userInsert, accountInsert, adminInsert };
+  const passwordHasher = new PasswordHasher();
+  const svc = new AdminBootstrapService(database as never, passwordHasher);
+  return {
+    svc,
+    passwordHasher,
+    findUnique,
+    userInsert,
+    accountInsert,
+    adminInsert,
+  };
 }
 
 describe('AdminBootstrapService', () => {
-  const ORIG = process.env.ADMIN_BOOTSTRAP_PASSWORD;
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'admin-bootstrap-'));
+    mkdirSync(join(root, 'data'));
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    vi.stubEnv('ADMIN_BOOTSTRAP_PASSWORD', 'ignored-environment-password');
+  });
   afterEach(() => {
-    if (ORIG === undefined) delete process.env.ADMIN_BOOTSTRAP_PASSWORD;
-    else process.env.ADMIN_BOOTSTRAP_PASSWORD = ORIG;
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
   });
 
   it('is a no-op when the bootstrap admin already exists (idempotent; no password needed)', async () => {
-    delete process.env.ADMIN_BOOTSTRAP_PASSWORD;
     const { svc, userInsert, accountInsert, adminInsert } = makeService({
       existingUser: { id: 42 },
     });
@@ -89,28 +109,40 @@ describe('AdminBootstrapService', () => {
     expect(adminInsert).not.toHaveBeenCalled();
   });
 
-  it('warns and continues without creating when ADMIN_BOOTSTRAP_PASSWORD is unset', async () => {
-    delete process.env.ADMIN_BOOTSTRAP_PASSWORD;
-    const { svc, userInsert, accountInsert, adminInsert } = makeService({
-      existingUser: null,
-    });
-    const warn = vi.spyOn(
-      (svc as unknown as { logger: { warn: (m: string) => void } }).logger,
-      'warn',
-    );
-    await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
-    expect(userInsert).not.toHaveBeenCalled();
-    expect(accountInsert).not.toHaveBeenCalled();
-    expect(adminInsert).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalled();
-  });
+  it.each(['absent', 'empty'])(
+    'warns and continues when the password file is %s even if the environment password is set',
+    async (kind) => {
+      if (kind === 'empty') {
+        writeFileSync(join(root, 'data', 'admin_bootstrap_password'), '\n');
+      }
+      const { svc, passwordHasher, userInsert, accountInsert, adminInsert } =
+        makeService({
+          existingUser: null,
+        });
+      const warn = vi.spyOn(
+        (svc as unknown as { logger: { warn: (m: string) => void } }).logger,
+        'warn',
+      );
+      await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
+      expect(passwordHasher.hash).not.toHaveBeenCalled();
+      expect(userInsert).not.toHaveBeenCalled();
+      expect(accountInsert).not.toHaveBeenCalled();
+      expect(adminInsert).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalled();
+    },
+  );
 
   it('creates the Account at rev 0 + SUPER_ADMIN role without a Profile when the password is set', async () => {
-    process.env.ADMIN_BOOTSTRAP_PASSWORD = 's3cret-bootstrap-pw';
-    const { svc, userInsert, accountInsert, adminInsert } = makeService({
-      existingUser: null,
-    });
+    writeFileSync(
+      join(root, 'data', 'admin_bootstrap_password'),
+      's3cret-bootstrap-pw',
+    );
+    const { svc, passwordHasher, userInsert, accountInsert, adminInsert } =
+      makeService({
+        existingUser: null,
+      });
     await svc.onApplicationBootstrap();
+    expect(passwordHasher.hash).toHaveBeenCalledWith('s3cret-bootstrap-pw');
 
     expect(userInsert).not.toHaveBeenCalled();
 
@@ -132,7 +164,10 @@ describe('AdminBootstrapService', () => {
   });
 
   it('swallows a DB failure during seed so the app still boots (logged, does not throw)', async () => {
-    process.env.ADMIN_BOOTSTRAP_PASSWORD = 's3cret-bootstrap-pw';
+    writeFileSync(
+      join(root, 'data', 'admin_bootstrap_password'),
+      's3cret-bootstrap-pw',
+    );
     const { svc } = makeService({
       findUniqueError: new Error('connection refused'),
     });

@@ -125,7 +125,18 @@ function makeService(overrides: Record<string, unknown> = {}) {
     },
     transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(db),
   };
-  return { svc: new WebAuthnService({ db } as never, jwt), store };
+  const identity = {
+    getOriginInfo: vi.fn(async () => ({
+      primaryDomain: 'example.com',
+      primaryOrigin: 'https://example.com',
+      lanOrigin: null,
+    })),
+  };
+  return {
+    svc: new WebAuthnService({ db } as never, jwt, identity as never),
+    store,
+    identity,
+  };
 }
 
 describe('WebAuthnService', () => {

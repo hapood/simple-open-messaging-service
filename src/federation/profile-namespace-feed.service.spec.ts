@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import Ajv2020Module from 'ajv/dist/2020.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ProfileNamespaceFeedService } from './profile-namespace-feed.service.js';
 import { ProfileNamespaceChangeStore } from './profile-namespace-change-store.service.js';
 import { BusinessCode } from '../common/business-code.js';
@@ -77,13 +77,6 @@ function harness(selectResults: Array<Record<string, unknown>[]>): Harness {
 }
 
 describe('ProfileNamespaceFeedService', () => {
-  beforeEach(() => {
-    process.env.SOMS_DOMAIN = 'soms.test';
-  });
-  afterEach(() => {
-    delete process.env.SOMS_DOMAIN;
-  });
-
   it('allocates from the row-0 allocator and upserts the nsid item in one transaction', async () => {
     const { service, setReturning, upsertValues } = harness([]);
     const tx = {

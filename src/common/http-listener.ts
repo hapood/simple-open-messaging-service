@@ -1,24 +1,12 @@
 import { mkdir, lstat } from 'node:fs/promises';
-import { dirname, isAbsolute } from 'node:path';
+import { dirname } from 'node:path';
+import { readStartupConfig, type StartupConfig } from './startup-config.js';
 
-/** The Docker supervisor opts into a private Unix listener; standalone development retains TCP. */
+/** The private Unix listener is an explicit instance setting. */
 export function backendSocketPath(
-  env: NodeJS.ProcessEnv = process.env,
+  listener: StartupConfig['listener'] = readStartupConfig().listener,
 ): string | undefined {
-  const path = env.SOMS_BACKEND_SOCKET?.trim();
-  if (!path) return undefined;
-  if (
-    !isAbsolute(path) ||
-    Buffer.byteLength(path) > 100 ||
-    /[\s\x00]/.test(path)
-  ) {
-    throw new Error(
-      'SOMS_BACKEND_SOCKET must be an absolute Unix socket path of at most 100 bytes without whitespace',
-    );
-  }
-  if (env.TLS_CERT || env.TLS_KEY)
-    throw new Error('Unix backend sockets require plaintext HTTP behind Caddy');
-  return path;
+  return listener.socketPath ?? undefined;
 }
 
 export async function prepareBackendSocket(path: string): Promise<void> {

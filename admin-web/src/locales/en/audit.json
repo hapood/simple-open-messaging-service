@@ -98,6 +98,7 @@
     "message_report.dismiss": "Dismiss message report",
     "message.delete": "Delete message",
     "settings.federation-transport.save": "Update federation transport settings",
+    "settings.turn.save": "Update STUN/TURN settings",
     "settings.admin-session-policy.save": "Update administrator session policy",
     "settings.federation-quota-defaults.save": "Update default federation quota",
     "settings.user-quota-defaults.save": "Update default user quota",

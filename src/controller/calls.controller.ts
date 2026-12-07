@@ -13,7 +13,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyRequest } from 'fastify';
 import { CallsService } from '../calls/calls.service.js';
 import { ThrottleGuard, Throttle } from '../rate-limit/throttle.guard.js';
-import { buildIceServers } from '../calls/turn-credentials.js';
+import { TurnSettingsService } from '../calls/turn-settings.service.js';
 import {
   InitiateCallDto,
   AnswerCallDto,
@@ -35,7 +35,10 @@ import {
 @ApiTags('calls')
 @Controller()
 export class CallsController {
-  constructor(private readonly calls: CallsService) {}
+  constructor(
+    private readonly calls: CallsService,
+    private readonly turnSettings: TurnSettingsService,
+  ) {}
 
   @UseGuards(ThrottleGuard)
   @Throttle('call.initiate')
@@ -170,11 +173,8 @@ export class CallsController {
     summary: 'WebRTC ICE servers (STUN + time-limited TURN REST credentials)',
   })
   async iceServers(@Request() req: FastifyRequest) {
-    // buildIceServers throws a server error on a PARTIAL TURN config (URLs without the REST secret,
-    // or vice-versa) — a deployment misconfiguration fails loud rather than handing the client a
-    // half-working set. A fully-unset TURN env (dev, no coturn) returns STUN-only / empty: that is
-    // the normal no-TURN mode, not an error.
-    return buildIceServers(req.user.userId);
+    // Read one consistent encrypted configuration; corrupt or partial relay settings fail closed.
+    return this.turnSettings.iceServers(req.user.userId);
   }
 
   @UseGuards(ThrottleGuard)

@@ -19,7 +19,7 @@ import { LogViewerService } from './log-viewer.service.js';
 @Module({
   imports: [
     PinoLoggerModule.forRootAsync({
-      // Runs during Nest's async init after dotenv/config has loaded the destination knobs.
+      // Runs during Nest's async init using the typed startup configuration.
       // No injected deps — the store is imported directly.
       useFactory: () => buildLoggerParams(),
     }),

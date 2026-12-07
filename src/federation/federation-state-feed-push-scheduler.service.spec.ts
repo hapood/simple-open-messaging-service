@@ -15,25 +15,44 @@ function harness() {
     ),
   };
   const client = { send: vi.fn().mockResolvedValue(undefined) };
+  const keypair = {
+    initialize: vi.fn().mockResolvedValue(undefined),
+    getStatus: vi.fn().mockReturnValue({ available: true }),
+  };
   return {
     stateFeedPush,
     peerLifecycle,
     namespaces,
     client,
+    keypair,
     scheduler: new FederationStateFeedPushSchedulerService(
       stateFeedPush as never,
       peerLifecycle as never,
       namespaces as never,
       client as never,
-      {
-        initialize: vi.fn().mockResolvedValue(undefined),
-        waitUntilInitialized: vi.fn().mockResolvedValue(undefined),
-      } as never,
+      keypair as never,
     ),
   };
 }
 
 describe('FederationStateFeedPushSchedulerService', () => {
+  it('skips startup publication when the local identity is unavailable', async () => {
+    const { scheduler, keypair, peerLifecycle, stateFeedPush, client } =
+      harness();
+    keypair.getStatus.mockReturnValue({ available: false });
+    try {
+      await scheduler.onApplicationBootstrap();
+
+      expect(keypair.initialize).toHaveBeenCalledOnce();
+      expect(keypair.getStatus).toHaveBeenCalledOnce();
+      expect(peerLifecycle.listTrustedPeerDomains).not.toHaveBeenCalled();
+      expect(stateFeedPush.pushDomains).not.toHaveBeenCalled();
+      expect(client.send).not.toHaveBeenCalled();
+    } finally {
+      await scheduler.onModuleDestroy();
+    }
+  });
+
   it('publishes trusted peer namespaces on startup', async () => {
     const { scheduler, stateFeedPush, peerLifecycle } = harness();
     peerLifecycle.listTrustedPeerDomains.mockResolvedValue([

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { LOCAL_FEDERATION_IDENTITY_ACTIVATED } from './local-federation-identity.events.js';
 import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
 import type { DatabaseService } from '../database/database.service.js';
@@ -30,6 +32,7 @@ const changes = {
   readFeedEndId: vi.fn(async () => 7n),
 };
 const sse = { notifyProfileNamespaceChange: vi.fn() };
+let events: EventEmitter2;
 
 interface FakeRootRow {
   id: number;
@@ -65,7 +68,7 @@ interface FakeHandle {
   getSecrets: () => Map<string, string>;
   getState: () => FakeSigningStateRow | undefined;
   setKeys: (rows: FakeSigningKeyRow[]) => void;
-  setDomain: (domain: string) => void;
+  setDomain: (domain: string | null) => void;
 }
 
 /** Rebuilds the SQL text of a Drizzle `sql` fragment; interpolated values appear
@@ -230,40 +233,43 @@ function fakeDatabase(options: { hasHistory?: boolean } = {}): FakeHandle {
   };
 }
 
-describe('KeypairService database-backed identity', () => {
-  const originalDomain = process.env.SOMS_DOMAIN;
-  const rotationEnv = [
-    'SOMS_FEDERATION_SIGNING_KEY_LIFETIME_MS',
-    'SOMS_FEDERATION_CLOCK_SKEW_BUDGET_MS',
-    'SOMS_FEDERATION_SUCCESSOR_PREPUBLICATION_MS',
-    'SOMS_FEDERATION_PREDECESSOR_RETENTION_MS',
-  ];
-  let originalValues: Record<string, string | undefined>;
+const startup = vi.hoisted(() => ({
+  federation: {} as Record<string, number>,
+}));
+vi.mock('../common/startup-config.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../common/startup-config.js')>();
+  return {
+    ...actual,
+    readStartupConfig: () =>
+      actual.parseStartupConfig({ federation: startup.federation }),
+  };
+});
+vi.mock('../auth/jwt-secret.js', () => ({
+  resolveFileSecret: () => 'isolated-keypair-test-key',
+  reportGeneratedSecrets: () => {},
+}));
 
+describe('KeypairService database-backed identity', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    process.env.SOMS_DOMAIN = 'node-a.example';
+    events = new EventEmitter2();
     nextRootId = 1;
-    originalValues = Object.fromEntries(
-      rotationEnv.map((name) => [name, process.env[name]]),
-    );
+    startup.federation = {};
   });
 
   afterEach(() => {
-    for (const name of rotationEnv) {
-      if (originalValues[name] === undefined) delete process.env[name];
-      else process.env[name] = originalValues[name];
-    }
-    if (originalDomain === undefined) delete process.env.SOMS_DOMAIN;
-    else process.env.SOMS_DOMAIN = originalDomain;
+    startup.federation = {};
     vi.useRealTimers();
   });
 
   function setRotationTimings(): void {
-    process.env.SOMS_FEDERATION_SIGNING_KEY_LIFETIME_MS = '600';
-    process.env.SOMS_FEDERATION_CLOCK_SKEW_BUDGET_MS = '10';
-    process.env.SOMS_FEDERATION_SUCCESSOR_PREPUBLICATION_MS = '100';
-    process.env.SOMS_FEDERATION_PREDECESSOR_RETENTION_MS = '100';
+    startup.federation = {
+      signingKeyLifetimeMs: 600,
+      clockSkewBudgetMs: 10,
+      successorPrepublicationMs: 100,
+      predecessorRetentionMs: 100,
+    };
   }
 
   it('bootstraps a claimable root epoch, initial signing key, and selection state', async () => {
@@ -272,6 +278,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await service.initialize();
 
@@ -314,12 +321,91 @@ describe('KeypairService database-backed identity', () => {
     ).toBe(true);
   });
 
+  it('publishes activation only after the confirmed identity and client change are ready', async () => {
+    vi.useFakeTimers();
+    const fake = fakeDatabase();
+    fake.setDomain(null);
+    const service = new KeypairService(
+      fake.database,
+      changes as never,
+      sse as never,
+      events,
+    );
+    const activated = vi.fn(() => {
+      expect(service.getIdentityDomain()).toBe('confirmed.example');
+      expect(changes.recordClientChangeInTx).toHaveBeenCalledOnce();
+      expect(sse.notifyProfileNamespaceChange).toHaveBeenCalledWith(11n);
+    });
+    events.on(LOCAL_FEDERATION_IDENTITY_ACTIVATED, activated);
+    await service.initialize();
+    expect(service.getStatus()).toMatchObject({
+      available: false,
+      unbound: true,
+    });
+    expect(activated).not.toHaveBeenCalled();
+
+    fake.setDomain('confirmed.example');
+    await service.activateConfirmedIdentity();
+    expect(activated).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(1);
+    service.onModuleDestroy();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not publish activation when the identity is unbound or its client change fails', async () => {
+    vi.useFakeTimers();
+    const fake = fakeDatabase();
+    fake.setDomain(null);
+    const service = new KeypairService(
+      fake.database,
+      changes as never,
+      sse as never,
+      events,
+    );
+    const activated = vi.fn();
+    events.on(LOCAL_FEDERATION_IDENTITY_ACTIVATED, activated);
+    await service.activateConfirmedIdentity();
+    expect(changes.recordClientChangeInTx).not.toHaveBeenCalled();
+    expect(activated).not.toHaveBeenCalled();
+
+    fake.setDomain('confirmed.example');
+    changes.recordClientChangeInTx.mockRejectedValueOnce(
+      new Error('change commit failed'),
+    );
+    await expect(service.activateConfirmedIdentity()).rejects.toThrow(
+      'change commit failed',
+    );
+    expect(activated).not.toHaveBeenCalled();
+    expect(sse.notifyProfileNamespaceChange).not.toHaveBeenCalled();
+    service.onModuleDestroy();
+  });
+
+  it('does not rearm maintenance or publish activation after destruction during initialization', async () => {
+    vi.useFakeTimers();
+    const fake = fakeDatabase();
+    const service = new KeypairService(
+      fake.database,
+      changes as never,
+      sse as never,
+      events,
+    );
+    const activated = vi.fn();
+    events.on(LOCAL_FEDERATION_IDENTITY_ACTIVATED, activated);
+    const activation = service.activateConfirmedIdentity();
+    service.onModuleDestroy();
+    service.onModuleDestroy();
+    await activation;
+    expect(activated).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('shares one initialization promise across concurrent callers', async () => {
     const fake = fakeDatabase();
     const service = new KeypairService(
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     const calls = [
       service.initialize(),
@@ -338,6 +424,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await first.initialize();
     const keyId = first.getKeyId();
@@ -347,6 +434,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await second.initialize();
     expect(second.getKeyId()).toBe(keyId);
@@ -361,6 +449,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await service.initialize();
 
@@ -374,21 +463,23 @@ describe('KeypairService database-backed identity', () => {
     expect(() => service.getKeyId()).toThrow(BusinessException);
   });
 
-  it('does not rename the identity when SOMS_DOMAIN changes', async () => {
+  it('does not rename the identity when startup configuration changes', async () => {
     const fake = fakeDatabase();
     const service = new KeypairService(
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await service.initialize();
     const keyId = service.getKeyId();
     service.onModuleDestroy();
-    process.env.SOMS_DOMAIN = 'node-b.example';
+    startup.federation = { keyRefreshPollMs: 2000 };
     const reloaded = new KeypairService(
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await reloaded.initialize();
     expect(reloaded.getIdentityDomain()).toBe('node-a.example');
@@ -406,6 +497,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await first.initialize();
     vi.setSystemTime(1_700_000_000_420);
@@ -421,6 +513,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await renamed.initialize();
     expect(fake.getState()).toEqual(stateBefore);
@@ -451,7 +544,7 @@ describe('KeypairService database-backed identity', () => {
     renamed.onModuleDestroy();
   });
 
-  it('does not reannounce the same domain and restores the same certificate when renamed back', async () => {
+  it('does not reannounce or replace certificates when startup configuration changes', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_700_000_000_000);
     const fake = fakeDatabase();
@@ -460,6 +553,7 @@ describe('KeypairService database-backed identity', () => {
         fake.database,
         changes as never,
         sse as never,
+        events,
       );
       await service.initialize();
       service.onModuleDestroy();
@@ -473,7 +567,7 @@ describe('KeypairService database-backed identity', () => {
     expect(changes.recordNamespaceChangeInTx).not.toHaveBeenCalled();
     expect(changes.recordClientChangeInTx).not.toHaveBeenCalled();
 
-    process.env.SOMS_DOMAIN = 'node-b.example';
+    startup.federation = { keyRefreshPollMs: 2000 };
     const unchanged = await boot();
     expect(unchanged.getIdentityDomain()).toBe('node-a.example');
     expect(unchanged.getSigningKeyCertificates()).toEqual(certificateBefore);
@@ -487,11 +581,12 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await service.initialize();
     const originalKey = structuredClone(fake.getKeys());
     fake.setDomain('persisted.example');
-    process.env.SOMS_DOMAIN = 'unrelated.example';
+    startup.federation = { keyRefreshPollMs: 3000 };
     await service.maintain();
     expect(service.getIdentityDomain()).toBe('persisted.example');
     expect(service.getKeyId()).toBe(
@@ -507,6 +602,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await service.initialize();
     const roots = service.getRootEpochs();
@@ -529,6 +625,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await service.initialize();
 
@@ -588,6 +685,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await service.initialize();
     const rootPublicKey = service.getRootPublicKeyB64();
@@ -629,6 +727,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await service.initialize();
 
@@ -655,11 +754,11 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await service.initialize();
     const previousRoot = fake.getRoots()[0]!;
     const previousRootKey = previousRoot.rootPublicKey;
-    const previousRootPrivate = previousRoot.rootPrivateKey;
 
     // Advance so a second signing key exists under the old root.
     vi.setSystemTime(1_700_000_000_420);
@@ -681,7 +780,9 @@ describe('KeypairService database-backed identity', () => {
         const stored = fake
           .getSecrets()
           .get(`local-federation-signing-key:${key.keyName}`);
-        return Boolean(stored && isEncryptedSettingEnvelope(JSON.parse(stored)));
+        return Boolean(
+          stored && isEncryptedSettingEnvelope(JSON.parse(stored)),
+        );
       }),
     ).toBe(true);
 
@@ -751,6 +852,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await service.initialize();
     const claimableId = fake.getRoots()[0]!.id;
@@ -781,6 +883,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await service.initialize();
     vi.clearAllMocks();
@@ -816,6 +919,7 @@ describe('KeypairService database-backed identity', () => {
       fake.database,
       changes as never,
       sse as never,
+      events,
     );
     await service.initialize();
     vi.setSystemTime(1_700_000_000_430);

@@ -1,5 +1,4 @@
 import { enqueueDepartureFanoutsInTx } from './account-thread-fanout-task.js';
-process.env.SOMS_DOMAIN ??= 'chat.example';
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('../common/locks/thread-content-lock.js', () => ({
   lockThreadContentInTx: vi.fn().mockResolvedValue(true),
@@ -144,7 +143,6 @@ describe('MessageService local system messages', () => {
   });
 
   it('admits ordinary and directed boundary fanout in the system transaction', async () => {
-    vi.stubEnv('SOMS_DOMAIN', 'local.test');
     const stored = {
       id: 11n,
       threadId: 7,

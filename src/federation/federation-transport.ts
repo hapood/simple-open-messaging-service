@@ -7,7 +7,9 @@ import {
   type Dispatcher,
 } from 'undici';
 import { Readable } from 'node:stream';
-import type { TLSSocket } from 'node:tls';
+import { readFileSync } from 'node:fs';
+import { rootCertificates, type TLSSocket } from 'node:tls';
+import { loadFederationRuntimeConfig } from './federation.config.js';
 import {
   classifySomfpSrvRrset,
   selectSomfpSrvRecord,
@@ -106,14 +108,27 @@ export async function resolveFederationRoute(
 /** The shared Undici connector preserves logical HTTP/TLS authority while dialing the SRV host.
  * OS lookup ordering, address-family selection, TLS verification, and connect deadlines are identical
  * for business traffic and diagnostics. Observations never drive endpoint selection. */
+export function federationTrustAnchors(): string[] | undefined {
+  const file = loadFederationRuntimeConfig().additionalCaFile;
+  if (file === null) return undefined;
+  const extra = readFileSync(file, 'utf8');
+  if (!extra.includes('-----BEGIN CERTIFICATE-----')) {
+    throw new Error('Federation additional CA file has no certificate');
+  }
+  // `ca` replaces the default store, so public roots stay present explicitly.
+  return [...rootCertificates, extra];
+}
+
 export function createFederationDispatcher(
   route: Pick<FederationRoute, 'domain' | 'connectHost'>,
   connectTimeoutMs: number,
   policy: TransportPolicy = {},
 ): Agent {
+  const ca = federationTrustAnchors();
   const connect = buildConnector({
     timeout: connectTimeoutMs,
     servername: route.domain,
+    ...(ca ? { ca } : {}),
     lookup: (_hostname, options, callback) => {
       lookup(
         route.connectHost,

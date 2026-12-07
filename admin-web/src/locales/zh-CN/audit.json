@@ -94,6 +94,7 @@
     "message_report.dismiss": "忽略消息举报",
     "message.delete": "删除消息",
     "settings.federation-transport.save": "修改联邦传输配置",
+    "settings.turn.save": "修改 STUN/TURN 配置",
     "settings.admin-session-policy.save": "修改管理员会话策略",
     "settings.federation-quota-defaults.save": "修改联邦默认配额",
     "settings.user-quota-defaults.save": "修改用户默认配额",

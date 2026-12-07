@@ -1,5 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { deriveOrigin } from '../../common/origin.js';
+import { readStartupConfig } from '../../common/startup-config.js';
+import { DeploymentIdentityService } from '../../deployment-identity/deployment-identity.service.js';
+import { DatabaseService } from '../../database/database.service.js';
+import { loadEdgeConfig } from '../../edge/edge-config.store.js';
 import { SERVER_VERSION } from '../../common/version.js';
 import { KeypairService } from '../keypair.service.js';
 import { FEDERATION_PROTOCOL_VERSION } from '../federation-protocol.js';
@@ -11,9 +14,15 @@ export class LocalInformationService {
   constructor(
     private readonly keys: KeypairService,
     private readonly network: NetworkInspectionService,
+    private readonly deploymentIdentity: DeploymentIdentityService,
+    private readonly database: DatabaseService,
   ) {}
 
-  get() {
+  async get() {
+    const [origins, edge] = await Promise.all([
+      this.deploymentIdentity.getOriginInfo(),
+      loadEdgeConfig(this.database.db),
+    ]);
     const now = Date.now();
     const uptimeSeconds = Math.floor(process.uptime());
     const available = this.keys.getStatus().available;
@@ -27,10 +36,10 @@ export class LocalInformationService {
       nodeVersion: process.version,
       interfaces: local.interfaces,
       configuration: {
-        origin: available ? deriveOrigin(this.keys.getIdentityDomain()) : null,
-        tlsMode: process.env.SOMS_TLS_MODE ?? 'standard',
-        lanDomain: process.env.SOMS_LAN_DOMAIN?.trim() || null,
-        insecureHttp: process.env.SOMS_ALLOW_INSECURE_HTTP === '1',
+        origin: origins.primaryOrigin,
+        tlsMode: edge.mode,
+        lanDomain: origins.lanDomain,
+        insecureHttp: readStartupConfig().federation.allowInsecureHttp,
       },
       identity: available
         ? {

@@ -152,3 +152,43 @@
 .sidebar-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--sidebar-ring);
 }
+
+/* AI-style rotating gradient border for highlighted guide links */
+@property --ai-border-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes ai-border-spin {
+  to {
+    --ai-border-angle: 360deg;
+  }
+}
+
+.ai-shimmer-border {
+  position: relative;
+  display: inline-flex;
+  padding: 1.5px;
+  border-radius: 9999px;
+  background: conic-gradient(
+    from var(--ai-border-angle),
+    rgba(56, 189, 248, 0.25) 0deg,
+    rgba(56, 189, 248, 0.95) 60deg,
+    rgba(139, 92, 246, 0.95) 120deg,
+    rgba(236, 72, 153, 0.8) 170deg,
+    rgba(56, 189, 248, 0.25) 230deg,
+    rgba(56, 189, 248, 0.25) 360deg
+  );
+  animation: ai-border-spin 3.2s linear infinite;
+}
+
+.ai-shimmer-border:hover {
+  box-shadow: 0 0 12px -2px rgba(56, 189, 248, 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-shimmer-border {
+    animation: none;
+  }
+}

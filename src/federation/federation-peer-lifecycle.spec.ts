@@ -10,8 +10,6 @@ function runtime() {
   return new FederationPeerRuntimeService(new EventEmitter2());
 }
 
-process.env.SOMS_DOMAIN ??= 'local.example';
-
 function subject(peer: Record<string, unknown> | undefined) {
   const recognition = {
     recognize: vi.fn().mockResolvedValue(undefined),

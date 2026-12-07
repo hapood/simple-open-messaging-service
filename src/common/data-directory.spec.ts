@@ -1,28 +1,26 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { join, resolve } from 'node:path';
 import { configDirectory, dataDirectory } from './data-directory.js';
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => vi.restoreAllMocks());
 
-describe('configuration directory', () => {
-  it('preserves the default deployment data path', () => {
-    vi.stubEnv('SOMS_CONFIG_DIR', '');
-    vi.stubEnv('SOMS_DATA_DIR', '');
-    expect(configDirectory('vapid-key.json')).toBe(
-      join(process.cwd(), 'data', 'vapid-key.json'),
-    );
-    vi.stubEnv('SOMS_DATA_DIR', '/tmp/custom-data');
-    expect(configDirectory('vapid-key.json')).toBe(
-      '/tmp/custom-data/vapid-key.json',
+describe('instance data directory', () => {
+  it('anchors every mutable path to the instance working directory', () => {
+    vi.spyOn(process, 'cwd').mockReturnValue('/instances/alpha');
+    expect(dataDirectory()).toBe('/instances/alpha/data');
+    expect(dataDirectory('uploads', 'avatar.png')).toBe(
+      '/instances/alpha/data/uploads/avatar.png',
     );
   });
 
-  it('separates credentials from mutable data when explicitly configured', () => {
-    vi.stubEnv('SOMS_DATA_DIR', '/tmp/runtime');
-    vi.stubEnv('SOMS_CONFIG_DIR', 'local/bravo');
+  it('uses the same root for configuration and responds to a different instance', () => {
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue('/instances/alpha');
     expect(configDirectory('vapid-key.json')).toBe(
-      resolve('local/bravo/vapid-key.json'),
+      '/instances/alpha/data/vapid-key.json',
     );
-    expect(dataDirectory('uploads')).toBe('/tmp/runtime/uploads');
+    cwd.mockReturnValue('/instances/bravo');
+    expect(configDirectory('vapid-key.json')).toBe(
+      '/instances/bravo/data/vapid-key.json',
+    );
+    expect(configDirectory).toBe(dataDirectory);
   });
 });

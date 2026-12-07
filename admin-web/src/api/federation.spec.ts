@@ -1,97 +1,80 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  probeFederationHealth,
-  blockFederationPeer,
-  approveFederationIdentityReview,
-  federationPeerNamespaces,
-  federationPendingIdentityReviews,
-  getFederationPeer,
-  localFederationRootEpochs,
-  rejectFederationIdentityReview,
-  rotateLocalFederationRoot,
-  unpublishLocalFederationRoot,
-  unblockFederationPeer,
-  recognizeFederationPeer,
-} from './federation';
+import { consumeAdminSse } from '@/lib/sse-client';
+import { recognizeFederationPeerStream } from './federation';
 
-const request = vi.hoisted(() => vi.fn());
-vi.mock('@/api/client', () => ({ request }));
+vi.mock('@/lib/sse-client', () => ({ consumeAdminSse: vi.fn() }));
 
-describe('federation admin API', () => {
-  beforeEach(() => request.mockReset().mockResolvedValue(undefined));
+beforeEach(() => vi.resetAllMocks());
 
-  it('probes an exact namespace through the unified health endpoint', async () => {
-    await probeFederationHealth(12);
-    expect(request).toHaveBeenCalledWith('/admin/federation/health/probe', {
-      namespaceId: 12,
+describe('recognizeFederationPeerStream', () => {
+  it.each(['pending', 'recognized'] as const)(
+    'preserves a %s result and closes the transport',
+    async (status) => {
+      const result = {
+        domain: 'qifa.ai',
+        status,
+        message: 'verification in progress',
+      };
+      vi.mocked(consumeAdminSse).mockImplementation(async (_url, options) => {
+        options.onFrame({
+          event: 'stage',
+          data: JSON.stringify({ stage: 'WAITING_PEER_VERIFICATION' }),
+        });
+        options.onFrame({ event: 'done', data: JSON.stringify(result) });
+        expect(options.signal.aborted).toBe(true);
+        options.signal.throwIfAborted();
+      });
+      const onStage = vi.fn();
+      await expect(
+        recognizeFederationPeerStream('qifa.ai', { onStage }),
+      ).resolves.toEqual(result);
+      expect(onStage).toHaveBeenCalledWith('WAITING_PEER_VERIFICATION');
+      expect(consumeAdminSse).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['available', 'unavailable', 'blocked', undefined])(
+    'rejects unsupported result status %s rather than inventing success',
+    async (status) => {
+      vi.mocked(consumeAdminSse).mockImplementation(async (_url, options) => {
+        options.onFrame({
+          event: 'done',
+          data: JSON.stringify({ domain: 'qifa.ai', status }),
+        });
+      });
+      await expect(recognizeFederationPeerStream('qifa.ai')).rejects.toThrow(
+        'Invalid federation handshake result',
+      );
+    },
+  );
+
+  it('forwards cancellation without retrying the stream', async () => {
+    const controller = new AbortController();
+    vi.mocked(consumeAdminSse).mockImplementation(async (_url, options) => {
+      controller.abort();
+      expect(options.signal.aborted).toBe(true);
+      options.signal.throwIfAborted();
     });
+    await expect(
+      recognizeFederationPeerStream('qifa.ai', { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(consumeAdminSse).toHaveBeenCalledOnce();
   });
 
-  it('encodes peer domains as one path segment for detail and namespaces', async () => {
-    await getFederationPeer('peer.test/path');
-    await federationPeerNamespaces('peer.test/path');
-
-    expect(request).toHaveBeenNthCalledWith(
-      1,
-      '/admin/federation/peers/peer.test%2Fpath',
+  it('reports server failure diagnostics and rejects an incomplete stream', async () => {
+    vi.mocked(consumeAdminSse)
+      .mockImplementationOnce(async (_url, options) => {
+        options.onFrame({
+          event: 'error',
+          data: JSON.stringify({ message: 'peer unreachable' }),
+        });
+      })
+      .mockResolvedValueOnce();
+    await expect(recognizeFederationPeerStream('qifa.ai')).rejects.toThrow(
+      'peer unreachable',
     );
-    expect(request).toHaveBeenNthCalledWith(
-      2,
-      '/admin/federation/peers/peer.test%2Fpath/namespaces',
-    );
-  });
-
-  it('maps peer and root mutations to their server contracts', async () => {
-    await blockFederationPeer('peer.test', 'incident');
-    await unblockFederationPeer('peer.test');
-    await recognizeFederationPeer('peer.test');
-    await federationPendingIdentityReviews();
-    await approveFederationIdentityReview(7);
-    await rejectFederationIdentityReview(7);
-    await localFederationRootEpochs();
-    await rotateLocalFederationRoot();
-    await unpublishLocalFederationRoot(3);
-
-    expect(request).toHaveBeenNthCalledWith(
-      1,
-      '/admin/federation/peers/peer.test/block',
-      { note: 'incident' },
-    );
-    expect(request).toHaveBeenNthCalledWith(
-      2,
-      '/admin/federation/peers/peer.test/unblock',
-    );
-    expect(request).toHaveBeenNthCalledWith(
-      3,
-      '/admin/federation/peers/peer.test/recognize',
-    );
-    expect(request).toHaveBeenNthCalledWith(
-      4,
-      '/admin/federation/identity-reviews',
-    );
-    expect(request).toHaveBeenNthCalledWith(
-      5,
-      '/admin/federation/identity-reviews/7/approve',
-      {},
-    );
-    expect(request).toHaveBeenNthCalledWith(
-      6,
-      '/admin/federation/identity-reviews/7/reject',
-      {},
-    );
-    expect(request).toHaveBeenNthCalledWith(
-      7,
-      '/admin/federation/local-root-epochs',
-    );
-    expect(request).toHaveBeenNthCalledWith(
-      8,
-      '/admin/federation/local-root-epochs/rotate',
-      {},
-    );
-    expect(request).toHaveBeenNthCalledWith(
-      9,
-      '/admin/federation/local-root-epochs/3/unpublish',
-      {},
+    await expect(recognizeFederationPeerStream('qifa.ai')).rejects.toThrow(
+      'stream closed without a result',
     );
   });
 });

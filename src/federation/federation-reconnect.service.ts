@@ -44,7 +44,8 @@ export class FederationReconnectService implements OnApplicationBootstrap {
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
-    await this.keypair.waitUntilInitialized();
+    await this.keypair.initialize();
+    if (!this.keypair.getStatus().available) return;
     void this.reconcileTrustedPeers().catch((error) =>
       this.logger.warn(
         `startup reconciliation failed: ${(error as Error).message}`,

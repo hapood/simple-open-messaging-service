@@ -1,16 +1,25 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseService } from './database.service.js';
 
 describe('DatabaseService.connectWithRetry', () => {
-  const originalDbUrl = process.env.DATABASE_URL;
-
-  beforeAll(() => {
-    process.env.DATABASE_URL = 'postgresql://dummy:dummy@localhost:5432/dummy';
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'database-service-'));
+    mkdirSync(join(root, 'data'));
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    writeFileSync(
+      join(root, 'data', 'database_password'),
+      'temporary-test-password',
+    );
   });
 
-  afterAll(() => {
-    if (originalDbUrl === undefined) delete process.env.DATABASE_URL;
-    else process.env.DATABASE_URL = originalDbUrl;
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
   });
 
   const newService = () =>
@@ -130,21 +139,53 @@ describe('DatabaseService.connectWithRetry', () => {
     expect(connect).toHaveBeenCalledOnce();
   });
 
-  it('accepts standard PostgreSQL variables when DATABASE_URL is absent', () => {
-    delete process.env.DATABASE_URL;
-    process.env.PGHOST = 'postgres';
-    process.env.PGDATABASE = 'soms';
-    process.env.PGUSER = 'timescale';
-    process.env.PGPASSWORD = 'password with @:/?# characters';
-    try {
-      expect(new DatabaseService().pool).toBeDefined();
-    } finally {
-      process.env.DATABASE_URL =
-        'postgresql://dummy:dummy@localhost:5432/dummy';
-      delete process.env.PGHOST;
-      delete process.env.PGDATABASE;
-      delete process.env.PGUSER;
-      delete process.env.PGPASSWORD;
-    }
+  it('rejects missing file credentials even when PostgreSQL environment variables are set', () => {
+    rmSync(join(root, 'data', 'database_password'));
+    vi.stubEnv('DATABASE_URL', 'postgresql://env:env@localhost/env');
+    vi.stubEnv('PGHOST', 'postgres');
+    vi.stubEnv('PGDATABASE', 'soms');
+    vi.stubEnv('PGUSER', 'timescale');
+    vi.stubEnv('PGPASSWORD', 'environment-password');
+    expect(() => new DatabaseService()).toThrow(
+      'database_password is missing or empty',
+    );
+  });
+
+  it('reads retry policy from startup configuration rather than the environment', async () => {
+    writeFileSync(
+      join(root, 'data', 'startup.json'),
+      JSON.stringify({
+        database: {
+          connectRetries: 2,
+          connectBaseDelayMs: 4,
+          connectMaxDelayMs: 8,
+        },
+      }),
+    );
+    vi.stubEnv('DATABASE_CONNECT_RETRIES', '99');
+    const service = new DatabaseService();
+    const retry = vi
+      .spyOn(
+        service as unknown as {
+          connectWithRetry: (options: unknown) => Promise<void>;
+        },
+        'connectWithRetry',
+      )
+      .mockResolvedValue();
+    await service.onModuleInit();
+    expect(retry).toHaveBeenCalledWith({
+      maxAttempts: 2,
+      baseDelayMs: 4,
+      maxDelayMs: 8,
+    });
+  });
+
+  it('reads pool size from startup configuration rather than the environment', () => {
+    vi.stubEnv('DATABASE_POOL_MAX', '99');
+    writeFileSync(
+      join(root, 'data', 'startup.json'),
+      JSON.stringify({ database: { poolMax: 7 } }),
+    );
+    expect(new DatabaseService().pool.options.max).toBe(7);
   });
 });

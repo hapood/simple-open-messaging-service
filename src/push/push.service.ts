@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { configDirectory } from '../common/data-directory.js';
+import { readStartupConfig } from '../common/startup-config.js';
 import {
   HttpStatus,
   Injectable,
@@ -8,12 +9,7 @@ import {
   Optional,
   type OnModuleDestroy,
 } from '@nestjs/common';
-import {
-  applicationDefault,
-  getApps,
-  getApp,
-  initializeApp,
-} from 'firebase-admin/app';
+import { cert, getApps, getApp, initializeApp } from 'firebase-admin/app';
 import {
   getMessaging,
   type Messaging,
@@ -345,14 +341,13 @@ export class PushService implements OnModuleDestroy {
       fcmCredentialPathOverride ??
       configDirectory('firebase-service-account.json');
     if (existsSync(this.fcmCredentialPath)) {
-      process.env.GOOGLE_APPLICATION_CREDENTIALS = this.fcmCredentialPath;
-      const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy;
+      const proxyUrl = readStartupConfig().push.httpsProxy;
       const httpAgent = proxyUrl ? new HttpsProxyAgent(proxyUrl) : undefined;
       this.fcmUsesHttpProxy = !!httpAgent;
       const app = getApps().length
         ? getApp()
         : initializeApp({
-            credential: applicationDefault(httpAgent),
+            credential: cert(this.fcmCredentialPath, httpAgent),
             ...(httpAgent ? { httpAgent } : {}),
           });
       this.messaging = getMessaging(app);

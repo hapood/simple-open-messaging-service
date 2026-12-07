@@ -10,8 +10,8 @@ import {
   type Logger as DrizzleLogger,
 } from 'drizzle-orm/logger';
 import { Pool, type PoolClient } from 'pg';
-import { readFileSync } from 'node:fs';
-import { optionalIntEnv } from '../common/env.js';
+import { readDatabaseOptions } from '../common/runtime-secret.js';
+import { readStartupConfig } from '../common/startup-config.js';
 import {
   executionMeasurementSampleRate,
   recordSqlExecution,
@@ -32,43 +32,14 @@ export class DatabaseService implements OnModuleInit, OnApplicationShutdown {
 
   constructor() {
     const measurementEnabled = executionMeasurementSampleRate() > 0;
-    const connectionString = process.env.DATABASE_URL?.trim();
-    if (!connectionString) {
-      const missing = ['PGHOST', 'PGDATABASE', 'PGUSER', 'PGPASSWORD'].filter(
-        (name) => !process.env[name]?.trim(),
-      );
-      if (missing.length > 0) {
-        throw new Error(
-          `DATABASE_URL or standard PostgreSQL variables are required (missing: ${missing.join(', ')})`,
-        );
-      }
-    }
-    this.pool = new Pool({
-      ...(connectionString ? { connectionString } : {}),
-      ...(process.env.SOMS_DB_TLS === 'verify-full'
-        ? {
-            ssl: {
-              rejectUnauthorized: true,
-              ...(process.env.SOMS_DB_CA_FILE
-                ? { ca: readFileSync(process.env.SOMS_DB_CA_FILE, 'utf8') }
-                : {}),
-            },
-          }
-        : {}),
-      max: optionalIntEnv('DATABASE_POOL_MAX', 10),
-      // Absolute instants are stored as timestamptz, but pin the session timezone too so SQL date
-      // arithmetic, CURRENT_DATE, logs, and any future timestamp casts have one deterministic UTC
-      // interpretation regardless of the PostgreSQL server/role default.
-      options: '-c timezone=UTC',
-    });
+    this.pool = new Pool(readDatabaseOptions());
     if (measurementEnabled) {
       this.pool.on('connect', (client: PoolClient) => {
         instrumentDatabaseClient(client);
       });
     }
-    const logQueries =
-      process.env.NODE_ENV !== 'production' &&
-      process.env.DATABASE_QUERY_LOG !== '0';
+    const config = readStartupConfig();
+    const logQueries = config.mode !== 'production' && config.logging.query;
     this.db = drizzle({
       client: this.pool,
       schema: databaseSchema,
@@ -81,10 +52,11 @@ export class DatabaseService implements OnModuleInit, OnApplicationShutdown {
   }
 
   async onModuleInit(): Promise<void> {
+    const { database } = readStartupConfig();
     await this.connectWithRetry({
-      maxAttempts: optionalIntEnv('DATABASE_CONNECT_RETRIES', 5),
-      baseDelayMs: optionalIntEnv('DATABASE_CONNECT_BASE_DELAY_MS', 500),
-      maxDelayMs: optionalIntEnv('DATABASE_CONNECT_MAX_DELAY_MS', 5000),
+      maxAttempts: database.connectRetries,
+      baseDelayMs: database.connectBaseDelayMs,
+      maxDelayMs: database.connectMaxDelayMs,
     });
   }
 

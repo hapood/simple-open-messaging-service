@@ -36,6 +36,8 @@ import { AdminAuthService } from './admin-auth.service.js';
 import { FederationTransportConfigService } from '../federation/federation-transport-config.service.js';
 import { DiscoveryService } from '../federation/discovery.service.js';
 import { configDirectory } from '../common/data-directory.js';
+import { TurnSettingsService } from '../calls/turn-settings.service.js';
+import { TurnSettingsDto } from './admin-settings.dto.js';
 
 /**
  * Admin runtime settings and read-only server-key inventory. Application-owned keys are generated in
@@ -59,7 +61,30 @@ export class AdminSettingsController {
     private readonly adminAuth: AdminAuthService,
     private readonly transportConfig: FederationTransportConfigService,
     private readonly discovery: DiscoveryService,
+    private readonly turnSettings: TurnSettingsService,
   ) {}
+
+  @UseGuards(AdminAuthGuard, AdminRolesGuard)
+  @Roles(AdminRole.SUPER_ADMIN)
+  @HttpCode(HttpStatus.OK)
+  @Post('admin/settings/turn')
+  @ApiOperation({ summary: 'Read TURN settings without the shared secret' })
+  async getTurnSettings() {
+    return this.turnSettings.getDescriptor();
+  }
+
+  @UseGuards(AdminAuthGuard, AdminRolesGuard)
+  @Roles(AdminRole.SUPER_ADMIN)
+  @Audit('settings.turn.save')
+  @HttpCode(HttpStatus.OK)
+  @Post('admin/settings/turn/set')
+  @ApiOperation({
+    summary:
+      'Update TURN settings; omit the secret to preserve it, null to clear it',
+  })
+  async setTurnSettings(@Body() dto: TurnSettingsDto) {
+    return this.turnSettings.updateConfig(dto);
+  }
 
   @UseGuards(AdminAuthGuard)
   @HttpCode(HttpStatus.OK)

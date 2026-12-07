@@ -9,6 +9,10 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { USER_ACCOUNT_RE, normalizeAccount } from '../common/account.js';
+import {
+  PASSWORD_PATTERN,
+  PASSWORD_PATTERN_MESSAGE,
+} from '../common/password-policy.js';
 import { AUTO_TERMINATE_DAYS } from '../auth/session-policy.js';
 
 /**
@@ -72,13 +76,12 @@ export class RegisterDto {
   })
   account!: string;
 
-  // 6-20 chars, allowed [a-zA-Z0-9.@!#$%^&*()] (original pwdRegex)
   @ApiProperty({
     example: 'P@ssw0rd',
-    description: 'Password: 6-20 chars, allowed set [a-zA-Z0-9.@!#$%^&*()]',
+    description: PASSWORD_PATTERN_MESSAGE,
   })
-  @Matches(/^([a-zA-Z0-9\.\@\!\#\$\%\^\&\*\(\)]){6,20}$/, {
-    message: 'password must be 6-20 chars of allowed set',
+  @Matches(PASSWORD_PATTERN, {
+    message: PASSWORD_PATTERN_MESSAGE,
   })
   password!: string;
 }
@@ -176,10 +179,10 @@ export class ChangePasswordDto {
 
   @ApiProperty({
     example: 'NewP@ss2',
-    description: 'New password: 6-20 chars, allowed set [a-zA-Z0-9.@!#$%^&*()]',
+    description: PASSWORD_PATTERN_MESSAGE,
   })
-  @Matches(/^([a-zA-Z0-9\.\@\!\#\$\%\^\&\*\(\)]){6,20}$/, {
-    message: 'newPassword must be 6-20 chars of allowed set',
+  @Matches(PASSWORD_PATTERN, {
+    message: PASSWORD_PATTERN_MESSAGE,
   })
   newPassword!: string;
 }
@@ -190,10 +193,10 @@ export class ChangePasswordDto {
 export class SetPasswordDto {
   @ApiProperty({
     example: 'MyOwnP@ss1',
-    description: 'New password: 6-20 chars, allowed set [a-zA-Z0-9.@!#$%^&*()]',
+    description: PASSWORD_PATTERN_MESSAGE,
   })
-  @Matches(/^([a-zA-Z0-9\.\@\!\#\$\%\^\&\*\(\)]){6,20}$/, {
-    message: 'newPassword must be 6-20 chars of allowed set',
+  @Matches(PASSWORD_PATTERN, {
+    message: PASSWORD_PATTERN_MESSAGE,
   })
   newPassword!: string;
 }

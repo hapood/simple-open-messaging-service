@@ -183,6 +183,9 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                         key={item.to}
                         item={item}
                         collapsed={collapsed}
+                        attention={
+                          item.highlight && me !== undefined && !me.somsDomain
+                        }
                       />
                     ))}
                   </div>
@@ -234,7 +237,15 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   );
 }
 
-function NavEntry({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
+function NavEntry({
+  item,
+  collapsed,
+  attention = false,
+}: {
+  item: NavItem;
+  collapsed: boolean;
+  attention?: boolean;
+}) {
   const { t } = useTranslation();
   const label = t(`nav.${item.key}`);
   return (
@@ -244,24 +255,60 @@ function NavEntry({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
       title={label}
       className={({ isActive }) =>
         cn(
-          'group flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-all duration-150',
+          'group relative flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-all duration-150',
           collapsed
             ? 'lg:size-9 lg:p-0 lg:justify-center lg:mx-auto'
             : 'h-9 w-full justify-start',
-          isActive
-            ? item.highlight
-              ? 'border border-primary/50 bg-primary text-primary-foreground font-semibold shadow-sm'
-              : 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold shadow-2xs'
-            : item.highlight
-              ? 'border border-primary/35 bg-primary/10 text-primary font-semibold hover:bg-primary/15'
+          item.highlight
+            ? attention
+              ? isActive
+                ? 'bg-amber-500/18 text-amber-950 dark:text-amber-100 font-semibold shadow-2xs ring-1 ring-inset ring-amber-500/40'
+                : 'bg-amber-500/10 text-amber-900 dark:text-amber-200 font-medium hover:bg-amber-500/16 ring-1 ring-inset ring-amber-500/25'
+              : isActive
+                ? 'bg-emerald-500/14 text-emerald-950 dark:text-emerald-100 font-semibold shadow-2xs ring-1 ring-inset ring-emerald-500/35'
+                : 'bg-emerald-500/8 text-emerald-900 dark:text-emerald-200 font-medium hover:bg-emerald-500/14'
+            : isActive
+              ? 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold shadow-2xs'
               : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground',
         )
       }
     >
-      <item.icon className="size-4 shrink-0 transition-transform group-hover:scale-105" />
-      <span className={cn('truncate leading-5', collapsed && 'lg:hidden')}>
-        {label}
-      </span>
+      {({ isActive }) => (
+        <>
+          {item.highlight ? (
+            <span
+              className={cn(
+                'flex size-6 shrink-0 items-center justify-center rounded-md transition-colors',
+                attention
+                  ? isActive
+                    ? 'bg-amber-500 text-white'
+                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  : isActive
+                    ? 'bg-emerald-600 text-white dark:bg-emerald-500'
+                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400',
+              )}
+            >
+              <item.icon className="size-3.5 shrink-0 transition-transform group-hover:scale-105" />
+            </span>
+          ) : (
+            <item.icon className="size-4 shrink-0 transition-transform group-hover:scale-105" />
+          )}
+          <span className={cn('truncate leading-5', collapsed && 'lg:hidden')}>
+            {label}
+          </span>
+          {attention ? (
+            <span
+              aria-hidden="true"
+              className={cn(
+                'size-2 shrink-0 rounded-full bg-amber-500',
+                collapsed
+                  ? 'lg:absolute lg:top-1.5 lg:right-1.5'
+                  : 'ml-auto',
+              )}
+            />
+          ) : null}
+        </>
+      )}
     </NavLink>
   );
 }

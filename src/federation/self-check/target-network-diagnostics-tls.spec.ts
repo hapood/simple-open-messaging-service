@@ -9,6 +9,16 @@ import type { TLSSocket } from 'node:tls';
 import { TargetNetworkDiagnosticsService } from './target-network-diagnostics.service.js';
 import { DiscoveryService } from '../discovery.service.js';
 
+vi.mock('../../common/startup-config.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../common/startup-config.js')>();
+  return { ...actual, readStartupConfig: () => actual.parseStartupConfig({}) };
+});
+vi.mock('../../auth/jwt-secret.js', () => ({
+  resolveFileSecret: () => 'isolated-tls-test-key',
+  reportGeneratedSecrets: () => {},
+}));
+
 const state = vi.hoisted(() => ({
   ca: Buffer.alloc(0) as Buffer,
   port: 0,
@@ -152,8 +162,6 @@ describe('diagnostic SRV routing with real TLS', () => {
     expect(state.queries).toContain('edge.example.net');
     expect(state.queries).not.toContain('peer.example');
     // Exercise the business caller against the exact same server and connector.
-    vi.stubEnv('SOMS_DOMAIN', 'local.example');
-    vi.stubEnv('SOMS_ALLOW_INSECURE_HTTP', '0');
     const discovery = new DiscoveryService(
       {} as never,
       {} as never,
@@ -170,7 +178,6 @@ describe('diagnostic SRV routing with real TLS', () => {
       expect(state.requests.at(-1)).toEqual(state.requests.at(-2));
     } finally {
       await discovery.onApplicationShutdown();
-      vi.unstubAllEnvs();
     }
   });
   it('rejects a certificate for a different identity even when the SRV endpoint connects', async () => {

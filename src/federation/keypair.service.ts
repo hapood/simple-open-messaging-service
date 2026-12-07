@@ -5,6 +5,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { randomBytes } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
@@ -38,6 +39,7 @@ import type { S2SAddress } from './federation-address.js';
 import { ProfileNamespaceChangeStore } from './profile-namespace-change-store.service.js';
 import { openSealedBox } from './sealed-box.js';
 import { SseService } from '../gateway/sse.service.js';
+import { LOCAL_FEDERATION_IDENTITY_ACTIVATED } from './local-federation-identity.events.js';
 
 type KeypairConfig = {
   signingKey: SigningKeyLifecycleConfig;
@@ -126,7 +128,8 @@ const SIGNING_SECRET_PREFIX = 'local-federation-signing-key:';
 
 const rootPrivateKeySecretKey = (rootPublicKey: string): string =>
   `${ROOT_SECRET_PREFIX}${rootPublicKey}`;
-const signingPrivateKeySecretKey = (keyName: string): string =>
+/** Storage key of a signing key's encrypted private key; the E2E harness reads it to sign as a node. */
+export const signingPrivateKeySecretKey = (keyName: string): string =>
   `${SIGNING_SECRET_PREFIX}${keyName}`;
 
 /**
@@ -167,11 +170,13 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
   };
   private maintainTimer: NodeJS.Timeout | undefined;
   private initializationPromise: Promise<void> | undefined;
+  private stopped = false;
 
   constructor(
     private readonly database: DatabaseService,
     private readonly changes: ProfileNamespaceChangeStore,
     private readonly sse: SseService,
+    private readonly events: EventEmitter2,
   ) {}
 
   /** Initialize in onModuleInit, not onApplicationBootstrap: the persisted identity domain is
@@ -183,6 +188,7 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
+    this.stopped = true;
     if (this.maintainTimer) clearTimeout(this.maintainTimer);
     this.maintainTimer = undefined;
   }
@@ -193,6 +199,24 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
       this.initializationPromise = this.initializeOnce();
     }
     return this.initializationPromise;
+  }
+
+  /** Reload after a confirmed domain commit and wake local clients. Remote peers
+   * discover the new identity through the now-effective HTTPS discovery document. */
+  async activateConfirmedIdentity(): Promise<void> {
+    if (this.stopped) return;
+    this.initializationPromise = this.initializeOnce();
+    await this.initializationPromise;
+    if (this.stopped || !this.status.available) return;
+    const clientChangeId = await this.database.db.transaction((tx) =>
+      this.changes.recordClientChangeInTx(tx, {
+        publisherNamespaceId: 0,
+        profileNamespaceId: 0,
+      }),
+    );
+    if (this.stopped) return;
+    this.sse.notifyProfileNamespaceChange(clientChangeId);
+    await this.events.emitAsync(LOCAL_FEDERATION_IDENTITY_ACTIVATED);
   }
 
   /** Waits for the singleton startup lifecycle and requires a usable local identity. */
@@ -567,6 +591,7 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
    *  the cap. Each event clears itself when the rotation it schedules completes, so
    *  the early-run floor can never busy-loop. */
   private scheduleNextMaintenance(): void {
+    if (this.stopped) return;
     if (this.maintainTimer) clearTimeout(this.maintainTimer);
     const timer = setTimeout(
       () => void this.tick(),
@@ -680,7 +705,9 @@ export class KeypairService implements OnModuleInit, OnModuleDestroy {
       const secretKey = rootPrivateKeySecretKey(row.rootPublicKey);
       const rootPrivateKey = rootSecrets.get(secretKey);
       if (!rootPrivateKey) {
-        throw new Error(`encrypted root private key missing for '${secretKey}'`);
+        throw new Error(
+          `encrypted root private key missing for '${secretKey}'`,
+        );
       }
       rootRows.set(row.id, {
         id: row.id,

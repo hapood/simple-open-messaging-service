@@ -34,18 +34,12 @@ const validJson = JSON.stringify({
 
 describe('SettingsService — Firebase client config (file-based, boot-loaded)', () => {
   let dir: string;
-  let savedDomain: string | undefined;
-
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'soms-fb-'));
-    savedDomain = process.env.SOMS_DOMAIN;
-    process.env.SOMS_DOMAIN = 'settings.test';
   });
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
-    if (savedDomain === undefined) delete process.env.SOMS_DOMAIN;
-    else process.env.SOMS_DOMAIN = savedDomain;
   });
 
   /** Boot a fresh service (runs onModuleInit → the eager disk read) and return it. No teardown needed:

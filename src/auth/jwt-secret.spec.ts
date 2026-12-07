@@ -3,15 +3,22 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getManagedSecretStatus } from './jwt-secret.js';
+import { configDirectory } from '../common/data-directory.js';
+
+vi.mock('../common/data-directory.js', () => ({
+  configDirectory: vi.fn(),
+}));
 
 describe('managed key status', () => {
   let directory: string;
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), 'soms-key-status-'));
-    vi.stubEnv('SOMS_CONFIG_DIR', directory);
+    vi.mocked(configDirectory).mockImplementation((...segments) =>
+      join(directory, ...segments),
+    );
   });
   afterEach(() => {
-    vi.unstubAllEnvs();
+    vi.mocked(configDirectory).mockReset();
     rmSync(directory, { recursive: true, force: true });
   });
   it('returns an expected path for absent keys without creating them', () => {

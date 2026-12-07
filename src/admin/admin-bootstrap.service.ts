@@ -3,17 +3,18 @@ import { eq } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service.js';
 import { account as accountTable, admin } from '../database/schema.js';
 import { PasswordHasher } from '../auth/password-hasher.service.js';
+import { readDataFile } from '../common/runtime-secret.js';
 
 /**
  * Idempotent first-admin self-bootstrap. Runs once per application start via OnApplicationBootstrap
  * (which fires after DatabaseService.onModuleInit, so the DB is reachable). Ensures the
  * bootstrap admin (account=admin, namespaceId=0) exists:
  *
- *   - present            → no-op (no ADMIN_BOOTSTRAP_PASSWORD needed) — every boot after the first;
+ *   - present            → no-op (no admin_bootstrap_password needed) — every boot after the first;
  *   - absent + password  → create the Account + a linked SUPER_ADMIN role, password hashed via the shared
  *                          PasswordHasher (Argon2id + pepper, the same path every login verifies against);
  *   - absent + no password → log a loud WARN and CONTINUE booting. The chat product stays up; the
- *                          operator sets ADMIN_BOOTSTRAP_PASSWORD and restarts to gain admin access.
+ *                          operator writes admin_bootstrap_password in the data directory and restarts to gain admin access.
  *
  * This is deliberately decoupled from the deploy orchestrator: it works identically under compose, k8s,
  * bare metal, or systemd — the application brings ITSELF to a manageable state. A missing/failed seed
@@ -50,11 +51,11 @@ export class AdminBootstrapService implements OnApplicationBootstrap {
       .limit(1);
     if (existing) return;
 
-    const pwd = process.env.ADMIN_BOOTSTRAP_PASSWORD;
+    const pwd = readDataFile('admin_bootstrap_password');
     if (!pwd) {
       this.logger.warn(
-        'no admin account exists and ADMIN_BOOTSTRAP_PASSWORD is unset — the admin console has no login. ' +
-          'Set ADMIN_BOOTSTRAP_PASSWORD and restart to create the bootstrap admin (account=admin). ' +
+        'no admin account exists and the admin_bootstrap_password file is missing or empty — the admin console has no login. ' +
+          'Write admin_bootstrap_password in the data directory and restart to create the bootstrap admin (account=admin). ' +
           'The chat service continues to run.',
       );
       return;
@@ -95,7 +96,7 @@ export class AdminBootstrapService implements OnApplicationBootstrap {
       return local.id;
     });
     this.logger.log(
-      `bootstrap admin created: account=admin userId=${userId} — change the password or unset ADMIN_BOOTSTRAP_PASSWORD after first login`,
+      `bootstrap admin created: account=admin userId=${userId} — change the password after first login and remove the admin_bootstrap_password file from the data directory`,
     );
   }
 }

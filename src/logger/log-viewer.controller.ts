@@ -78,7 +78,7 @@ export class LogViewerController {
   /**
    * Historical log search across the current file + rotated archives. POST (admin convention) with an
    * offset-paginated {skip, take, level?, from?, to?, search?} body → {list, total, truncated}.
-   * `truncated` means the LOG_HISTORY_SCAN_BYTES cap was hit (older matches exist beyond the window).
+   * `truncated` means the logging.historyScanBytes cap was hit (older matches exist beyond the window).
    */
   @Post('history')
   @ApiOperation({ summary: 'Admin historical log search' })

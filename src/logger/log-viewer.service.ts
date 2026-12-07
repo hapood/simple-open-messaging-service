@@ -1,6 +1,6 @@
 import { Injectable, Inject, OnModuleDestroy } from '@nestjs/common';
 import { readFile } from 'node:fs/promises';
-import { optionalIntEnv } from '../common/env.js';
+import { readStartupConfig } from '../common/startup-config.js';
 import {
   LogStreamStore,
   atOrAbove,
@@ -60,7 +60,7 @@ export class LogViewerService implements OnModuleDestroy {
    * time-range / substring, return one offset page. Each file is chronological (oldest→newest), so its
    * lines are walked end→start to yield newest-first across the whole window.
    *
-   * The scan is bounded by LOG_HISTORY_SCAN_BYTES (default 64MB) so a wildcard search over the full
+   * The scan is bounded by logging.historyScanBytes (default 64MB) so a wildcard search over the full
    * retention window can't OOM. `total` is therefore "matches within the scanned window", not an
    * absolute count — `truncated` signals the cap was hit (older matches exist beyond the window). The
    * read is async (fs/promises) but a single file parse is synchronous work on the event loop; this is
@@ -73,7 +73,7 @@ export class LogViewerService implements OnModuleDestroy {
   }> {
     const skip = dto.skip ?? 0;
     const take = Math.min(dto.take ?? 50, 200);
-    const maxBytes = optionalIntEnv('LOG_HISTORY_SCAN_BYTES', 64 * 1024 * 1024);
+    const maxBytes = readStartupConfig().logging.historyScanBytes;
 
     const matches: LogRecord[] = [];
     let bytesScanned = 0;

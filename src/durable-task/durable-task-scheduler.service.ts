@@ -1,5 +1,5 @@
 import { Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common';
-import { optionalIntEnv } from '../common/env.js';
+import { readStartupConfig } from '../common/startup-config.js';
 import { BusinessException } from '../common/business.exception.js';
 import { DurableTaskType } from './durable-task.constants.js';
 import { DurableTaskDispatcherService } from './durable-task-dispatcher.service.js';
@@ -15,10 +15,8 @@ const DISCOVERY_RETRY_MS = 1000;
 @Injectable()
 export class DurableTaskSchedulerService implements OnApplicationShutdown {
   private readonly logger = new Logger(DurableTaskSchedulerService.name);
-  private readonly maxConcurrency = optionalIntEnv(
-    'DURABLE_TASK_MAX_CONCURRENCY',
-    8,
-  );
+  private readonly maxConcurrency =
+    readStartupConfig().durableTask.maxConcurrency;
   private readonly activeTaskIds = new Set<bigint>();
   private readonly activeScopeLanes = new Set<string>();
   private readonly activeExecutions = new Set<Promise<void>>();

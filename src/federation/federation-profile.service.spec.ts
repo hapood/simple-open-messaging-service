@@ -5,8 +5,6 @@ import { BusinessCode } from '../common/business-code.js';
 import type { S2SProfile } from './federation-profile.js';
 import { FederationProfileService } from './federation-profile.service.js';
 
-process.env.SOMS_DOMAIN ??= 'chat.example';
-
 const dialect = new PgDialect();
 
 const profile = (profileRev: number): S2SProfile => ({

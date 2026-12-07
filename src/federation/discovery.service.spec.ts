@@ -5,8 +5,6 @@ import { DiscoveryService } from './discovery.service.js';
 import type { DiscoveryDocument } from './discovery.service.js';
 import { validateDiscoveryDocument } from './discovery-document.js';
 
-process.env.SOMS_DOMAIN = 'local.example';
-
 function certificate(rootPrivateKey: Uint8Array, keyId: string, seed: number) {
   const privateKey = Uint8Array.from(
     { length: 32 },

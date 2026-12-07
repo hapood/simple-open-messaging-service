@@ -2,90 +2,130 @@ import http from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CaddyAdminClient } from './caddy-admin.client.js';
 
-describe('CaddyAdminClient', () => {
-  let dir: string;
-  let socketPath: string;
+describe('CaddyAdminClient Unix socket protocol', () => {
+  let root: string;
+  let socket: string;
   let server: http.Server;
-  let lastRequest: { method?: string; url?: string; contentType?: string; body: string } | null;
-
+  let requests: Array<{
+    method: string | undefined;
+    path: string | undefined;
+    type: string | undefined;
+    body: string;
+  }>;
   beforeEach(async () => {
-    dir = mkdtempSync(join(tmpdir(), 'soms-caddy-admin-'));
-    socketPath = join(dir, 'caddy-admin.sock');
-    lastRequest = null;
-
+    root = mkdtempSync(join(tmpdir(), 'caddy-protocol-'));
+    socket = join(root, 'admin.sock');
+    requests = [];
     server = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
-      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('data', (chunk) => chunks.push(chunk));
       req.on('end', () => {
-        const body = Buffer.concat(chunks).toString('utf8');
-        lastRequest = {
+        const body = Buffer.concat(chunks).toString();
+        requests.push({
           method: req.method,
-          url: req.url,
-          contentType: req.headers['content-type'],
+          path: req.url,
+          type: req.headers['content-type'],
           body,
-        };
-        if (req.url === '/config/') {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ apps: {} }));
+        });
+        if (body === 'ABORT') {
+          res.writeHead(200, { 'Content-Length': 100 });
+          res.write('partial');
+          setImmediate(() => res.destroy());
           return;
         }
-        if (req.url === '/adapt') {
-          if (body.includes('INVALID')) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'invalid caddyfile syntax' }));
-            return;
-          }
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ apps: { http: {} } }));
+        if (body === 'INVALID' || body === 'FAIL_LOAD') {
+          res.writeHead(body === 'INVALID' ? 400 : 500);
+          res.end(
+            JSON.stringify({
+              error: body === 'INVALID' ? 'invalid syntax' : 'bind failed',
+            }),
+          );
           return;
         }
-        if (req.url === '/load') {
-          if (body.includes('FAIL_LOAD')) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'bind failed' }));
-            return;
-          }
-          res.writeHead(200);
-          res.end();
-          return;
-        }
-        res.writeHead(404);
-        res.end();
+        res.end('{}');
       });
     });
-
-    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
   });
-
   afterEach(async () => {
+    server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   });
-
-  it('detects reachability on Unix socket', async () => {
-    const client = new CaddyAdminClient(socketPath);
-    expect(await client.isReachable()).toBe(true);
-
-    const unreachable = new CaddyAdminClient(join(dir, 'missing.sock'));
-    expect(await unreachable.isReachable()).toBe(false);
+  it('probes the socket and reports missing sockets as unreachable', async () => {
+    expect(await new CaddyAdminClient(socket).isReachable()).toBe(true);
+    expect(requests[0]).toMatchObject({ method: 'GET', path: '/config/' });
+    expect(
+      await new CaddyAdminClient(join(root, 'missing')).isReachable(),
+    ).toBe(false);
   });
-
-  it('adapts valid and invalid Caddyfiles via /adapt', async () => {
-    const client = new CaddyAdminClient(socketPath);
-    const ok = await client.adaptCaddyfile(':7667 {\n  reverse_proxy 127.0.0.1:3000\n}\n');
-    expect(ok).toEqual({ ok: true });
-    expect(lastRequest?.contentType).toBe('text/caddyfile');
-
-    const bad = await client.adaptCaddyfile('INVALID');
-    expect(bad).toEqual({ ok: false, error: 'invalid caddyfile syntax' });
+  it('posts full Caddyfiles and distinguishes adapt rejection from transport failure', async () => {
+    const client = new CaddyAdminClient(socket);
+    const config = ':7667 {\n reverse_proxy localhost:3000\n}';
+    expect(await client.adaptCaddyfile(config)).toEqual({ ok: true });
+    expect(requests[0]).toEqual({
+      method: 'POST',
+      path: '/adapt',
+      type: 'text/caddyfile',
+      body: config,
+    });
+    expect(await client.adaptCaddyfile('INVALID')).toEqual({
+      ok: false,
+      error: 'invalid syntax',
+    });
+    await expect(
+      new CaddyAdminClient(join(root, 'missing')).adaptCaddyfile(config),
+    ).rejects.toThrow();
   });
-
-  it('loads Caddyfile via /load and surfaces errors', async () => {
-    const client = new CaddyAdminClient(socketPath);
-    await expect(client.loadCaddyfile(':7667 {\n}\n')).resolves.toBeUndefined();
-    await expect(client.loadCaddyfile('FAIL_LOAD')).rejects.toThrow('bind failed');
+  it('loads over the socket and rejects Caddy load errors', async () => {
+    const client = new CaddyAdminClient(socket);
+    await expect(client.loadCaddyfile('valid')).resolves.toBeUndefined();
+    expect(requests[0]).toMatchObject({
+      method: 'POST',
+      path: '/load',
+      body: 'valid',
+    });
+    await expect(client.loadCaddyfile('FAIL_LOAD')).rejects.toThrow(
+      'bind failed',
+    );
   });
+  it('rejects an interrupted response instead of waiting indefinitely', async () => {
+    await expect(
+      new CaddyAdminClient(socket).loadCaddyfile('ABORT'),
+    ).rejects.toThrow();
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+it('waits through initial socket unavailability but stops probing when ready', async () => {
+  vi.useFakeTimers();
+  const client = new CaddyAdminClient('/unused');
+  const reachable = vi
+    .spyOn(client, 'isReachable')
+    .mockResolvedValueOnce(false)
+    .mockResolvedValue(true);
+  const ready = client.waitUntilReady(500);
+  await vi.advanceTimersByTimeAsync(100);
+  await ready;
+  expect(reachable).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('bounds cold-start waiting and leaves no retry timer on failure', async () => {
+  vi.useFakeTimers();
+  const client = new CaddyAdminClient('/unused');
+  vi.spyOn(client, 'isReachable').mockResolvedValue(false);
+  const failure = expect(client.waitUntilReady(200)).rejects.toThrow(
+    'readiness deadline',
+  );
+  await vi.advanceTimersByTimeAsync(200);
+  await failure;
+  expect(vi.getTimerCount()).toBe(0);
 });

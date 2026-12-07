@@ -1,5 +1,15 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsInt, IsBoolean, Max, Min, ValidateBy } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsInt,
+  IsBoolean,
+  IsArray,
+  IsString,
+  Max,
+  Min,
+  Matches,
+  ValidateIf,
+  ValidateBy,
+} from 'class-validator';
 
 const isZeroOrRange = (minimum: number, maximum: number) =>
   ValidateBy({
@@ -15,9 +25,43 @@ const isZeroOrRange = (minimum: number, maximum: number) =>
     },
   });
 
-/** The one-time-code validity window (minutes) an admin configures. Clamped to [1, 1440] (a day); the
- *  service clamps again on read so an out-of-range value can't break issuance, but validation here gives a
- *  clean error + keeps the stored value tidy. */
+/** Non-secret relay settings plus an optional write-only shared secret. */
+export class TurnSettingsDto {
+  @ApiProperty({ type: [String], example: ['stun:relay.example:3478'] })
+  @IsArray()
+  @IsString({ each: true })
+  @Matches(/^stuns?:[^\s]+$/, { each: true })
+  stunUrls!: string[];
+
+  @ApiProperty({
+    type: [String],
+    example: ['turn:relay.example:3478?transport=udp'],
+  })
+  @IsArray()
+  @IsString({ each: true })
+  @Matches(/^turns?:[^\s]+$/, { each: true })
+  turnUrls!: string[];
+
+  @ApiProperty({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, example: 3600 })
+  @IsInt()
+  @Min(1)
+  @Max(Number.MAX_SAFE_INTEGER)
+  ttlSeconds!: number;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description:
+      'Omit to preserve; null clears the secret and requires empty turnUrls.',
+  })
+  @ValidateIf(
+    (_object, value: unknown) => value !== undefined && value !== null,
+  )
+  @IsString()
+  @Matches(/\S/, { message: 'restSecret must not be blank' })
+  restSecret?: string | null;
+}
+
 export class OtpTtlDto {
   @ApiProperty({
     example: 10,

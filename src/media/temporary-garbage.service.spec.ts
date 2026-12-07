@@ -12,6 +12,11 @@ import {
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { TemporaryGarbageService } from './temporary-garbage.service.js';
+import { dataDirectory } from '../common/data-directory.js';
+
+vi.mock('../common/data-directory.js', () => ({
+  dataDirectory: vi.fn(),
+}));
 
 const tmpKey = '00000000-0000-4000-8000-000000000001';
 const digest = 'a'.repeat(64);
@@ -24,7 +29,9 @@ let cancelUpload: ReturnType<typeof vi.fn>;
 let casLock: ReturnType<typeof vi.fn>;
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'garbage-test-'));
-  vi.stubEnv('SOMS_DATA_DIR', root);
+  vi.mocked(dataDirectory).mockImplementation((...segments) =>
+    join(root, ...segments),
+  );
   await mkdir(join(root, 'resumable'));
   await mkdir(join(root, 'cas/tmp'), { recursive: true });
   tasks = [];
@@ -45,7 +52,7 @@ beforeEach(async () => {
   );
 });
 afterEach(async () => {
-  vi.unstubAllEnvs();
+  vi.mocked(dataDirectory).mockReset();
   await rm(root, { recursive: true, force: true });
 });
 const put = (directory: string, name: string, content = 'data') =>

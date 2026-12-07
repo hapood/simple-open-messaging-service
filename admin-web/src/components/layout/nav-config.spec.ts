@@ -92,9 +92,10 @@ describe('NAV_GROUPS shape', () => {
     expect(NAV_GROUPS[0].items.map((item) => item.key)).toEqual(['dashboard']);
     expect(matchNav('/dashboard/unknown')).toBeNull();
   });
-  it('has exactly 19 primary items and only My Account in the footer', () => {
+  it('has exactly 20 primary items and only My Account in the footer', () => {
     const primary = NAV_GROUPS.filter((g) => !g.footer).flatMap((g) => g.items);
-    expect(primary).toHaveLength(19);
+    expect(primary).toHaveLength(20);
+    expect(matchNav('/deployment')?.group.labelKey).toBe('nav.group.services');
     const footer = NAV_GROUPS.filter((g) => g.footer).flatMap((g) => g.items);
     expect(footer.map((i) => i.key)).toEqual(['security']);
   });

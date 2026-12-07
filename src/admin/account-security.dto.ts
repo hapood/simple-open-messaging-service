@@ -11,6 +11,7 @@ import {
 } from 'class-validator';
 import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import type { SecurityAction } from './account-security.service.js';
+import { PASSWORD_PATTERN } from '../common/password-policy.js';
 
 export class SecurityProofDto {
   @IsString()
@@ -52,11 +53,11 @@ export class SecurityAssertionDto {
   target?: number;
 }
 export class AdminChangePasswordDto extends SecurityProofDto {
-  @Matches(/^[a-zA-Z0-9.@!#$%^&*()]{6,20}$/)
+  @Matches(PASSWORD_PATTERN)
   newPassword!: string;
 }
 export class AdminSetInitialPasswordDto {
-  @Matches(/^[a-zA-Z0-9.@!#$%^&*()]{6,20}$/)
+  @Matches(PASSWORD_PATTERN)
   newPassword!: string;
 }
 export class SecurityEnrollmentDto extends SecurityProofDto {

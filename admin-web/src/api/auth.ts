@@ -62,9 +62,7 @@ export function webAuthnLoginFinish(
 
 /** Replace a one-time bootstrap administrator password on first login. */
 export function adminSetInitialPassword(newPassword: string): Promise<void> {
-  return request<void>('/admin/account/set-initial-password', {
-    body: { newPassword },
-  })
+  return request<void>('/admin/account/set-initial-password', { newPassword })
 }
 
 /**

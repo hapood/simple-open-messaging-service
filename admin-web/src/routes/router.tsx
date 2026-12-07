@@ -1,9 +1,10 @@
-import { Navigate, Outlet, createBrowserRouter } from 'react-router-dom';
+import { Outlet, createBrowserRouter } from 'react-router-dom';
 import { AuthProvider } from '@/auth/auth-context';
 import { ProtectedRoute } from '@/components/route/protected-route';
 import { LoginPage } from '@/routes/login/login-page';
 import { SetPasswordPage } from '@/routes/login/set-password-page';
 import { ConfirmEdgePage } from '@/routes/deployment/confirm-edge-page';
+import { DeploymentLandingRedirect } from '@/routes/deployment/deployment-landing-redirect';
 import { NotFoundPage } from '@/routes/not-found-page';
 import { RouteErrorPage } from '@/routes/route-error-page';
 import { SessionsLayout } from '@/routes/sessions/sessions-layout';
@@ -50,12 +51,19 @@ export const router = createBrowserRouter(
         {
           element: <ProtectedRoute />,
           children: [
-            { path: '/', element: <Navigate to="/dashboard" replace /> },
+            { path: '/', element: <DeploymentLandingRedirect /> },
             {
               path: '/deployment',
               lazy: () =>
                 import('@/routes/deployment/deployment-page').then((m) => ({
                   Component: m.DeploymentPage,
+                })),
+            },
+            {
+              path: '/deployment/dns-guide',
+              lazy: () =>
+                import('@/routes/deployment/dns-guide-page').then((m) => ({
+                  Component: m.DnsGuidePage,
                 })),
             },
             {

@@ -1,4 +1,3 @@
-import 'dotenv/config'; // Load .env first so the AppModule import chain sees required environment variables.
 import { NestFactory } from '@nestjs/core';
 import { Logger } from 'nestjs-pino';
 import {
@@ -16,9 +15,10 @@ import { AppModule } from './app.module.js';
 import { configureApp } from './bootstrap.js';
 import { parseTrustedProxyConfig } from './rate-limit/trusted-proxy.js';
 import { resolveDirectTlsPaths } from './common/direct-tls.js';
+import { readStartupConfig } from './common/startup-config.js';
 
-// HTTP/2 requires TLS — browsers do not negotiate h2 over cleartext. When both TLS_CERT and
-// TLS_KEY (PEM file paths) are provided the service speaks real ALPN h2 directly, which is
+// HTTP/2 requires TLS — browsers do not negotiate h2 over cleartext. When both listener.tlsCert and
+// listener.tlsKey (PEM file paths) are provided the service speaks real ALPN h2 directly, which is
 // useful when it runs as the edge. Without them it stays plain HTTP/1.1, the correct mode for
 // local dev or a prod topology where a reverse proxy terminates TLS+h2 at the edge and the
 // origin leg is h1.1. Never set http2 without https: that yields h2c, which browsers can't use.
@@ -26,14 +26,14 @@ import { resolveDirectTlsPaths } from './common/direct-tls.js';
 // The options object is built inline so TypeScript checks it against FastifyAdapter's
 // constructor union (FastifyServerOptions | FastifyHttp2SecureOptions | ...); pre-typing it as
 // FastifyServerOptions would reject http2/https, which live on the h2-secure superset.
-const directTls = resolveDirectTlsPaths(process.env);
-const enableH2 = Boolean(directTls);
-
 async function bootstrap() {
+  const startup = readStartupConfig();
+  const directTls = resolveDirectTlsPaths(startup.listener);
+  const enableH2 = Boolean(directTls);
   const trustedProxies = parseTrustedProxyConfig(
-    process.env.TRUSTED_PROXY_CIDRS,
+    startup.listener.trustedProxyCidrs.join(','),
   );
-  const socketPath = backendSocketPath();
+  const socketPath = backendSocketPath(startup.listener);
   const trustProxy = listenerProxyTrust(socketPath, trustedProxies.isTrusted);
   const adapter = new FastifyAdapter(
     enableH2
@@ -107,7 +107,7 @@ async function bootstrap() {
     console.log(`[main] listening on unix:${socketPath} (HTTP/1.1)`);
     return;
   }
-  const port = Number(process.env.PORT ?? 3000);
+  const port = startup.listener.port;
   await app.listen(port, '0.0.0.0');
   console.log(
     `[main] listening on ${enableH2 ? 'https' : 'http'}://0.0.0.0:${port} ` +

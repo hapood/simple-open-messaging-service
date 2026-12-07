@@ -7,8 +7,6 @@ import { FEDERATION_PEER_AVAILABLE } from './federation-peer.events.js';
 import { FederationRecognitionService } from './federation-recognition.service.js';
 import { S2sRecognitionController } from './s2s-recognition.controller.js';
 
-process.env.SOMS_DOMAIN ??= 'local.example';
-
 const TEST_ROOT_KEY = Buffer.alloc(32, 2).toString('base64');
 const OTHER_ROOT_KEY = Buffer.alloc(32, 9).toString('base64');
 

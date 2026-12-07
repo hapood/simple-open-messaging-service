@@ -1,22 +1,17 @@
-import { requireEnv } from '../common/env.js';
-import { isValidSomfpDomain } from '../common/account.js';
+import { readStartupConfig } from '../common/startup-config.js';
 
 /**
- * Federation (S2S) configuration. Loaded from env at module-init time (fail-fast via requireEnv).
+ * Federation runtime configuration. Identity domain is database-owned.
  */
 export interface FederationRuntimeConfig {
   /** dev-only: allow plain http:// for localhost federation testing (never in production). */
   allowInsecureHttp: boolean;
   forwardedResourcePolicy: 'trust' | 'rebuild';
+  /** Extra PEM trust anchors appended to the public roots. Null keeps the default store. */
+  additionalCaFile: string | null;
   signingKey: SigningKeyLifecycleConfig;
   rootKey: RootKeyLifecycleConfig;
   peerKeyRefreshPollMs: number;
-}
-
-/** Startup configuration including the one-time identity input. */
-export interface FederationConfig extends FederationRuntimeConfig {
-  /** Startup-only identity input. Runtime callers must use KeypairService. */
-  domain: string;
 }
 
 /**
@@ -52,123 +47,20 @@ export interface RootKeyLifecycleConfig {
 
 export const DEFAULT_ROOT_KEY_LIFETIME_MS = 3650 * 24 * 3_600_000;
 
-function loadRootKeyLifecycle(): RootKeyLifecycleConfig {
-  const lifetimeMs = loadPositiveMsInt(
-    'SOMS_FEDERATION_ROOT_KEY_LIFETIME_MS',
-    process.env.SOMS_FEDERATION_ROOT_KEY_LIFETIME_MS,
-    DEFAULT_ROOT_KEY_LIFETIME_MS,
-  );
-  return { lifetimeMs };
-}
-
-function loadPositiveMsInt(
-  name: string,
-  raw: string | undefined,
-  fallback: number,
-): number {
-  if (raw === undefined || raw === '') return fallback;
-  const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new Error(`${name} must be a positive integer (milliseconds)`);
-  }
-  return value;
-}
-
-/** Proactive refresh rounds run at least one second apart so a misconfigured tiny
- *  interval cannot turn peer certificate refresh into a request flood. */
-function loadPeerKeyRefreshPollMs(): number {
-  const value = loadPositiveMsInt(
-    'SOMS_FEDERATION_KEY_REFRESH_POLL_MS',
-    process.env.SOMS_FEDERATION_KEY_REFRESH_POLL_MS,
-    DEFAULT_PEER_KEY_REFRESH_POLL_MS,
-  );
-  if (value < MIN_PEER_KEY_REFRESH_POLL_MS)
-    throw new Error(
-      `SOMS_FEDERATION_KEY_REFRESH_POLL_MS must be at least ${MIN_PEER_KEY_REFRESH_POLL_MS}ms`,
-    );
-  return value;
-}
-
-function loadSigningKeyLifecycle(): SigningKeyLifecycleConfig {
-  const lifetimeMs = loadPositiveMsInt(
-    'SOMS_FEDERATION_SIGNING_KEY_LIFETIME_MS',
-    process.env.SOMS_FEDERATION_SIGNING_KEY_LIFETIME_MS,
-    DEFAULT_SIGNING_KEY_LIFETIME_MS,
-  );
-  const clockSkewBudgetMs = loadPositiveMsInt(
-    'SOMS_FEDERATION_CLOCK_SKEW_BUDGET_MS',
-    process.env.SOMS_FEDERATION_CLOCK_SKEW_BUDGET_MS,
-    DEFAULT_CLOCK_SKEW_BUDGET_MS,
-  );
-  const successorPrepublicationMs = loadPositiveMsInt(
-    'SOMS_FEDERATION_SUCCESSOR_PREPUBLICATION_MS',
-    process.env.SOMS_FEDERATION_SUCCESSOR_PREPUBLICATION_MS,
-    DEFAULT_SUCCESSOR_PREPUBLICATION_MS,
-  );
-  const predecessorRetentionMs = loadPositiveMsInt(
-    'SOMS_FEDERATION_PREDECESSOR_RETENTION_MS',
-    process.env.SOMS_FEDERATION_PREDECESSOR_RETENTION_MS,
-    DEFAULT_PREDECESSOR_RETENTION_MS,
-  );
-  if (successorPrepublicationMs < clockSkewBudgetMs) {
-    throw new Error(
-      'SOMS_FEDERATION_SUCCESSOR_PREPUBLICATION_MS must be at least SOMS_FEDERATION_CLOCK_SKEW_BUDGET_MS',
-    );
-  }
-  if (predecessorRetentionMs < clockSkewBudgetMs) {
-    throw new Error(
-      'SOMS_FEDERATION_PREDECESSOR_RETENTION_MS must be at least SOMS_FEDERATION_CLOCK_SKEW_BUDGET_MS',
-    );
-  }
-  if (
-    lifetimeMs <=
-    successorPrepublicationMs + predecessorRetentionMs + clockSkewBudgetMs
-  ) {
-    throw new Error(
-      'SOMS_FEDERATION_SIGNING_KEY_LIFETIME_MS must exceed prepublication + retention + clock-skew budget',
-    );
-  }
-  return {
-    lifetimeMs,
-    clockSkewBudgetMs,
-    successorPrepublicationMs,
-    predecessorRetentionMs,
-  };
-}
-
-function loadForwardedResourcePolicy(): 'trust' | 'rebuild' {
-  const value = process.env.SOMS_FEDERATION_FORWARDED_RESOURCE_POLICY;
-  if (value === undefined || value === 'trust') return 'trust';
-  if (value === 'rebuild') return 'rebuild';
-  throw new Error(
-    'SOMS_FEDERATION_FORWARDED_RESOURCE_POLICY must be trust or rebuild',
-  );
-}
-
 export function loadFederationRuntimeConfig(): FederationRuntimeConfig {
-  const allowInsecureHttp = process.env.SOMS_ALLOW_INSECURE_HTTP === '1';
-  if (process.env.NODE_ENV === 'production' && allowInsecureHttp) {
-    throw new Error(
-      'SOMS_ALLOW_INSECURE_HTTP is forbidden when NODE_ENV=production',
-    );
-  }
+  const { federation: config } = readStartupConfig();
   return {
-    allowInsecureHttp,
-    forwardedResourcePolicy: loadForwardedResourcePolicy(),
-    signingKey: loadSigningKeyLifecycle(),
-    rootKey: loadRootKeyLifecycle(),
-    peerKeyRefreshPollMs: loadPeerKeyRefreshPollMs(),
-  };
-}
-
-export function loadFederationConfig(): FederationConfig {
-  const domain = requireEnv('SOMS_DOMAIN');
-  if (!isValidSomfpDomain(domain)) {
-    throw new Error('SOMS_DOMAIN must be a canonical SOMFP Domain');
-  }
-  return {
-    domain,
-    ...loadFederationRuntimeConfig(),
+    allowInsecureHttp: config.allowInsecureHttp,
+    forwardedResourcePolicy: config.forwardedResourcePolicy,
+    additionalCaFile: config.additionalCaFile,
+    signingKey: {
+      lifetimeMs: config.signingKeyLifetimeMs,
+      clockSkewBudgetMs: config.clockSkewBudgetMs,
+      successorPrepublicationMs: config.successorPrepublicationMs,
+      predecessorRetentionMs: config.predecessorRetentionMs,
+    },
+    rootKey: { lifetimeMs: config.rootKeyLifetimeMs },
+    peerKeyRefreshPollMs: config.keyRefreshPollMs,
   };
 }
 

@@ -362,7 +362,7 @@ function SecurityMutation({
       if (
         action === 'password' &&
         (newPassword !== confirmation ||
-          !/^[a-zA-Z0-9.@!#$%^&*()]{6,20}$/.test(newPassword))
+          !/^[\x21-\x7E]{6,64}$/.test(newPassword))
       ) {
         setError(t('security.account.passwordHint'));
         return;

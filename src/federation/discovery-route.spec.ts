@@ -57,7 +57,6 @@ let cert: Buffer;
 let port: number;
 
 function service() {
-  vi.stubEnv('SOMS_DOMAIN', 'local.example');
   vi.stubEnv('SOMS_ALLOW_INSECURE_HTTP', '0');
   const target = new DiscoveryService(
     {} as never,

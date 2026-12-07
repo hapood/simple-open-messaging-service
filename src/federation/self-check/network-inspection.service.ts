@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { readStartupConfig } from '../../common/startup-config.js';
 import { networkInterfaces } from 'node:os';
 import { lookup } from 'node:dns';
 import { isIP } from 'node:net';
@@ -56,7 +57,7 @@ export class NetworkInspectionService {
   local() {
     return {
       checkedAt: Date.now(),
-      runtime: process.env.SOMS_RUNTIME === 'docker' ? 'docker' : 'unknown',
+      runtime: readStartupConfig().runtime,
       interfaces: Object.entries(networkInterfaces()).flatMap(
         ([name, entries]) =>
           (entries ?? []).map((entry) => ({

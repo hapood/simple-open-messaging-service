@@ -1,11 +1,13 @@
-import 'dotenv/config';
 import { createHash, randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { Pool, type PoolClient } from 'pg';
-import { readFileSync } from 'node:fs';
+import { Pool, type PoolClient, type PoolConfig } from 'pg';
+import { programDirectory } from '../src/common/program-directory.js';
 
-const MIGRATIONS_DIR = join(process.cwd(), 'database', 'migrations');
+import { readDatabaseOptions } from '../src/common/runtime-secret.js';
+import { readStartupConfig } from '../src/common/startup-config.js';
+
+const MIGRATIONS_DIR = programDirectory('database', 'migrations');
 const LOCK_NAME = 'soms-schema-migrations';
 
 interface Migration {
@@ -234,20 +236,6 @@ async function status(
   }
 }
 
-/** TLS options shared by every pool this script builds (remote databases may require them). */
-function sslOptions() {
-  return process.env.SOMS_DB_TLS === 'verify-full'
-    ? {
-        ssl: {
-          rejectUnauthorized: true,
-          ...(process.env.SOMS_DB_CA_FILE
-            ? { ca: readFileSync(process.env.SOMS_DB_CA_FILE, 'utf8') }
-            : {}),
-        },
-      }
-    : {};
-}
-
 /** Connection-level failures that are EXPECTED while a database or network is still
  *  coming up; everything else (bad credentials, SSL misconfiguration, SQL errors) is a
  *  deployment misconfiguration and fails fast instead of burning the retry budget. */
@@ -269,22 +257,16 @@ function isTransientError(error: unknown): boolean {
 }
 
 /** Connectivity gate for the container bootstrap: retry SELECT 1 until the server answers or the
- *  deadline passes. Uses the SAME connection configuration as the real pool (DATABASE_URL or
- *  PG* variables, TLS options), so "ready" means the app will actually connect — a TCP probe
- * could not vouch for credentials or TLS. Transient connection failures retry in-process; any
- * other error is a misconfiguration and exits immediately. */
-async function waitForDatabase(
-  connectionString: string | undefined,
-): Promise<void> {
-  const timeoutSec = Math.min(
-    Math.max(Number(process.env.SOMS_DB_WAIT_TIMEOUT_SEC ?? 120) || 120, 1),
-    3600,
-  );
+ *  deadline passes. Uses the same startup database settings, password file, and TLS options as the real pool,
+ *  so "ready" means the app will actually connect — a TCP probe cannot vouch for credentials
+ *  or TLS. Transient connection failures retry in-process; any other error is a
+ *  misconfiguration and exits immediately. */
+async function waitForDatabase(options: PoolConfig): Promise<void> {
+  const timeoutSec = readStartupConfig().database.waitTimeoutSec;
   const deadline = Date.now() + timeoutSec * 1000;
   const intervalMs = 2000;
   const pool = new Pool({
-    ...(connectionString ? { connectionString } : {}),
-    ...sslOptions(),
+    ...options,
     max: 1,
   });
   let attempt = 0;
@@ -326,29 +308,18 @@ async function waitForDatabase(
 }
 
 async function main(): Promise<void> {
-  const connectionString = process.env.DATABASE_URL?.trim() || undefined;
-  if (!connectionString) {
-    const missing = ['PGHOST', 'PGDATABASE', 'PGUSER', 'PGPASSWORD'].filter(
-      (name) => !process.env[name]?.trim(),
-    );
-    if (missing.length > 0) {
-      throw new Error(
-        `DATABASE_URL or standard PostgreSQL variables are required (missing: ${missing.join(', ')})`,
-      );
-    }
-  }
+  const options = readDatabaseOptions();
   const command = process.argv[2] ?? 'migrate';
   if (!['migrate', 'baseline', 'status', 'wait'].includes(command)) {
     throw new Error(`unknown command: ${command}`);
   }
   if (command === 'wait') {
-    await waitForDatabase(connectionString);
+    await waitForDatabase(options);
     return;
   }
 
   const pool = new Pool({
-    ...(connectionString ? { connectionString } : {}),
-    ...sslOptions(),
+    ...options,
     max: 1,
     options: '-c timezone=UTC',
   });

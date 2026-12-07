@@ -29,8 +29,8 @@ export const CODE = {
   INTERNAL: 10999,
 } as const;
 
-// Password grammar (6-20 chars of [a-zA-Z0-9.@!#$%^&*()]); the same rule the backend enforces on every password input.
-export const PASSWORD_REGEX = /^([a-zA-Z0-9.@!#$%^&*()]){6,20}$/;
+// Same rule as the backend: 6-64 printable characters without spaces.
+export const PASSWORD_REGEX = /^[\x21-\x7E]{6,64}$/;
 
 // Login-method policy advertised by the backend GET /config (mirrors src/config/public-config.ts).
 // The backend sends a plain item list; the consumer web uses the same shape for its BusinessCode.

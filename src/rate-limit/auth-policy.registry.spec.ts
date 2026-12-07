@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { FastifyRequest } from 'fastify';
 import { ClientIdentityService } from './client-identity.service.js';
 import {
@@ -25,18 +28,25 @@ function request(
 }
 
 describe('AuthPolicyRegistry', () => {
-  const originalTrustedProxies = process.env.TRUSTED_PROXY_CIDRS;
+  let root: string;
 
   beforeEach(() => {
-    process.env.TRUSTED_PROXY_CIDRS = '127.0.0.0/8,::1/128';
+    root = mkdtempSync(join(tmpdir(), 'soms-auth-policy-'));
+    mkdirSync(join(root, 'data'));
+    writeFileSync(
+      join(root, 'data', 'startup.json'),
+      JSON.stringify({
+        listener: { trustedProxyCidrs: ['127.0.0.0/8', '::1/128'] },
+      }),
+    );
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
   });
 
   afterEach(() => {
     // No timer teardown: @Interval only schedules inside a Nest context; these tests instantiate
     // RateLimitService directly, so no periodic timer is ever started.
-    if (originalTrustedProxies === undefined)
-      delete process.env.TRUSTED_PROXY_CIDRS;
-    else process.env.TRUSTED_PROXY_CIDRS = originalTrustedProxies;
+    vi.restoreAllMocks();
+    rmSync(root, { recursive: true, force: true });
   });
 
   function registry(): AuthPolicyRegistry {

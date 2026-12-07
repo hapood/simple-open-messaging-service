@@ -62,6 +62,36 @@ function harness(pulledThrough: bigint | null = 0n) {
 }
 
 describe('PeerStateFeedPullService atomic item application', () => {
+  it('reads the current first-page snapshot rather than capping it at an earlier advertisement', async () => {
+    const { service, epoch } = harness(10n);
+    service.advertise(12, 11n);
+    let release!: () => void;
+    let fetched!: () => void;
+    const started = new Promise<void>((resolve) => {
+      fetched = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let publisherHead = '11';
+    const fetch = vi.fn(async () => {
+      fetched();
+      await gate;
+      return page(publisherHead);
+    });
+    const drain = service.run(12, new AbortController().signal, {
+      fetch,
+      apply: vi.fn(),
+    });
+    await started;
+    // A publisher commit after the notification can be visible to the first request.
+    publisherHead = '12';
+    release();
+    await drain;
+    expect(fetch).toHaveBeenCalledWith(10n, undefined);
+    expect(epoch.stateFeedPulledThrough).toBe(12n);
+  });
+
   it('keeps an old cancelled drain from clearing a restored drain', async () => {
     const { service } = harness();
     const oldSignal = new AbortController();

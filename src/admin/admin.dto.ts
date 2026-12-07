@@ -16,6 +16,10 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import {
+  PASSWORD_PATTERN,
+  PASSWORD_PATTERN_MESSAGE,
+} from '../common/password-policy.js';
+import {
   type AuthenticationResponseJSON,
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
@@ -200,11 +204,11 @@ export class AdminCreateUserDto {
     required: false,
     example: 'P@ssw0rd',
     description:
-      'Initial password: 6-20 chars, allowed set [a-zA-Z0-9.@!#$%^&*()]. Required only when password login is enabled (GET /config loginMethods includes password); omitted otherwise.',
+      'Initial password: 6-64 printable characters without spaces. Required only when password login is enabled; omitted otherwise.',
   })
   @IsOptional()
-  @Matches(/^([a-zA-Z0-9\.\@\!\#\$\%\^\&\*\(\)]){6,20}$/, {
-    message: 'password must be 6-20 chars of allowed set',
+  @Matches(PASSWORD_PATTERN, {
+    message: PASSWORD_PATTERN_MESSAGE,
   })
   password?: string;
 }

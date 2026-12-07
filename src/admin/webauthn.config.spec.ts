@@ -1,71 +1,55 @@
 import { describe, expect, it } from 'vitest';
 import { loadWebAuthnConfig } from './webauthn.config.js';
+import type { DeploymentOriginInfo } from '../deployment-identity/deployment-identity.service.js';
 
-describe('loadWebAuthnConfig', () => {
-  it('derives one RP ID for public and LAN sibling domains', () => {
-    expect(
-      loadWebAuthnConfig(
-        {
-          SOMS_DOMAIN: 'chat.example.com',
-          SOMS_WEB_DOMAIN: 'web.example.com',
-          SOMS_LAN_DOMAIN: 'local.example.com',
-          SOMS_TLS_MODE: 'standard',
-        },
-        true,
-      ),
-    ).toEqual({
+const configured: DeploymentOriginInfo = {
+  primaryDomain: 'example.com',
+  primaryOrigin: 'https://chat.example.com:8443',
+  lanDomain: 'lan.example.com',
+  lanOrigin: 'https://lan.example.com:8443',
+  servicePort: 8443,
+  adminPort: null,
+};
+
+describe('database-backed WebAuthn configuration', () => {
+  it('uses exact confirmed origins and a shared registrable RP domain', () => {
+    expect(loadWebAuthnConfig(configured)).toEqual({
+      available: true,
       rpId: 'example.com',
-      allowedOrigins: ['https://web.example.com', 'https://local.example.com'],
-      available: true,
+      allowedOrigins: [
+        'https://chat.example.com:8443',
+        'https://lan.example.com:8443',
+      ],
     });
   });
-
-  it('uses the public suffix list for multi-label public suffixes', () => {
+  it('does not require a domain or invent a bootstrap RP', () => {
+    expect(loadWebAuthnConfig({ ...configured, primaryDomain: null })).toEqual({
+      available: false,
+    });
+    expect(loadWebAuthnConfig({ ...configured, primaryOrigin: null })).toEqual({
+      available: false,
+    });
+  });
+  it.each([
+    'http://chat.example.com',
+    'https://other.example.net',
+    'https://127.0.0.1',
+    'https://chat.example.com/path',
+    'not-a-url',
+    'https://user:pass@chat.example.com',
+  ])('rejects unauthorized origin %s', (primaryOrigin) => {
+    expect(loadWebAuthnConfig({ ...configured, primaryOrigin })).toEqual({
+      available: false,
+    });
+  });
+  it('uses private suffix boundaries rather than authorizing unrelated tenants', () => {
     expect(
-      loadWebAuthnConfig(
-        {
-          SOMS_DOMAIN: 'chat.example.co.uk',
-          SOMS_WEB_DOMAIN: 'web.example.co.uk',
-        },
-        true,
-      ).rpId,
-    ).toBe('example.co.uk');
-  });
-
-  it('rejects entry points that cannot share a WebAuthn RP ID', () => {
-    expect(() =>
-      loadWebAuthnConfig(
-        {
-          SOMS_DOMAIN: 'chat.example.com',
-          SOMS_LAN_DOMAIN: 'chat.example.net',
-        },
-        true,
-      ),
-    ).toThrow('must share one registrable domain for WebAuthn');
-  });
-
-  it('keeps explicit overrides compatible', () => {
-    expect(
-      loadWebAuthnConfig(
-        {
-          SOMS_DOMAIN: 'chat.example.com',
-          SOMS_WEBAUTHN_RP_ID: 'auth.example.com:443',
-          SOMS_WEBAUTHN_ALLOWED_ORIGINS:
-            'https://one.example.com, https://two.example.com',
-        },
-        true,
-      ),
-    ).toMatchObject({
-      rpId: 'auth.example.com',
-      allowedOrigins: ['https://one.example.com', 'https://two.example.com'],
-    });
-  });
-
-  it('keeps localhost development defaults', () => {
-    expect(loadWebAuthnConfig({}, false)).toEqual({
-      rpId: 'localhost',
-      allowedOrigins: ['http://localhost:5180'],
-      available: true,
-    });
+      loadWebAuthnConfig({
+        ...configured,
+        primaryDomain: 'one.github.io',
+        primaryOrigin: 'https://one.github.io',
+        lanOrigin: 'https://two.github.io',
+      }),
+    ).toEqual({ available: false });
   });
 });

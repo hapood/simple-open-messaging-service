@@ -1,6 +1,9 @@
 import { useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Eye, EyeOff } from 'lucide-react';
+import { Input } from '@/components/ui/input';
 
-export const ADMIN_PASSWORD_REGEX = /^[a-zA-Z0-9.@!#$%^&*()]{6,20}$/;
+export const ADMIN_PASSWORD_REGEX = /^[\x21-\x7E]{6,64}$/;
 
 export type PasswordStrengthLevel = 'empty' | 'weak' | 'medium' | 'strong';
 
@@ -30,6 +33,8 @@ interface PasswordStrengthFieldProps {
   onChange: (value: string) => void;
   autoComplete?: string;
   disabled?: boolean;
+  revealed?: boolean;
+  onToggleRevealed?: () => void;
 }
 
 const STRENGTH_META: Record<
@@ -48,28 +53,45 @@ export function PasswordStrengthField({
   onChange,
   autoComplete = 'new-password',
   disabled = false,
+  revealed = false,
+  onToggleRevealed,
 }: PasswordStrengthFieldProps) {
+  const { t } = useTranslation();
   const result = useMemo(() => evaluatePasswordStrength(value), [value]);
+  const strengthLabel = {
+    weak: t('setPassword.weak'),
+    medium: t('setPassword.medium'),
+    strong: t('setPassword.strong'),
+  }[result.level === 'empty' ? 'weak' : result.level];
 
   return (
     <div className="space-y-1.5">
       <label htmlFor={id} className="block text-sm font-medium">
         {label}
       </label>
-      <input
-        id={id}
-        type="password"
-        autoComplete={autoComplete}
-        value={value}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-        required
-      />
-      <p className="text-xs text-muted-foreground">
-        6–20 characters: letters, digits, or{' '}
-        <span className="font-mono">.@!#$%^&amp;*()</span>
-      </p>
+      <div className="relative">
+        <Input
+          id={id}
+          type={revealed ? 'text' : 'password'}
+          autoComplete={autoComplete}
+          value={value}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value)}
+          className={onToggleRevealed ? 'pr-10' : undefined}
+          required
+        />
+        {onToggleRevealed && (
+          <button
+            type="button"
+            className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-muted-foreground"
+            onClick={onToggleRevealed}
+            aria-label={revealed ? t('setPassword.hide') : t('setPassword.show')}
+          >
+            {revealed ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+          </button>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">{t('setPassword.rule')}</p>
       {result.level !== 'empty' && (
         <div className="space-y-1">
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
@@ -79,11 +101,11 @@ export function PasswordStrengthField({
           </div>
           <div className="flex items-center justify-between text-xs">
             <span className="text-muted-foreground">
-              Strength: <strong>{STRENGTH_META[result.level].label}</strong>
+              {t('setPassword.strength')}: <strong>{strengthLabel}</strong>
             </span>
-            {!result.valid && (
-              <span className="text-destructive">Does not meet rule</span>
-            )}
+            <span className={result.valid ? 'text-emerald-600' : 'text-destructive'}>
+              {result.valid ? t('setPassword.accepted') : t('setPassword.invalid')}
+            </span>
           </div>
         </div>
       )}

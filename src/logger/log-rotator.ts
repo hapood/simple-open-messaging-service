@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { createStream, type RotatingFileStream } from 'rotating-file-stream';
-import { optionalIntEnv } from '../common/env.js';
+import { readStartupConfig } from '../common/startup-config.js';
 import { dataDirectory } from '../common/data-directory.js';
 
 /**
@@ -35,11 +35,10 @@ import { dataDirectory } from '../common/data-directory.js';
 // Conventional fixed location (NOT operator-facing config): <cwd>/data/logs. In the Docker image
 // (cwd=/app) this is /app/data/logs — inside the unified persistent app-data volume (alongside the
 // S2S/JWT keys and Caddy state), so logs survive container restart/recreate. In dev (cwd=repo) it is
-// ./data/logs. The LOG_DIR env override is kept ONLY as an internal/test escape hatch (test/setup-env
-// redirects forks to a tmpdir) — operators never need to set it.
-const LOG_DIR = process.env.LOG_DIR ?? dataDirectory('logs');
-const MAX_SIZE = optionalIntEnv('LOG_FILE_MAX_SIZE', 50 * 1024 * 1024); // 50 MB (bytes; rfs wants a unit string)
-const RETENTION_DAYS = optionalIntEnv('LOG_FILE_RETENTION', 7);
+// ./data/logs. Tests isolate the data-directory dependency instead of changing process configuration.
+const LOG_DIR = dataDirectory('logs');
+const { maxSizeBytes: MAX_SIZE, retentionDays: RETENTION_DAYS } =
+  readStartupConfig().logging;
 const ARCHIVE_PREFIX = 'soms-';
 const ARCHIVE_SUFFIX = '.log';
 const CURRENT_BASENAME = 'soms.log';

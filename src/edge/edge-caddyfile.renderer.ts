@@ -1,69 +1,117 @@
-import { DEFAULT_CADDY_ADMIN_SOCKET } from './caddy-admin.client.js';
 import type { EdgeConfig, EdgeDnsProvider } from './edge-config.types.js';
 
 export interface RenderEdgeCaddyfileOptions {
   config: EdgeConfig;
   identityDomain: string | null;
-  dnsCredentials?: {
+  dnsCredentials: {
     provider: EdgeDnsProvider;
     values: Record<string, string>;
   } | null;
-  adminSocketPath?: string;
-  backendUpstream?: string;
+  adminSocketPath: string;
+  backendUpstream: string;
 }
 
-const DEFAULT_BACKEND_UPSTREAM = '127.0.0.1:3000';
+const PRIVATE_SOURCES =
+  '10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.1 ::1 fc00::/7 fe80::/10';
 
-function resolveBackendUpstream(explicit?: string): string {
-  if (explicit) return explicit;
-  const socket = process.env.SOMS_BACKEND_SOCKET?.trim();
-  if (socket) return `unix/${socket}`;
-  const port = process.env.PORT?.trim() || '3000';
-  return `127.0.0.1:${port}` || DEFAULT_BACKEND_UPSTREAM;
-}
-
-function renderSiteHandlers(upstream: string, blockAdmin: boolean): string {
-  const adminBlock = blockAdmin
-    ? '  @admin path /admin /admin/* /api/admin /api/admin/*\n  respond @admin 403\n'
-    : '  handle_path /admin* {\n    root * /app/public/admin\n    try_files {path} /index.html\n    file_server\n  }\n';
-  return (
-    adminBlock +
-    '  handle /api/* {\n' +
-    `    reverse_proxy ${upstream}\n` +
-    '  }\n' +
-    '  handle /somfp/* {\n' +
-    `    reverse_proxy ${upstream}\n` +
-    '  }\n' +
-    '  handle /uploads/* {\n' +
-    `    reverse_proxy ${upstream}\n` +
-    '  }\n' +
-    '  handle {\n' +
-    '    root * /app/public/web\n' +
-    '    try_files {path} /index.html\n' +
-    '    file_server\n' +
-    '  }'
+function renderSiteHandlers(
+  upstream: string,
+  config: EdgeConfig,
+  identityDomain: string | null,
+): string {
+  // A route preserves denial ordering ahead of path-specific handlers and SPA
+  // rewrites; Caddy's normal directive sorting would move those handlers first.
+  const lines = ['  route {'];
+  if (config.mode !== 'bootstrap') {
+    const hosts = [
+      ...new Set([identityDomain, config.webDomain, config.lanDomain]),
+    ].filter((host): host is string => Boolean(host));
+    if (hosts.length) {
+      lines.push(
+        `    @unknown_host not host ${hosts.join(' ')}`,
+        '    respond @unknown_host 404',
+      );
+    }
+    if (
+      identityDomain &&
+      config.webDomain &&
+      config.webDomain.toLowerCase() !== identityDomain.toLowerCase()
+    ) {
+      lines.push(
+        '    @identity_application {',
+        `      host ${identityDomain}`,
+        '      not path /somfp /somfp/*',
+        '    }',
+        '    respond @identity_application 404',
+        '    @application_federation {',
+        `      not host ${identityDomain}`,
+        '      path /somfp /somfp/*',
+        '    }',
+        '    respond @application_federation 404',
+      );
+    }
+  }
+  if (config.adminLanOnly) {
+    lines.push(
+      '    @admin_denied {',
+      '      path /admin /admin/* /api/v1/admin /api/v1/admin/* /api/admin /api/admin/*',
+    );
+    if (config.mode !== 'behind-proxy') {
+      // Only the immediate peer is authoritative. Forwarded headers are attacker
+      // controlled. SNAT/userland proxies must enforce the same policy upstream.
+      lines.push(`      not remote_ip ${PRIVATE_SOURCES}`);
+    }
+    // Behind a proxy even a private peer says nothing about the client's source.
+    // Without a configured trusted-proxy contract, LAN-only admin fails closed.
+    lines.push('    }', '    respond @admin_denied 403');
+  }
+  lines.push(
+    '    redir /admin /admin/ 308',
+    '    handle_path /admin/* {',
+    '      root * /app/public/admin',
+    '      try_files {path} /index.html',
+    '      file_server',
+    '    }',
+    '    @backend path /api/* /somfp /somfp/* /uploads/*',
+    '    handle @backend {',
+    `      reverse_proxy ${upstream}`,
+    '    }',
+    '    handle {',
+    '      root * /app/public/web',
+    '      try_files {path} /index.html',
+    '      file_server',
+    '    }',
+    '  }',
   );
+  return lines.join('\n');
 }
 
 /**
  * Renders a complete Caddyfile for runtime loading via Caddy's Admin API.
  * Always enables the Unix-socket admin endpoint and disables config
  * persistence so plaintext DNS credentials live only in Caddy's memory.
+ * Caddy's certificates and keys share the app data mount across all profiles.
  */
 export function renderEdgeCaddyfile(opts: RenderEdgeCaddyfileOptions): string {
   const { config, identityDomain, dnsCredentials } = opts;
-  const adminSocket = opts.adminSocketPath ?? DEFAULT_CADDY_ADMIN_SOCKET;
-  const upstream = resolveBackendUpstream(opts.backendUpstream);
+  const adminSocket = opts.adminSocketPath;
+  const upstream = opts.backendUpstream;
 
   const globalLines: string[] = [
     `  admin unix/${adminSocket}`,
     '  persist_config off',
+    '  storage file_system {',
+    '    root /app/data/caddy',
+    '  }',
   ];
   if (config.tls.acmeEmail) {
     globalLines.push(`  email ${config.tls.acmeEmail}`);
   }
   if (config.mode === 'behind-proxy') {
     globalLines.push('  auto_https off');
+  }
+  if (config.mode === 'bootstrap' || config.mode === 'single-port') {
+    globalLines.push('  auto_https disable_redirects');
   }
 
   const blocks: string[] = [`{\n${globalLines.join('\n')}\n}`];
@@ -74,18 +122,18 @@ export function renderEdgeCaddyfile(opts: RenderEdgeCaddyfileOptions): string {
     blocks.push(
       `https://:${config.bootstrapPort} {\n` +
         bindLine +
-        '  tls internal\n' +
-        `${renderSiteHandlers(upstream, false)}\n` +
+        '  tls /app/data/bootstrap-tls/cert.pem /app/data/bootstrap-tls/key.pem\n' +
+        `${renderSiteHandlers(upstream, config, identityDomain)}\n` +
         '}',
     );
     return `${blocks.join('\n\n')}\n`;
   }
 
   if (config.mode === 'behind-proxy') {
-    const port = config.httpsPort || 8080;
+    const port = config.httpsPort;
     blocks.push(
-      `:${port} {\n` +
-        `${renderSiteHandlers(upstream, false)}\n` +
+      `http://:${port} {\n` +
+        `${renderSiteHandlers(upstream, config, identityDomain)}\n` +
         '}',
     );
     return `${blocks.join('\n\n')}\n`;
@@ -98,39 +146,25 @@ export function renderEdgeCaddyfile(opts: RenderEdgeCaddyfileOptions): string {
     );
   }
 
-  const hosts = [primaryHost];
-  if (config.lanDomain && config.lanDomain !== primaryHost) {
-    hosts.push(config.lanDomain);
-  }
-
-  const formatAddr = (host: string) =>
-    config.mode === 'single-port' ? `${host}:${config.httpsPort}` : host;
-
-  const tlsBlock = renderTlsDirective(config, dnsCredentials ?? null);
-
-  if (config.adminLanOnly && config.lanDomain && config.lanDomain !== primaryHost) {
-    // Public site blocks /admin and /api/admin; LAN site serves everything.
-    blocks.push(
-      `${formatAddr(primaryHost)} {\n` +
-        `${tlsBlock}\n` +
-        `${renderSiteHandlers(upstream, true)}\n` +
-        '}',
-    );
-    blocks.push(
-      `${formatAddr(config.lanDomain)} {\n` +
-        `${tlsBlock}\n` +
-        `${renderSiteHandlers(upstream, false)}\n` +
-        '}',
-    );
-  } else {
-    const siteAddresses = hosts.map(formatAddr);
-    blocks.push(
-      `${siteAddresses.join(', ')} {\n` +
-        `${tlsBlock}\n` +
-        `${renderSiteHandlers(upstream, false)}\n` +
-        '}',
-    );
-  }
+  // Exact identity and application names both need certificates: federation uses
+  // identity SNI even when DNS/SRV delegates the connection to the web endpoint.
+  const hosts = [
+    ...new Set(
+      [identityDomain, primaryHost, config.lanDomain]
+        .filter((host): host is string => Boolean(host))
+        .map((host) => host.toLowerCase()),
+    ),
+  ];
+  const siteAddresses = hosts.map(
+    (host) => `https://${host}:${config.httpsPort}`,
+  );
+  const tlsBlock = renderTlsDirective(config, dnsCredentials);
+  blocks.push(
+    `${siteAddresses.join(', ')} {\n` +
+      `${tlsBlock}\n` +
+      `${renderSiteHandlers(upstream, config, identityDomain)}\n` +
+      '}',
+  );
 
   return `${blocks.join('\n\n')}\n`;
 }
@@ -182,7 +216,9 @@ function renderTlsDirective(
     case 'route53': {
       const id = requireCred(values, 'accessKeyId', provider);
       const secret = requireCred(values, 'secretAccessKey', provider);
-      const region = values.region ? `\n      region ${caddyQuote(values.region)}` : '';
+      const region = values.region
+        ? `\n      region ${caddyQuote(values.region)}`
+        : '';
       return (
         '  tls {\n' +
         '    dns route53 {\n' +
@@ -206,7 +242,9 @@ function requireCred(
 ): string {
   const val = values[field]?.trim();
   if (!val) {
-    throw new Error(`Missing required DNS credential '${field}' for ${provider}`);
+    throw new Error(
+      `Missing required DNS credential '${field}' for ${provider}`,
+    );
   }
   return val;
 }

@@ -20,6 +20,7 @@ function makeTask(id: bigint, scopeKey = `aggregate-${id.toString()}`) {
     resultCode: null,
     lastError: null,
     createdAt: new Date(),
+    updatedAt: new Date(),
     startedAt: null,
     completedAt: null,
   } satisfies DurableTask;
@@ -81,16 +82,18 @@ function createStore(tasks: DurableTask[]) {
   };
 }
 
-const savedConcurrency = process.env.DURABLE_TASK_MAX_CONCURRENCY;
+const startup = vi.hoisted(() => ({ maxConcurrency: 8 }));
+vi.mock('../common/startup-config.js', () => ({
+  readStartupConfig: () => ({
+    durableTask: { maxConcurrency: startup.maxConcurrency },
+    diagnostics: { executionSampleRate: 0 },
+  }),
+}));
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  if (savedConcurrency === undefined) {
-    delete process.env.DURABLE_TASK_MAX_CONCURRENCY;
-  } else {
-    process.env.DURABLE_TASK_MAX_CONCURRENCY = savedConcurrency;
-  }
+  startup.maxConcurrency = 8;
 });
 
 describe('DurableTaskSchedulerService', () => {
@@ -201,7 +204,7 @@ describe('DurableTaskSchedulerService', () => {
   });
 
   it('captures recovery once and drains it across concurrency-limited batches', async () => {
-    process.env.DURABLE_TASK_MAX_CONCURRENCY = '1';
+    startup.maxConcurrency = 1;
     const tasks = [1n, 2n, 3n].map((id) => ({
       ...makeTask(id),
       taskType: 'FAN_OUT_THREAD_CONTENT',
@@ -355,7 +358,7 @@ describe('DurableTaskSchedulerService', () => {
   );
 
   it('bounds unrelated task execution and refills released slots', async () => {
-    process.env.DURABLE_TASK_MAX_CONCURRENCY = '2';
+    startup.maxConcurrency = 2;
     const tasks = [makeTask(1n), makeTask(2n), makeTask(3n)];
     const harness = createStore(tasks);
     const dispatcher = new DurableTaskDispatcherService();
@@ -387,7 +390,7 @@ describe('DurableTaskSchedulerService', () => {
   });
 
   it('does not block a projection behind the mutation lane for the same scope', async () => {
-    process.env.DURABLE_TASK_MAX_CONCURRENCY = '2';
+    startup.maxConcurrency = 2;
     const mutation = makeTask(1n, 'shared-group');
     const projection = {
       ...makeTask(2n, 'shared-group'),

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { CallsService } from './calls.service.js';
+import { TurnSettingsModule } from './turn-settings.module.js';
 import { CallHistoryService } from './call-history.service.js';
 import { GatewayModule } from '../gateway/gateway.module.js';
 import { PushModule } from '../push/push.module.js';
@@ -25,8 +26,9 @@ import { QuotaModule } from '../quota/quota.module.js';
     AccountThreadStateModule,
     FederationModule,
     QuotaModule,
+    TurnSettingsModule,
   ],
   providers: [CallsService, CallHistoryService],
-  exports: [CallsService],
+  exports: [CallsService, TurnSettingsModule],
 })
 export class CallsModule {}

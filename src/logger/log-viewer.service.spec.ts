@@ -9,6 +9,18 @@ import { LogViewerController } from './log-viewer.controller.js';
 import { LogViewerService, matchesLogFilters } from './log-viewer.service.js';
 import type { LogRecord } from './log-stream-store.js';
 
+vi.mock('../common/startup-config.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../common/startup-config.js')>();
+  return { ...actual, readStartupConfig: () => actual.parseStartupConfig({}) };
+});
+vi.mock('./log-rotator.js', () => ({ listLogFiles: () => [] }));
+
+vi.mock('../auth/jwt-secret.js', () => ({
+  resolveFileSecret: () => 'isolated-logger-test-key',
+  reportGeneratedSecrets: () => {},
+}));
+
 const record: LogRecord = {
   level: 'info',
   time: 1,

@@ -4,10 +4,6 @@ vi.mock('../user/system-account.js', () => ({
 import { afterEach, describe, it, expect, vi } from 'vitest';
 afterEach(() => vi.restoreAllMocks());
 
-// loadFederationConfig() reads SOMS_DOMAIN via requireEnv at construction (field initializer), so it
-// must be set before any service under test is constructed. Module-top runs before any test body.
-process.env.SOMS_DOMAIN ??= 'chat.example';
-
 import { S2sResponseError } from './federation-errors.js';
 import { BusinessCode } from '../common/business-code.js';
 import { ContentType, MessageThreadType } from '../database/enums.js';

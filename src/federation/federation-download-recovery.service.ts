@@ -78,7 +78,8 @@ export class FederationDownloadRecoveryService
   }
 
   private async recoverPersistedBatches(): Promise<void> {
-    await this.keypair.waitUntilInitialized();
+    await this.keypair.initialize();
+    if (!this.keypair.getStatus().available) return;
     this.shutdown.signal.throwIfAborted();
     const batches = await this.database.db
       .selectDistinct({ batchId: pendingMedia.batchId })

@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { FederationRecognitionService } from './federation-recognition.service.js';
 import { FEDERATION_PEER_AVAILABLE } from './federation-peer.events.js';
 
-process.env.SOMS_DOMAIN = 'local.example';
-
 type PeerPatch = Record<string, unknown>;
 
 /** Minimal fake transaction covering lockPeer's FOR NO KEY UPDATE select and the

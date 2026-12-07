@@ -6,8 +6,6 @@ import { BusinessCode } from '../common/business-code.js';
 import { ContentType } from '../database/enums.js';
 import { FederationMediaLocalizationService } from './federation-media-localization.service.js';
 
-process.env.SOMS_DOMAIN ??= 'chat.example';
-
 function setup(options?: {
   visibleMessage?: unknown;
   assets?: Array<{ digest: string; bytes: number }>;

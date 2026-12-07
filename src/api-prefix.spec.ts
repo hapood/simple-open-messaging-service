@@ -66,7 +66,7 @@ describe('API namespace prefix boundaries', () => {
     await app.getHttpAdapter().getInstance().ready();
   });
   afterAll(async () => {
-    await app?.close();
+    await app.close();
   });
 
   it.each([

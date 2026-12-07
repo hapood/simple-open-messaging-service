@@ -1,4 +1,8 @@
 import { request } from '@/api/client';
+import { forceLogout } from '@/auth/force-logout';
+import { ApiError } from '@/lib/api-error';
+import { API_BASE } from '@/lib/constants';
+import { consumeAdminSse } from '@/lib/sse-client';
 import type {
   FederationIdentityReview,
   FederationPeerNamespacesResult,
@@ -123,4 +127,82 @@ export function recognizeFederationPeer(
   return request<FederationRecognizeResult>(
     `/admin/federation/peers/${encodeURIComponent(domain)}/recognize`,
   );
+}
+
+export type FederationRecognizeStage =
+  | 'DISCOVERING'
+  | 'VERIFYING_IDENTITY'
+  | 'CONNECTING'
+  | 'WAITING_PEER_VERIFICATION';
+
+export async function recognizeFederationPeerStream(
+  domain: string,
+  options: {
+    signal?: AbortSignal;
+    onStage?: (stage: FederationRecognizeStage) => void;
+  } = {},
+): Promise<FederationRecognizeResult> {
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort(options.signal?.reason);
+  if (options.signal?.aborted) {
+    controller.abort(options.signal.reason);
+  } else {
+    options.signal?.addEventListener('abort', forwardAbort, { once: true });
+  }
+
+  let result: FederationRecognizeResult | null = null;
+  let streamError: string | null = null;
+
+  try {
+    await consumeAdminSse(
+      `${API_BASE}/admin/federation/peers/${encodeURIComponent(domain)}/recognize/stream`,
+      {
+        signal: controller.signal,
+        onResponse: (response) => {
+          if (response.status === 401) {
+            controller.abort();
+            forceLogout();
+          }
+        },
+        onFrame: ({ event, data }) => {
+          if (!data) return;
+          const payload = JSON.parse(data) as Record<string, unknown>;
+          if (event === 'stage' && typeof payload.stage === 'string') {
+            options.onStage?.(payload.stage as FederationRecognizeStage);
+          } else if (event === 'done') {
+            if (
+              typeof payload.domain !== 'string' ||
+              (payload.status !== 'pending' && payload.status !== 'recognized') ||
+              (payload.message !== undefined && typeof payload.message !== 'string')
+            ) {
+              throw new Error('Invalid federation handshake result');
+            }
+            result = payload as unknown as FederationRecognizeResult;
+            controller.abort();
+          } else if (event === 'error') {
+            streamError =
+              typeof payload.message === 'string'
+                ? payload.message
+                : 'Federation handshake failed';
+            controller.abort();
+          }
+        },
+      },
+    );
+  } catch (err) {
+    if (!result && !streamError) {
+      throw err;
+    }
+  } finally {
+    options.signal?.removeEventListener('abort', forwardAbort);
+  }
+
+  options.signal?.throwIfAborted();
+  if (streamError) {
+    throw new ApiError(10000, streamError, 200);
+  }
+  if (!result) {
+    throw new Error('Federation handshake stream closed without a result');
+  }
+  return result;
 }

@@ -10,7 +10,10 @@ import { APP_FILTER } from '@nestjs/core';
 import { FastifyAdapter } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AllExceptionsFilter } from '../common/exception.filter.js';
 import { BusinessCode } from '../common/business-code.js';
 import {
@@ -23,11 +26,13 @@ import { RateLimitGuard } from './rate-limit.guard.js';
 import { RateLimitModeService } from './rate-limit-mode.service.js';
 import { RateLimitService } from './rate-limit.service.js';
 
-const MANAGED_ENV = ['TRUSTED_PROXY_CIDRS'] as const;
-const originalEnv = Object.fromEntries(
-  MANAGED_ENV.map((name) => [name, process.env[name]]),
-);
+let root: string;
 const apps: INestApplication[] = [];
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'soms-rate-http-'));
+  mkdirSync(join(root, 'data'));
+  vi.spyOn(process, 'cwd').mockReturnValue(root);
+});
 
 @Controller('probe')
 class ProbeController {
@@ -42,11 +47,8 @@ class ProbeController {
 
 afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
-  for (const name of MANAGED_ENV) {
-    const value = originalEnv[name];
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
+  vi.restoreAllMocks();
+  rmSync(root, { recursive: true, force: true });
 });
 
 describe('rate-limit HTTP integration', () => {
@@ -114,7 +116,14 @@ async function createApp(
   mode: 'disabled' | 'shadow' | 'enforce',
   trustLoopback = false,
 ): Promise<INestApplication> {
-  process.env.TRUSTED_PROXY_CIDRS = trustLoopback ? '127.0.0.0/8,::1/128' : '';
+  writeFileSync(
+    join(root, 'data', 'startup.json'),
+    JSON.stringify({
+      listener: {
+        trustedProxyCidrs: trustLoopback ? ['127.0.0.0/8', '::1/128'] : [],
+      },
+    }),
+  );
 
   const configuration = new RateLimitModeService().monitoringConfig();
   const qrCreate = configuration.find(

@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { S2sController } from './s2s.controller.js';
 import { S2sRecognitionController } from './s2s-recognition.controller.js';
 import { DiscoveryController } from './discovery.controller.js';
@@ -44,8 +44,6 @@ function routes(controller: ControllerClass): string[] {
 }
 
 describe('Federation v1 surface', () => {
-  afterEach(() => vi.unstubAllEnvs());
-
   it('matches the complete mandatory route manifest', () => {
     expect(
       [
@@ -104,7 +102,6 @@ describe('Federation v1 surface', () => {
   });
 
   it('keeps cross-version bootstrap on the fixed discovery surface', () => {
-    vi.stubEnv('SOMS_DOMAIN', 'node-a.example');
     const controller = new DiscoveryController({
       getRootGroup: () => [{ ed25519: 'root-key', notBefore: 1, notAfter: 2 }],
       getSigningKeyCertificates: () => [],

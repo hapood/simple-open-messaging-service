@@ -25,6 +25,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { formatApiError } from '@/lib/format-error';
+import { TurnSettingsPanel } from './turn-settings-panel';
 
 /** Admin Settings page — operator-managed runtime configuration that is NOT push transport (the
  *  VAPID keypair, FCM status, and VAPID health check live under Push → Transport config now). What
@@ -224,6 +225,8 @@ export function SettingsPage() {
           {t('settings.sections.transportDesc')}
         </p>
       </div>
+
+      <TurnSettingsPanel />
 
       <Card>
         <CardHeader>

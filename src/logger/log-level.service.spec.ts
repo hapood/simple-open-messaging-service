@@ -16,6 +16,11 @@ import { LogStreamStore } from './log-stream-store.js';
 import { LogLevelService } from './log-level.service.js';
 import { AdminLogOutputLevelDto } from './log-viewer.dto.js';
 
+vi.mock('../auth/jwt-secret.js', () => ({
+  resolveFileSecret: () => 'isolated-logger-test-key',
+  reportGeneratedSecrets: () => {},
+}));
+
 const output = vi.hoisted(() => ({
   console: [] as string[],
   file: [] as string[],
@@ -44,13 +49,21 @@ beforeEach(() => {
   output.console.length = 0;
   output.file.length = 0;
 });
-afterEach(() => vi.unstubAllEnvs());
+const startup = vi.hoisted(() => ({ mode: 'development' }));
+vi.mock('../common/startup-config.js', () => ({
+  readStartupConfig: () => ({
+    mode: startup.mode,
+    logging: { ringBufferSize: 2000 },
+  }),
+}));
+afterEach(() => {
+  startup.mode = 'development';
+});
 
 describe('process-local log output level', () => {
   it('starts at warn regardless of environment and resets for a fresh logger', () => {
-    vi.stubEnv('LOG_LEVEL', 'trace');
     for (const mode of ['production', 'development']) {
-      vi.stubEnv('NODE_ENV', mode);
+      startup.mode = mode;
       const logger = buildPino(new LogStreamStore(10));
       expect(logger.level).toBe('warn');
       logger.level = 'debug';
@@ -59,7 +72,7 @@ describe('process-local log output level', () => {
   });
 
   it('updates all destinations and already-created request children in both directions', async () => {
-    vi.stubEnv('NODE_ENV', 'development');
+    startup.mode = 'development';
     const store = new LogStreamStore(30);
     const logger = buildPino(store);
     const child = logger

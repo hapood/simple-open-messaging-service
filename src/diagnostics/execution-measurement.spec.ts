@@ -6,6 +6,10 @@ import {
   type ExecutionMeasurement,
 } from './execution-measurement.js';
 
+vi.mock('../common/startup-config.js', () => ({
+  readStartupConfig: () => ({ diagnostics: { executionSampleRate: 0 } }),
+}));
+
 describe('execution measurement', () => {
   it('attributes SQL and database round trips to nested business and task scopes', async () => {
     const measurements: ExecutionMeasurement[] = [];

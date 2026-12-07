@@ -16,7 +16,8 @@ function setup(batchIds: string[]) {
     resetFiles: 0,
   });
   const keypair = {
-    waitUntilInitialized: vi.fn().mockResolvedValue(undefined),
+    initialize: vi.fn().mockResolvedValue(undefined),
+    getStatus: vi.fn().mockReturnValue({ available: true }),
   };
   const quota = { isExhausted: vi.fn().mockResolvedValue(false) };
   const recoverCompletedDownloads = vi.fn().mockResolvedValue(undefined);
@@ -49,6 +50,20 @@ function deferred<T>() {
 }
 
 describe('FederationDownloadRecoveryService', () => {
+  it('skips startup recovery when the initialized local identity is unavailable', async () => {
+    const s = setup(['batch-a']);
+    s.keypair.getStatus.mockReturnValue({ available: false });
+
+    await s.service.onApplicationBootstrap();
+
+    expect(s.keypair.initialize).toHaveBeenCalledOnce();
+    expect(s.keypair.getStatus).toHaveBeenCalledOnce();
+    expect(s.selectDistinct).not.toHaveBeenCalled();
+    expect(s.recoverInboundBatch).not.toHaveBeenCalled();
+    expect(s.recoverCompletedDownloads).not.toHaveBeenCalled();
+    await s.service.beforeApplicationShutdown();
+  });
+
   it('recovers completed-task cleanup without temporary coordination and drains it on shutdown', async () => {
     const s = setup([]);
     const gate = deferred<void>();
@@ -77,18 +92,16 @@ describe('FederationDownloadRecoveryService', () => {
     );
     await s.service.onApplicationBootstrap();
     await s.service.resumeQuotaPaused();
-    expect(s.keypair.waitUntilInitialized).not.toHaveBeenCalled();
+    expect(s.keypair.initialize).not.toHaveBeenCalled();
     expect(s.selectDistinct).not.toHaveBeenCalled();
   });
 
   it('waits for key initialization without starting a late startup scan', async () => {
     const s = setup(['batch-a']);
     const gate = deferred<void>();
-    s.keypair.waitUntilInitialized.mockReturnValueOnce(gate.promise);
+    s.keypair.initialize.mockReturnValueOnce(gate.promise);
     const startup = s.service.onApplicationBootstrap();
-    await vi.waitFor(() =>
-      expect(s.keypair.waitUntilInitialized).toHaveBeenCalledOnce(),
-    );
+    await vi.waitFor(() => expect(s.keypair.initialize).toHaveBeenCalledOnce());
     let closed = false;
     const shutdown = s.service.beforeApplicationShutdown().then(() => {
       closed = true;

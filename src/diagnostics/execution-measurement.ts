@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { readStartupConfig } from '../common/startup-config.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 
@@ -57,11 +58,7 @@ const storage = new AsyncLocalStorage<ExecutionContext>();
 const logger = new Logger('ExecutionMeasurement');
 
 export function executionMeasurementSampleRate(): number {
-  const raw = process.env.EXECUTION_MEASUREMENT_SAMPLE_RATE?.trim();
-  if (!raw) return 0;
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value <= 0) return 0;
-  return Math.min(value, 1);
+  return readStartupConfig().diagnostics.executionSampleRate;
 }
 
 export async function runMeasuredExecution<T>(

@@ -32,6 +32,7 @@ import {
   FEDERATION_DISCOVERY_PATH,
 } from './federation/federation-protocol.js';
 import { dataDirectory } from './common/data-directory.js';
+import { readStartupConfig } from './common/startup-config.js';
 import { ResumableUploadService } from './upload/resumable-upload.service.js';
 import { UploadActivityService } from './upload/upload-activity.service.js';
 import { registerUploadActivityTransport } from './upload/upload-activity.transport.js';
@@ -254,21 +255,15 @@ export async function configureApp(
   // versioned machine-to-machine surface under /somfp/v1 and is excluded from that client prefix.
   // The prefix must be set
   // before Swagger createDocument so doc paths include it). The interactive docs mount at
-  // /api/v1/docs in non-production only — see the gate below. somfp/discovery is excluded — it must
+  // /api/v1/docs only by explicit configuration — see the gate below. somfp/discovery is excluded — it must
   // be served at the bare path per RFC 8615 (peers fetch it without knowing our /api/v1 prefix).
   app.setGlobalPrefix(CLIENT_API_PREFIX, {
     exclude: [...GLOBAL_PREFIX_EXCLUSIONS],
   });
 
-  // Interactive API docs (Swagger UI at /api/v1/docs, spec at /api/v1/docs-json). The UI is a
-  // live "try-it-now" console, so it is NOT mounted in production by default — it would let anyone
-  // probe the API surface from the public internet. Dev and staging keep it; an operator can opt a
-  // specific prod instance back in with SWAGGER_ENABLED=true (e.g. behind a protected reverse proxy).
-  // The web client's `gen:api` script runs against the dev server, so API-type generation is unaffected.
-  const swaggerEnabled =
-    process.env.NODE_ENV !== 'production' ||
-    process.env.SWAGGER_ENABLED === 'true';
-  if (swaggerEnabled) {
+  // Interactive API docs are disabled in every mode unless explicitly enabled in startup.json.
+  // This live console should only be exposed intentionally, for example behind a protected proxy.
+  if (readStartupConfig().swaggerEnabled) {
     const config = new DocumentBuilder()
       .setTitle('Simple Open Messaging Service API')
       .setDescription('Third-party IM integration API (P1a contract layer)')
@@ -501,7 +496,7 @@ async function registerStaticServing(
   });
 
   // Frontend static serving (web + admin SPA) moved to Caddy — it serves the built dist via
-  // file_server + try_files SPA fallback in the generated Caddyfile (see src/edge/caddyfile-renderer.ts). Fastify is
+  // file_server + try_files SPA fallback in the generated Caddyfile (see src/edge/edge-caddyfile.renderer.ts). Fastify is
   // API-only here (/api/* routes) plus the auth-gated /uploads registered above. (Previously @fastify/static
   // also mounted the frontend here, registering a not-found handler Fastify rejected as "already set".)
 }

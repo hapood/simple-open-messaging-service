@@ -1,4 +1,5 @@
 import pino from 'pino';
+import { readStartupConfig } from '../common/startup-config.js';
 import pretty from 'pino-pretty';
 import { LogStreamStore } from './log-stream-store.js';
 import { openRotatingDestination } from './log-rotator.js';
@@ -27,6 +28,9 @@ const REDACT_PATHS = [
   '*.newPassword',
   'secret',
   '*.secret',
+  'restSecret',
+  '*.restSecret',
+  'req.body.restSecret',
   'token',
   '*.token',
   'refreshToken',
@@ -52,7 +56,7 @@ const REDACT_PATHS = [
  * and boot/crash diagnostics.
  */
 export function buildPino(store: LogStreamStore): pino.Logger {
-  const isDev = process.env.NODE_ENV !== 'production';
+  const isDev = readStartupConfig().mode !== 'production';
 
   const baseOpts: pino.LoggerOptions = {
     // Process-local only: every new logger starts at warn. Children inherit this threshold.

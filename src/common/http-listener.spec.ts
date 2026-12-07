@@ -3,6 +3,7 @@ import { mkdtemp, rm, lstat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
+import { parseStartupConfig } from './startup-config.js';
 import {
   backendSocketPath,
   listenerProxyTrust,
@@ -10,23 +11,15 @@ import {
 } from './http-listener.js';
 
 describe('private backend socket', () => {
-  it('validates explicit socket paths and forbids TLS on the internal HTTP leg', () => {
-    expect(backendSocketPath({})).toBeUndefined();
+  it('uses the explicitly validated listener configuration', () => {
+    expect(backendSocketPath(parseStartupConfig({}).listener)).toBeUndefined();
     expect(
-      backendSocketPath({ SOMS_BACKEND_SOCKET: '/tmp/soms/backend.sock' }),
+      backendSocketPath(
+        parseStartupConfig({
+          listener: { socketPath: '/tmp/soms/backend.sock' },
+        }).listener,
+      ),
     ).toBe('/tmp/soms/backend.sock');
-    expect(() =>
-      backendSocketPath({ SOMS_BACKEND_SOCKET: '../relative.sock' }),
-    ).toThrow();
-    expect(() =>
-      backendSocketPath({ SOMS_BACKEND_SOCKET: '/tmp/bad path' }),
-    ).toThrow();
-    expect(() =>
-      backendSocketPath({
-        SOMS_BACKEND_SOCKET: '/tmp/test.sock',
-        TLS_KEY: '/tmp/key',
-      }),
-    ).toThrow();
   });
 
   it('does not remove an active socket and prepares private directories', async () => {

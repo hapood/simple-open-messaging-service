@@ -59,6 +59,7 @@ import { TemporaryGarbageAdminController } from './temporary-garbage-admin.contr
 import { DeploymentController } from './deployment.controller.js';
 import { DeploymentIdentityModule } from '../deployment-identity/deployment-identity.module.js';
 import { EdgeModule } from '../edge/edge.module.js';
+import { TurnSettingsModule } from '../calls/turn-settings.module.js';
 
 @Module({
   imports: [
@@ -85,6 +86,7 @@ import { EdgeModule } from '../edge/edge.module.js';
     QuotaModule,
     DeploymentIdentityModule,
     EdgeModule,
+    TurnSettingsModule,
   ],
   controllers: [
     AdminNetworkController,

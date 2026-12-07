@@ -1,3 +1,9 @@
+import {
+  resolve4,
+  resolve6,
+  resolveCname,
+  resolveSrv,
+} from 'node:dns/promises';
 import { Body, Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
 import { Public } from '../common/public.decorator.js';
 import { AdminRole } from '../database/enums.js';
@@ -13,7 +19,24 @@ import {
   ApplyEdgeConfigDto,
   BindDeploymentIdentityDto,
   ConfirmEdgeApplyDto,
+  PreflightDnsDto,
 } from './deployment.dto.js';
+
+const DNS_PREFLIGHT_TIMEOUT_MS = 3000;
+
+async function withDnsTimeout<T>(promise: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.catch(() => fallback),
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), DNS_PREFLIGHT_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 @Public()
 @Controller('admin/deployment')
@@ -63,12 +86,9 @@ export class DeploymentController {
   @Roles(AdminRole.SUPER_ADMIN)
   @Audit('deployment.bind_identity')
   async bindIdentity(@Body() dto: BindDeploymentIdentityDto) {
-    const result = await this.deploymentIdentity.bindDomain(dto.domain, {
+    return this.deploymentIdentity.stageDomain(dto.domain, {
       forceRebind: dto.force,
     });
-    await this.keypair.initialize();
-    await this.settings.onModuleInit();
-    return result;
   }
 
   @Post('edge/apply')
@@ -104,7 +124,15 @@ export class DeploymentController {
   @Post('edge/confirm')
   @HttpCode(200)
   async confirmEdge(@Body() dto: ConfirmEdgeApplyDto) {
-    return this.edge.confirm(dto.applyId, dto.confirmToken);
+    const confirmed = await this.edge.confirm(
+      dto.applyId,
+      dto.confirmToken,
+      async () => {
+        await this.keypair.activateConfirmedIdentity();
+        await this.settings.onModuleInit();
+      },
+    );
+    return confirmed.config;
   }
 
   @Post('edge/rollback')
@@ -114,5 +142,64 @@ export class DeploymentController {
   @Audit('deployment.rollback_edge')
   async rollbackEdge() {
     return this.edge.rollback();
+  }
+
+  @Post('preflight-dns')
+  @HttpCode(200)
+  @UseGuards(AdminAuthGuard, AdminRolesGuard)
+  @Roles(AdminRole.SUPER_ADMIN)
+  async preflightDns(@Body() dto: PreflightDnsDto) {
+    const uniqueDomains = Array.from(
+      new Set(
+        dto.domains
+          .map((d) => d.trim().toLowerCase().replace(/\.+$/, ''))
+          .filter(Boolean),
+      ),
+    ).slice(0, 5);
+
+    const normalizedIdentity = dto.identityDomain
+      ?.trim()
+      .toLowerCase()
+      .replace(/\.+$/, '');
+
+    const [domains, srvRecords] = await Promise.all([
+      Promise.all(
+        uniqueDomains.map(async (domain) => {
+          const [a, aaaa, cname] = await Promise.all([
+            withDnsTimeout(resolve4(domain), [] as string[]),
+            withDnsTimeout(resolve6(domain), [] as string[]),
+            withDnsTimeout(resolveCname(domain), [] as string[]),
+          ]);
+          return { domain, a, aaaa, cname };
+        }),
+      ),
+      normalizedIdentity
+        ? withDnsTimeout(
+            resolveSrv(`_somfp._tcp.${normalizedIdentity}`),
+            [] as Array<{
+              name: string;
+              port: number;
+              priority: number;
+              weight: number;
+            }>,
+          )
+        : Promise.resolve(null),
+    ]);
+
+    return {
+      domains,
+      srv:
+        normalizedIdentity && srvRecords !== null
+          ? {
+              query: `_somfp._tcp.${normalizedIdentity}`,
+              records: srvRecords.map((r) => ({
+                host: r.name.replace(/\.+$/, '').toLowerCase(),
+                port: r.port,
+                priority: r.priority,
+                weight: r.weight,
+              })),
+            }
+          : null,
+    };
   }
 }

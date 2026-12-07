@@ -1,49 +1,74 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  loadFederationConfig,
-  loadFederationRuntimeConfig,
-} from './federation.config.js';
+import { loadFederationRuntimeConfig } from './federation.config.js';
 
-afterEach(() => vi.unstubAllEnvs());
+const startup = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+vi.mock('../common/startup-config.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../common/startup-config.js')>();
+  return {
+    ...actual,
+    readStartupConfig: () => actual.parseStartupConfig(startup.value),
+  };
+});
+afterEach(() => {
+  startup.value = {};
+});
 
 describe('federation configuration', () => {
-  it('loads runtime configuration without requiring SOMS_DOMAIN', () => {
-    vi.stubEnv('SOMS_DOMAIN', undefined);
-    vi.stubEnv('SOMS_ALLOW_INSECURE_HTTP', undefined);
-    expect(loadFederationRuntimeConfig().allowInsecureHttp).toBe(false);
+  it('loads default typed startup configuration without a domain', () => {
+    expect(loadFederationRuntimeConfig()).toMatchObject({
+      allowInsecureHttp: false,
+      forwardedResourcePolicy: 'trust',
+      peerKeyRefreshPollMs: 60_000,
+      rootKey: { lifetimeMs: 3650 * 24 * 3_600_000 },
+    });
   });
 
-  it('trusts forwarded resource snapshots by default and supports explicit rebuild', () => {
-    vi.stubEnv('SOMS_DOMAIN', 'aaa.test');
-    vi.stubEnv('SOMS_FEDERATION_FORWARDED_RESOURCE_POLICY', undefined);
-    expect(loadFederationConfig().forwardedResourcePolicy).toBe('trust');
-    vi.stubEnv('SOMS_FEDERATION_FORWARDED_RESOURCE_POLICY', 'rebuild');
-    expect(loadFederationConfig().forwardedResourcePolicy).toBe('rebuild');
+  it('maps explicit lifecycle and policy settings', () => {
+    startup.value = {
+      federation: {
+        forwardedResourcePolicy: 'rebuild',
+        rootKeyLifetimeMs: 5000,
+        signingKeyLifetimeMs: 600,
+        clockSkewBudgetMs: 10,
+        successorPrepublicationMs: 100,
+        predecessorRetentionMs: 100,
+        keyRefreshPollMs: 2000,
+      },
+    };
+    expect(loadFederationRuntimeConfig()).toMatchObject({
+      forwardedResourcePolicy: 'rebuild',
+      rootKey: { lifetimeMs: 5000 },
+      signingKey: {
+        lifetimeMs: 600,
+        clockSkewBudgetMs: 10,
+        successorPrepublicationMs: 100,
+        predecessorRetentionMs: 100,
+      },
+      peerKeyRefreshPollMs: 2000,
+    });
   });
 
   it('rejects an unknown forwarded resource policy', () => {
-    vi.stubEnv('SOMS_DOMAIN', 'aaa.test');
-    vi.stubEnv('SOMS_FEDERATION_FORWARDED_RESOURCE_POLICY', 'passthrough');
-    expect(() => loadFederationConfig()).toThrow('must be trust or rebuild');
+    startup.value = { federation: { forwardedResourcePolicy: 'passthrough' } };
+    expect(() => loadFederationRuntimeConfig()).toThrow(
+      'forwardedResourcePolicy',
+    );
   });
 
   it('fails closed if insecure federation is enabled in production', () => {
-    vi.stubEnv('NODE_ENV', 'production');
-    vi.stubEnv('SOMS_DOMAIN', 'aaa.example');
-    vi.stubEnv('SOMS_ALLOW_INSECURE_HTTP', '1');
-    expect(() => loadFederationConfig()).toThrow('forbidden');
+    startup.value = {
+      mode: 'production',
+      federation: { allowInsecureHttp: true },
+    };
+    expect(() => loadFederationRuntimeConfig()).toThrow('forbidden');
   });
 
   it('allows explicit insecure transport outside production', () => {
-    vi.stubEnv('NODE_ENV', 'development');
-    vi.stubEnv('SOMS_ALLOW_INSECURE_HTTP', '1');
+    startup.value = {
+      mode: 'development',
+      federation: { allowInsecureHttp: true },
+    };
     expect(loadFederationRuntimeConfig().allowInsecureHttp).toBe(true);
-  });
-
-  it('accepts a .local domain as a normal canonical domain', () => {
-    vi.stubEnv('NODE_ENV', 'test');
-    vi.stubEnv('SOMS_DOMAIN', 'node.local');
-    vi.stubEnv('SOMS_ALLOW_INSECURE_HTTP', undefined);
-    expect(loadFederationConfig().domain).toBe('node.local');
   });
 });

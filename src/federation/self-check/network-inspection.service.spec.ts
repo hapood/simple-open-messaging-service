@@ -7,6 +7,16 @@ import {
   isPublicAddress,
 } from './network-inspection.service.js';
 
+vi.mock('../../auth/jwt-secret.js', () => ({
+  resolveFileSecret: () => 'isolated-network-test-key',
+  reportGeneratedSecrets: () => {},
+}));
+
+const startup = vi.hoisted(() => ({ runtime: 'docker' }));
+vi.mock('../../common/startup-config.js', () => ({
+  readStartupConfig: () => ({ runtime: startup.runtime }),
+}));
+
 const mocks = vi.hoisted(() => ({
   request: vi.fn(),
   lookup: vi.fn(),
@@ -52,14 +62,14 @@ describe('NetworkInspectionService', () => {
 
   afterEach(() => {
     vi.useRealTimers();
-    vi.unstubAllEnvs();
+    startup.runtime = 'docker';
   });
 
   const response = (statusCode = 200) =>
     Object.assign(new EventEmitter(), { statusCode, destroy: vi.fn() });
 
   it('reports process-visible interfaces and explicit runtime without probing', () => {
-    vi.stubEnv('SOMS_RUNTIME', 'docker');
+    startup.runtime = 'docker';
     const service = new NetworkInspectionService();
     expect(service.local()).toMatchObject({
       runtime: 'docker',
@@ -68,8 +78,8 @@ describe('NetworkInspectionService', () => {
         { name: 'lo', family: 6, scope: 'loopback' },
       ],
     });
-    vi.stubEnv('SOMS_RUNTIME', '');
-    expect(service.local().runtime).toBe('unknown');
+    startup.runtime = 'standalone';
+    expect(service.local().runtime).toBe('standalone');
     expect(mocks.request).not.toHaveBeenCalled();
   });
 

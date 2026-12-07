@@ -2,13 +2,17 @@ import { Public } from '../common/public.decorator.js';
 import {
   Controller,
   Post,
+  Sse,
   Body,
   Param,
   UseGuards,
   HttpCode,
   HttpStatus,
+  type MessageEvent,
 } from '@nestjs/common';
+import { Observable } from 'rxjs';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { withSseHeartbeat } from '../common/sse-heartbeat.js';
 import { AdminAuthGuard } from './admin-auth.guard.js';
 import { AdminRolesGuard } from './admin-roles.guard.js';
 import { Roles } from './admin-roles.decorator.js';
@@ -268,6 +272,97 @@ export class AdminFederationController {
       );
     }
     return this.recognition.recognize(domain);
+  }
+
+  @UseGuards(AdminAuthGuard, AdminRolesGuard)
+  @Roles(AdminRole.SUPER_ADMIN)
+  @Sse('admin/federation/peers/:domain/recognize/stream')
+  @ApiOperation({
+    summary:
+      'Stream outbound federation recognition stages and final result over SSE',
+  })
+  recognizePeerStream(
+    @Param('domain') domain: string,
+  ): Observable<MessageEvent> {
+    if (
+      domain.trim().toLowerCase().replace(/\.+$/, '') ===
+      this.keypair.getIdentityDomain()
+    ) {
+      throw new BusinessException(
+        BusinessCode.VALIDATION_FAILED,
+        'local identity is not a federation peer',
+      );
+    }
+
+    const maxVerificationPolls = 8;
+    const verificationPollMs = 2000;
+
+    return new Observable<MessageEvent>((subscriber) => {
+      let cancelled = false;
+      let pollTimer: ReturnType<typeof setTimeout> | undefined;
+      let releaseWait: (() => void) | undefined;
+
+      const unsubscribeProgress = this.recognition.subscribeProgress(
+        domain,
+        (stage) => {
+          if (!cancelled) {
+            subscriber.next({ type: 'stage', data: { stage } });
+          }
+        },
+      );
+
+      const wait = (ms: number) =>
+        new Promise<void>((resolve) => {
+          releaseWait = resolve;
+          pollTimer = setTimeout(() => {
+            pollTimer = undefined;
+            releaseWait = undefined;
+            resolve();
+          }, ms);
+        });
+
+      void (async () => {
+        try {
+          for (let attempt = 0; attempt <= maxVerificationPolls; attempt++) {
+            if (cancelled) return;
+            const result = await this.recognition.recognize(domain);
+            if (cancelled) return;
+
+            const waitingPeerVerification =
+              result.status === 'pending' &&
+              result.message === 'verification in progress';
+
+            if (!waitingPeerVerification || attempt === maxVerificationPolls) {
+              subscriber.next({ type: 'done', data: result });
+              subscriber.complete();
+              return;
+            }
+
+            subscriber.next({
+              type: 'stage',
+              data: { stage: 'WAITING_PEER_VERIFICATION' },
+            });
+            await wait(verificationPollMs);
+          }
+        } catch (error) {
+          if (cancelled) return;
+          const message =
+            error instanceof BusinessException
+              ? error.message
+              : 'internal error';
+          subscriber.next({ type: 'error', data: { message } });
+          subscriber.complete();
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+        if (pollTimer) clearTimeout(pollTimer);
+        releaseWait?.();
+        releaseWait = undefined;
+        unsubscribeProgress();
+      };
+    }).pipe(withSseHeartbeat());
   }
 
   @UseGuards(AdminAuthGuard, AdminRolesGuard)

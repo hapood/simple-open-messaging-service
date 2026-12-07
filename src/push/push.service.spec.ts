@@ -1,5 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+vi.mock('../auth/jwt-secret.js', () => ({
+  resolveFileSecret: () => 'isolated-push-test-key',
+  reportGeneratedSecrets: () => {},
+}));
+vi.mock('../common/startup-config.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../common/startup-config.js')>();
+  return { ...actual, readStartupConfig: () => actual.parseStartupConfig({}) };
+});
+
 // Mock the web-push lib so we can assert the exact payload sendNotification receives. vi.hoisted keeps
 // the spy reference stable across vitest's mock-factory hoisting.
 const { sendNotification } = vi.hoisted(() => ({ sendNotification: vi.fn() }));

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BusinessCode } from '../common/business-code.js';
 import { FederationProfileService } from './federation-profile.service.js';
 import { S2sResponseError } from './federation-errors.js';
@@ -26,8 +26,6 @@ function target() {
 }
 
 describe('exact signed profile operations', () => {
-  beforeAll(() => vi.stubEnv('SOMS_DOMAIN', 'local.example'));
-  afterAll(() => vi.unstubAllEnvs());
   it('uses the account home for account evidence', async () => {
     const { get, profiles } = target();
     await profiles.fetchExactAccountProfile('alice', 4, 'member.example');
