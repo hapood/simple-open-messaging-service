@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { BusinessCode } from '../common/business-code.js';
 import type { FederationReverseThreadSource } from './federation-reverse-thread-source.js';
+import { S2sResponseError } from './federation-errors.js';
 import { FederationThreadReverseRoundExecutorService } from './federation-thread-reverse-round-executor.service.js';
 import { FederationThreadReverseRoundService } from './federation-thread-reverse-round.service.js';
 import { FederationThreadSyncStateService } from './federation-thread-sync-state.service.js';
@@ -67,7 +69,11 @@ describe('FederationThreadReverseRoundExecutorService', () => {
     async (rollback) => {
       const { source, batch } = harness();
       const events: string[] = [];
-      const tx = {};
+      const tx = {
+        select: () => ({ from: () => ({ where: async () => [{
+          leftExclusive: 0, rightInclusive: 120, messageSeqOffset: 8, state: 'COVERED',
+        }] }) }),
+      };
       const threadLock = { tx, threadId: source.threadId };
       const publish = vi.fn(async () => {
         events.push('publish');
@@ -86,7 +92,7 @@ describe('FederationThreadReverseRoundExecutorService', () => {
         .spyOn(FederationThreadSyncStateService, 'commitReverseBatchInTx')
         .mockImplementation(async (actualTx, params) => {
           expect(actualTx).toBe(tx);
-          await params.writeMessages(threadLock as never);
+          await params.writeMessages(threadLock as never, async () => null);
           events.push('progress');
           return 40;
         });
@@ -140,7 +146,7 @@ describe('FederationThreadReverseRoundExecutorService', () => {
           await result;
           expect(
             executor.historyIntervals.publishCommitted,
-          ).not.toHaveBeenCalled();
+          ).toHaveBeenCalledWith({ threadId: source.threadId, left: 47, right: 107 });
           expect(events).toEqual(['progress', 'commit']);
           expect(publish).not.toHaveBeenCalled();
         }
@@ -185,6 +191,78 @@ describe('FederationThreadReverseRoundExecutorService', () => {
       );
     },
   );
+  it.each([
+    // The federation wire has no gap items: a completed page must have scanned
+    // through the requested boundary, and a partial page must not claim it.
+    [{ messages: [], scannedThrough: 60, hasMore: false }],
+    [{ messages: [], scannedThrough: 40, hasMore: true }],
+    [{ messages: [], scannedThrough: 39, hasMore: false }],
+    [{ messages: [], scannedThrough: 100, hasMore: false }],
+  ])(
+    'rejects a reverse page whose progress contradicts its request: %j',
+    async (data) => {
+      const { source } = harness();
+      const executor = Object.create(
+        FederationThreadReverseRoundExecutorService.prototype,
+      );
+      Object.assign(executor, {
+        threadResources: { fetch: vi.fn().mockResolvedValue({ data }) },
+      });
+      await expect(
+        executor.fetchMessages(
+          source,
+          { before: 100, through: 40, take: 20 },
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({
+        bizCode: BusinessCode.FEDERATION_MALFORMED,
+        message: 'peer returned an invalid reverse message page boundary',
+      });
+    },
+  );
+
+  it('classifies hidden history by whether the peer refuses the whole window', async () => {
+    // The peer floor is 100. The wire has no gap items, so only a refusal can
+    // distinguish hidden positions from empty ones inside a returned page.
+    const { source } = harness();
+    const signal = new AbortController().signal;
+    const executor = (fetch: ReturnType<typeof vi.fn>) => {
+      const instance = Object.create(
+        FederationThreadReverseRoundExecutorService.prototype,
+      );
+      Object.assign(instance, { threadResources: { fetch } });
+      return instance;
+    };
+    // Nothing was published above the floor yet: the first window is exactly
+    // the hidden history and the peer refuses it.
+    const refused = executor(
+      vi.fn().mockRejectedValue(
+        new S2sResponseError(
+          'message query cursor is beyond the current thread end',
+          200,
+          BusinessCode.FEDERATION_FEED_CURSOR_UNAVAILABLE,
+          { resumeAfter: 100, resumeBefore: 101 },
+        ),
+      ),
+    );
+    await expect(
+      refused.fetchMessages(source, { before: 101, through: 1, take: 50 }, signal),
+    ).resolves.toMatchObject({ result: { kind: 'history-boundary' }, batch: null });
+
+    // One message above the floor: the first window spans hidden and available
+    // positions, and its completed page accounts for both.
+    const paged = executor(
+      vi.fn().mockResolvedValue({
+        data: { messages: [], scannedThrough: 1, hasMore: false },
+      }),
+    );
+    await expect(
+      paged.fetchMessages(source, { before: 102, through: 1, take: 50 }, signal),
+    ).resolves.toMatchObject({
+      result: { kind: 'page', scannedThrough: 1, hasMore: false },
+    });
+  });
+
   it('executes one group gap without changing wire boundaries', async () => {
     const { executor, fetchMessages, commit, source, batch } = harness();
 

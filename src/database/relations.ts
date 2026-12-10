@@ -26,7 +26,7 @@ import {
   federationIdentityConflict,
   federationIdentityReview,
   identityNamespace,
-  federationThreadHistoryGap,
+  federationThreadHistoryRange,
   federationThreadSyncState,
 } from './schema.js';
 
@@ -128,7 +128,7 @@ export const messageThreadRelations = relations(
     messageAssets: many(messageAsset),
     messages: many(message),
     pendingMedias: many(pendingMedia),
-    federationHistoryGaps: many(federationThreadHistoryGap),
+    federationHistoryRanges: many(federationThreadHistoryRange),
     federationSyncStates: many(federationThreadSyncState),
   }),
 );
@@ -177,11 +177,11 @@ export const pendingMediaRelations = relations(pendingMedia, ({ one }) => ({
   }),
 }));
 
-export const federationThreadHistoryGapRelations = relations(
-  federationThreadHistoryGap,
+export const federationThreadHistoryRangeRelations = relations(
+  federationThreadHistoryRange,
   ({ one }) => ({
     messageThread: one(messageThread, {
-      fields: [federationThreadHistoryGap.threadId],
+      fields: [federationThreadHistoryRange.threadId],
       references: [messageThread.id],
     }),
   }),

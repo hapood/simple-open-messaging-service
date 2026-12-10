@@ -79,8 +79,8 @@ async fn server(body: Value) -> (String, tokio::task::JoinHandle<Value>) {
 #[tokio::test]
 async fn pending_interval_is_refreshed_once_and_only_committed_scan_is_emitted() {
     let (origin, query) = server(json!({"code":0,"message":"","data":{
-        "messages":[{"threadId":7,"seq":79,"createdAt":1}],
-        "gaps":[{"startSeq":71,"endSeq":78,"recoverable":true}],
+        "items":[{"kind":"gap","left":70,"right":78,"recoverable":true},
+            {"kind":"message","message":{"threadId":7,"seq":79,"createdAt":1}}],
         "scannedThrough":71,"hasMore":true
     }}))
     .await;
@@ -115,12 +115,12 @@ async fn pending_interval_is_refreshed_once_and_only_committed_scan_is_emitted()
 }
 
 #[tokio::test]
-async fn full_intersecting_gaps_are_clipped_without_changing_outside_coverage() {
+async fn bounded_gap_items_do_not_change_outside_coverage() {
     let (origin, query) = server(json!({"code":0,"message":"","data":{
-        "messages":[{"threadId":7,"seq":76,"createdAt":1}],
-        "gaps":[
-            {"startSeq":1,"endSeq":74,"recoverable":false},
-            {"startSeq":78,"endSeq":100,"recoverable":false}
+        "items":[
+            {"kind":"gap","left":70,"right":74,"recoverable":false},
+            {"kind":"message","message":{"threadId":7,"seq":76,"createdAt":1}},
+            {"kind":"gap","left":77,"right":80,"recoverable":false}
         ],
         "scannedThrough":71,"hasMore":true
     }}))
@@ -207,14 +207,14 @@ async fn full_intersecting_gaps_are_clipped_without_changing_outside_coverage() 
 #[tokio::test]
 async fn invalid_or_disjoint_wire_gaps_do_not_change_cache() {
     for gap in [
-        json!({"startSeq":0,"endSeq":75,"recoverable":true}),
-        json!({"startSeq":76,"endSeq":75,"recoverable":true}),
-        json!({"startSeq":1,"endSeq":70,"recoverable":true}),
-        json!({"startSeq":81,"endSeq":100,"recoverable":true}),
-        json!({"startSeq":71,"endSeq":9_007_199_254_740_992i64,"recoverable":true}),
+        json!({"kind":"gap","left":-1,"right":75,"recoverable":true}),
+        json!({"kind":"gap","left":75,"right":75,"recoverable":true}),
+        json!({"kind":"gap","left":0,"right":70,"recoverable":true}),
+        json!({"kind":"gap","left":80,"right":100,"recoverable":true}),
+        json!({"kind":"gap","left":70,"right":9_007_199_254_740_992i64,"recoverable":true}),
     ] {
         let (origin, query) = server(json!({"code":0,"message":"","data":{
-            "messages":[],"gaps":[gap],"scannedThrough":71,"hasMore":true
+            "items":[gap],"scannedThrough":71,"hasMore":true
         }}))
         .await;
         let mut intent = intent(&origin);
@@ -242,9 +242,117 @@ async fn invalid_or_disjoint_wire_gaps_do_not_change_cache() {
 }
 
 #[tokio::test]
+async fn clipped_completion_covers_the_whole_requested_interval() {
+    // Requested (20,80], scanned to 50, no more pages: (50,80] is empty history, not a gap.
+    let (origin, query) = server(json!({"code":0,"message":"","data":{
+        "items":[], "scannedThrough":50, "hasMore":false, "resolvedAnchorSeq":null
+    }})).await;
+    let mut intent = intent(&origin);
+    let page = intent.refresh_interval(MessageInterval { left: 20, right: 80 },
+        HistoryDirection::Newer).await.unwrap().unwrap();
+    assert_eq!(query.await.unwrap(), json!({"threadId":7,"after":20,"through":80,"take":50}));
+    assert_eq!((page.left, page.right), (20, 80));
+    assert!(page.items.is_empty());
+    let ranges = intent.work.with_database(|conn| load_message_ranges(conn, 42, 7)).unwrap();
+    assert_eq!(ranges.iter().map(|r| (r.left, r.right, r.state)).collect::<Vec<_>>(), vec![
+        (0, 20, MessageRangeState::ServerPending),
+        (20, 80, MessageRangeState::LocalCovered),
+        (80, 100, MessageRangeState::ServerPending),
+    ]);
+}
+
+#[tokio::test]
+async fn partial_interval_page_confirms_only_its_scan() {
+    let (origin, query) = server(json!({"code":0,"message":"","data":{
+        "items":[{"kind":"message","message":{"threadId":7,"seq":30,"createdAt":1}}],
+        "scannedThrough":30, "hasMore":true, "resolvedAnchorSeq":null
+    }})).await;
+    let mut intent = intent(&origin);
+    let page = intent.refresh_interval(MessageInterval { left: 20, right: 80 },
+        HistoryDirection::Newer).await.unwrap().unwrap();
+    query.await.unwrap();
+    assert_eq!((page.left, page.right), (20, 30));
+    assert_eq!(page.items.len(), 1);
+    let ranges = intent.work.with_database(|conn| load_message_ranges(conn, 42, 7)).unwrap();
+    assert_eq!(ranges.iter().map(|r| (r.left, r.right, r.state)).collect::<Vec<_>>(), vec![
+        (0, 20, MessageRangeState::ServerPending),
+        (20, 30, MessageRangeState::LocalCovered),
+        (30, 100, MessageRangeState::ServerPending),
+    ]);
+}
+
+#[tokio::test]
+async fn items_outside_the_reported_scan_do_not_change_cache() {
+    for item in [
+        json!({"kind":"message","message":{"threadId":7,"seq":60,"createdAt":1}}),
+        json!({"kind":"gap","left":40,"right":60,"recoverable":true}),
+    ] {
+        let (origin, query) = server(json!({"code":0,"message":"","data":{
+            "items":[item], "scannedThrough":50, "hasMore":false, "resolvedAnchorSeq":null
+        }})).await;
+        let mut intent = intent(&origin);
+        assert!(intent.refresh_interval(MessageInterval { left: 20, right: 80 },
+            HistoryDirection::Newer).await.is_err());
+        query.await.unwrap();
+        let ranges = intent.work.with_database(|conn| load_message_ranges(conn, 42, 7)).unwrap();
+        assert_eq!(ranges.iter().map(|r| (r.left, r.right, r.state)).collect::<Vec<_>>(),
+            vec![(0, 100, MessageRangeState::ServerPending)]);
+    }
+}
+
+#[test]
+fn page_progress_mirrors_the_shared_completion_rule() {
+    let older = PageProgress {
+        scan: MessageInterval { left: 0, right: 100 },
+        reported: MessageInterval { left: 50, right: 100 },
+        has_more: false,
+    };
+    assert_eq!(
+        page_progress(HistoryDirection::Older, 101, 1, 51, false, 0, 100).unwrap(),
+        older
+    );
+    assert_eq!(
+        page_progress(HistoryDirection::Older, 101, 41, 41, false, 0, 100).unwrap(),
+        PageProgress {
+            scan: MessageInterval { left: 40, right: 100 },
+            reported: MessageInterval { left: 40, right: 100 },
+            has_more: true,
+        }
+    );
+    assert_eq!(
+        page_progress(HistoryDirection::Newer, 0, 100, 80, false, 0, 100).unwrap(),
+        PageProgress {
+            scan: MessageInterval { left: 0, right: 100 },
+            reported: MessageInterval { left: 0, right: 80 },
+            has_more: false,
+        }
+    );
+    assert_eq!(
+        page_progress(HistoryDirection::Newer, 0, 100, 50, true, 0, 100).unwrap(),
+        PageProgress {
+            scan: MessageInterval { left: 0, right: 50 },
+            reported: MessageInterval { left: 0, right: 50 },
+            has_more: true,
+        }
+    );
+    assert_eq!(
+        page_progress(HistoryDirection::Older, 101, 1, 101, true, 0, 100).unwrap_err(),
+        "history page made no progress"
+    );
+    assert_eq!(
+        page_progress(HistoryDirection::Newer, 0, 100, 101, false, 0, 100).unwrap_err(),
+        "history scan escaped request bounds"
+    );
+    assert_eq!(
+        page_progress(HistoryDirection::Newer, 0, 0, 0, false, 0, 100).unwrap_err(),
+        "history request is empty"
+    );
+}
+
+#[tokio::test]
 async fn out_of_interval_page_does_not_change_cache() {
     let (origin, query) = server(json!({"code":0,"message":"","data":{
-        "messages":[],"gaps":[],"scannedThrough":1,"hasMore":false
+        "items":[],"scannedThrough":1,"hasMore":false
     }}))
     .await;
     let mut intent = intent(&origin);
@@ -288,8 +396,8 @@ async fn mounted_stream_notification_commits_then_publishes_over_ipc() {
             String::from_utf8_lossy(&request[..size]).starts_with("POST /api/v1/query-messages ")
         );
         let body = json!({"code":0,"message":"","data":{
-            "messages":[{"threadId":7,"seq":79,"createdAt":1}],
-            "gaps":[],"scannedThrough":71,"hasMore":true
+            "items":[{"kind":"message","message":{"threadId":7,"seq":79,"createdAt":1}}],
+            "scannedThrough":71,"hasMore":true
         }})
         .to_string();
         page_socket

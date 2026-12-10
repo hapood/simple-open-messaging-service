@@ -34,6 +34,35 @@ function msg(threadId: number, seq: number, content = `m${seq}`): Message {
   } as unknown as Message;
 }
 
+type WireItem =
+  | Message
+  | { left: number; right: number; recoverable: boolean };
+
+/** A successful wire page: chronological `message` / `gap` items in (left, right]. */
+function wirePage(
+  items: WireItem[],
+  progress: {
+    scannedThrough: number;
+    hasMore: boolean;
+    resolvedAnchorSeq?: number;
+  },
+) {
+  return of({
+    code: 0,
+    message: 'ok',
+    data: {
+      items: items.map((item) =>
+        'seq' in item
+          ? { kind: 'message' as const, message: item }
+          : { kind: 'gap' as const, ...item },
+      ),
+      resolvedAnchorSeq: progress.resolvedAnchorSeq ?? null,
+      scannedThrough: progress.scannedThrough,
+      hasMore: progress.hasMore,
+    },
+  });
+}
+
 describe('MessageRepository', () => {
   let repo: MessageRepository;
   let webdb: WebdbService;
@@ -149,7 +178,7 @@ describe('MessageRepository', () => {
     await expect(pending).rejects.toThrow();
   });
 
-  it('clips full intersecting wire gaps to the mounted scan without changing outside coverage or rows', async () => {
+  it('replaces a pending interval with the scanned server gaps without changing outside coverage or rows', async () => {
     await webdb.commitBrowserMessagePage({
       threadId: 42,
       scan: { left: 0, right: 100 },
@@ -166,19 +195,16 @@ describe('MessageRepository', () => {
         }),
       ),
     );
+    // The server bounds gap items to the coordinates it scanned: (70, 80].
     queryMessageHistoryPageSpy.mockReturnValue(
-      of({
-        code: 0,
-        data: {
-          messages: [msg(42, 76)],
-          gaps: [
-            { startSeq: 1, endSeq: 74, recoverable: false },
-            { startSeq: 78, endSeq: 100, recoverable: false },
-          ],
-          scannedThrough: 71,
-          hasMore: true,
-        },
-      }),
+      wirePage(
+        [
+          { left: 70, right: 74, recoverable: false },
+          msg(42, 76),
+          { left: 77, right: 80, recoverable: false },
+        ],
+        { scannedThrough: 71, hasMore: true },
+      ),
     );
     const pages: Array<{ left: number; right: number }> = [];
     const subscription = repo
@@ -234,15 +260,10 @@ describe('MessageRepository', () => {
 
   it('resolves origin navigation to local seq without extending coverage', async () => {
     queryMessageHistoryPageSpy.mockReturnValueOnce(
-      of({
-        code: 0,
-        data: {
-          messages: [msg(42, 104)],
-          gaps: [],
-          scannedThrough: 1,
-          hasMore: false,
-          resolvedAnchorSeq: 104,
-        },
+      wirePage([msg(42, 104)], {
+        scannedThrough: 1,
+        hasMore: false,
+        resolvedAnchorSeq: 104,
       }),
     );
     expect(
@@ -265,15 +286,10 @@ describe('MessageRepository', () => {
 
   it('reads the resolved local anchor from the response rather than trusting the input', async () => {
     queryMessageHistoryPageSpy.mockReturnValueOnce(
-      of({
-        code: 0,
-        data: {
-          messages: [msg(42, 104)],
-          gaps: [],
-          scannedThrough: 1,
-          hasMore: false,
-          resolvedAnchorSeq: 104,
-        },
+      wirePage([msg(42, 104)], {
+        scannedThrough: 1,
+        hasMore: false,
+        resolvedAnchorSeq: 104,
       }),
     );
     expect(await repo.resolveHistoryAnchor(42, { kind: 'local', seq: 4 })).toBe(
@@ -289,16 +305,7 @@ describe('MessageRepository', () => {
   it('does not cache an unresolved anchor', async () => {
     const put = vi.spyOn(webdb, 'putCachedMessages');
     queryMessageHistoryPageSpy.mockReturnValueOnce(
-      of({
-        code: 0,
-        data: {
-          messages: [],
-          gaps: [],
-          scannedThrough: 0,
-          hasMore: false,
-          resolvedAnchorSeq: null,
-        },
-      }),
+      wirePage([], { scannedThrough: 0, hasMore: false }),
     );
     expect(
       await repo.resolveHistoryAnchor(42, {
@@ -344,15 +351,10 @@ describe('MessageRepository', () => {
 
   it('rejects anchor slots from another thread before caching', async () => {
     queryMessageHistoryPageSpy.mockReturnValueOnce(
-      of({
-        code: 0,
-        data: {
-          messages: [msg(99, 104)],
-          gaps: [],
-          scannedThrough: 1,
-          hasMore: false,
-          resolvedAnchorSeq: 104,
-        },
+      wirePage([msg(99, 104)], {
+        scannedThrough: 1,
+        hasMore: false,
+        resolvedAnchorSeq: 104,
       }),
     );
     await expect(
@@ -409,7 +411,7 @@ describe('MessageRepository', () => {
     },
   );
 
-  it('stops cursor recovery when the server returns unchanged bounds', async () => {
+  it('does not retry a page request that the server answers with cursor bounds', async () => {
     queryMessageHistoryPageSpy.mockReturnValue(
       of({ code: 30006, data: { resumeAfter: 0, resumeBefore: 11 } }),
     );
@@ -425,14 +427,9 @@ describe('MessageRepository', () => {
     queryMessageHistoryPageSpy.mockImplementation((request) => {
       if (request.before === undefined)
         return of({ code: 30006, data: { resumeAfter: 5, resumeBefore: 11 } });
-      return of({
-        code: 0,
-        data: {
-          messages: [msg(42, 10), msg(42, 6)],
-          gaps: [],
-          scannedThrough: Math.max(request.through, 6),
-          hasMore: false,
-        },
+      return wirePage([msg(42, 6), msg(42, 10)], {
+        scannedThrough: Math.max(request.through ?? 0, 6),
+        hasMore: false,
       });
     });
     const result = await repo.queryBrowserMessageHistory(42, {
@@ -656,15 +653,9 @@ describe('MessageRepository', () => {
         }),
       )
       .mockReturnValueOnce(
-        of({
-          code: 0,
-          message: 'ok',
-          data: {
-            messages: [msg(42, 2), msg(42, 1, 'friend added')],
-            gaps: [],
-            scannedThrough: 1,
-            hasMore: false,
-          },
+        wirePage([msg(42, 1, 'friend added'), msg(42, 2)], {
+          scannedThrough: 1,
+          hasMore: false,
         }),
       );
 
@@ -696,16 +687,16 @@ describe('MessageRepository', () => {
         }),
       )
       .mockReturnValueOnce(
-        of({
-          code: 0,
-          message: 'ok',
-          data: {
-            messages: [msg(42, 50), msg(42, 40), msg(42, 10), msg(42, 1)],
-            gaps: [{ startSeq: 20, endSeq: 30, recoverable: true }],
-            scannedThrough: 1,
-            hasMore: false,
-          },
-        }),
+        wirePage(
+          [
+            msg(42, 1),
+            msg(42, 10),
+            { left: 19, right: 30, recoverable: true },
+            msg(42, 40),
+            msg(42, 50),
+          ],
+          { scannedThrough: 1, hasMore: false },
+        ),
       );
 
     const result = await repo.queryBrowserMessageHistory(42, {
@@ -875,17 +866,9 @@ describe('MessageRepository', () => {
     scroller.bind(source, { chatId: 42 });
     await scroller.openWindow({ kind: 'cached' });
     queryMessageHistoryPageSpy.mockImplementation((request) =>
-      of({
-        code: 0,
-        data: {
-          messages: (request.before === undefined
-            ? [11, 12, 13]
-            : [13, 12, 11]
-          ).map(message),
-          gaps: [],
-          scannedThrough: request.before === undefined ? 13 : 10,
-          hasMore: false,
-        },
+      wirePage([11, 12, 13].map(message), {
+        scannedThrough: request.before === undefined ? 13 : 10,
+        hasMore: false,
       }),
     );
     return {
@@ -1016,16 +999,7 @@ describe('MessageRepository', () => {
       knownNewestSeq: 10,
     });
     queryMessageHistoryPageSpy.mockReturnValueOnce(
-      of({
-        code: 0,
-        message: 'ok',
-        data: {
-          messages: [msg(42, 11)],
-          gaps: [],
-          scannedThrough: 11,
-          hasMore: false,
-        },
-      }),
+      wirePage([msg(42, 11)], { scannedThrough: 11, hasMore: false }),
     );
     repo.applyThreadContentHead(42, 11, true);
 

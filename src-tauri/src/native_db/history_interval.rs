@@ -75,52 +75,25 @@ impl NativeHistoryIntent {
             MessageBackendResponse::Cursor(_) => return Ok(None),
             MessageBackendResponse::Page(page) => page,
         };
-        let out_of_bounds = match direction {
-            HistoryDirection::Older => {
-                page.scanned_through < interval.left + 1
-                    || page.scanned_through > interval.right + 1
-            }
-            HistoryDirection::Newer => {
-                page.scanned_through < interval.left || page.scanned_through > interval.right
-            }
+        let (cursor, through) = match direction {
+            HistoryDirection::Older => (interval.right + 1, interval.left + 1),
+            HistoryDirection::Newer => (interval.left, interval.right),
         };
-        if out_of_bounds {
-            return Err("history interval scan escaped its bounds".into());
-        }
-        let cursor = match direction {
-            HistoryDirection::Older => interval.right + 1,
-            HistoryDirection::Newer => interval.left,
-        };
-        let Some(scan) = scan_for_page(direction, cursor, page.scanned_through)? else {
-            return Ok(None);
-        };
+        let progress = page_progress(
+            direction,
+            cursor,
+            through,
+            page.scanned_through,
+            page.has_more,
+            interval.left,
+            interval.right,
+        )?;
+        let scan = progress.scan;
         if scan.left < interval.left || scan.right > interval.right || page.messages.len() > 50 {
             return Err("history interval page escaped its bounds".into());
         }
-        for message in &page.messages {
-            let seq = message_seq(message, self.thread_id)?;
-            if seq <= scan.left || seq > scan.right {
-                return Err("history interval message escaped its scan".into());
-            }
-        }
-        let gaps = wire_gaps_to_ranges(page.gaps)?
-            .into_iter()
-            .map(|gap| {
-                if gap.right > 9_007_199_254_740_991
-                    || gap.right <= scan.left
-                    || gap.left >= scan.right
-                {
-                    return Err("invalid or nonintersecting history interval gap".to_string());
-                }
-                // The wire contract returns full intersecting gaps. Only this
-                // page's actual scan may alter the mounted interval's coverage.
-                Ok(ServerMessageRange {
-                    left: gap.left.max(scan.left),
-                    right: gap.right.min(scan.right),
-                    state: gap.state,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let gaps = wire_gaps_to_ranges(page.gaps)?;
+        validate_reported_items(self.thread_id, progress.reported, &page.messages, &gaps)?;
         let committed = commit_native_message_page(
             self.work.clone(),
             self.user_id,

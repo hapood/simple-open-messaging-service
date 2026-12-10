@@ -867,7 +867,7 @@ function lateWithdrawalFixture() {
     deletionProcessedThroughSeq: 1,
     activeGapId: null,
   };
-  mirror.historyGaps = [];
+  mirror.historyRanges = [];
   value.log.operations[0].expected = { quote: { actor: alice, originSeq: 2 } };
   value.log.operations.push(
     {
@@ -897,13 +897,18 @@ test('accepts a scanned late mirror without withdrawn body and resolves its sour
   );
 });
 
-test('accepts absent withdrawn history when only unavailable gaps remain', () => {
+test('accepts absent withdrawn history when only unavailable ranges remain', () => {
   const value = lateWithdrawalFixture();
   const mirror = value.messages.bravo.get(groupAddress);
   mirror.syncState.namespaceId = 5;
-  mirror.historyGaps = [
-    { namespaceId: 5, startSeq: 1, endSeq: 1, recoverable: false },
-    { namespaceId: 6, startSeq: 1, endSeq: 1, recoverable: true },
+  mirror.historyRanges = [
+    {
+      namespaceId: 5,
+      leftExclusive: 0,
+      rightInclusive: 1,
+      state: 'UNAVAILABLE',
+    },
+    { namespaceId: 6, leftExclusive: 0, rightInclusive: 1, state: 'PENDING' },
   ];
   assert.deepEqual(compareFederationSnapshot(value).failures, []);
 });
@@ -919,8 +924,8 @@ test('does not accept wrong source coordinates, unscanned history, or missing li
         'charlie.test';
     },
     (v) => {
-      v.messages.bravo.get(groupAddress).historyGaps = [
-        { startSeq: 1, endSeq: 2, recoverable: true },
+      v.messages.bravo.get(groupAddress).historyRanges = [
+        { leftExclusive: 0, rightInclusive: 2, state: 'PENDING' },
       ];
     },
     (v) => {
@@ -1008,7 +1013,7 @@ function p2pWithdrawalFixture() {
     deletionProcessedThroughSeq: 1,
     activeGapId: null,
   };
-  mirror.historyGaps = [];
+  mirror.historyRanges = [];
   value.p2pMessages = {
     alpha: new Map([[pair, authority]]),
     bravo: new Map([[pair, mirror]]),
@@ -1065,7 +1070,9 @@ test('rejects P2P withdrawal absence without authoritative deletion and complete
       mirror.syncState.activeGapId = 1;
     },
     ({ mirror }) => {
-      mirror.historyGaps = [{ startSeq: 1, endSeq: 1, recoverable: true }];
+      mirror.historyRanges = [
+        { leftExclusive: 0, rightInclusive: 1, state: 'PENDING' },
+      ];
     },
     ({ mirror }) => {
       mirror.syncState.deletionRecoveryThroughSeq = 1;

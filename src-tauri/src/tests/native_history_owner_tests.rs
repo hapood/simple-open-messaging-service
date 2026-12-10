@@ -96,9 +96,11 @@ fn cursor(before: i64) -> Value {
 }
 
 fn page(sequences: &[i64], scanned: i64) -> Value {
+    let mut ordered = sequences.to_vec();
+    ordered.sort_unstable();
     json!({"code": 0, "message": "", "data": {
-        "messages": sequences.iter().map(|seq| json!({"threadId": 7, "seq": seq, "createdAt": 1})).collect::<Vec<_>>(),
-        "gaps": [], "scannedThrough": scanned, "hasMore": scanned > 1,
+        "items": ordered.iter().map(|seq| json!({"kind": "message", "message": {"threadId": 7, "seq": seq, "createdAt": 1}})).collect::<Vec<_>>(),
+        "scannedThrough": scanned, "hasMore": scanned > 1, "resolvedAnchorSeq": null,
     }})
 }
 
@@ -165,17 +167,18 @@ async fn bootstrap_pages_and_cached_around_keep_one_owner_and_physical_connectio
     origins(&proxy, &format!("http://{}", server.local_addr().unwrap()));
     let owner = owner();
     let history = intent(&owner, &proxy);
+    let next_history = intent(&owner, &proxy);
     // Mutating runtime mirrors after intent creation cannot retarget any page.
     origins(&proxy, "http://127.0.0.1:1");
     let serving = tokio::spawn(async move {
         for (query, reply) in [
             (json!({"threadId": 7}), cursor(4)),
             (
-                json!({"threadId": 7, "before": 4, "through": 0, "take": 3}),
+                json!({"threadId": 7, "before": 4, "through": 1, "take": 3}),
                 page(&[3], 3),
             ),
             (
-                json!({"threadId": 7, "before": 3, "through": 0, "take": 2}),
+                json!({"threadId": 7, "before": 3, "through": 1, "take": 2}),
                 page(&[2, 1], 1),
             ),
         ] {
@@ -194,7 +197,12 @@ async fn bootstrap_pages_and_cached_around_keep_one_owner_and_physical_connectio
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(sequences(result), [1, 2, 3]);
+    assert!(result.has_older);
+    assert_eq!(sequences(result), [3]);
+    // The remaining page belongs to a new demand, never recursive top-up.
+    let next = next_history.get(NativeHistoryDemand::Older { before: 3, count: 2 })
+        .await.unwrap();
+    assert_eq!(sequences(next), [1, 2]);
     serving.await.unwrap();
     // The local-only opening path must work even with an unreachable origin.
     let local = intent(&owner, &proxy)
@@ -328,7 +336,7 @@ async fn newer_uses_committed_feed_and_opening_head_without_claiming_coverage() 
 }
 
 #[tokio::test]
-async fn cursor_recovery_reuses_the_original_request_context() {
+async fn cursor_recovery_finishes_without_recursive_api_retry() {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = ServerSessionState::new();
     origins(&proxy, &format!("http://{}", server.local_addr().unwrap()));
@@ -338,9 +346,7 @@ async fn cursor_recovery_reuses_the_original_request_context() {
         let (mut first, _) = server.accept().await.unwrap();
         assert_eq!(read_query(&mut first).await["before"], 4);
         respond(&mut first, cursor(3)).await;
-        let (mut second, _) = server.accept().await.unwrap();
-        assert_eq!(read_query(&mut second).await["before"], 3);
-        respond(&mut second, page(&[2, 1], 1)).await;
+        assert!(tokio::time::timeout(Duration::from_millis(100), server.accept()).await.is_err());
     });
     let result = tokio::time::timeout(
         Duration::from_secs(5),
@@ -350,10 +356,81 @@ async fn cursor_recovery_reuses_the_original_request_context() {
         }),
     )
     .await
-    .unwrap()
     .unwrap();
-    assert_eq!(sequences(result), [1, 2]);
+    assert!(result.unwrap_err().contains("outside the authorized coordinate space"));
     serving.await.unwrap();
+}
+
+#[tokio::test]
+async fn clipped_completion_covers_empty_history_without_another_request() {
+    // The server stopped scanning at 2 although the demand reached 1: nothing
+    // exists below its scan, so (0,1] is empty covered history and not a gap.
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = ServerSessionState::new();
+    origins(&proxy, &format!("http://{}", server.local_addr().unwrap()));
+    let owner = owner();
+    let history = intent(&owner, &proxy);
+    let serving = tokio::spawn(async move {
+        let (mut socket, _) = server.accept().await.unwrap();
+        assert_eq!(read_query(&mut socket).await,
+            json!({"threadId": 7, "before": 4, "through": 1, "take": 2}));
+        respond(&mut socket, json!({"code": 0, "message": "", "data": {
+            "items": [
+                {"kind":"message","message":{"threadId": 7, "seq": 2, "createdAt": 1}},
+                {"kind":"message","message":{"threadId": 7, "seq": 3, "createdAt": 1}}
+            ],
+            "scannedThrough": 2, "hasMore": false, "resolvedAnchorSeq": null
+        }})).await;
+        assert!(tokio::time::timeout(Duration::from_millis(100), server.accept()).await.is_err());
+    });
+    let result = tokio::time::timeout(Duration::from_secs(5), history.get(
+        NativeHistoryDemand::Latest { count: 2, known_newest_seq: Some(3) },
+    )).await.unwrap().unwrap();
+    assert!(!result.has_older);
+    assert_eq!(sequences(result), [2, 3]);
+    let below = intent(&owner, &proxy)
+        .get(NativeHistoryDemand::Older { before: 2, count: 2 })
+        .await.unwrap();
+    assert!(!below.has_older);
+    assert!(sequences(below).is_empty());
+    serving.await.unwrap();
+    let ranges = owner.with_database(|conn| load_message_ranges(conn, 42, 7)).unwrap();
+    assert_eq!(ranges.len(), 1);
+    assert_eq!((ranges[0].left, ranges[0].right, ranges[0].state),
+        (0, 3, MessageRangeState::LocalCovered));
+}
+
+#[tokio::test]
+async fn items_beyond_the_reported_scan_are_rejected_without_committing() {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = ServerSessionState::new();
+    origins(&proxy, &format!("http://{}", server.local_addr().unwrap()));
+    let owner = owner();
+    let history = intent(&owner, &proxy);
+    let serving = tokio::spawn(async move {
+        let (mut socket, _) = server.accept().await.unwrap();
+        read_query(&mut socket).await;
+        respond(&mut socket, json!({"code": 0, "message": "", "data": {
+            "items": [
+                {"kind":"message","message":{"threadId": 7, "seq": 1, "createdAt": 1}},
+                {"kind":"message","message":{"threadId": 7, "seq": 3, "createdAt": 1}}
+            ],
+            "scannedThrough": 2, "hasMore": false, "resolvedAnchorSeq": null
+        }})).await;
+    });
+    let result = tokio::time::timeout(Duration::from_secs(5), history.get(
+        NativeHistoryDemand::Latest { count: 2, known_newest_seq: Some(3) },
+    )).await.unwrap();
+    assert!(result.unwrap_err().contains("escaped the reported scan"));
+    serving.await.unwrap();
+    owner.with_database(|conn| {
+        let stored: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(stored, 0);
+        assert!(load_message_ranges(conn, 42, 7)?.is_empty());
+        Ok(())
+    }).unwrap();
 }
 
 async fn cancellation_drops_history_body(repair: bool) {
@@ -447,7 +524,7 @@ async fn invalid_page_does_not_commit_messages_or_coverage() {
         let (mut socket, _) = server.accept().await.unwrap();
         read_query(&mut socket).await;
         let mut reply = page(&[3], 3);
-        reply["data"]["messages"][0]["threadId"] = json!(99);
+        reply["data"]["items"][0]["message"]["threadId"] = json!(99);
         respond(&mut socket, reply).await;
     });
     let error = tokio::time::timeout(

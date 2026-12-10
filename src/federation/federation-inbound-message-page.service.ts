@@ -495,10 +495,10 @@ export class FederationInboundMessagePageService {
     }
     const gaps = await tx.execute<{ messageSeqOffset: number }>(sql`
       SELECT "messageSeqOffset"
-      FROM "FederationThreadHistoryGap"
+      FROM "FederationThreadHistoryRange"
       WHERE "threadId" = ${threadId} AND "namespaceId" = ${namespaceId}
-        AND recoverable = true
-        AND "startSeq" <= ${left + 1} AND "endSeq" >= ${right}
+        AND state IN ('PENDING', 'COVERED')
+        AND "leftExclusive" <= ${left} AND "rightInclusive" >= ${right}
     `);
     if (gaps.rows.length !== 1)
       throw new Error(

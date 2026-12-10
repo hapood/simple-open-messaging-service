@@ -413,7 +413,7 @@ describe('MessageService.queryClientMessagePage', () => {
       ...anchor,
     });
     expect(page.resolvedAnchorSeq).toBe(104);
-    expect(page.messages.map((row) => row.seq)).toEqual([104]);
+    expect(page.items.flatMap((item) => item.kind === 'message' ? [item.message.seq] : [])).toEqual([104]);
     expect(page.scannedThrough).toBe(101);
     expect(transaction).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
       isolationLevel: 'repeatable read',
@@ -451,7 +451,7 @@ describe('MessageService.queryClientMessagePage', () => {
       take: 1,
     });
     expect(page.resolvedAnchorSeq).toBeNull();
-    expect(page.messages).toEqual([]);
+    expect(page.items).toEqual([]);
     expect(tx.query.message.findMany).not.toHaveBeenCalled();
   });
 
@@ -519,16 +519,16 @@ describe('MessageService.queryClientMessagePage', () => {
         .mockReturnValueOnce(
           selectBuilder([
             {
-              startSeq: 5,
-              endSeq: 25,
+              leftExclusive: 4,
+              rightInclusive: 25,
               messageSeqOffset: 10,
-              recoverable: true,
+              state: 'PENDING',
             },
             {
-              startSeq: 31,
-              endSeq: 50,
+              leftExclusive: 30,
+              rightInclusive: 50,
               messageSeqOffset: 10,
-              recoverable: false,
+              state: 'UNAVAILABLE',
             },
           ]),
         ),
@@ -566,13 +566,80 @@ describe('MessageService.queryClientMessagePage', () => {
       take: 3,
     });
 
-    expect(page.messages.map((message) => message.seq)).toEqual([11]);
-    expect(page.gaps).toEqual([
-      { startSeq: 15, endSeq: 35, recoverable: true },
+    expect(page.items.flatMap((item) => item.kind === 'message' ? [item.message.seq] : [])).toEqual([11]);
+    expect(page.items.filter((item) => item.kind === 'gap')).toEqual([
+      { kind: 'gap', left: 14, right: 20, recoverable: true },
     ]);
     expect(page.scannedThrough).toBe(20);
     expect(page.hasMore).toBe(false);
     expect(transaction).toHaveBeenCalledOnce();
+  });
+
+  it('reports the clipped request end for a completed page in both directions', async () => {
+    // The viewer sees through 45 while the thread reached 50 and 9 seqs are cleared.
+    // A request beyond those bounds completes at the visible end; the caller classifies
+    // the remainder from hasMore and its request parameters, never from item endpoints.
+    const pageTx = (rows: Message[]) => ({
+      select: vi
+        .fn()
+        .mockReturnValueOnce(
+          selectBuilder(
+            [{ clearedSeq: 9, visibleThroughSeq: 45, currentEnd: 50 }],
+            true,
+          ),
+        )
+        .mockReturnValueOnce(selectBuilder([])),
+      query: { message: { findMany: vi.fn().mockResolvedValue(rows) } },
+    });
+    const service = (tx: ReturnType<typeof pageTx>) =>
+      new MessageService(
+        {
+          db: {
+            transaction: vi.fn((work) => work(tx)),
+            query: {
+              profileTable: { findMany: vi.fn().mockResolvedValue([]) },
+              messageAsset: { findMany: vi.fn().mockResolvedValue([]) },
+              mediaAsset: { findMany: vi.fn().mockResolvedValue([]) },
+              fileSyncProgress: { findMany: vi.fn().mockResolvedValue([]) },
+              account: { findMany: vi.fn().mockResolvedValue([]) },
+            },
+          },
+        } as never,
+        {} as never,
+        {} as never,
+      );
+
+    const newerTx = pageTx([
+      mk({
+        id: 20n,
+        seq: 20,
+        contentType: 'PURE_TEXT',
+        content: JSON.stringify({ text: 'twenty' }),
+      }),
+    ]);
+    const newer = await service(newerTx).queryClientMessagePage(7, {
+      threadId: 1,
+      after: 10,
+      through: 60,
+      take: 50,
+    });
+    expect(
+      newer.items.flatMap((item) => item.kind === 'message' ? [item.message.seq] : []),
+    ).toEqual([20]);
+    expect(newer.scannedThrough).toBe(45);
+    expect(newer.hasMore).toBe(false);
+    expect(newer.resolvedAnchorSeq).toBeNull();
+
+    const olderTx = pageTx([]);
+    const older = await service(olderTx).queryClientMessagePage(7, {
+      threadId: 1,
+      before: 46,
+      through: 1,
+      take: 50,
+    });
+    expect(older.items).toEqual([]);
+    expect(older.scannedThrough).toBe(10);
+    expect(older.hasMore).toBe(false);
   });
 
   it('rejects a selected message that overlaps a gap from the same snapshot', async () => {
@@ -594,10 +661,10 @@ describe('MessageService.queryClientMessagePage', () => {
         .mockReturnValueOnce(
           selectBuilder([
             {
-              startSeq: 15,
-              endSeq: 20,
+              leftExclusive: 14,
+              rightInclusive: 20,
               messageSeqOffset: 0,
-              recoverable: true,
+              state: 'PENDING',
             },
           ]),
         ),

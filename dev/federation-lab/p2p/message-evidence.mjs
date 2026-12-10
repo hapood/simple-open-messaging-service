@@ -111,18 +111,19 @@ export function permitsAbsentWithdrawal({
   });
   const state = thread.syncState;
   // activeGapId and deletionRecoveryThroughSeq were removed from the sync row.
-  // A caught-up mirror with no recoverable gap may omit a withdrawn message it
-  // never materialized. An explicit recovery cursor still means that history
-  // must be present.
+  // A caught-up mirror with no pending history range may omit a withdrawn
+  // message it never materialized. An explicit recovery cursor still means
+  // that history must be present.
   return Boolean(
     original?.isDeleted &&
       authorityThread.deletedSeqs.has(original.seq) &&
       state != null &&
       state.activeGapId == null &&
-      Array.isArray(thread.historyGaps) &&
-      thread.historyGaps.every(
-        (gap) =>
-          gap.namespaceId !== state.namespaceId || gap.recoverable === false,
+      Array.isArray(thread.historyRanges) &&
+      thread.historyRanges.every(
+        (range) =>
+          range.namespaceId !== state.namespaceId ||
+          range.state !== 'PENDING',
       ) &&
       state.messageProcessedThroughSeq >= state.messageTargetSeq &&
       state.messageProcessedThroughSeq >= original.seq &&

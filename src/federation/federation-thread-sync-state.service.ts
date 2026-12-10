@@ -1,3 +1,4 @@
+import { applyHistoryRangeScanInTx } from '../message/history-range-store.js';
 import { enqueueCurrentThreadFanoutsInTx } from '../message/thread-fanout-task.js';
 import { Injectable, Logger } from '@nestjs/common';
 import {
@@ -10,7 +11,7 @@ import {
   type DatabaseTransaction,
 } from '../database/database.service.js';
 import {
-  federationThreadHistoryGap,
+  federationThreadHistoryRange,
   federationThreadSyncState,
   messageThread,
 } from '../database/schema.js';
@@ -403,12 +404,12 @@ export class FederationThreadSyncStateService {
       messageSeqOffset: number;
     }>(sql`
       SELECT thread."authorizationEpoch", gap.id::text AS "gapId",
-        gap."startSeq", gap."endSeq", gap."messageSeqOffset"
-      FROM "FederationThreadHistoryGap" gap
+        gap."leftExclusive" + 1 AS "startSeq", gap."rightInclusive" AS "endSeq", gap."messageSeqOffset"
+      FROM "FederationThreadHistoryRange" gap
       JOIN "MessageThread" thread ON thread.id = gap."threadId"
       WHERE gap."threadId" = ${threadId} AND gap."namespaceId" = ${namespaceId}
-        AND gap.recoverable = true
-      ORDER BY gap."endSeq" DESC, gap.id DESC
+        AND gap.state = 'PENDING'
+      ORDER BY gap."rightInclusive" DESC, gap.id DESC
       LIMIT 1
     `);
     const gap = result.rows[0];
@@ -471,195 +472,38 @@ export class FederationThreadSyncStateService {
       throw new Error('reverse batch is outside the active reverse window');
     }
 
-    const stateResult = await tx.execute<{
-      messageProcessedThroughSeq: number;
-    }>(sql`
-      SELECT "messageProcessedThroughSeq"
-      FROM "FederationThreadSyncState"
-      WHERE "threadId" = ${params.threadId}
-        AND "namespaceId" = ${params.namespaceId}
-      FOR NO KEY UPDATE
-    `);
-    const processedThrough =
-      stateResult.rows[0]?.messageProcessedThroughSeq ?? 0;
-
-    const coveredBelowScan = await tx.execute<{ endSeq: number }>(sql`
-      SELECT COALESCE(MAX("endSeq"), 0)::integer AS "endSeq"
-      FROM "FederationThreadHistoryGap"
-      WHERE "threadId" = ${params.threadId}
-        AND "namespaceId" = ${params.namespaceId}
-        AND "endSeq" < ${scannedThrough}
-    `);
-    const reservedThrough = Math.max(
-      processedThrough,
-      coveredBelowScan.rows[0]?.endSeq ?? 0,
-    );
-
-    // Lock only gaps overlapping this scanned page. Completed rows in that
-    // range may be deleted while reconciling the batch.
-    const gapRows = await tx.execute<{
-      id: string;
-      startSeq: number;
-      endSeq: number;
-      messageSeqOffset: number;
-      recoverable: boolean;
-    }>(sql`
-      SELECT id::text AS id, "startSeq", "endSeq", "messageSeqOffset", recoverable
-      FROM "FederationThreadHistoryGap"
-      WHERE "threadId" = ${params.threadId}
-        AND "namespaceId" = ${params.namespaceId}
-        AND "startSeq" <= ${endSeq}
-        AND "endSeq" >= ${scannedThrough}
-      ORDER BY "startSeq" ASC, id ASC
-      FOR UPDATE
-    `);
-
-    interface InMemoryGap {
-      id: bigint | null;
-      startSeq: number;
-      endSeq: number;
-      messageSeqOffset: number;
-      recoverable: boolean;
-    }
-
-    const gaps: InMemoryGap[] = gapRows.rows.map((row) => ({
-      id: BigInt(row.id),
-      startSeq: row.startSeq,
-      endSeq: row.endSeq,
+    // The thread content lock serializes reservation and range replacement.
+    const stored = await tx.select().from(federationThreadHistoryRange)
+      .where(and(
+        eq(federationThreadHistoryRange.threadId, params.threadId),
+        eq(federationThreadHistoryRange.namespaceId, params.namespaceId),
+      )).orderBy(federationThreadHistoryRange.leftExclusive);
+    const ranges = stored.map((row) => ({
+      leftExclusive: row.leftExclusive,
+      rightInclusive: row.rightInclusive,
       messageSeqOffset: row.messageSeqOffset,
-      recoverable: row.recoverable,
+      state: row.state,
     }));
-
-    const computeCoveredThrough = (): number => {
-      let maxEnd = reservedThrough;
-      for (const gap of gaps) {
-        if (gap.endSeq > maxEnd) maxEnd = gap.endSeq;
-      }
-      return maxEnd;
+    await this.extendReverseRangesInTx(tx, params, ranges, endSeq, thread.curSeq);
+    const resolveOffset: ResolveReverseMessageOffset = async (originSeq) => {
+      if (originSeq < scannedThrough || originSeq > endSeq)
+        throw new Error('reverse message escaped its confirmed scan');
+      const range = ranges.find((row) => row.leftExclusive < originSeq && originSeq <= row.rightInclusive);
+      if (!range) throw new Error('reverse message has no reserved coordinate mapping');
+      if (range.state === 'UNAVAILABLE')
+        throw new Error('reverse message falls in unavailable history');
+      return range.messageSeqOffset;
     };
-
-    const ensureNewTailGap = async (): Promise<InMemoryGap> => {
-      const coveredThrough = computeCoveredThrough();
-      const newStartSeq = coveredThrough + 1;
-      const messageSeqOffset = calculatePublisherReservationOffset({
-        firstOriginSeq: newStartSeq,
-        curSeq: thread.curSeq,
-      });
-      await this.reserveReverseSequenceRangeInTx(
-        tx,
-        params.threadId,
-        endSeq,
-        messageSeqOffset,
-      );
-      const created: InMemoryGap = {
-        id: null,
-        startSeq: newStartSeq,
-        endSeq,
-        messageSeqOffset,
-        recoverable: true,
-      };
-      gaps.push(created);
-      return created;
-    };
-
-    const resolveOffset: ResolveReverseMessageOffset = async (
-      originSeq: number,
-    ): Promise<number | null> => {
-      const matched = gaps.find(
-        (gap) => gap.startSeq <= originSeq && originSeq <= gap.endSeq,
-      );
-      if (matched && !matched.recoverable) {
-        FederationThreadSyncStateService.logger.warn(
-          `reverse batch message originSeq=${originSeq} falls in unrecoverable gap ${matched.startSeq}-${matched.endSeq} for thread=${params.threadId} namespace=${params.namespaceId}`,
-        );
-        throw new Error(
-          `reverse batch message originSeq=${originSeq} falls in an unrecoverable gap`,
-        );
-      }
-      if (matched) return matched.messageSeqOffset;
-
-      const hasGapToRight = gaps.some((gap) => gap.startSeq > originSeq);
-      if (hasGapToRight || originSeq <= processedThrough) {
-        this.logger.warn(
-          `reverse batch message originSeq=${originSeq} has no matching gap for thread=${params.threadId} namespace=${params.namespaceId} (processedThrough=${processedThrough}, hasGapToRight=${hasGapToRight}); skipping`,
-        );
-        return null;
-      }
-
-      const created = await ensureNewTailGap();
-      return created.messageSeqOffset;
-    };
-
     await params.writeMessages(threadLock, resolveOffset);
-
-    // If the batch scanned a brand-new tail without any messages hitting it,
-    // still reserve the tail when a lower un-scanned hole remains.
-    const coveredAfterMessages = computeCoveredThrough();
-    if (
-      endSeq > coveredAfterMessages &&
-      scannedThrough > coveredAfterMessages + 1
-    ) {
-      await ensureNewTailGap();
-    }
-
-    // Reconcile in-memory gaps against the scanned interval [scannedThrough, endSeq].
-    for (const gap of gaps) {
-      if (!gap.recoverable) continue;
-      if (gap.id === null) {
-        if (scannedThrough > gap.startSeq) {
-          await tx
-            .insert(federationThreadHistoryGap)
-            .values({
-              threadId: params.threadId,
-              namespaceId: params.namespaceId,
-              startSeq: gap.startSeq,
-              endSeq: scannedThrough - 1,
-              messageSeqOffset: gap.messageSeqOffset,
-              recoverable: true,
-              updatedAt: new Date(),
-            })
-            .onConflictDoUpdate({
-              target: [
-                federationThreadHistoryGap.threadId,
-                federationThreadHistoryGap.namespaceId,
-                federationThreadHistoryGap.startSeq,
-                federationThreadHistoryGap.endSeq,
-              ],
-              set: { recoverable: true, updatedAt: new Date() },
-            });
-        }
-        continue;
-      }
-
-      if (endSeq < gap.startSeq || scannedThrough > gap.endSeq) continue;
-
-      if (scannedThrough <= gap.startSeq && endSeq >= gap.endSeq) {
-        await tx
-          .delete(federationThreadHistoryGap)
-          .where(
-            and(
-              eq(federationThreadHistoryGap.threadId, params.threadId),
-              eq(federationThreadHistoryGap.namespaceId, params.namespaceId),
-              eq(federationThreadHistoryGap.id, gap.id),
-            ),
-          );
-      } else if (
-        scannedThrough > gap.startSeq &&
-        scannedThrough <= gap.endSeq &&
-        endSeq >= gap.endSeq
-      ) {
-        await tx
-          .update(federationThreadHistoryGap)
-          .set({ endSeq: scannedThrough - 1, updatedAt: new Date() })
-          .where(
-            and(
-              eq(federationThreadHistoryGap.id, gap.id),
-              eq(federationThreadHistoryGap.threadId, params.threadId),
-              eq(federationThreadHistoryGap.namespaceId, params.namespaceId),
-              eq(federationThreadHistoryGap.endSeq, gap.endSeq),
-            ),
-          );
-      }
+    // Empty and tomb-only pages commit the same scan evidence as visible pages.
+    for (const range of ranges) {
+      const left = Math.max(range.leftExclusive, scannedThrough - 1);
+      const right = Math.min(range.rightInclusive, endSeq);
+      if (left >= right || range.state === 'UNAVAILABLE') continue;
+      await applyHistoryRangeScanInTx(tx, {
+        threadId: params.threadId, namespaceId: params.namespaceId,
+        messageSeqOffset: range.messageSeqOffset,
+      }, { left, right }, []);
     }
 
     await tx
@@ -687,46 +531,58 @@ export class FederationThreadSyncStateService {
       authorizationEpoch: number;
       gapId: bigint | null;
       beforeSeq: number;
+      throughSeq: number;
     },
   ): Promise<Array<{ left: number; right: number }>> {
     this.assertBeforeCursor(params.beforeSeq, 'unavailable reverse before seq');
-    if (params.beforeSeq < 2)
+    this.assertCoordinate(params.throughSeq, 'unavailable reverse through seq');
+    if (params.throughSeq < 1 || params.throughSeq >= params.beforeSeq)
       throw new Error('unavailable reverse interval is empty');
     await requireThreadContentLockInTx(tx, params.threadId);
-    const epoch = await tx.execute(sql`
+    const epoch = await tx.execute<{ authorizationEpoch: number; curSeq: number }>(sql`
       UPDATE "MessageThread"
       SET "authorizationEpoch" = "authorizationEpoch"
       WHERE id = ${params.threadId}
         AND "authorizationEpoch" = ${params.authorizationEpoch}
-      RETURNING "authorizationEpoch"
+      RETURNING "authorizationEpoch", "curSeq"
     `);
     if ((epoch.rows ?? []).length === 0) {
       throw new FederationThreadRoundAuthorizationEpochChangedError();
     }
     if (params.gapId !== null) {
       const current = await tx.execute(sql`
-        SELECT id FROM "FederationThreadHistoryGap"
+        SELECT id FROM "FederationThreadHistoryRange"
         WHERE id = ${params.gapId}
           AND "threadId" = ${params.threadId}
           AND "namespaceId" = ${params.namespaceId}
-          AND "endSeq" = ${params.beforeSeq - 1}
-          AND recoverable = true
+          AND "rightInclusive" = ${params.beforeSeq - 1}
+          AND state = 'PENDING'
       `);
       if (current.rows.length !== 1)
         throw new Error(
           'requested reverse gap is missing or its boundary changed',
         );
     }
-    const updated = await tx.execute<{ left: number; right: number }>(sql`
-      UPDATE "FederationThreadHistoryGap"
-      SET recoverable = false, "updatedAt" = CURRENT_TIMESTAMP
-      WHERE "threadId" = ${params.threadId}
-        AND "namespaceId" = ${params.namespaceId}
-        AND "endSeq" < ${params.beforeSeq}
-        AND recoverable = true
-      RETURNING "startSeq" + "messageSeqOffset" - 1 AS "left",
-        "endSeq" + "messageSeqOffset" AS "right"
-    `);
+    const stored = await tx.select().from(federationThreadHistoryRange)
+      .where(and(
+        eq(federationThreadHistoryRange.threadId, params.threadId),
+        eq(federationThreadHistoryRange.namespaceId, params.namespaceId),
+      )).orderBy(federationThreadHistoryRange.leftExclusive);
+    const ranges = stored.map(({ leftExclusive, rightInclusive, messageSeqOffset, state }) => ({
+      leftExclusive, rightInclusive, messageSeqOffset, state,
+    }));
+    await this.extendReverseRangesInTx(tx, params, ranges, params.beforeSeq - 1, epoch.rows[0]!.curSeq);
+    const updated: Array<{ left: number; right: number }> = [];
+    for (const range of ranges) {
+      const left = Math.max(range.leftExclusive, params.throughSeq - 1);
+      const right = Math.min(range.rightInclusive, params.beforeSeq - 1);
+      if (left >= right) continue;
+      await applyHistoryRangeScanInTx(tx, {
+        threadId: params.threadId, namespaceId: params.namespaceId,
+        messageSeqOffset: range.messageSeqOffset,
+      }, { left, right }, [{ left, right, state: 'UNAVAILABLE' }]);
+      updated.push({ left: left + range.messageSeqOffset, right: right + range.messageSeqOffset });
+    }
     const endSeq = params.beforeSeq - 1;
     await tx
       .update(federationThreadSyncState)
@@ -744,7 +600,37 @@ export class FederationThreadSyncStateService {
       tx,
       await requireThreadContentLockInTx(tx, params.threadId),
     );
-    return updated.rows;
+    return updated;
+  }
+
+  /** Extend the same continuous reservation for successful and unavailable scans. */
+  private static async extendReverseRangesInTx(
+    tx: DatabaseTransaction,
+    scope: { threadId: number; namespaceId: number },
+    ranges: Array<Pick<typeof federationThreadHistoryRange.$inferSelect,
+      'leftExclusive' | 'rightInclusive' | 'messageSeqOffset' | 'state'>>,
+    endSeq: number,
+    curSeq: number,
+  ): Promise<void> {
+    let reservedThrough = 0;
+    for (const range of ranges) {
+      if (range.leftExclusive !== reservedThrough || range.rightInclusive <= range.leftExclusive)
+        throw new Error('publisher history ranges must be continuous from zero');
+      reservedThrough = range.rightInclusive;
+    }
+    if (endSeq <= reservedThrough) return;
+    const messageSeqOffset = calculatePublisherReservationOffset({
+      firstOriginSeq: reservedThrough + 1, curSeq,
+    });
+    await this.reserveReverseSequenceRangeInTx(tx, scope.threadId, endSeq, messageSeqOffset);
+    const pending = {
+      leftExclusive: reservedThrough, rightInclusive: endSeq,
+      messageSeqOffset, state: 'PENDING' as const,
+    };
+    await tx.insert(federationThreadHistoryRange).values({
+      threadId: scope.threadId, namespaceId: scope.namespaceId, ...pending,
+    });
+    ranges.push(pending);
   }
 
   private static assertCoordinate(value: number, label: string): void {

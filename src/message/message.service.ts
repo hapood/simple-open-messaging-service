@@ -1,3 +1,4 @@
+import { projectMessageHistoryItems } from '../../shared/message-history-page.js';
 import { hydrateAttachmentMetadata } from './attachment-metadata.js';
 import { messagePublicationReceipt } from './message-publication.js';
 import type { StageMediaResponse } from '../../shared/message-publication.js';
@@ -17,7 +18,7 @@ import {
   pendingMedia,
   uploadSession,
   fileSyncProgress,
-  federationThreadHistoryGap,
+  federationThreadHistoryRange,
   profileTable,
   accountThreadState,
   relationshipPair,
@@ -1358,6 +1359,8 @@ export class MessageService {
               scannedThrough: lower,
               hasMore: false,
               resolvedAnchorSeq,
+              scanLeft: lower,
+              scanRight: lower,
             };
           }
           // The anchor page reads backward including the resolved local slot. Further
@@ -1448,6 +1451,8 @@ export class MessageService {
           scannedThrough,
           hasMore,
           resolvedAnchorSeq,
+          scanLeft: scanStart - 1,
+          scanRight: scanEnd,
         };
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
@@ -1460,8 +1465,13 @@ export class MessageService {
     // travel only through the independent tombstone feed, never as message rows.
     const messages = live;
     return {
-      messages,
-      gaps: page.gaps,
+      items: projectMessageHistoryItems(
+        { left: page.scanLeft, right: page.scanRight },
+        messages,
+        page.gaps.map((gap) => ({
+          left: gap.startSeq - 1, right: gap.endSeq, recoverable: gap.recoverable,
+        })),
+      ),
       scannedThrough: page.scannedThrough,
       hasMore: page.hasMore,
       resolvedAnchorSeq: page.resolvedAnchorSeq,
@@ -1529,18 +1539,19 @@ export class MessageService {
   ): Promise<ClientMessageHistoryGap[]> {
     const rows = await tx
       .select({
-        startSeq: federationThreadHistoryGap.startSeq,
-        endSeq: federationThreadHistoryGap.endSeq,
-        messageSeqOffset: federationThreadHistoryGap.messageSeqOffset,
-        recoverable: federationThreadHistoryGap.recoverable,
+        leftExclusive: federationThreadHistoryRange.leftExclusive,
+        rightInclusive: federationThreadHistoryRange.rightInclusive,
+        messageSeqOffset: federationThreadHistoryRange.messageSeqOffset,
+        state: federationThreadHistoryRange.state,
       })
-      .from(federationThreadHistoryGap)
-      .where(eq(federationThreadHistoryGap.threadId, threadId));
+      .from(federationThreadHistoryRange)
+      .where(eq(federationThreadHistoryRange.threadId, threadId));
     const gaps = rows
+      .filter((row) => row.state !== 'COVERED')
       .map((row) => ({
-        startSeq: Math.max(row.startSeq + row.messageSeqOffset, visibleStart),
-        endSeq: Math.min(row.endSeq + row.messageSeqOffset, visibleEnd),
-        recoverable: row.recoverable,
+        startSeq: Math.max(row.leftExclusive + 1 + row.messageSeqOffset, visibleStart, scanStart),
+        endSeq: Math.min(row.rightInclusive + row.messageSeqOffset, visibleEnd, scanEnd),
+        recoverable: row.state === 'PENDING',
       }))
       .filter(
         (gap) =>

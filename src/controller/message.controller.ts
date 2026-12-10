@@ -48,7 +48,7 @@ import {
 import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
 import {
-  MessageQueryPageDto,
+  ApiMessageQueryPageResponse,
   MessageTombstoneQueryPageDto,
   ThreadFeedPageDto,
   ThreadAliasResultDto,
@@ -811,7 +811,7 @@ export class MessageController {
   @ApiOperation({
     summary: 'Query conversation history messages (cursor pagination)',
   })
-  @ApiResultResponse(MessageQueryPageDto)
+  @ApiMessageQueryPageResponse()
   async queryMessages(
     @Request() req: FastifyRequest,
     @Body() dto: QueryMessagesDto,

@@ -8,6 +8,27 @@ const range = (
 ): MessageRange => ({ threadId: 7, left, right, state });
 
 describe('reduceMessageRanges', () => {
+  it('rejects cursor zero as a message and negative scan boundaries', () => {
+    expect(() => reduceMessageRanges({
+      threadId: 7, current: [], scan: { left: 0, right: 1 }, gaps: [], messageSeqs: [0],
+    })).toThrow();
+    expect(() => reduceMessageRanges({
+      threadId: 7, current: [], scan: { left: -1, right: 1 }, gaps: [], messageSeqs: [1],
+    })).toThrow();
+  });
+
+  it('preserves both unrequested sides of a completed sparse scan', () => {
+    expect(reduceMessageRanges({
+      threadId: 7,
+      current: [range(0, 100, 'SERVER_PENDING')],
+      scan: { left: 20, right: 40 }, gaps: [], messageSeqs: [],
+    })).toEqual([
+      range(0, 20, 'SERVER_PENDING'),
+      range(20, 40, 'LOCAL_COVERED'),
+      range(40, 100, 'SERVER_PENDING'),
+    ]);
+  });
+
   it('uses cursor zero as the left-open origin', () => {
     expect(
       reduceMessageRanges({
@@ -93,7 +114,7 @@ describe('reduceMessageRanges', () => {
     ).toEqual(unavailable);
   });
 
-  it('trusts complete returned gap boundaries beyond the scan', () => {
+  it('never applies returned gap boundaries beyond the scan', () => {
     expect(
       reduceMessageRanges({
         threadId: 7,
@@ -104,7 +125,7 @@ describe('reduceMessageRanges', () => {
       }),
     ).toEqual([
       range(10, 14, 'LOCAL_COVERED'),
-      range(14, 35, 'SERVER_PENDING'),
+      range(14, 20, 'SERVER_PENDING'),
     ]);
   });
 

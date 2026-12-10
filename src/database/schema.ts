@@ -2809,60 +2809,43 @@ export const relationshipPair = pgTable(
   ],
 );
 
-/** A durable inclusive publisher-sequence interval not yet committed by reverse synchronization. */
-export const federationThreadHistoryGap = pgTable(
-  'FederationThreadHistoryGap',
+/** Canonical (left, right] classification within one publisher coordinate space. */
+export const federationThreadHistoryRange = pgTable(
+  'FederationThreadHistoryRange',
   {
     id: bigserial({ mode: 'bigint' }).primaryKey().notNull(),
     threadId: integer().notNull(),
     namespaceId: integer().notNull(),
-    /** First missing publisher message coordinate, inclusive. */
-    startSeq: integer().notNull(),
-    /** Last missing publisher message coordinate, inclusive. */
-    endSeq: integer().notNull(),
-    /** Fixed translation from publisher coordinates to local Message.seq values. */
+    leftExclusive: integer().notNull(),
+    rightInclusive: integer().notNull(),
+    state: text().$type<'COVERED' | 'PENDING' | 'UNAVAILABLE'>().notNull(),
+    /** Fixed translation into local Message.seq; retained even for covered ranges. */
     messageSeqOffset: integer().default(0).notNull(),
-    /** False when the publisher has declared this interval unavailable. */
-    recoverable: boolean().default(true).notNull(),
     createdAt: timestamp({ precision: 3, withTimezone: true, mode: 'date' })
-      .default(sql`CURRENT_TIMESTAMP`)
-      .notNull(),
+      .default(sql`CURRENT_TIMESTAMP`).notNull(),
     updatedAt: timestamp({ precision: 3, withTimezone: true, mode: 'date' })
-      .default(sql`CURRENT_TIMESTAMP`)
-      .notNull()
-      .$onUpdate(() => sql`CURRENT_TIMESTAMP`),
+      .default(sql`CURRENT_TIMESTAMP`).notNull().$onUpdate(() => new Date()),
   },
   (table) => [
-    unique('FederationThreadHistoryGap_threadId_id_key').on(
-      table.threadId,
-      table.namespaceId,
-      table.id,
+    uniqueIndex('FederationThreadHistoryRange_left_key').on(
+      table.threadId, table.namespaceId, table.leftExclusive,
     ),
-    uniqueIndex('FederationThreadHistoryGap_interval_key').on(
-      table.threadId,
-      table.namespaceId,
-      table.startSeq,
-      table.endSeq,
-    ),
-    index('FederationThreadHistoryGap_recoverable_idx')
-      .on(table.threadId, table.namespaceId, table.endSeq)
-      .where(sql`${table.recoverable} = true`),
+    index('FederationThreadHistoryRange_pending_idx')
+      .on(table.threadId, table.namespaceId, table.rightInclusive)
+      .where(sql`${table.state} = 'PENDING'`),
     foreignKey({
-      columns: [table.threadId],
-      foreignColumns: [messageThread.id],
-      name: 'FederationThreadHistoryGap_threadId_fkey',
+      columns: [table.threadId], foreignColumns: [messageThread.id],
+      name: 'FederationThreadHistoryRange_threadId_fkey',
     }).onDelete('cascade'),
     foreignKey({
-      columns: [table.namespaceId],
-      foreignColumns: [identityNamespace.id],
-      name: 'FederationThreadHistoryGap_namespaceId_fkey',
+      columns: [table.namespaceId], foreignColumns: [identityNamespace.id],
+      name: 'FederationThreadHistoryRange_namespaceId_fkey',
     }).onDelete('restrict'),
-    check(
-      'FederationThreadHistoryGap_interval_check',
-      sql`${table.startSeq} > 0
-        AND ${table.endSeq} >= ${table.startSeq}
-        AND ${table.messageSeqOffset} >= 0`,
-    ),
+    check('FederationThreadHistoryRange_interval_check',
+      sql`${table.leftExclusive} >= 0 AND ${table.rightInclusive} > ${table.leftExclusive}
+        AND ${table.messageSeqOffset} >= 0`),
+    check('FederationThreadHistoryRange_state_check',
+      sql`${table.state} IN ('COVERED', 'PENDING', 'UNAVAILABLE')`),
   ],
 );
 

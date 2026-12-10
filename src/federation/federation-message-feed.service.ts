@@ -211,8 +211,9 @@ export class FederationMessageFeedService {
           ? Math.min(through ?? currentEnd, currentEnd)
           : 0;
         const queryStart = forward ? resumeAfter : (through ?? resumeAfter + 1);
-        // Preserve the requested scan boundary, but never publish below the access floor.
-        // Excluded history positions are scanned as holes in a bounded reverse query.
+        // Never publish below the access floor. The reported scan keeps the
+        // requested boundary: a completed request accounts for its whole extent,
+        // and positions below the floor simply return no message.
         const reverseAccessStart = Math.max(queryStart, resumeAfter + 1);
         const queryBefore = forward ? 0 : Math.min(before!, resumeBefore);
         const rows = (forward ? queryEnd <= after! : queryBefore <= queryStart)

@@ -334,7 +334,7 @@ pub(crate) struct MessageRange {
     pub(crate) state: MessageRangeState,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MessageInterval {
     pub(crate) left: i64,
@@ -420,19 +420,118 @@ pub(crate) struct NativeHistoryResult {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MessageHistoryGapWire {
-    start_seq: i64,
-    end_seq: i64,
+    left: i64,
+    right: i64,
     recoverable: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 struct MessageQueryPageWire {
     messages: Vec<Value>,
-    #[serde(default)]
     gaps: Vec<MessageHistoryGapWire>,
     scanned_through: i64,
     has_more: bool,
+    #[allow(dead_code)]
+    resolved_anchor_seq: Option<i64>,
+}
+
+impl<'de> Deserialize<'de> for MessageQueryPageWire {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "camelCase")]
+        enum Item {
+            Message { message: Value },
+            Gap { left: i64, right: i64, recoverable: bool },
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Page {
+            items: Vec<Item>,
+            scanned_through: i64,
+            has_more: bool,
+            resolved_anchor_seq: Option<i64>,
+        }
+        let page = Page::deserialize(deserializer)?;
+        let mut messages = Vec::new();
+        let mut gaps = Vec::new();
+        let mut previous = 0;
+        for item in page.items {
+            let coordinate = match &item {
+                Item::Message { message } => message.get("seq").and_then(Value::as_i64)
+                    .ok_or_else(|| serde::de::Error::custom("history message has no sequence"))?,
+                Item::Gap { left, right, .. } => {
+                    if *left < previous || *right <= *left {
+                        return Err(serde::de::Error::custom("invalid history gap order"));
+                    }
+                    *right
+                }
+            };
+            if coordinate <= previous {
+                return Err(serde::de::Error::custom("history items are not chronological"));
+            }
+            previous = coordinate;
+            match item {
+                Item::Message { message } => messages.push(message),
+                Item::Gap { left, right, recoverable } => gaps.push(MessageHistoryGapWire {
+                    left, right, recoverable,
+                }),
+            }
+        }
+        Ok(Self { messages, gaps, scanned_through: page.scanned_through, has_more: page.has_more,
+            resolved_anchor_seq: page.resolved_anchor_seq })
+    }
+}
+
+#[cfg(test)]
+mod history_page_wire_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_items_and_retains_scan_metadata() {
+        let page: MessageQueryPageWire = serde_json::from_value(serde_json::json!({
+            "items": [
+                {"kind":"message", "message":{"seq":1}},
+                {"kind":"gap", "left":1, "right":10, "recoverable":true},
+                {"kind":"gap", "left":10, "right":20, "recoverable":false},
+                {"kind":"message", "message":{"seq":21}}
+            ],
+            "scannedThrough":30, "hasMore":false, "resolvedAnchorSeq":21
+        })).unwrap();
+        assert_eq!(page.messages.len(), 2);
+        assert_eq!(page.scanned_through, 30);
+        assert!(!page.has_more);
+        assert_eq!(page.resolved_anchor_seq, Some(21));
+        let gaps = wire_gaps_to_ranges(page.gaps).unwrap();
+        assert_eq!((gaps[0].left, gaps[0].right), (1, 10));
+        assert_eq!(gaps[1].state, MessageRangeState::ServerUnavailable);
+    }
+
+    #[test]
+    fn rejects_legacy_format_and_overlapping_or_unordered_items() {
+        assert!(serde_json::from_value::<MessageQueryPageWire>(serde_json::json!({
+            "messages":[], "gaps":[], "scannedThrough":30, "hasMore":false
+        })).is_err());
+        for items in [
+            serde_json::json!([{"kind":"message","message":{"seq":0}}]),
+            serde_json::json!([{"kind":"gap","left":0,"right":10,"recoverable":true},
+                {"kind":"message","message":{"seq":10}}]),
+            serde_json::json!([{"kind":"message","message":{"seq":10}},
+                {"kind":"gap","left":9,"right":20,"recoverable":true}]),
+        ] {
+            assert!(serde_json::from_value::<MessageQueryPageWire>(serde_json::json!({
+                "items":items, "scannedThrough":30, "hasMore":false, "resolvedAnchorSeq":null
+            })).is_err());
+        }
+    }
+
+    #[test]
+    fn empty_items_do_not_rewrite_scan_evidence() {
+        let page: MessageQueryPageWire = serde_json::from_value(serde_json::json!({
+            "items":[], "scannedThrough":50, "hasMore":true, "resolvedAnchorSeq":null
+        })).unwrap();
+        assert_eq!(page.scanned_through, 50);
+        assert!(page.has_more);
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -638,8 +737,9 @@ pub(crate) fn reduce_message_ranges(
                 right,
             )
         });
-        let incoming = returned_gap.map(|gap| gap.state).or_else(|| {
-            interval_contains(scan, left, right).then_some(MessageRangeState::LocalCovered)
+        // Full intersecting response gaps cannot classify unrequested coordinates.
+        let incoming = interval_contains(scan, left, right).then(|| {
+            returned_gap.map_or(MessageRangeState::LocalCovered, |gap| gap.state)
         });
         let Some(state) = resolve_message_range_state(current_state, incoming) else {
             continue;
@@ -705,12 +805,12 @@ fn wire_gaps_to_ranges(
 ) -> Result<Vec<ServerMessageRange>, String> {
     gaps.into_iter()
         .map(|gap| {
-            if gap.start_seq <= 0 || gap.end_seq < gap.start_seq {
+            if gap.left < 0 || gap.right <= gap.left {
                 return Err("backend returned an invalid message gap".to_string());
             }
             Ok(ServerMessageRange {
-                left: gap.start_seq - 1,
-                right: gap.end_seq,
+                left: gap.left,
+                right: gap.right,
                 state: if gap.recoverable {
                     MessageRangeState::ServerPending
                 } else {
@@ -867,23 +967,81 @@ fn range_containing(ranges: &[MessageRange], coordinate: i64) -> Option<MessageR
         .find(|range| coordinate > range.left && coordinate <= range.right)
 }
 
-fn scan_for_page(
+/// Directional request evidence, mirroring the shared historyPageProgress rule
+/// used by every client reader. Completion confirms the requested extent,
+/// including empty coordinates the server clipped from its scan. A partial page
+/// confirms only its scan cursor. Neither derives extent from item endpoints.
+#[derive(Debug, Eq, PartialEq)]
+struct PageProgress {
+    /// Coordinates this response classifies.
+    scan: MessageInterval,
+    /// Coordinates the server reports having scanned. Every item lies inside.
+    reported: MessageInterval,
+    /// Whether the direction still has coordinates outside this request.
+    has_more: bool,
+}
+
+fn page_progress(
     direction: HistoryDirection,
     cursor: i64,
+    through: i64,
     scanned_through: i64,
-) -> Result<Option<MessageInterval>, String> {
-    match direction {
-        HistoryDirection::Older if scanned_through < cursor => Ok(Some(MessageInterval {
-            left: scanned_through - 1,
-            right: cursor - 1,
-        })),
-        HistoryDirection::Newer if scanned_through > cursor => Ok(Some(MessageInterval {
-            left: cursor,
-            right: scanned_through,
-        })),
-        _ if scanned_through == cursor => Ok(None),
-        _ => Err("backend message scan cursor moved in the wrong direction".to_string()),
+    has_more: bool,
+    lower: i64,
+    upper: i64,
+) -> Result<PageProgress, String> {
+    let (empty, escaped, beyond) = match direction {
+        HistoryDirection::Older => (
+            through >= cursor,
+            scanned_through < through || scanned_through > cursor,
+            through > lower + 1,
+        ),
+        HistoryDirection::Newer => (
+            through <= cursor,
+            scanned_through > through || scanned_through < cursor,
+            through < upper,
+        ),
+    };
+    if empty {
+        return Err("history request is empty".into());
     }
+    if escaped {
+        return Err("history scan escaped request bounds".into());
+    }
+    if has_more && scanned_through == cursor {
+        return Err("history page made no progress".into());
+    }
+    let interval = |end: i64| MessageInterval {
+        left: if direction == HistoryDirection::Older { end - 1 } else { cursor },
+        right: if direction == HistoryDirection::Older { cursor - 1 } else { end },
+    };
+    Ok(PageProgress {
+        scan: interval(if has_more { scanned_through } else { through }),
+        reported: interval(scanned_through),
+        has_more: has_more || beyond,
+    })
+}
+
+/// Items are evidence only inside the coordinates the server reports having scanned.
+fn validate_reported_items(
+    thread_id: i64,
+    reported: MessageInterval,
+    messages: &[Value],
+    gaps: &[ServerMessageRange],
+) -> Result<(), String> {
+    for message in messages {
+        let seq = message_seq(message, thread_id)?;
+        if seq <= reported.left || seq > reported.right {
+            return Err("history page items escaped the reported scan".into());
+        }
+    }
+    if gaps
+        .iter()
+        .any(|gap| gap.left < reported.left || gap.right > reported.right)
+    {
+        return Err("history page items escaped the reported scan".into());
+    }
+    Ok(())
 }
 
 fn page_items(
@@ -918,18 +1076,6 @@ fn page_items(
         HistoryDirection::Newer => left.0.cmp(&right.0),
     });
     Ok(positioned.into_iter().map(|(_, item)| item).collect())
-}
-
-fn cursor_after_item(direction: HistoryDirection, item: &NativeHistoryItem) -> i64 {
-    match (direction, item) {
-        (HistoryDirection::Older, NativeHistoryItem::Message { message })
-        | (HistoryDirection::Newer, NativeHistoryItem::Message { message }) => message
-            .get("seq")
-            .and_then(Value::as_i64)
-            .unwrap_or_default(),
-        (HistoryDirection::Older, NativeHistoryItem::ServerGap { left, .. }) => left + 1,
-        (HistoryDirection::Newer, NativeHistoryItem::ServerGap { right, .. }) => *right,
-    }
 }
 
 pub(crate) fn history_gap_is_owned(direction: HistoryDirection, seam: i64, gap_right: i64) -> bool {
@@ -986,8 +1132,8 @@ async fn walk_native_history_with_mode(
     direction: HistoryDirection,
     mut cursor: i64,
     count: i64,
-    mut lower: i64,
-    mut upper: i64,
+    lower: i64,
+    upper: i64,
     known_newest: Option<i64>,
     mode: HistoryReadMode,
 ) -> Result<DirectionalWalk, String> {
@@ -1008,7 +1154,7 @@ async fn walk_native_history_with_mode(
             },
         });
     }
-    let mut ranges = read_native_message_ranges(&work, user_id, thread_id).await?;
+    let ranges = read_native_message_ranges(&work, user_id, thread_id).await?;
     let mut items = Vec::new();
     let mut remaining = count as usize;
 
@@ -1120,7 +1266,10 @@ async fn walk_native_history_with_mode(
                 .min_by_key(|range| range.left)
                 .map(|range| range.left),
         };
-        let through = classified_boundary.unwrap_or(provisional);
+        let through = classified_boundary.unwrap_or(match direction {
+            HistoryDirection::Older => provisional.max(lower + 1),
+            HistoryDirection::Newer => provisional,
+        });
         let no_scan = match direction {
             HistoryDirection::Older => through >= cursor,
             HistoryDirection::Newer => through <= cursor,
@@ -1147,24 +1296,26 @@ async fn walk_native_history_with_mode(
                 if recovery.resume_after < 0 || recovery.resume_before <= recovery.resume_after {
                     return Err("backend returned invalid cursor recovery bounds".to_string());
                 }
-                lower = lower.max(recovery.resume_after);
-                upper = upper.min(recovery.resume_before - 1);
-                cursor = match direction {
-                    HistoryDirection::Older => cursor.min(recovery.resume_before),
-                    HistoryDirection::Newer => cursor.max(recovery.resume_after),
-                };
-                continue;
+                return Err("message history request is outside the authorized coordinate space".into());
             }
             MessageBackendResponse::Page(page) => page,
         };
-        let _backend_has_more = page.has_more;
-        let scan = scan_for_page(direction, cursor, page.scanned_through)?;
+        let progress = page_progress(
+            direction,
+            cursor,
+            through,
+            page.scanned_through,
+            page.has_more,
+            lower,
+            upper,
+        )?;
         let gaps = wire_gaps_to_ranges(page.gaps)?;
+        validate_reported_items(thread_id, progress.reported, &page.messages, &gaps)?;
         let committed = commit_native_message_page(
             work.clone(),
             user_id,
             thread_id,
-            scan,
+            Some(progress.scan),
             page.messages,
             gaps.clone(),
             known_newest,
@@ -1181,32 +1332,14 @@ async fn walk_native_history_with_mode(
                 intent.events.clone(),
             );
         }
-        ranges = committed.ranges;
-        let Some(scan) = scan else {
-            return Ok(DirectionalWalk {
-                items,
-                has_more: false,
-            });
-        };
-        let direct = page_items(thread_id, direction, scan, committed.messages, &gaps)?;
-        if direct.len() >= remaining {
-            for item in direct.into_iter().take(remaining) {
-                cursor = cursor_after_item(direction, &item);
-                items.push(item);
-            }
-            return Ok(DirectionalWalk {
-                items,
-                has_more: match direction {
-                    HistoryDirection::Older => cursor > lower + 1,
-                    HistoryDirection::Newer => cursor < upper,
-                },
-            });
-        }
-        remaining -= direct.len();
-        for item in direct {
-            items.push(item);
-        }
-        cursor = page.scanned_through;
+        let direct = page_items(thread_id, direction, progress.scan, committed.messages, &gaps)?;
+        let truncated = direct.len() > remaining;
+        items.extend(direct.into_iter().take(remaining));
+        // A demand performs at most one remote page, regardless of visible count.
+        return Ok(DirectionalWalk {
+            items,
+            has_more: truncated || progress.has_more,
+        });
     }
     Err("native history walker exceeded its progress limit".to_string())
 }

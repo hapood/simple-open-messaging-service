@@ -162,7 +162,7 @@ test('P2P permits absent withdrawn history only after scanning, never an undelet
     deletionProcessedThroughSeq: 1,
     activeGapId: null,
   };
-  mirror.historyGaps = [];
+  mirror.historyRanges = [];
   assert.deepEqual(compareCurrentMemberMessages(value).failures, []);
   mirror.syncState.deletionRecoveryThroughSeq = 1;
   assert.ok(

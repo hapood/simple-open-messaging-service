@@ -30,7 +30,15 @@ test('uses the client carrier projection rather than a mirror-local stored bundl
       assert.equal(endpoint, '/query-messages');
       assert.deepEqual(body, { threadId: 7, after: 3, through: 4, take: 1 });
       return {
-        messages: [{ seq: 4, content: JSON.stringify({ bundleId: digest }) }],
+        items: [
+          {
+            kind: 'message',
+            message: {
+              seq: 4,
+              content: JSON.stringify({ bundleId: digest }),
+            },
+          },
+        ],
       };
     },
     async forwardBundle(bundleId) {
@@ -44,7 +52,7 @@ test('uses the client carrier projection rather than a mirror-local stored bundl
 test('does not fall back to a stored bundle id when the carrier is not visible', async () => {
   const actor = {
     async post() {
-      return { messages: [] };
+      return { items: [] };
     },
     async forwardBundle() {
       assert.fail('invisible carrier must not authorize a bundle');

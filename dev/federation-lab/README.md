@@ -205,8 +205,8 @@ provisional coordinate because the message feed no longer returns its body. P2P 
 remain local. Selected-author seq values need not be contiguous because system messages, withdrawn
 messages, and historical authors occupy other slots. Retained deleted messages must agree with the
 author and have local tombstones. A missing withdrawn body is accepted only with a deletion fact at
-the group authority (or P2P author), completed receiver history scanning with no active or
-recoverable history gap, caught-up message and deletion positions, and no pending deletion recovery.
+the group authority (or P2P author), completed receiver history scanning with no pending history
+range, caught-up message and deletion positions, and no pending deletion recovery.
 This does not exempt an undeleted retained copy after friendship reauthorization. Live message sets
 remain strict.
 

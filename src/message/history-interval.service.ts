@@ -5,7 +5,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { MessageThreadType } from '../database/enums.js';
 import {
   accountThreadState,
-  federationThreadHistoryGap,
+  federationThreadHistoryRange,
   identityNamespace,
   messageThread,
 } from '../database/schema.js';
@@ -157,33 +157,33 @@ export class HistoryIntervalService {
   ): Promise<HistoryIntervalScheduling[]> {
     const rows = await this.database.db
       .select({
-        namespaceId: federationThreadHistoryGap.namespaceId,
+        namespaceId: federationThreadHistoryRange.namespaceId,
         namespaceActive: identityNamespace.active,
         authorityNamespaceId: messageThread.authorityNamespaceId,
         threadType: messageThread.type,
         roundsEnabled: messageThread.federationRoundsEnabled,
-        gapStartSeq: federationThreadHistoryGap.startSeq,
-        gapEndSeq: federationThreadHistoryGap.endSeq,
-        gapMessageSeqOffset: federationThreadHistoryGap.messageSeqOffset,
-        gapRecoverable: federationThreadHistoryGap.recoverable,
+        gapLeft: federationThreadHistoryRange.leftExclusive,
+        gapRight: federationThreadHistoryRange.rightInclusive,
+        gapMessageSeqOffset: federationThreadHistoryRange.messageSeqOffset,
+        rangeState: federationThreadHistoryRange.state,
       })
-      .from(federationThreadHistoryGap)
+      .from(federationThreadHistoryRange)
       .innerJoin(
         messageThread,
-        eq(messageThread.id, federationThreadHistoryGap.threadId),
+        eq(messageThread.id, federationThreadHistoryRange.threadId),
       )
       .innerJoin(
         identityNamespace,
-        eq(identityNamespace.id, federationThreadHistoryGap.namespaceId),
+        eq(identityNamespace.id, federationThreadHistoryRange.namespaceId),
       )
-      .where(eq(federationThreadHistoryGap.threadId, threadId));
+      .where(eq(federationThreadHistoryRange.threadId, threadId));
     const sources = new Map<number, HistoryIntervalScheduling>();
     for (const row of rows) {
       if (
         !row.roundsEnabled ||
         !row.namespaceActive ||
         row.namespaceId === 0 ||
-        !row.gapRecoverable ||
+        row.rangeState !== 'PENDING' ||
         // A local group origin consumes member submissions forward-only. A
         // mirror may reverse-fill only its authority's timeline.
         (row.threadType === MessageThreadType.GROUP &&
@@ -191,8 +191,8 @@ export class HistoryIntervalService {
             row.namespaceId !== row.authorityNamespaceId))
       )
         continue;
-      const gapLeft = row.gapStartSeq + row.gapMessageSeqOffset - 1;
-      const gapRight = row.gapEndSeq + row.gapMessageSeqOffset;
+      const gapLeft = row.gapLeft + row.gapMessageSeqOffset;
+      const gapRight = row.gapRight + row.gapMessageSeqOffset;
       if (left < gapRight && gapLeft < right)
         sources.set(row.namespaceId, {
           threadId,

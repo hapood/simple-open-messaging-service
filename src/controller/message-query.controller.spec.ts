@@ -20,8 +20,11 @@ function setup(rows: Array<{ seq: number }> = []) {
       const selected = rows.slice(0, query.take);
       const hasMore = rows.length > query.take;
       return {
-        messages: selected,
-        gaps: [],
+        items: selected.map((message) => ({
+          kind: 'message' as const,
+          message,
+        })),
+        resolvedAnchorSeq: null,
         scannedThrough: hasMore
           ? selected.at(-1)!.seq
           : query.after !== undefined
@@ -136,8 +139,10 @@ describe('MessageController.queryMessages cursor contract', () => {
       through: 15,
       take: 3,
     });
-    expect(result.gaps).toEqual([]);
-    expect(result.messages.map((row) => row.seq)).toEqual([11, 12]);
+    expect(result.items).toEqual([
+      { kind: 'message', message: { seq: 11 } },
+      { kind: 'message', message: { seq: 12 } },
+    ]);
     expect(result.scannedThrough).toBe(15);
     expect(result.hasMore).toBe(false);
   });
@@ -154,7 +159,9 @@ describe('MessageController.queryMessages cursor contract', () => {
       dto({ after: undefined, before: 10, through: 2 }),
     );
 
-    expect(result.messages.map((row) => row.seq)).toEqual([9, 8, 7]);
+    expect(
+      result.items.map((item) => (item.kind === 'message' ? item.message.seq : item)),
+    ).toEqual([9, 8, 7]);
     expect(result.scannedThrough).toBe(7);
     expect(result.hasMore).toBe(true);
   });

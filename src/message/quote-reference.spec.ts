@@ -40,7 +40,7 @@ describe('stored quote resolution', () => {
                 : undefined,
             ),
         },
-        federationThreadHistoryGap: {
+        federationThreadHistoryRange: {
           findMany: vi.fn().mockResolvedValue(options.gap ? [options.gap] : []),
         },
         federationThreadSyncState: {
@@ -72,9 +72,9 @@ describe('stored quote resolution', () => {
           gap: {
             threadId: 7,
             namespaceId: 3,
-            startSeq: 1,
-            endSeq: 6,
-            recoverable,
+            leftExclusive: 0,
+            rightInclusive: 6,
+            state: recoverable ? 'PENDING' : 'UNAVAILABLE',
             messageSeqOffset: 0,
           },
         }) as never,
@@ -89,7 +89,8 @@ describe('stored quote resolution', () => {
   );
   it('reports not found only after the coordinate was scanned with no remaining gap', async () => {
     const [result] = await resolveStoredQuotes(
-      db() as never,
+      db({ gap: { threadId: 7, namespaceId: 3, leftExclusive: 0,
+        rightInclusive: 6, messageSeqOffset: 0, state: 'COVERED' } }) as never,
       [parent] as never,
     );
     expect(JSON.parse(result.content).quote.status).toBe('NOT_FOUND');
@@ -172,10 +173,10 @@ describe('stored quote resolution', () => {
           gap: {
             threadId: 7,
             namespaceId: 99,
-            startSeq: 1,
-            endSeq: 6,
+            leftExclusive: 0,
+            rightInclusive: 6,
             messageSeqOffset: 100,
-            recoverable,
+            state: recoverable ? 'PENDING' : 'UNAVAILABLE',
           },
         }) as never,
         [
@@ -225,6 +226,8 @@ describe('stored quote resolution', () => {
   it('does not bind a same-number target in a different namespace', async () => {
     const [result] = await resolveStoredQuotes(
       db({
+        gap: { threadId: 7, namespaceId: 3, leftExclusive: 0,
+          rightInclusive: 6, messageSeqOffset: 0, state: 'COVERED' },
         target: {
           id: 8n,
           threadId: 7,

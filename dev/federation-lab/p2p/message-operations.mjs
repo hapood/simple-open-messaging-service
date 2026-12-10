@@ -20,6 +20,14 @@ export function parseContent(content) {
   }
 }
 
+// A history page lists chronological `message` and `gap` items. Scenarios only
+// read message bodies; gap items never enter message-set comparisons.
+export function pageMessages(page) {
+  return (page.items ?? [])
+    .filter(({ kind }) => kind === 'message')
+    .map(({ message }) => message);
+}
+
 // One logical send may contain multiple identical transport attempts.
 export async function submitMessage(send, retryMode) {
   const attempts = [];

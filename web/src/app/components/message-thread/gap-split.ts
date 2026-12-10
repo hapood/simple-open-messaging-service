@@ -1,53 +1,40 @@
 export interface ServerGapRange {
+  /** Exclusive boundary; zero is the initial cursor, not a message. */
   left: number;
+  /** Inclusive boundary. */
   right: number;
   state: 'SERVER_PENDING' | 'SERVER_UNAVAILABLE';
 }
 
 /**
- * Splits a persisted gap `(left, right]` into two display segments when `readSeq`
- * falls strictly inside `(left, right)`:
- *   1. `(left, readSeq]` (before the unread divider)
- *   2. `(readSeq, right]` (after the unread divider)
- *
- * Persisted storage keeps the original unsplit gap; only the presentation layer splits it.
+ * Split a (left, right] gap around an inclusive read position.
+ * The older segment includes readSeq; the newer segment starts at readSeq + 1.
+ * Persisted storage retains the original unsplit gap.
  */
 export function splitServerGapByReadSeq<T extends ServerGapRange>(
   gap: T,
   readSeq: number | null | undefined,
 ): T[] {
   if (
-    readSeq === null ||
-    readSeq === undefined ||
-    !Number.isFinite(readSeq) ||
+    readSeq == null ||
+    !Number.isSafeInteger(readSeq) ||
     readSeq <= gap.left ||
     readSeq >= gap.right
-  ) {
-    return [gap];
-  }
+  ) return [gap];
   return [
-    { ...gap, left: gap.left, right: readSeq },
-    { ...gap, left: readSeq, right: gap.right },
+    { ...gap, right: readSeq },
+    { ...gap, left: readSeq },
   ];
 }
 
-/**
- * Clips a persisted gap `(left, right]` to the actual scanned range `(scanLeft, scanRight]`.
- * Returns null if the gap does not intersect the scanned range.
- *
- * - If `scanLeft` is provided and falls inside `(left, right)`, the left end is clipped to `scanLeft`.
- * - If `scanRight` is provided and falls inside `(left, right)`, the right end is clipped to `scanRight`.
- * - Unbounded ends (`null`/`undefined`) do not clip the corresponding side of the gap.
- */
+/** Clip a gap to the protocol-confirmed scan; both use (left, right]. */
 export function clipServerGapToScanRange<T extends ServerGapRange>(
   gap: T,
   scanLeft: number | null | undefined,
   scanRight: number | null | undefined,
 ): T | null {
-  const left =
-    scanLeft !== null && scanLeft !== undefined ? Math.max(gap.left, scanLeft) : gap.left;
-  const right =
-    scanRight !== null && scanRight !== undefined ? Math.min(gap.right, scanRight) : gap.right;
+  const left = scanLeft == null ? gap.left : Math.max(gap.left, scanLeft);
+  const right = scanRight == null ? gap.right : Math.min(gap.right, scanRight);
   if (left >= right) return null;
   if (left === gap.left && right === gap.right) return gap;
   return { ...gap, left, right };

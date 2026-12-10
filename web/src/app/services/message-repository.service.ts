@@ -1,3 +1,4 @@
+import { historyPageProgress } from '../../../../shared/history-page-progress';
 import { Injectable, inject, effect } from '@angular/core';
 import { Observable, Subject, firstValueFrom } from 'rxjs';
 import { consumeAppSse } from './sse-client';
@@ -13,7 +14,6 @@ import {
   MsgService,
   type MessageHistoryBackendRequest,
   type MessageQueryCursorData,
-  type MessageQueryPage,
 } from './message.service';
 import { SessionStateService } from './session-state.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
@@ -117,6 +117,94 @@ interface DirectionalHistoryWalk {
  * A committed unified thread snapshot advances the bounded newer walk and emits {@link liveSignal$}; the
  * mounted source then pulls the body through the canonical message query.
  */
+
+interface ParsedHistoryPage {
+  messages: Message[];
+  gaps: Array<{
+    left: number;
+    right: number;
+    state: 'SERVER_PENDING' | 'SERVER_UNAVAILABLE';
+  }>;
+  scannedThrough: number;
+  hasMore: boolean;
+  resolvedAnchorSeq: number | null | undefined;
+}
+
+/**
+ * Split one wire page at the boundary. `items` is a chronological `message | gap`
+ * union; every later step uses messages and gap intervals, never the union.
+ * Returns null when the page is not that union. Request bounds are not checked here.
+ */
+function parseHistoryPage(value: unknown): ParsedHistoryPage | null {
+  if (!value || typeof value !== 'object') return null;
+  const page = value as {
+    items?: unknown;
+    scannedThrough?: unknown;
+    hasMore?: unknown;
+    resolvedAnchorSeq?: unknown;
+  };
+  const scannedThrough = page.scannedThrough;
+  const hasMore = page.hasMore;
+  if (!Array.isArray(page.items)) return null;
+  if (
+    typeof scannedThrough !== 'number' ||
+    !Number.isSafeInteger(scannedThrough)
+  )
+    return null;
+  if (typeof hasMore !== 'boolean') return null;
+  const messages: Message[] = [];
+  const gaps: ParsedHistoryPage['gaps'] = [];
+  let previous = 0;
+  for (const item of page.items) {
+    if (!item || typeof item !== 'object') return null;
+    const entry = item as {
+      kind?: unknown;
+      message?: Message;
+      left?: unknown;
+      right?: unknown;
+      recoverable?: unknown;
+    };
+    if (entry.kind === 'message') {
+      const seq = entry.message?.seq;
+      if (
+        typeof seq !== 'number' ||
+        !Number.isSafeInteger(seq) ||
+        seq <= previous
+      )
+        return null;
+      messages.push(entry.message as Message);
+      previous = seq;
+      continue;
+    }
+    if (entry.kind !== 'gap') return null;
+    const left = entry.left;
+    const right = entry.right;
+    if (
+      typeof left !== 'number' ||
+      typeof right !== 'number' ||
+      !Number.isSafeInteger(left) ||
+      !Number.isSafeInteger(right) ||
+      left < previous ||
+      right <= left ||
+      typeof entry.recoverable !== 'boolean'
+    )
+      return null;
+    gaps.push({
+      left,
+      right,
+      state: entry.recoverable ? 'SERVER_PENDING' : 'SERVER_UNAVAILABLE',
+    });
+    previous = right;
+  }
+  return {
+    messages,
+    gaps,
+    scannedThrough,
+    hasMore,
+    resolvedAnchorSeq: page.resolvedAnchorSeq as number | null | undefined,
+  };
+}
+
 @Injectable({ providedIn: 'root' })
 export class MessageRepository {
   private readonly sessionLifecycle = inject(SessionLifecycleService);
@@ -496,7 +584,12 @@ export class MessageRepository {
       signal?.throwIfAborted();
       return result;
     }
-    return this.evaluateBrowserEntrySeam(threadId, readSeq, knownEndSeq, signal);
+    return this.evaluateBrowserEntrySeam(
+      threadId,
+      readSeq,
+      knownEndSeq,
+      signal,
+    );
   }
 
   /** Strictly local-only entry seam readiness check against persisted coverage ranges. */
@@ -722,54 +815,40 @@ export class MessageRepository {
     );
     signal.throwIfAborted();
     if (response.code === 30006) return null;
-    if (response.code !== 0 || !this.isHistoryPage(response.data))
-      throw new Error('history interval query failed');
-    const page = response.data;
-    const scan = this.historyScan(
+    const page = response.code === 0 ? parseHistoryPage(response.data) : null;
+    if (!page) throw new Error('history interval query failed');
+    const { messages, gaps: wireGaps } = page;
+    const { scan, reported } = historyPageProgress({
       direction,
-      direction === 'newer' ? interval.left : interval.right + 1,
-      page.scannedThrough,
-    );
-    if (!scan) return null;
+      cursor: direction === 'newer' ? interval.left : interval.right + 1,
+      through: direction === 'newer' ? interval.right : interval.left + 1,
+      scannedThrough: page.scannedThrough,
+      hasMore: page.hasMore,
+      lower: interval.left,
+      upper: interval.right,
+    });
     if (
       scan.left < interval.left ||
       scan.right > interval.right ||
-      page.messages.length > 50 ||
-      page.messages.some(
+      messages.length > 50 ||
+      messages.some(
         (message) =>
           message.threadId !== threadId ||
-          !Number.isSafeInteger(message.seq) ||
-          message.seq <= scan.left ||
-          message.seq > scan.right,
+          message.seq <= reported.left ||
+          message.seq > reported.right,
       )
     )
       throw new Error('history interval response escaped its bounds');
-    const gaps = page.gaps.map((gap) => {
-      if (
-        !Number.isSafeInteger(gap.startSeq) ||
-        !Number.isSafeInteger(gap.endSeq) ||
-        gap.startSeq < 1 ||
-        gap.endSeq < gap.startSeq ||
-        typeof gap.recoverable !== 'boolean' ||
-        gap.endSeq <= scan.left ||
-        gap.startSeq > scan.right
-      )
-        throw new Error('invalid or nonintersecting history interval gap');
-      // The server returns full intersecting gaps, not scan-clipped gaps.
-      // This mount may only change coverage inside the page actually scanned.
-      return {
-        left: Math.max(scan.left, gap.startSeq - 1),
-        right: Math.min(scan.right, gap.endSeq),
-        state: gap.recoverable
-          ? ('SERVER_PENDING' as const)
-          : ('SERVER_UNAVAILABLE' as const),
-      };
+    const gaps = wireGaps.map((gap) => {
+      if (gap.left < reported.left || gap.right > reported.right)
+        throw new Error('invalid history interval gap');
+      return gap;
     });
     const committed = await this.webdb.commitBrowserMessagePage(
       {
         threadId,
         scan,
-        messages: page.messages,
+        messages,
         gaps,
       },
       signal,
@@ -850,8 +929,8 @@ export class MessageRepository {
     if (!Number.isSafeInteger(count) || count < 0 || count > 200)
       throw new Error('message history item count is outside 0..200');
     let cursor = initialCursor;
-    let lower = initialLower;
-    let upper = initialUpper;
+    const lower = initialLower;
+    const upper = initialUpper;
     const ownershipSeam = cursor;
     let ranges = await this.webdb.getMessageRanges(threadId);
     const items: MessageHistorySourceItem[] = [];
@@ -938,7 +1017,9 @@ export class MessageRepository {
           : intersecting.sort((a, b) => a.left - b.left)[0]?.left;
       const through =
         classifiedBoundary === undefined
-          ? provisional
+          ? direction === 'older'
+            ? Math.max(lower + 1, provisional)
+            : provisional
           : direction === 'older'
             ? classifiedBoundary + 1
             : classifiedBoundary;
@@ -965,37 +1046,38 @@ export class MessageRepository {
           response.data.resumeBefore <= response.data.resumeAfter
         )
           throw new Error('message query returned invalid recovery bounds');
-        const previousBounds = [lower, upper, cursor];
-        lower = Math.max(lower, response.data.resumeAfter);
-        upper = Math.min(upper, response.data.resumeBefore - 1);
-        cursor =
-          direction === 'older'
-            ? Math.min(cursor, response.data.resumeBefore)
-            : Math.max(cursor, response.data.resumeAfter);
-        if (
-          lower === previousBounds[0] &&
-          upper === previousBounds[1] &&
-          cursor === previousBounds[2]
-        )
-          throw new Error('message cursor recovery made no progress');
-        continue;
+        throw new Error(
+          'message history request is outside the authorized coordinate space',
+        );
       }
-      if (response.code !== 0 || !this.isHistoryPage(response.data))
-        throw new Error('message history page request failed');
-      const page = response.data;
-      const scan = this.historyScan(direction, cursor, page.scannedThrough);
-      const gaps = page.gaps.map((gap) => ({
-        left: gap.startSeq - 1,
-        right: gap.endSeq,
-        state: gap.recoverable
-          ? ('SERVER_PENDING' as const)
-          : ('SERVER_UNAVAILABLE' as const),
-      }));
+      const page = response.code === 0 ? parseHistoryPage(response.data) : null;
+      if (!page) throw new Error('message history page request failed');
+      const progress = historyPageProgress({
+        direction,
+        cursor,
+        through,
+        scannedThrough: page.scannedThrough,
+        hasMore: page.hasMore,
+        lower,
+        upper,
+      });
+      const { scan, reported } = progress;
+      const { messages, gaps } = page;
+      if (
+        messages.some(
+          (message) =>
+            message.seq <= reported.left || message.seq > reported.right,
+        ) ||
+        gaps.some(
+          (gap) => gap.left < reported.left || gap.right > reported.right,
+        )
+      )
+        throw new Error('history page items escaped the reported scan');
       const committed = await this.webdb.commitBrowserMessagePage(
         {
           threadId,
           scan,
-          messages: page.messages,
+          messages,
           gaps,
           knownNewestSeq,
         },
@@ -1004,26 +1086,18 @@ export class MessageRepository {
       ranges = committed.ranges;
       this.slotsChanged.next(threadId);
       lifetime.throwIfAborted();
-      if (!scan) return { items, hasMore: false };
       const direct = this.projectCommittedHistoryPage(
         direction,
         scan,
         committed.messages,
         gaps,
       );
-      if (direct.length >= remaining) {
-        for (const item of direct.slice(0, remaining)) {
-          cursor = this.historyCursorAfter(direction, item);
-          items.push(item);
-        }
-        return {
-          items,
-          hasMore: direction === 'older' ? cursor > lower + 1 : cursor < upper,
-        };
-      }
-      remaining -= direct.length;
-      items.push(...direct);
-      cursor = page.scannedThrough;
+      const truncated = direct.length > remaining;
+      items.push(...direct.slice(0, remaining));
+      // One remote page completes this demand, including sparse/tomb-only pages.
+      // Local truncation leaves committed items for the next demand; it is not
+      // evidence that the remote request itself has more pages.
+      return { items, hasMore: truncated || progress.hasMore };
     }
     throw new Error('browser history walker exceeded its progress limit');
   }
@@ -1046,19 +1120,6 @@ export class MessageRepository {
         ? message.seq > boundary && message.seq < cursor
         : message.seq > cursor && message.seq <= boundary,
     );
-  }
-
-  private historyScan(
-    direction: HistoryDirection,
-    cursor: number,
-    scannedThrough: number,
-  ): { left: number; right: number } | null {
-    if (direction === 'older' && scannedThrough < cursor)
-      return { left: scannedThrough - 1, right: cursor - 1 };
-    if (direction === 'newer' && scannedThrough > cursor)
-      return { left: cursor, right: scannedThrough };
-    if (scannedThrough === cursor) return null;
-    throw new Error('message scan cursor moved in the wrong direction');
   }
 
   private projectCommittedHistoryPage(
@@ -1093,31 +1154,12 @@ export class MessageRepository {
     return positioned.map(({ item }) => item);
   }
 
-  private historyCursorAfter(
-    direction: HistoryDirection,
-    item: MessageHistorySourceItem,
-  ): number {
-    if (item.kind === 'message') return item.message.seq;
-    return direction === 'older' ? item.left + 1 : item.right;
-  }
-
   private isHistoryCursor(value: unknown): value is MessageQueryCursorData {
     if (!value || typeof value !== 'object') return false;
     const cursor = value as Partial<MessageQueryCursorData>;
     return (
       Number.isSafeInteger(cursor.resumeAfter) &&
       Number.isSafeInteger(cursor.resumeBefore)
-    );
-  }
-
-  private isHistoryPage(value: unknown): value is MessageQueryPage {
-    if (!value || typeof value !== 'object') return false;
-    const page = value as Partial<MessageQueryPage>;
-    return (
-      Array.isArray(page.messages) &&
-      Array.isArray(page.gaps) &&
-      Number.isSafeInteger(page.scannedThrough) &&
-      typeof page.hasMore === 'boolean'
     );
   }
 
@@ -1232,14 +1274,13 @@ export class MessageRepository {
       ? firstValueFromAbortable(request, signal)
       : firstValueFrom(request));
     signal?.throwIfAborted();
-    if (response.code !== 0 || !response.data || !('messages' in response.data))
-      throw new Error('history anchor resolution failed');
+    const page = response.code === 0 ? parseHistoryPage(response.data) : null;
+    if (!page) throw new Error('history anchor resolution failed');
     if (!this.sessionLifecycle.isCurrent(scope))
       throw new Error('account session expired during anchor resolution');
-    const page = response.data;
     const seq = page.resolvedAnchorSeq;
     if (seq === null) return null;
-    if (!Number.isSafeInteger(seq) || seq < 1)
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 1)
       throw new Error('history anchor returned an invalid local sequence');
     if (page.messages.some((row) => row.threadId !== threadId))
       throw new Error('history anchor returned a different thread');

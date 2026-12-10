@@ -25,19 +25,7 @@ import {
 import { REPLAY_SAFE } from '../request-context';
 import type { ForwardWireBundle } from '../components/forward-detail/forward-bundle.model';
 
-interface MessageHistoryGap {
-  startSeq: number;
-  endSeq: number;
-  recoverable: boolean;
-}
-
-export interface MessageQueryPage {
-  messages: MessageQueryRow[];
-  gaps: MessageHistoryGap[];
-  scannedThrough: number;
-  hasMore: boolean;
-  resolvedAnchorSeq: number | null;
-}
+export type MessageQueryPage = import('../../../../shared/message-history-page').MessageHistoryPage<MessageQueryRow>;
 
 export interface MessageQueryCursorData {
   resumeAfter: number;

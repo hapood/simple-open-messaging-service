@@ -1,7 +1,14 @@
 import type { MessagePreviewPresentation } from '../../shared/message-preview.js';
-import { ApiProperty, PickType } from '@nestjs/swagger';
+import { applyDecorators } from '@nestjs/common';
+import {
+  ApiExtraModels,
+  ApiProperty,
+  PickType,
+  getSchemaPath,
+} from '@nestjs/swagger';
 import { ContentType, MessageDeleteType } from '../database/enums.js';
 import { MEDIA_STATUS, MediaStatus } from '../common/media-status.js';
+import { ApiResultResponse } from '../common/api-result.js';
 
 /**
  * Response entity DTOs (for OpenAPI response schemas). Field types reflect the on-the-wire serialized
@@ -303,33 +310,89 @@ export class MessageResponseDto {
   mediaStatus?: MediaStatus;
 }
 
+export class MessageHistoryMessageItemDto {
+  @ApiProperty({ enum: ['message'] })
+  kind!: 'message';
+
+  @ApiProperty({ type: MessageResponseDto })
+  message!: MessageResponseDto;
+}
+
+export class MessageHistoryGapItemDto {
+  @ApiProperty({ enum: ['gap'] })
+  kind!: 'gap';
+
+  @ApiProperty({
+    example: 19,
+    description:
+      'Exclusive left boundary of the missing interval. Zero is the initial cursor, not a message.',
+  })
+  left!: number;
+
+  @ApiProperty({
+    example: 30,
+    description:
+      'Inclusive right boundary of the missing interval: left < seq <= right is missing.',
+  })
+  right!: number;
+
+  @ApiProperty({
+    example: true,
+    description:
+      'true while the server can still recover this interval; false when it is permanently unavailable.',
+  })
+  recoverable!: boolean;
+}
+
 export class MessageQueryPageDto {
-  @ApiProperty({ type: () => [MessageResponseDto] })
-  messages!: MessageResponseDto[];
+  @ApiProperty({
+    type: 'array',
+    items: {
+      oneOf: [
+        { $ref: getSchemaPath(MessageHistoryMessageItemDto) },
+        { $ref: getSchemaPath(MessageHistoryGapItemDto) },
+      ],
+      discriminator: {
+        propertyName: 'kind',
+        mapping: {
+          message: getSchemaPath(MessageHistoryMessageItemDto),
+          gap: getSchemaPath(MessageHistoryGapItemDto),
+        },
+      },
+    },
+    description:
+      'Chronological items, every one inside the scan this response reports. ' +
+      'A gap item classifies only its own interval. Other coordinates of the scan are empty. ' +
+      'When hasMore is false the whole requested range through `through` is accounted for, ' +
+      'including coordinates beyond scannedThrough.',
+  })
+  items!: Array<MessageHistoryMessageItemDto | MessageHistoryGapItemDto>;
 
   @ApiProperty({ type: Number, nullable: true })
   resolvedAnchorSeq!: number | null;
 
-  @ApiProperty({ type: () => [MessageHistoryGapDto] })
-  gaps!: MessageHistoryGapDto[];
-
-  @ApiProperty({ example: 42, description: 'Direction-relative scan cursor' })
+  @ApiProperty({
+    example: 42,
+    description:
+      'Direction-relative scan cursor: the newest coordinate read when paging newer, ' +
+      'or the next cursor to read before when paging older.',
+  })
   scannedThrough!: number;
 
-  @ApiProperty({ example: false })
+  @ApiProperty({
+    example: false,
+    description:
+      'true when the requested range was not fully scanned because `take` was reached.',
+  })
   hasMore!: boolean;
 }
 
-export class MessageHistoryGapDto {
-  @ApiProperty({ example: 20, description: 'First missing message sequence' })
-  startSeq!: number;
-
-  @ApiProperty({ example: 30, description: 'Last missing message sequence' })
-  endSeq!: number;
-
-  @ApiProperty({ example: true })
-  recoverable!: boolean;
-}
+/** Registers the page and its item union so every member becomes a component schema. */
+export const ApiMessageQueryPageResponse = () =>
+  applyDecorators(
+    ApiResultResponse(MessageQueryPageDto),
+    ApiExtraModels(MessageHistoryMessageItemDto, MessageHistoryGapItemDto),
+  );
 
 export class MessageTombstoneResponseDto {
   @ApiProperty({ example: 42, description: 'Thread-local deletion coordinate' })

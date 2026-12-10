@@ -135,7 +135,7 @@ export async function readNodeMessageAudit(
       syncState: null,
       syncStates: [],
       authorityNamespaceId: row.authorityNamespaceId,
-      historyGaps: [],
+      historyRanges: [],
       pendingTombstones: [],
     });
   }
@@ -148,7 +148,7 @@ export async function readNodeMessageAudit(
   );
   for (const [table, property, single] of [
     ['FederationThreadSyncState', 'syncState', true],
-    ['FederationThreadHistoryGap', 'historyGaps', false],
+    ['FederationThreadHistoryRange', 'historyRanges', false],
     ['FederatedMessageTombstone', 'pendingTombstones', false],
   ]) {
     const rows = await client.query(`SELECT evidence.* FROM "${table}" evidence

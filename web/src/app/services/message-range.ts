@@ -6,6 +6,7 @@ const MESSAGE_RANGE_STATES = [
 
 type MessageRangeState = (typeof MESSAGE_RANGE_STATES)[number];
 
+/** Internal storage coordinates are left-open and right-closed. */
 export interface MessageInterval {
   left: number;
   right: number;
@@ -16,6 +17,7 @@ export interface MessageRange extends MessageInterval {
   state: MessageRangeState;
 }
 
+/** Internal classification, not an open wire/display gap. */
 export interface ServerMessageRange extends MessageInterval {
   state: 'SERVER_PENDING' | 'SERVER_UNAVAILABLE';
 }
@@ -35,16 +37,10 @@ function assertInterval(interval: MessageInterval, label: string): void {
     interval.left < 0 ||
     interval.right <= interval.left
   )
-    throw new Error(
-      `invalid ${label} interval (${interval.left},${interval.right}]`,
-    );
+    throw new Error(`invalid ${label} interval (${interval.left},${interval.right}]`);
 }
 
-function contains(
-  interval: MessageInterval,
-  left: number,
-  right: number,
-): boolean {
+function contains(interval: MessageInterval, left: number, right: number): boolean {
   return interval.left <= left && interval.right >= right;
 }
 
@@ -52,10 +48,7 @@ function overlaps(a: MessageInterval, b: MessageInterval): boolean {
   return a.left < b.right && a.right > b.left;
 }
 
-function validateCurrent(
-  threadId: number,
-  ranges: readonly MessageRange[],
-): void {
+function validateCurrent(threadId: number, ranges: readonly MessageRange[]): void {
   let previous: MessageRange | undefined;
   for (const range of ranges) {
     assertInterval(range, 'stored message range');
@@ -81,7 +74,6 @@ export function validateMessageResponse(
   if (scan) assertInterval(scan, 'message scan');
   if (!scan && (gaps.length > 0 || messageSeqs.length > 0))
     throw new Error('an empty message scan cannot contain messages or gaps');
-
   let previous: ServerMessageRange | undefined;
   for (const gap of gaps) {
     if (gap.state !== 'SERVER_PENDING' && gap.state !== 'SERVER_UNAVAILABLE')
@@ -93,7 +85,6 @@ export function validateMessageResponse(
       throw new Error('server gaps overlap');
     previous = gap;
   }
-
   const seen = new Set<number>();
   for (const seq of messageSeqs) {
     if (!Number.isSafeInteger(seq) || seq <= 0)
@@ -115,55 +106,40 @@ function resolveState(
   if (incoming === 'LOCAL_COVERED') return incoming;
   if (incoming === 'SERVER_PENDING')
     return current === 'LOCAL_COVERED' || current === 'SERVER_UNAVAILABLE'
-      ? current
-      : incoming;
+      ? current : incoming;
   return current === 'LOCAL_COVERED' ? current : incoming;
 }
 
 /**
- * Reduce one committed HTTP page into the complete canonical range set for a thread.
- * All coordinates are left-open and right-closed. The function is deterministic and
- * intentionally storage-agnostic so browser and native persistence share one state machine.
+ * Reduce one committed page using internal (left, right] coordinates. Incoming
+ * facts only classify this request's confirmed scan, even when the response
+ * contains full intersecting gaps. Visible message counts never define coverage.
  */
-export function reduceMessageRanges(
-  input: ReduceMessageRangesInput,
-): MessageRange[] {
+export function reduceMessageRanges(input: ReduceMessageRangesInput): MessageRange[] {
   validateCurrent(input.threadId, input.current);
   validateMessageResponse(input.scan, input.gaps, input.messageSeqs);
   if (!input.scan) return input.current.map((range) => ({ ...range }));
-
   const boundaries = new Set<number>([input.scan.left, input.scan.right]);
-  for (const range of input.current) {
+  for (const range of [...input.current, ...input.gaps]) {
     boundaries.add(range.left);
     boundaries.add(range.right);
   }
-  for (const gap of input.gaps) {
-    boundaries.add(gap.left);
-    boundaries.add(gap.right);
-  }
   const sorted = [...boundaries].sort((a, b) => a - b);
   const output: MessageRange[] = [];
-
   for (let index = 0; index < sorted.length - 1; index++) {
     const left = sorted[index]!;
     const right = sorted[index + 1]!;
-    if (left === right) continue;
-    const current = input.current.find((range) =>
-      contains(range, left, right),
-    )?.state;
-    const returnedGap = input.gaps.find((gap) => contains(gap, left, right));
+    const current = input.current.find((range) => contains(range, left, right))?.state;
     const insideScan = contains(input.scan, left, right);
-    const incoming =
-      returnedGap?.state ?? (insideScan ? 'LOCAL_COVERED' : undefined);
+    const incoming = insideScan
+      ? input.gaps.find((gap) => contains(gap, left, right))?.state ?? 'LOCAL_COVERED'
+      : undefined;
     const state = resolveState(current, incoming);
     if (!state) continue;
-
     const previous = output.at(-1);
-    if (previous && previous.right === left && previous.state === state) {
+    if (previous && previous.right === left && previous.state === state)
       previous.right = right;
-    } else {
-      output.push({ threadId: input.threadId, left, right, state });
-    }
+    else output.push({ threadId: input.threadId, left, right, state });
   }
   return output;
 }

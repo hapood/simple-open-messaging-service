@@ -9,10 +9,10 @@ interface SchedulingRow {
   authorityNamespaceId: number;
   threadType: string;
   roundsEnabled: boolean;
-  gapStartSeq: number | null;
-  gapEndSeq: number | null;
-  gapMessageSeqOffset: number | null;
-  gapRecoverable: boolean | null;
+  gapLeft: number;
+  gapRight: number;
+  gapMessageSeqOffset: number;
+  rangeState: 'COVERED' | 'PENDING' | 'UNAVAILABLE';
 }
 
 const overlappingGap: SchedulingRow = {
@@ -22,10 +22,10 @@ const overlappingGap: SchedulingRow = {
   authorityNamespaceId: 7,
   threadType: 'P2P',
   roundsEnabled: true,
-  gapStartSeq: 1,
-  gapEndSeq: 200,
+  gapLeft: 0,
+  gapRight: 200,
   gapMessageSeqOffset: 0,
-  gapRecoverable: true,
+  rangeState: 'PENDING',
 };
 
 const viewer = {
@@ -99,17 +99,11 @@ describe('HistoryIntervalService', () => {
     expect(s.wake).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { ...overlappingGap, gapStartSeq: 201, gapEndSeq: 300 },
+  it.each<SchedulingRow>([
+    { ...overlappingGap, gapLeft: 200, gapRight: 300 },
     { ...overlappingGap, roundsEnabled: false },
-    { ...overlappingGap, gapRecoverable: false },
-    {
-      ...overlappingGap,
-      gapStartSeq: null,
-      gapEndSeq: null,
-      gapMessageSeqOffset: null,
-      gapRecoverable: null,
-    },
+    { ...overlappingGap, rangeState: 'UNAVAILABLE' },
+    { ...overlappingGap, rangeState: 'COVERED' },
   ])(
     'does not wake reverse for a non-intersecting or unavailable gap: %j',
     async (row) => {
@@ -125,8 +119,8 @@ describe('HistoryIntervalService', () => {
     const s = setup([
       {
         ...overlappingGap,
-        gapStartSeq: 1,
-        gapEndSeq: 10,
+        gapLeft: 0,
+        gapRight: 10,
         gapMessageSeqOffset: 100,
       },
     ]);
@@ -147,7 +141,7 @@ describe('HistoryIntervalService', () => {
   it('uses each intersecting gap source even for a P2P thread with local authority', async () => {
     const s = setup([
       { ...overlappingGap, authorityNamespaceId: 0 },
-      { ...overlappingGap, authorityNamespaceId: 0, gapStartSeq: 101 },
+      { ...overlappingGap, authorityNamespaceId: 0, gapLeft: 100 },
       {
         ...overlappingGap,
         authorityNamespaceId: 0,
@@ -283,7 +277,7 @@ describe('HistoryIntervalService', () => {
   });
 
   it('does not schedule a gap outside the clipped viewer interval', async () => {
-    const s = setup([{ ...overlappingGap, gapStartSeq: 106 }]);
+    const s = setup([{ ...overlappingGap, gapLeft: 105 }]);
     s.scope.mockResolvedValue([{ ...viewer, visibleThroughSeq: 105 }]);
     const subscription = (await s.service.open(1, 2, 90, 110)).subscribe();
     await flush();

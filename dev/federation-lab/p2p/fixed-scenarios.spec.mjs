@@ -143,7 +143,9 @@ test('reference scenario uses remote local coordinates, retries one send, and ve
                 },
               }
             : row;
-          return { messages: [projected] };
+          return {
+            items: [{ kind: 'message', message: projected }],
+          };
         },
         async forwardBundle() {
           return { messages: [{ content: { text: 'source' } }] };
@@ -244,7 +246,9 @@ test('reference scenario creates a cross-node member when random coverage has no
                 },
               }
             : row;
-          return { messages: [projected] };
+          return {
+            items: [{ kind: 'message', message: projected }],
+          };
         },
         async forwardBundle() {
           return { messages: [{ content: { text: 'source' } }] };

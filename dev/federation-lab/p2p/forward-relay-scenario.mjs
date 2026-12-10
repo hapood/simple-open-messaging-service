@@ -4,7 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import sharp from 'sharp';
 import { federationLabNodes } from '../topology.mjs';
 import { resolveWithRetry, waitForIncoming } from './execute.mjs';
-import { parseContent } from './message-operations.mjs';
+import { parseContent, pageMessages } from './message-operations.mjs';
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const casPath = (digest) =>
@@ -91,7 +91,9 @@ export async function readForwardRelayBundle(actor, row) {
     },
     'read forward carrier projection',
   );
-  const carrier = page.messages.find((message) => message.seq === row.seq);
+  const carrier = pageMessages(page).find(
+    (message) => message.seq === row.seq,
+  );
   assert(carrier, 'forward carrier must be visible in the client projection');
   return actor.forwardBundle(parseContent(carrier.content).bundleId);
 }

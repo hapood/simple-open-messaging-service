@@ -190,25 +190,16 @@ export class FederationThreadRoundSchedulerService
           federationThreadSyncState.messageProcessedThroughSeq,
         deletionProcessedThroughSeq:
           federationThreadSyncState.deletionProcessedThroughSeq,
-        reverseCoveredThroughSeq: sql<number>`GREATEST(
-          COALESCE((
-            SELECT MAX(m."originSeq") FROM "Message" m
-            WHERE m."threadId" = ${federationThreadSyncState.threadId}
-              AND m."publisherNamespaceId" = ${federationThreadSyncState.namespaceId}
-              AND m."publisherNamespaceId" <> 0
-              AND m."originSeq" IS NOT NULL
-          ), 0),
-          COALESCE((
-            SELECT MAX(gap."endSeq") FROM "FederationThreadHistoryGap" gap
-            WHERE gap."threadId" = ${federationThreadSyncState.threadId}
-              AND gap."namespaceId" = ${federationThreadSyncState.namespaceId}
-          ), 0)
-        )::integer`,
+        reverseCoveredThroughSeq: sql<number>`COALESCE((
+          SELECT MAX(r."rightInclusive") FROM "FederationThreadHistoryRange" r
+          WHERE r."threadId" = ${federationThreadSyncState.threadId}
+            AND r."namespaceId" = ${federationThreadSyncState.namespaceId}
+        ), 0)::integer`,
         reversePending: sql<boolean>`EXISTS (
-          SELECT 1 FROM "FederationThreadHistoryGap" gap
+          SELECT 1 FROM "FederationThreadHistoryRange" gap
           WHERE gap."threadId" = ${federationThreadSyncState.threadId}
             AND gap."namespaceId" = ${federationThreadSyncState.namespaceId}
-            AND gap.recoverable = true
+            AND gap.state = 'PENDING'
         )`,
       })
       .from(federationThreadSyncState)
@@ -241,30 +232,21 @@ export class FederationThreadRoundSchedulerService
                 eq(messageThread.type, 'P2P'),
                 gt(messageThread.authorityNamespaceId, 0),
               ),
-              sql`${federationThreadSyncState.messageTargetSeq} > GREATEST(
-                COALESCE((
-                  SELECT MAX(m."originSeq") FROM "Message" m
-                  WHERE m."threadId" = ${federationThreadSyncState.threadId}
-                    AND m."publisherNamespaceId" = ${federationThreadSyncState.namespaceId}
-                    AND m."publisherNamespaceId" <> 0
-                    AND m."originSeq" IS NOT NULL
-                ), 0),
-                COALESCE((
-                  SELECT MAX(gap."endSeq") FROM "FederationThreadHistoryGap" gap
-                  WHERE gap."threadId" = ${federationThreadSyncState.threadId}
-                    AND gap."namespaceId" = ${federationThreadSyncState.namespaceId}
-                ), 0)
-              )`,
+              sql`${federationThreadSyncState.messageTargetSeq} > COALESCE((
+                SELECT MAX(r."rightInclusive") FROM "FederationThreadHistoryRange" r
+                WHERE r."threadId" = ${federationThreadSyncState.threadId}
+                  AND r."namespaceId" = ${federationThreadSyncState.namespaceId}
+              ), 0)`,
             ),
             gt(
               federationThreadSyncState.deletionTargetSeq,
               federationThreadSyncState.deletionProcessedThroughSeq,
             ),
             sql`EXISTS (
-              SELECT 1 FROM "FederationThreadHistoryGap" gap
+              SELECT 1 FROM "FederationThreadHistoryRange" gap
               WHERE gap."threadId" = ${federationThreadSyncState.threadId}
                 AND gap."namespaceId" = ${federationThreadSyncState.namespaceId}
-                AND gap.recoverable = true
+                AND gap.state = 'PENDING'
             )`,
           ),
         ),

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 import { findStoredQuoteTargets } from './stored-quote-targets.js';
 import type { Database } from '../database/database.service.js';
 import * as tables from '../database/schema.js';
@@ -39,8 +39,8 @@ export async function resolveStoredQuotes<T extends Message>(
   );
   const threadIds = [...new Set(refs.map((r) => r.m.threadId))];
   const [gaps, states, threads] = await Promise.all([
-    db.query.federationThreadHistoryGap.findMany({
-      where: inArray(tables.federationThreadHistoryGap.threadId, threadIds),
+    db.query.federationThreadHistoryRange.findMany({
+      where: inArray(tables.federationThreadHistoryRange.threadId, threadIds),
     }),
     db.query.federationThreadSyncState.findMany({
       where: inArray(tables.federationThreadSyncState.threadId, threadIds),
@@ -50,36 +50,6 @@ export async function resolveStoredQuotes<T extends Message>(
       columns: { id: true, type: true, authorityNamespaceId: true },
     }),
   ]);
-  const reverseKeys = new Map<
-    string,
-    { threadId: number; namespaceId: number }
-  >();
-  for (const state of states) {
-    const thread = threads.find((t) => t.id === state.threadId);
-    const isForward =
-      thread?.type === 'GROUP' && thread.authorityNamespaceId === 0;
-    if (!isForward && state.namespaceId > 0) {
-      reverseKeys.set(`${state.threadId}:${state.namespaceId}`, {
-        threadId: state.threadId,
-        namespaceId: state.namespaceId,
-      });
-    }
-  }
-  const reverseMaxOriginSeq = new Map<string, number>();
-  await Promise.all(
-    [...reverseKeys.entries()].map(async ([key, pair]) => {
-      const row = await db.query.message.findFirst({
-        where: and(
-          eq(tables.message.threadId, pair.threadId),
-          eq(tables.message.publisherNamespaceId, pair.namespaceId),
-          isNotNull(tables.message.originSeq),
-        ),
-        orderBy: [desc(tables.message.originSeq)],
-        columns: { originSeq: true },
-      });
-      reverseMaxOriginSeq.set(key, row?.originSeq ?? 0);
-    }),
-  );
   const replacements = new Map<bigint, string>();
   for (const { m, quote } of refs) {
     const target = targets.get(m.id);
@@ -87,11 +57,11 @@ export async function resolveStoredQuotes<T extends Message>(
       (g) =>
         g.threadId === m.threadId &&
         (quote.sourceSeq === undefined
-          ? quote.seq >= g.startSeq + g.messageSeqOffset &&
-            quote.seq <= g.endSeq + g.messageSeqOffset
+          ? quote.seq > g.leftExclusive + g.messageSeqOffset &&
+            quote.seq <= g.rightInclusive + g.messageSeqOffset
           : g.namespaceId === m.publisherNamespaceId &&
-            quote.sourceSeq >= g.startSeq &&
-            quote.sourceSeq <= g.endSeq),
+            quote.sourceSeq > g.leftExclusive &&
+            quote.sourceSeq <= g.rightInclusive),
     );
     const state = states.find(
       (s) =>
@@ -100,18 +70,14 @@ export async function resolveStoredQuotes<T extends Message>(
     const thread = threads.find((t) => t.id === m.threadId);
     const isForward =
       thread?.type === 'GROUP' && thread.authorityNamespaceId === 0;
-    const scannedThrough = !state
-      ? 0
-      : isForward
-        ? state.messageProcessedThroughSeq
-        : (reverseMaxOriginSeq.get(`${state.threadId}:${state.namespaceId}`) ??
-          0);
+    // Reverse history is decided by explicit classification, never by the
+    // newest visible message. An unclassified coordinate has no scan proof.
     const pending = target
       ? false
       : gap
-        ? gap.recoverable
+        ? gap.state === 'PENDING'
         : quote.sourceSeq !== undefined &&
-          (!state || quote.sourceSeq > scannedThrough);
+          (!isForward || !state || quote.sourceSeq > state.messageProcessedThroughSeq);
     replacements.set(
       m.id,
       withMessageContentQuote(m.content, {

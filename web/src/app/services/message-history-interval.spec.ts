@@ -28,15 +28,20 @@ describe('mounted history intervals', () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
+  // One macrotask lets a synchronously answered page reach commit or rejection.
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
   const response = () => ({
     code: 0,
     data: {
-      messages: [message],
-      gaps: [{ startSeq: 71, endSeq: 78, recoverable: true }],
+      items: [
+        { kind: 'gap', left: 70, right: 78, recoverable: true },
+        { kind: 'message', message },
+      ],
       scannedThrough: 71,
       hasMore: true,
     },
   });
+  const reply = (data: unknown) => of({ code: 0, data });
   afterEach(() => vi.unstubAllGlobals());
   beforeEach(() => {
     fetchSpy = vi.fn(async (_url, options) => {
@@ -162,15 +167,7 @@ describe('mounted history intervals', () => {
 
   it('emits empty deletion exhaustion with its committed scan coordinates', async () => {
     query.mockReturnValue(
-      of({
-        code: 0,
-        data: {
-          messages: [],
-          gaps: [],
-          scannedThrough: 21,
-          hasMore: false,
-        },
-      }),
+      reply({ items: [], scannedThrough: 21, hasMore: false }),
     );
     const next = vi.fn();
     const watch = repo.watchHistoryInterval(42, 20, 80).subscribe(next);
@@ -186,6 +183,26 @@ describe('mounted history intervals', () => {
     watch.unsubscribe();
   });
 
+  it('covers the whole notified interval when the server completes before its end', async () => {
+    // Requested (20,80], scanned to 50, no more pages: (20,50) is empty, not a gap.
+    query.mockReturnValue(reply({ items: [], scannedThrough: 50, hasMore: false }));
+    const next = vi.fn();
+    const watch = repo.watchHistoryInterval(42, 20, 80).subscribe(next);
+    try {
+      await notify();
+      await vi.waitFor(() =>
+        expect(next).toHaveBeenCalledExactlyOnceWith({
+          left: 20,
+          right: 80,
+          items: [],
+        }),
+      );
+      expect(commit.mock.calls[0][0].scan).toEqual({ left: 20, right: 80 });
+    } finally {
+      watch.unsubscribe();
+    }
+  });
+
   it('ends an unauthorized mount instead of retrying it', async () => {
     fetchSpy.mockResolvedValue(new Response(null, { status: 403 }));
     const error = vi.fn();
@@ -195,16 +212,12 @@ describe('mounted history intervals', () => {
     expect(query).not.toHaveBeenCalled();
   });
 
-  it('clips full wire gaps on both sides before committing and publishing', async () => {
+  it('commits and publishes the gap item bounded by the actual scan', async () => {
     query.mockReturnValue(
-      of({
-        code: 0,
-        data: {
-          messages: [],
-          gaps: [{ startSeq: 1, endSeq: 100, recoverable: false }],
-          scannedThrough: 71,
-          hasMore: true,
-        },
+      reply({
+        items: [{ kind: 'gap', left: 70, right: 80, recoverable: false }],
+        scannedThrough: 71,
+        hasMore: true,
       }),
     );
     const next = vi.fn();
@@ -235,28 +248,21 @@ describe('mounted history intervals', () => {
   });
 
   it.each([
-    { startSeq: 0, endSeq: 75, recoverable: true },
-    { startSeq: 76, endSeq: 75, recoverable: true },
-    { startSeq: 1, endSeq: 70, recoverable: true },
-    { startSeq: 81, endSeq: 100, recoverable: true },
-    { startSeq: 71, endSeq: Number.MAX_SAFE_INTEGER + 1, recoverable: true },
-    { startSeq: 71, endSeq: 80, recoverable: 'true' },
-  ])('rejects unsafe or nonintersecting wire gaps: %j', async (gap) => {
-    query.mockReturnValue(
-      of({
-        code: 0,
-        data: {
-          messages: [],
-          gaps: [gap],
-          scannedThrough: 71,
-          hasMore: true,
-        },
-      }),
-    );
+    { kind: 'gap', left: -1, right: 75, recoverable: true },
+    { kind: 'gap', left: 75, right: 75, recoverable: true },
+    { kind: 'gap', left: 0, right: 70, recoverable: true },
+    { kind: 'gap', left: 80, right: 100, recoverable: true },
+    { kind: 'gap', left: 70, right: Number.MAX_SAFE_INTEGER + 1, recoverable: true },
+    { kind: 'gap', left: 70, right: 80, recoverable: 'true' },
+  ])('rejects a malformed gap item: %j', async (gap) => {
+    // The page scanned (70,80]; none of these items is a valid fact about it.
+    query.mockReturnValue(reply({ items: [gap], scannedThrough: 71, hasMore: false }));
     const next = vi.fn();
     const watch = repo.watchHistoryInterval(42, 20, 80).subscribe(next);
     try {
       await notify();
+      await settle();
+      expect(query).toHaveBeenCalledOnce();
       expect(commit).not.toHaveBeenCalled();
       expect(next).not.toHaveBeenCalled();
     } finally {
@@ -264,18 +270,58 @@ describe('mounted history intervals', () => {
     }
   });
 
-  it('rejects responses outside the notified scan before the cache reducer', async () => {
+  it('rejects a gap inside the request but beyond the coordinates the server scanned', async () => {
+    // Requested (20,80]; the server stopped its scan at 50, so it states nothing about (40,60].
     query.mockReturnValue(
-      of({
-        code: 0,
-        data: { messages: [], gaps: [], scannedThrough: 1, hasMore: false },
+      reply({
+        items: [{ kind: 'gap', left: 40, right: 60, recoverable: true }],
+        scannedThrough: 50,
+        hasMore: false,
+      }),
+    );
+    const next = vi.fn();
+    const watch = repo.watchHistoryInterval(42, 20, 80).subscribe(next);
+    try {
+      await notify();
+      await settle();
+      expect(query).toHaveBeenCalledOnce();
+      expect(commit).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      watch.unsubscribe();
+    }
+  });
+
+  it('rejects a message beyond the reported scan before the cache reducer', async () => {
+    // The server stopped its scan at 50; completion only makes (20,49] empty,
+    // so a body there contradicts the response and is rejected before caching.
+    query.mockReturnValue(
+      reply({
+        items: [{ kind: 'message', message: { threadId: 42, seq: 30 } as Message }],
+        scannedThrough: 50,
+        hasMore: false,
       }),
     );
     const emit = vi.fn();
     const watch = repo.watchHistoryInterval(42, 20, 80).subscribe(emit);
+    try {
+      await notify();
+      await settle();
+      expect(query).toHaveBeenCalledOnce();
+      expect(commit).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    } finally {
+      watch.unsubscribe();
+    }
+  });
+
+  it('rejects responses outside the notified scan before the cache reducer', async () => {
+    query.mockReturnValue(reply({ items: [], scannedThrough: 1, hasMore: false }));
+    const emit = vi.fn();
+    const watch = repo.watchHistoryInterval(42, 20, 80).subscribe(emit);
     await notify();
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
+    expect(query).toHaveBeenCalledOnce();
     expect(commit).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
     watch.unsubscribe();

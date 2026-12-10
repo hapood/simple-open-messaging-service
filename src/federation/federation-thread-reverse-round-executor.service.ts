@@ -1,4 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
+import { and, eq } from 'drizzle-orm';
+import { federationThreadHistoryRange } from '../database/schema.js';
 import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
 import { DatabaseService } from '../database/database.service.js';
@@ -132,6 +134,9 @@ export class FederationThreadReverseRoundExecutorService {
       ) {
         const bounds = this.parseCursorUnavailable(error.data);
         if (bounds && params.before <= bounds.resumeAfter + 1) {
+          // Only a window the peer refuses as a whole is history it will never
+          // serve. Positions below its floor inside a returned page are
+          // accounted for by that page, like any other scanned coordinate.
           return { result: { kind: 'history-boundary' }, batch: null };
         }
       }
@@ -321,7 +326,7 @@ export class FederationThreadReverseRoundExecutorService {
       signal,
     );
     signal.throwIfAborted();
-    await this.database.db.transaction(async (tx) => {
+    const intervals = await this.database.db.transaction(async (tx) => {
       signal.throwIfAborted();
       await FederationThreadSyncStateService.commitReverseBatchInTx(tx, {
         threadId: source.threadId,
@@ -372,8 +377,6 @@ export class FederationThreadReverseRoundExecutorService {
               FederationInboundMessageCommitService['commitMessagePageInTx']
             >
           > = [];
-          let earliestLocalSeq: number | undefined;
-          let lastLocalSeq: number | undefined;
           const singleGroup = groups.size === 1;
 
           for (const [messageSeqOffset, group] of groups.entries()) {
@@ -395,29 +398,12 @@ export class FederationThreadReverseRoundExecutorService {
                 },
               });
             for (const effect of effects) {
-              const seq =
-                effect.kind === 'pending' ? effect.seq : effect.message.seq;
-              if (earliestLocalSeq === undefined || seq < earliestLocalSeq)
-                earliestLocalSeq = seq;
-              if (lastLocalSeq === undefined || seq > lastLocalSeq)
-                lastLocalSeq = seq;
               allEffects.push(effect);
             }
           }
 
-          if (
-            allEffects.length > 0 &&
-            earliestLocalSeq !== undefined &&
-            lastLocalSeq !== undefined
-          ) {
-            const committedEarliest = earliestLocalSeq;
-            const committedLast = lastLocalSeq;
+          if (allEffects.length > 0) {
             publish = async () => {
-              this.historyIntervals.publishCommitted({
-                threadId: source.threadId,
-                left: committedEarliest - 1,
-                right: committedLast,
-              });
               await this.messageEffects.publish(
                 batch.response.peerDomain,
                 allEffects,
@@ -427,7 +413,21 @@ export class FederationThreadReverseRoundExecutorService {
         },
       });
       signal.throwIfAborted();
+      const ranges = await tx.select().from(federationThreadHistoryRange).where(and(
+        eq(federationThreadHistoryRange.threadId, source.threadId),
+        eq(federationThreadHistoryRange.namespaceId, source.namespaceId),
+      ));
+      return ranges.flatMap((range) => {
+        const left = Math.max(range.leftExclusive, context.nextBeforeSeq - 1);
+        const right = Math.min(range.rightInclusive, batch.before - 1);
+        return left < right ? [{
+          left: left + range.messageSeqOffset,
+          right: right + range.messageSeqOffset,
+        }] : [];
+      });
     });
+    for (const interval of intervals)
+      this.historyIntervals.publishCommitted({ threadId: source.threadId, ...interval });
     await publish?.();
   }
 
@@ -448,6 +448,7 @@ export class FederationThreadReverseRoundExecutorService {
             authorizationEpoch: context.authorizationEpoch,
             gapId: context.gapId,
             beforeSeq: context.nextBeforeSeq,
+            throughSeq: context.throughSeq,
           },
         );
       signal.throwIfAborted();

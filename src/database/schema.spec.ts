@@ -22,26 +22,36 @@ const baseline = readFileSync(
 const allMigrationsSql = migrationFiles
   .map((file) => readFileSync(new URL(file, migrationsDirectory), 'utf8'))
   .join('\n');
-const baselineTables = new Map(
+// Tables a later migration drops are absent from the final schema.
+const droppedTables = new Set(
+  [
+    ...allMigrationsSql.matchAll(
+      /DROP TABLE (?:IF EXISTS )?(?:public\.)?"([^"]+)"/g,
+    ),
+  ].map((match) => match[1]),
+);
+const finalTables = new Map(
   [
     ...allMigrationsSql.matchAll(
       /CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?"([^"]+)" \(\n([\s\S]*?)\n\);/g,
     ),
-  ].map((match) => [match[1], match[2]]),
+  ]
+    .filter((match) => !droppedTables.has(match[1]))
+    .map((match) => [match[1], match[2]]),
 );
 
 describe('common row timestamps', () => {
   it('keeps the rebuilt baseline', () => {
     expect(schema.mediaAsset.meta.getSQLType()).toBe('jsonb');
-    expect(baselineTables.get('MediaAsset')).toContain('meta jsonb');
+    expect(finalTables.get('MediaAsset')).toContain('meta jsonb');
     expect(baseline).toContain("'{thumbnail,digest}'");
   });
 
   it('creates final client and federation state without compatibility migrations', () => {
-    expect(baselineTables.get('FederatedMessageTombstone')).toContain(
+    expect(finalTables.get('FederatedMessageTombstone')).toContain(
       'consumed boolean DEFAULT false NOT NULL',
     );
-    const syncState = baselineTables.get('FederationThreadSyncState')!;
+    const syncState = finalTables.get('FederationThreadSyncState')!;
     for (const obsolete of [
       'activeGapId',
       'deletionRecoveryThroughSeq',
@@ -52,7 +62,7 @@ describe('common row timestamps', () => {
     expect(syncState).not.toContain(
       '"messageProcessedThroughSeq" <= "messageTargetSeq"',
     );
-    const attention = baselineTables.get('AccountThreadState')!;
+    const attention = finalTables.get('AccountThreadState')!;
     for (const column of [
       'previewDeletedSeqs',
       'tombstoneVisibleThroughSeq',
@@ -64,16 +74,16 @@ describe('common row timestamps', () => {
       expect(attention).not.toContain(`"${obsolete}"`);
       expect(baseline).not.toContain(`NEW."${obsolete}"`);
     }
-    expect(baselineTables.get('GroupMeta')).toContain(
+    expect(finalTables.get('GroupMeta')).toContain(
       '"metaRecoveryThroughId" integer DEFAULT 0 NOT NULL',
     );
-    expect(baselineTables.get('GroupMeta')).toContain(
+    expect(finalTables.get('GroupMeta')).toContain(
       '"clientMetaEndId" integer DEFAULT 0 NOT NULL',
     );
-    expect(baselineTables.get('ClientGroupMetaFeed')).toContain(
+    expect(finalTables.get('ClientGroupMetaFeed')).toContain(
       '"ClientGroupMetaFeed_count_check"',
     );
-    expect(baselineTables.get('ClientStateFeed')).toContain(
+    expect(finalTables.get('ClientStateFeed')).toContain(
       '"ClientStateFeed_type_thread_check"',
     );
     expect(baseline).toContain(
@@ -89,7 +99,7 @@ describe('common row timestamps', () => {
   it('requires a message author explicitly without assigning fallback identities', () => {
     expect(schema.message.creatorAccount.notNull).toBe(true);
     expect(schema.message.creatorAccount.hasDefault).toBe(false);
-    expect(baselineTables.get('Message')).toContain(
+    expect(finalTables.get('Message')).toContain(
       '"creatorAccount" character varying(31) NOT NULL',
     );
   });
@@ -111,7 +121,7 @@ describe('common row timestamps', () => {
       expect(config.columns.map((column) => column.name)).not.toContain(
         obsolete,
       );
-      expect(baselineTables.get('UploadSession')).not.toContain(
+      expect(finalTables.get('UploadSession')).not.toContain(
         `"${obsolete}"`,
       );
     }
@@ -141,7 +151,7 @@ describe('common row timestamps', () => {
     expect(baseline).toContain(
       'REFERENCES public."Message"(id) ON DELETE SET NULL',
     );
-    expect(baselineTables.get('UploadSession')).not.toContain(
+    expect(finalTables.get('UploadSession')).not.toContain(
       '"clientMessageId"',
     );
     const indexNames = config.indexes.map((index) => index.config.name);
@@ -168,7 +178,7 @@ describe('common row timestamps', () => {
         key.reference().columns.some((column) => column.name === 'messageId'),
     );
     expect(key?.onDelete).toBe('restrict');
-    expect(baselineTables.get('FileSyncProgress')).toContain(
+    expect(finalTables.get('FileSyncProgress')).toContain(
       '"messageId" bigint NOT NULL',
     );
     expect(baseline).toContain(
@@ -182,8 +192,8 @@ describe('common row timestamps', () => {
     expect(
       getTableConfig(schema.pendingMedia).columns.map((column) => column.name),
     ).not.toContain('anyFailed');
-    expect(baselineTables.get('PendingMedia')).not.toContain('"anyFailed"');
-    expect(baselineTables.get('PendingMedia')).not.toContain(
+    expect(finalTables.get('PendingMedia')).not.toContain('"anyFailed"');
+    expect(finalTables.get('PendingMedia')).not.toContain(
       '"dependsOnOriginSeq"',
     );
     expect(
@@ -197,10 +207,10 @@ describe('common row timestamps', () => {
       .columns.map((column) => column.name);
     expect(identityColumns).not.toContain('lastHandshakeAt');
     expect(identityColumns).not.toContain('latestHealthCheck');
-    expect(baselineTables.get('FederationFeedState')).toContain(
+    expect(finalTables.get('FederationFeedState')).toContain(
       '"lastHandshakeAt" timestamp(3) with time zone',
     );
-    expect(baselineTables.get('FederationFeedState')).toContain(
+    expect(finalTables.get('FederationFeedState')).toContain(
       '"latestHealthCheck" jsonb',
     );
   });
@@ -220,10 +230,10 @@ describe('common row timestamps', () => {
     expect(column.notNull).toBe(true);
     expect(column.default).toBeUndefined();
     expect(column.getSQLType()).toBe('bigint');
-    expect(baselineTables.get('Profile')).toContain(
+    expect(finalTables.get('Profile')).toContain(
       '"generatedAt" bigint NOT NULL',
     );
-    expect(baselineTables.get('Profile')).toContain(
+    expect(finalTables.get('Profile')).toContain(
       '"generatedAt" >= 0 AND "generatedAt" <= 9007199254740991',
     );
   });
@@ -231,7 +241,7 @@ describe('common row timestamps', () => {
   it('checks every business table in both schema definitions', () => {
     expect(tables.length).toBeGreaterThan(0);
     expect(tables.map((table) => table.name).sort()).toEqual(
-      [...baselineTables.keys()].sort(),
+      [...finalTables.keys()].sort(),
     );
   });
 
@@ -265,7 +275,7 @@ describe('common row timestamps', () => {
           .find((candidate) => candidate.name === table)!
           .columns.map((column) => column.name),
       ).not.toContain(obsolete);
-      expect(baselineTables.get(table)).not.toMatch(
+      expect(finalTables.get(table)).not.toMatch(
         new RegExp(
           `(?:"${obsolete}"|\\b${obsolete}\\b) (?:timestamp|timestamptz)`,
         ),
@@ -275,7 +285,7 @@ describe('common row timestamps', () => {
 
   for (const table of tables) {
     it(`${table.name} has non-null millisecond timestamp columns in Drizzle and SQL`, () => {
-      const sql = baselineTables.get(table.name);
+      const sql = finalTables.get(table.name);
       expect(sql).toBeDefined();
       for (const name of ['createdAt', 'updatedAt']) {
         const column = table.columns.find(

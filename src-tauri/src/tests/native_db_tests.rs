@@ -21,6 +21,25 @@ fn full_recreation_clears_pending_sends_and_obsolete_cache_tables() {
 }
 
 
+#[test]
+fn message_range_schema_requires_nonnegative_left_and_nonempty_intervals() {
+    let connection = Connection::open_in_memory().unwrap();
+    super::create_cache_schema(&connection).unwrap();
+    let insert = |left: i64, right: i64, state: &str| {
+        connection.execute(
+            "INSERT INTO message_ranges(user_id, thread_id, left_exclusive, right_inclusive, state)
+             VALUES(1, 42, ?1, ?2, ?3)",
+            params![left, right, state],
+        )
+    };
+    assert!(insert(0, 1, "SERVER_PENDING").is_ok());
+    assert!(insert(-1, 0, "SERVER_PENDING").is_err());
+    assert!(insert(0, 0, "LOCAL_COVERED").is_err());
+    assert!(insert(2, 4, "SERVER_UNAVAILABLE").is_ok());
+    assert!(insert(-2, 1, "SERVER_PENDING").is_err());
+    assert!(insert(9, 8, "LOCAL_COVERED").is_err());
+}
+
 fn message_range(left: i64, right: i64, state: MessageRangeState) -> MessageRange {
     MessageRange {
         thread_id: 42,
@@ -32,6 +51,52 @@ fn message_range(left: i64, right: i64, state: MessageRangeState) -> MessageRang
 
 fn server_range(left: i64, right: i64, state: MessageRangeState) -> ServerMessageRange {
     ServerMessageRange { left, right, state }
+}
+
+#[test]
+fn native_message_range_reducer_preserves_unrequested_sides_and_excludes_cursor_zero() {
+    use MessageRangeState::{LocalCovered, ServerPending};
+    assert_eq!(
+        reduce_message_ranges(42, &[], Some(MessageInterval { left: 0, right: 1 }), &[], &[1]).unwrap(),
+        vec![message_range(0, 1, LocalCovered)],
+    );
+    assert!(reduce_message_ranges(42, &[], Some(MessageInterval { left: 0, right: 1 }), &[], &[0]).is_err());
+    assert_eq!(
+        reduce_message_ranges(42, &[message_range(0, 100, ServerPending)],
+            Some(MessageInterval { left: 20, right: 40 }), &[], &[]).unwrap(),
+        vec![message_range(0, 20, ServerPending), message_range(20, 40, LocalCovered),
+            message_range(40, 100, ServerPending)],
+    );
+}
+
+#[test]
+fn native_message_range_reducer_never_changes_unrequested_coordinates() {
+    use MessageRangeState::{LocalCovered, ServerPending, ServerUnavailable};
+    let current = vec![
+        message_range(0, 10, ServerPending),
+        message_range(10, 15, LocalCovered),
+        message_range(15, 20, ServerUnavailable),
+        message_range(20, 30, ServerPending),
+    ];
+    for left in 0..35 {
+        for right in (left + 1)..=35 {
+            for incoming in [LocalCovered, ServerPending, ServerUnavailable] {
+                let gaps = if incoming == LocalCovered { vec![] }
+                    else { vec![server_range(0, 40, incoming)] };
+                let output = reduce_message_ranges(42, &current,
+                    Some(MessageInterval { left, right }), &gaps, &[]).unwrap();
+                for seq in 1..=40 {
+                    let old = current.iter().find(|r| r.left < seq && seq <= r.right).map(|r| r.state);
+                    let actual = output.iter().find(|r| r.left < seq && seq <= r.right).map(|r| r.state);
+                    let expected = if seq <= left || seq > right { old }
+                        else if incoming == LocalCovered || old == Some(LocalCovered) { Some(LocalCovered) }
+                        else if incoming == ServerUnavailable || old == Some(ServerUnavailable) { Some(ServerUnavailable) }
+                        else { Some(ServerPending) };
+                    assert_eq!(actual, expected, "scan=({left},{right}] seq={seq}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -132,7 +197,7 @@ fn native_message_range_reducer_matches_the_browser_state_transitions() {
 }
 
 #[test]
-fn native_message_range_reducer_keeps_full_gap_boundaries_outside_the_scan() {
+fn native_message_range_reducer_clips_gap_facts_to_the_scan() {
     assert_eq!(
         reduce_message_ranges(
             42,
@@ -147,7 +212,7 @@ fn native_message_range_reducer_keeps_full_gap_boundaries_outside_the_scan() {
         .unwrap(),
         vec![
             message_range(10, 14, MessageRangeState::LocalCovered),
-            message_range(14, 35, MessageRangeState::ServerPending),
+            message_range(14, 20, MessageRangeState::ServerPending),
         ]
     );
 }

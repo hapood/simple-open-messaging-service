@@ -1,5 +1,5 @@
 import { groupHomeNode, observeUserGroup } from './group-facts.mjs';
-import { parseContent } from './message-operations.mjs';
+import { parseContent, pageMessages } from './message-operations.mjs';
 import { authorIdentity } from './message-evidence.mjs';
 
 function findScenarioMessage(snapshot, planned, operation, observer) {
@@ -327,7 +327,9 @@ export async function executeReferenceWithdrawalScenario({
             },
             'read reference after source withdrawal',
           );
-          const visible = page.messages?.find(({ seq }) => seq === stored.seq);
+          const visible = pageMessages(page).find(
+            ({ seq }) => seq === stored.seq,
+          );
           if (!visible || visible.isDeleted)
             throw new Error('reference not visible after source withdrawal');
           const content = parseContent(visible.content);
