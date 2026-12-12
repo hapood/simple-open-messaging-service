@@ -12,7 +12,7 @@ import { Subscription } from 'rxjs';
 import { FormsModule } from '@angular/forms';
 import { TranslocoModule } from '@jsverse/transloco';
 import { IconComponent, AppIconType } from '../icon/icon.component';
-import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
+import { MsgService } from '../../services/message.service';
 
 /**
  * In-chat search field, rendered INSIDE the chat header when "Search" is picked from the action menu —
@@ -179,7 +179,7 @@ export class MessageSearchComponent {
   readonly jumpTo = output<number>();
   readonly close = output<void>();
 
-  private readonly threadAdapter = inject(MESSAGE_THREAD_ADAPTER);
+  private readonly messages = inject(MsgService);
 
   keyword = '';
   /** Match seqs newest-first; index zero is the newest visible match. */
@@ -232,7 +232,7 @@ export class MessageSearchComponent {
     const tid = this.threadId();
     const generation = this.generation;
     this.loading.set(true);
-    this.request = this.threadAdapter
+    this.request = this.messages
       .searchMessages({ threadId: tid, keyword: kw, take: 50, lastSeq })
       .subscribe({
         next: (res) => {

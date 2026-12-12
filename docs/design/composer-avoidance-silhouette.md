@@ -5,7 +5,7 @@
 When a higher layer requires the chat composer to step aside (dialog, aside pane, media viewer,
 fullscreen call, paste panel), the composer slot must not become an empty gap. A static gray
 composer silhouette always sits in the composer slot, beneath the real composer. The composer
-slides down and fades out to reveal it, and later slides up and fades in over it. The motion is
+flips up around its bottom edge to reveal it, and later flips back down over it. The motion is
 identical for the browser composer and the Android native composer.
 
 ## Behavior
@@ -13,8 +13,8 @@ identical for the browser composer and the Android native composer.
 | Situation | Real composer | Silhouette |
 | --- | --- | --- |
 | Normal chat | visible, covering the silhouette | present underneath |
-| Composer avoided (see below) | slides down and fades out | revealed (no animation) |
-| Avoidance ends | slides up and fades in | covered (no animation) |
+| Composer avoided (see below) | flips up around its bottom edge | revealed (no animation) |
+| Avoidance ends | flips back down | covered (no animation) |
 | Multi-select mode | hidden | not rendered (the selection bar owns the slot) |
 | Blocked / read-only / quota paused / friendship ended | none | not rendered (the banner or empty slot owns it) |
 
@@ -28,7 +28,7 @@ fills the slot.
 "Avoided" is the `composerAvoided` computed in the same component:
 
 - Browser composer: any routed dialog, or `nativeComposerOccluded()`. It drives the
-  `msg-composer--dialog-hidden` class.
+  `msg-composer--away` class. Background pool shells use the same class until they are the front chat.
 - Android native composer: the existing `shouldShow` effect hides the composer for a chatbox
   dialog of this thread, `nativeComposerOccluded()`, or selection mode.
 
@@ -50,17 +50,18 @@ fills the slot.
 
 ## Motion
 
-Only the real composer animates. Hiding goes to opacity 0 with a downward offset; showing starts
-from that state and returns to opacity 1 with no offset.
+Only the real composer animates. Hiding turns the face to `rotateX(90deg)` / `rotationX = 90`
+around the bottom edge. Showing returns that angle to 0. A new target continues from the current
+angle. Reduced motion snaps.
 
-| Side | Duration | Offset | Easing |
-| --- | --- | --- | --- |
-| Browser composer | `--im-composer-fade-duration` = 140ms | `--im-composer-slide-offset` = 12px | `--app-ease-standard` = `cubic-bezier(0.2, 0, 0, 1)` |
-| Android native composer | `COMPOSER_FADE_DURATION_MS` = 140 | `COMPOSER_SLIDE_OFFSET_DP` = 12 | `PathInterpolator(0.2, 0, 0, 1)` |
+| Side | Duration | Easing |
+| --- | --- | --- |
+| Browser composer | `--im-composer-fade-duration` = 180ms | `--app-ease-standard` = `cubic-bezier(0.2, 0, 0, 1)` |
+| Android native composer | `COMPOSER_FLIP_DURATION_MS` = 180 | `PathInterpolator(0.2, 0, 0, 1)` |
 
 The constants must change together. Each source states this requirement.
 
-On Android, `show()` keeps the view `INVISIBLE` at the offset until Angular publishes bounds,
+On Android, `show()` keeps the view `INVISIBLE` and flipped up until Angular publishes bounds,
 then animates in. The silhouette covers the slot in the meantime.
 
 ## Tests
@@ -68,8 +69,9 @@ then animates in. The silhouette covers the slot in the meantime.
 The silhouette rule is a single computed expression and the motion is CSS and native animation,
 so verification is manual:
 
-- Browser: open a chatbox dialog, a global dialog and an aside pane. The composer slides down and
-  fades to reveal the silhouette, then returns over it. The silhouette never animates.
+- Browser: open a chatbox dialog, a global dialog and an aside pane. The composer flips up to
+  reveal the silhouette, then flips back over it. The silhouette never animates. Switching the
+  front chat flips that chat's composer down.
 - Android: open a peer profile, a gallery and a chatbox dialog, then close each. The behavior is
   the same as in the browser, with no empty frame while the native composer re-appears.
 - With a multi-line draft or a quote, the silhouette matches the composer's height.

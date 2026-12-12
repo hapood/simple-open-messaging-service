@@ -1,0 +1,220 @@
+<div>
+  <div
+    class="msg-container"
+    [class.msg-container--web-composer]="!nativeComposer.supported"
+    [class.msg-container--has-floating-composer]="
+      !!composerBinding() &&
+      !nativeComposerOccluded() &&
+      (!nativeComposer.supported || nativeComposerActive())
+    "
+    [class.msg-container--friendship-ended]="friendshipEnded()"
+    #container
+    appKbdOffset
+  >
+    <app-message-header
+      #msgHeader
+      [userMsgTrd]="userMsgTrd()"
+      [tailCueVisible]="tailCueVisible()"
+      (searchJump)="onSearchJump($event)"
+      (sendingTasksRequested)="openUploadDetails()"
+    ></app-message-header>
+
+    <!-- TODO: Menus render inside their owning message components. -->
+
+    <div
+      class="msg-viewport"
+      [class.blocked]="blockedPeer()"
+      #viewport
+      tabindex="0"
+      role="region"
+      [attr.aria-busy]="showWindowSkeleton()"
+      [attr.aria-label]="'chat.messageListAria' | transloco"
+    >
+      <!-- A plain list, deliberately not role="log": virtual-window remounts must not cause assistive
+           technology to announce historical messages as if they were newly received. -->
+      <div class="msg-content" #content role="list">
+        <div class="msg-sentinel" #topSentinel></div>
+        <!-- TODO: One @for over Entries, rendering message components directly. -->
+      </div>
+      @if (showWindowSkeleton()) {
+        <app-message-window-status status="skeleton" />
+      } @else if (
+        windowJumpState() === 'failed' || windowJumpState() === 'missing'
+      ) {
+        <app-message-window-status
+          [status]="windowJumpState() === 'missing' ? 'jump-missing' : 'jump-failed'"
+          (retry)="retryWindowJump()"
+          (returnToLatest)="returnToLatest()"
+        />
+      } @else if (initialLoadFailed()) {
+        <app-message-window-status
+          status="load-failed"
+          (retry)="retryInitialLoad()"
+        />
+      } @else if (confirmedEmpty()) {
+        <!-- Empty-thread hero stays outside the kernel height model. The avatar remains owned here. -->
+        <app-message-window-status
+          status="empty"
+          [emptyTitle]="emptyTitle()"
+          [emptySubtitle]="emptyHintKey() | transloco"
+        >
+          <span class="msg-empty-avatar">
+            <app-demand-avatar
+              [type]="emptyAvatarType()"
+              [name]="emptyTitle()"
+              [account]="emptyAvatarAccount()"
+              [domainSource]="{
+                type: 'namespace',
+                namespaceId: emptyAvatarNamespaceId(),
+              }"
+              [profile]="emptyAvatarProfile()"
+            >
+            </app-demand-avatar>
+          </span>
+        </app-message-window-status>
+      }
+    </div>
+
+    <!-- The floating date pill always tracks the topmost visible message. Search now lives inside the
+         header (no added height), so it never collides with the pill and the pill stays visible during
+         search — preserving date context while jumping between matches. -->
+
+    <div class="msg-latest-layer">
+      <!-- TODO: Unread jump uses conversation-provided boundary and viewport geometry. -->
+      @if (!atBottom()) {
+        <button
+          type="button"
+          class="msg-latest"
+          (click)="scrollToLatest()"
+          [attr.aria-label]="'chat.scrollToLatestAria' | transloco"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="22"
+            height="22"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M6 9l6 6 6-6"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
+      }
+    </div>
+
+    @if (selectionMode()) {
+      <div
+        class="msg-selection-bar"
+        role="toolbar"
+        [attr.aria-label]="'chat.selection.toolbar' | transloco"
+      >
+        <button
+          type="button"
+          class="msg-selection-close"
+          (click)="exitSelectionMode()"
+          [attr.aria-label]="'common.cancel' | transloco"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+        <span class="msg-selection-count">{{ selectedCount() }}</span>
+        <span class="msg-selection-spacer"></span>
+        <button
+          type="button"
+          [disabled]="selectedCount() === 0"
+          (click)="copySelectedMessages()"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8 8h11v11H8zM5 16V5h11" />
+          </svg>
+          <span>{{ 'chat.selection.copy' | transloco }}</span>
+        </button>
+        <button
+          type="button"
+          [disabled]="selectedCount() === 0"
+          (click)="openSelectedForwardDialog()"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M14 5l7 7-7 7v-4c-5 0-8 1-11 4 1-6 4-10 11-10z" />
+          </svg>
+          <span>{{ 'chat.selection.forward' | transloco }}</span>
+        </button>
+      </div>
+    }
+
+    @if (friendshipEnded()) {
+      <!-- Retained P2P history is read-only: intentionally render no composer or replacement action. -->
+    } @else if (readOnlyGroup()) {
+      <div class="msg-blocked-banner">
+        {{ 'chat.readOnlyGroupBanner' | transloco }}
+      </div>
+    } @else if (blockedPeer()) {
+      <div class="msg-blocked-banner">
+        {{
+          (userMsgTrd()?.type === 'GROUP'
+            ? 'chat.blockedGroupBanner'
+            : 'chat.blockedContactBanner'
+          ) | transloco
+        }}
+      </div>
+    } @else if (sendPaused()) {
+      <div class="msg-blocked-banner">
+        {{ 'chat.quotaPausedBanner' | transloco }}
+      </div>
+    }
+    <!-- TODO: Workspace owns avoidance placeholder and composer reserve. Do not
+         snapshot composer transforms or retain a second composer in an outgoing scene. -->
+    @if (composerBinding() && !selectionMode()) {
+      <div
+        class="msg-composer-placeholder"
+        aria-hidden="true"
+      >
+        <div class="msg-composer-placeholder-controls">
+          <div class="msg-composer-placeholder-attach"></div>
+          <div class="msg-composer-placeholder-input"></div>
+          <div class="msg-composer-placeholder-send"></div>
+        </div>
+      </div>
+    }
+    @if (!nativeComposer.supported && composerMounted()) {
+      <app-chat-input
+        [class.msg-composer--unbound]="!composerBinding()"
+        [class.msg-composer--away]="selectionMode() || composerAvoided()"
+        [attr.aria-hidden]="
+          !composerBinding() || selectionMode() || composerAvoided()
+        "
+        [mentionsEnabled]="userMsgTrd()?.type === 'GROUP'"
+        [memberSearch]="searchMentionMembers"
+        [lifecycle]="lifecycle"
+        [active]="workspaceActive()"
+        [enabled]="!!composerBinding()"
+        [attr.inert]="!interactionActive() || !composerBinding() ? '' : null"
+        [threadId]="threadId()"
+        [draftSource]="draftSource()"
+        [seedDraft]="seedDraft()"
+        (draftChange)="draftChange.emit($event)"
+        (send)="onSendIntent($event)"
+      >
+        <!-- TODO: Composer owns reference intent and preview. -->
+      </app-chat-input>
+    }
+
+    <app-chatbox-popup [threadId]="threadId()" />
+
+    @if (pasteOpen()) {
+      <app-paste-panel
+        [items]="pasteItems()"
+        (remove)="removePasteItem($event)"
+        (morePaste)="appendPanelPaste($event)"
+        (cancel)="cancelPaste()"
+        (confirm)="confirmPaste()"
+      />
+    }
+  </div>
+</div>

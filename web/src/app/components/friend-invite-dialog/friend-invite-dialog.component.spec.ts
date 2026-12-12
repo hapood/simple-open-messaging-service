@@ -1,18 +1,19 @@
+import { HttpClient } from '@angular/common/http';
 import { Component, input } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { HttpClient } from '@angular/common/http';
 import { provideTransloco } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
-import { FriendInviteDialogComponent } from './friend-invite-dialog.component';
-import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
-import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.component';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
 import { ProfileRepository } from '../../services/profile-store.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { parseLoginSessionId } from '../../services/session/session-identity';
 import { UserService } from '../../services/user.service';
-import { RouteService } from '../../services/route.service';
+import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
+import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.component';
+import { FriendInviteDialogComponent } from './friend-invite-dialog.component';
+
 import type { ProfileUserRef } from '../../services/model';
 
 @Component({ selector: 'app-demand-avatar', template: '' })
@@ -68,7 +69,7 @@ describe('FriendInviteDialog profile references', () => {
           loader: InlineTranslocoLoader,
         }),
         { provide: HttpClient, useValue: { get } },
-        { provide: RouteService, useValue: { closeDlg: vi.fn() } },
+        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
         { provide: UserService, useValue: { requestRelationship } },
         { provide: ProfileRepository, useValue: { resolve } },
       ],

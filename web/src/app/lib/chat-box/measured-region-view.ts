@@ -21,13 +21,13 @@ export class MeasuredRegionView {
     return this.el.offsetHeight;
   }
 
-  predestory(): void {
+  unbind(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.observer.disconnect();
   }
 
   destroy(): void {
-    try { this.predestory(); } finally { this.el.remove(); }
+    try { this.unbind(); } finally { this.el.remove(); }
   }
 }

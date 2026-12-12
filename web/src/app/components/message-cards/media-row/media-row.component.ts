@@ -4,12 +4,12 @@ import {
   computed,
   input,
   output,
-  signal,
   ChangeDetectionStrategy,
 } from '@angular/core';
+import { MessageEntryDirective } from '../message-entry.directive';
+import type { AlbumEntry } from '../../../lib/chat-box/chat-box-scroller';
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { AlbumMedia, MediaMessageItem } from '../chat-item';
-import { DateRowComponent } from '../date-row/date-row.component';
 import { QuoteBlockComponent } from '../quote-block/quote-block.component';
 import type { HistoryAnchor } from '../../../services/history-anchor';
 import { AvatarComponent } from '../../user-avatar/avatar.component';
@@ -34,9 +34,13 @@ const GALLERY_CARD_W = 280;
 @Component({
   selector: 'app-msg-media-row',
   standalone: true,
+  hostDirectives: [{
+    directive: MessageEntryDirective,
+    inputs: ['tombs', 'bindingSignal'],
+    // TODO: Handle member tombs, media cleanup and replacement reporting here.
+  }],
   imports: [
     QuoteBlockComponent,
-    DateRowComponent,
     AvatarComponent,
     TranslocoPipe,
     AlbumMediaCellComponent,
@@ -49,9 +53,14 @@ export class MediaRowComponent {
   readonly senderView = input<AvatarView>();
   readonly data = input.required<MediaMessageItem>();
   readonly quoteJump = output<HistoryAnchor>();
+  readonly selectionMode = input(false);
+  readonly entry = input.required<AlbumEntry>();
+  // TODO: Own menu registration/activation locally; never receive host menu state.
+  // Derive none/some/all selection from raw member seqs and entry.selections;
+  // bind selection classes/aria in Angular, never patch row/cell DOM externally.
+  // Selecting one member emits its real seq without synthesizing a display item.
   readonly isShowHead = input(false);
   readonly isGroupStart = input(false);
-  readonly showDate = input<boolean>(false);
 
   readonly sender = messageSenderPresentation(
     this.data,
@@ -65,7 +74,8 @@ export class MediaRowComponent {
   readonly openImage = output<{ images: AlbumMedia[]; index: number }>();
   readonly formatBytes = formatBytes;
 
-  private readonly displayedImages = computed(() => this.data().images);
+  // TODO: Consume raw Entry members and tomb maps here; publish complete replacements.
+  // Angular owns member cells. No external deleteMessages API or display override.
   readonly galleryIcons = computed(() => {
     const items = this.data().images;
     const visible = items.length > 6 ? items.slice(0, 5) : items.slice(0, 6);
@@ -83,7 +93,7 @@ export class MediaRowComponent {
     return icons;
   });
   readonly galleryOpenIndex = computed(() => 0);
-  private readonly layout = computed(() => layoutAlbum(this.displayedImages()));
+  private readonly layout = computed(() => layoutAlbum(this.data().images));
   readonly totalH = computed(() => this.layout().totalH);
   readonly containerW = computed(() =>
     this.data().contentType === 'GALLERY'
@@ -93,7 +103,7 @@ export class MediaRowComponent {
 
   /** Per-cell render data. `kind` drives the inner content branch (background-image / <video> / placeholder). */
   readonly cells = computed(() => {
-    const imgs = this.displayedImages();
+    const imgs = this.data().images;
     return this.layout().rects.map((rect, i) => {
       const m = imgs[i];
       const kind = m.kind;
@@ -128,7 +138,7 @@ export class MediaRowComponent {
   /** Detail navigation is independent of server readiness and thumbnail loading.
    * Playback controls consume their own events inside the audio surface. */
   onCellClick(index: number): void {
-    this.openImage.emit({ images: this.displayedImages(), index });
+    this.openImage.emit({ images: this.data().images, index });
   }
 
   onGalleryClick(): void {

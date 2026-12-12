@@ -1,16 +1,17 @@
 import {
-  Component,
-  ChangeDetectionStrategy,
-  computed,
-  input,
-  inject,
-  signal,
+ChangeDetectionStrategy,
+Component,
+computed,
+inject,
+input,
+signal,
 } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCheckboxModule } from '@angular/material/checkbox';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { RouteService } from '../../services/route.service';
-import { IconComponent, AppIconType } from '../icon/icon.component';
+import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+
+import { AppIconType,IconComponent } from '../icon/icon.component';
 
 /**
  * Generic app-level "are you sure?" dialog — the unmissable confirm for destructive / consequential
@@ -172,10 +173,14 @@ import { IconComponent, AppIconType } from '../icon/icon.component';
     `,
   ],
 })
-export class ConfirmDialogComponent {
-  private readonly routeService = inject(RouteService);
+export class ConfirmDialogComponent implements DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void { if (!this.requireChoice()) this.dialogRef.close(); }
+
 
   /** Glyph on the title row. Defaults to the warning triangle (REPORT icon). */
+  readonly requireChoice = input(false);
   readonly icon = input(AppIconType.REPORT);
   /** Optional bold heading above the message. Omit for message-only confirms. */
   readonly titleKey = input<string>();
@@ -204,13 +209,13 @@ export class ConfirmDialogComponent {
   );
 
   confirm(): void {
-    this.routeService.closeDlg(
+    this.dialogRef.close(
       { action: 'confirm', checked: Boolean(this.checkboxKey()) && this.checked() },
     );
   }
 
   cancel(): void {
     // Dismissal remains undefined so two-choice callers can distinguish it from the secondary action.
-    this.routeService.closeDlg({ action: 'secondary' });
+    this.dialogRef.close({ action: 'secondary' });
   }
 }

@@ -5,11 +5,11 @@ import {
   signal,
 } from '@angular/core';
 import { LoginPageComponent } from '../app/pages/login-page/login-page.component';
+import { AppNavigationService } from '../app/services/app-navigation.service';
 import {
   ConfigService,
   type LoginMethod,
 } from '../app/services/config.service';
-import { RouteService } from '../app/services/route.service';
 import { ServerConfigDialogService } from '../app/services/server-config-dialog.service';
 
 const loaded = signal(false);
@@ -48,7 +48,7 @@ const config = {
   providers: [
     { provide: ConfigService, useValue: config },
     {
-      provide: RouteService,
+      provide: AppNavigationService,
       useValue: { redirect: (page: string) => navigation.set(String(page)) },
     },
     {

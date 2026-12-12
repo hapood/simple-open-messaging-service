@@ -1,19 +1,20 @@
-import { provideZonelessChangeDetection, signal } from '@angular/core';
-import { provideHttpClient } from '@angular/common/http';
-import { By } from '@angular/platform-browser';
 import { CdkVirtualScrollViewport } from '@angular/cdk/scrolling';
-import { MatProgressBar } from '@angular/material/progress-bar';
+import { provideHttpClient } from '@angular/common/http';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { MatProgressBar } from '@angular/material/progress-bar';
+import { By } from '@angular/platform-browser';
 import { provideTransloco } from '@jsverse/transloco';
 import { of } from 'rxjs';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
-import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
-import { ThreadRepository } from '../../services/thread-store.service';
-import { WebsocketService } from '../../services/websocket.service';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
 import { MediaTransferService } from '../../services/media-transfer.service';
 import { MsgService } from '../../services/message.service';
+import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
+import { ThreadRepository } from '../../services/thread-store.service';
 import { WebdbService } from '../../services/webdb.service';
-import { RouteService } from '../../services/route.service';
+import { WebsocketService } from '../../services/websocket.service';
+
 import { UploadDetailDialogComponent } from './upload-detail-dialog.component';
 
 describe('UploadDetailDialogComponent task subscriptions', () => {
@@ -41,7 +42,7 @@ describe('UploadDetailDialogComponent task subscriptions', () => {
             removePendingSend: vi.fn(async () => undefined),
           },
         },
-        { provide: RouteService, useValue: { closeDlg: vi.fn() } },
+        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
       ],
     });
   });
@@ -67,7 +68,9 @@ describe('UploadDetailDialogComponent task subscriptions', () => {
   }
 
   async function settleViewport(
-    fixture: ReturnType<typeof TestBed.createComponent<UploadDetailDialogComponent>>,
+    fixture: ReturnType<
+      typeof TestBed.createComponent<UploadDetailDialogComponent>
+    >,
   ) {
     fixture.detectChanges();
     await fixture.whenStable();

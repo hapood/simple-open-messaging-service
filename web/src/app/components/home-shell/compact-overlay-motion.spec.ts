@@ -150,24 +150,25 @@ describe('compact overlay RAF motion', () => {
     expect(state().progress).toBe(1);
   });
 
-  it('snaps both open and closing animations on any layout change without a leaked freeze', () => {
+  it('finishes a slide that started on compact, then rests for the new layout', () => {
     for (const open of [true, false]) {
       const { motion, clock, state } = setup();
       motion.update('compact', !open);
       motion.update('compact', open);
       clock.advance(60);
-      const stale = [...clock.callbacks.values()][0];
+      const progress = state().progress;
       motion.update('medium', open);
+      expect(state().progress).toBe(progress);
+      expect(state().compact).toBe(true);
+      expect(state().freezes).toBe(0);
+      expect(clock.callbacks.size).toBe(1);
+      clock.advance(400);
       expect(state()).toEqual({
         progress: open ? 1 : 0,
         compact: false,
         visible: false,
         freezes: 0,
       });
-      stale(500);
-      expect(state().compact).toBe(false);
-      expect(clock.callbacks.size).toBe(0);
-      motion.update('compact', open);
       expect(clock.callbacks.size).toBe(0);
     }
   });

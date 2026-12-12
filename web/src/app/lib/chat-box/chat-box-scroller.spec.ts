@@ -23,7 +23,8 @@ import {
 import { defer, Subscription } from 'rxjs';
 
 function createKernel<T>(
-  opts: Omit<CbOptions<T>, 'source' | 'initOpts'> & {
+  opts: Omit<CbOptions<T>, 'source' | 'initOpts' | 'isActive'> & {
+    isActive?: () => boolean;
     source: CbSource<T>;
     initOpts?: { chatId?: number };
   },
@@ -31,7 +32,11 @@ function createKernel<T>(
   const { source, initOpts, ...rest } = opts;
   let completion: Subscription | undefined;
   let finish: ((found: boolean) => void) | undefined;
-  const kernel = new ChatBoxScroller<T>({
+  const kernel = new ChatBoxScroller<T>({ isActive: () => true,
+    onScroll: () => {},
+    onViewportPaint: () => {},
+    onFullyVisibleEnter: () => {},
+    onItemMounted: () => {},
     ...rest,
     onWindowJump:
       rest.onWindowJump ??
@@ -696,10 +701,78 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     expect(viewport.scrollTop).toBe(240);
   });
 
+  it('loads while idle and coalesces viewport changes until reactivation', async () => {
+    const { hooks } = controllableHooks();
+    const height = mutableVh(viewport, 600);
+    let active = false;
+    scroller = createKernel({ viewport, content, hooks, source: fakeSource(20), isActive: () => active });
+    await scroller.openWindow({ kind: 'latest' });
+    expect(scroller.getInfo().mounted).toBeGreaterThan(0);
+    const before = scroller.visitMountedGeometry(() => {});
+    height.set(500);
+    scroller.viewportChanged();
+    height.set(400);
+    scroller.viewportChanged();
+    scroller.flushViewportResize();
+    expect(scroller.visitMountedGeometry(() => {}).viewportHeight).toBe(before.viewportHeight);
+    active = true;
+    scroller.activeChanged();
+    expect(scroller.visitMountedGeometry(() => {}).viewportHeight).toBe(400);
+    const offset = viewport.scrollTop;
+    active = true;
+    scroller.activeChanged();
+    expect(viewport.scrollTop).toBe(offset);
+  });
+
+  it('retains mounted demand while idle and stages its result until activation', async () => {
+    const { hooks } = controllableHooks();
+    const delivery = new Subject<CbDemandResult<number>>();
+    const source = fakeSource(3);
+    source.requestNewer = vi.fn(() => delivery);
+    let active = true;
+    scroller = createKernel({ viewport, content, hooks, source, isActive: () => active });
+    await scroller.openWindow({ kind: 'latest' });
+    expect(delivery.observed).toBe(true);
+    active = false;
+    scroller.activeChanged();
+    expect(delivery.observed).toBe(true);
+    delivery.next({ kind: 'items', items: [{ id: 3, data: 3, boundary: 'newest' }] });
+    expect(scroller.getMountedGeometry(3)).toBeNull();
+    active = true;
+    scroller.activeChanged();
+    await vi.waitFor(() => expect(scroller!.getMountedGeometry(3)).not.toBeNull());
+    scroller.unbind();
+    expect(delivery.observed).toBe(false);
+  });
+
+  it('replaces windows without destroying the source and cancels truly unmounted consumers', async () => {
+    const { hooks } = controllableHooks();
+    const delivery = new Subject<CbDemandResult<number>>();
+    const source = fakeSource(3);
+    const dispose = vi.spyOn(source, 'destroy');
+    source.requestNewer = () => delivery;
+    let active = true;
+    scroller = createKernel({ viewport, content, hooks, source, isActive: () => active });
+    await scroller.openWindow({ kind: 'latest' });
+    expect(delivery.observed).toBe(true);
+    const old = scroller.getMountedGeometry(0)!.el;
+    active = false;
+    scroller.activeChanged();
+    await scroller.openWindow({ kind: 'latest' });
+    expect(delivery.observed).toBe(false);
+    expect(dispose).not.toHaveBeenCalled();
+    expect(old.isConnected).toBe(false);
+    expect(scroller.getInfo().mounted).toBe(3);
+    scroller.unbind();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
   it('prepares without a source and reuses infrastructure across bindings', async () => {
     const { hooks } = controllableHooks();
     const onScroll = vi.fn();
-    scroller = new ChatBoxScroller({ viewport, content, hooks, onScroll });
+    scroller = new ChatBoxScroller({ isActive: () => true, viewport, content, hooks, onScroll,
+      config: {}, onWindowJump: () => Promise.resolve(false), onViewportPaint: () => {},
+      onFullyVisibleEnter: () => {}, onItemMounted: () => {} });
     expect(scroller.lifecycleState).toBe('ready');
     await scroller.openWindow({ kind: 'latest' });
     viewport.dispatchEvent(new Event('scroll'));
@@ -726,7 +799,12 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     scroller.bind(fakeSource(2));
     await scroller.openWindow({ kind: 'latest' });
     expect(scroller.getInfo().mounted).toBe(2);
+    const balance = vi.spyOn(scroller as any, 'balance');
+    scroller.refresh();
+    await vi.waitFor(() => expect(balance).toHaveBeenCalled());
     scroller.destroy();
+    scroller.refresh();
+    expect((scroller as any).layoutDestroyed).toBe(true);
     expect(scroller.lifecycleState).toBe('destroyed');
     expect(() => scroller!.bind(fakeSource(1))).toThrow('disposed');
   });
@@ -749,7 +827,7 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       const removeListener = vi.spyOn(viewport, 'removeEventListener');
       scroller = createKernel({ viewport, content, hooks, source, onScroll });
       await scroller.openWindow({ kind: 'latest' });
-      scroller.scheduleLayoutRemeasure();
+      scroller.viewportChanged();
       viewport.scrollTop = 123;
       content.style.transform = 'translateY(17.5px)';
       (scroller as any).translateY = 17.5;
@@ -763,7 +841,7 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       expect(removeListener).toHaveBeenCalledWith('scroll', expect.any(Function));
       expect((scroller as any).layoutSettleTimer).toBeUndefined();
       expect((scroller as any).arrivalWindowTimer).toBeNull();
-      expect((scroller as any).scheduler).toBeNull();
+      expect((scroller as any).balanceDirty).toBe(false);
       expect(viewport.scrollTop).toBe(123);
       expect(content.style.transform).toBe('translateY(17.5px)');
       for (const row of rows) {
@@ -805,7 +883,9 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
         new Promise((resolve) => {
           complete = resolve;
         });
-      scroller = new ChatBoxScroller({ viewport, content, hooks });
+      scroller = new ChatBoxScroller({ isActive: () => true, viewport, content, hooks,
+        config: {}, onWindowJump: () => Promise.resolve(false), onScroll: () => {},
+        onViewportPaint: () => {}, onFullyVisibleEnter: () => {}, onItemMounted: () => {} });
       scroller.bind(oldSource);
       const oldInit = scroller.openWindow(
         around
@@ -1833,10 +1913,10 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     const before = viewport.scrollTop;
     vi.useFakeTimers();
     try {
-      scroller.scheduleLayoutRemeasure();
+      scroller.viewportChanged();
       setHeight(90, 140);
       await vi.advanceTimersByTimeAsync(150);
-      scroller.scheduleLayoutRemeasure();
+      scroller.viewportChanged();
       const demand = vi.spyOn(source, 'requestOlder');
       (scroller as unknown as { startOlderDemand(): void }).startOlderDemand();
       expect(demand).not.toHaveBeenCalled();
@@ -1868,7 +1948,7 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
     scroller = createKernel({ viewport, content, hooks, source: fakeSource(100) });
     await scroller.openWindow({ kind: 'latest' });
     viewport.scrollTop = 5000;
-    scroller.scheduleLayoutRemeasure();
+    scroller.viewportChanged();
     setHeight(40, 160);
     scroller.mutateItem(60, item => ({ ...item }));
     expect(scroller.getMountedGeometry(40)!.height).toBe(160);
@@ -2241,8 +2321,7 @@ describe('ChatBoxScroller (manual anchor · array index)', () => {
       onViewportPaint: paint,
     });
     await scroller.openWindow({ kind: 'latest' });
-    const scheduler = (scroller as unknown as { scheduler: { enterResizing(): void } }).scheduler;
-    scheduler.enterResizing();
+    scroller.viewportChanged();
     paint.mockClear();
     viewport.scrollTop = 500;
     viewport.dispatchEvent(new Event('scroll'));

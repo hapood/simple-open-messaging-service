@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
-import { PopupType, RouteService } from './route.service';
+import { PopupType } from './dialog-contracts';
+import { DialogService } from './dialog.service';
 import {
   ExternalLinkService,
   externalLinkPolicy,
@@ -26,7 +27,7 @@ describe('external link navigation policy', () => {
   it('requires an affirmative dialog result before invoking an external handler', async () => {
     const popupDlg = vi.fn();
     TestBed.configureTestingModule({
-      providers: [{ provide: RouteService, useValue: { popupDlg } }],
+      providers: [{ provide: DialogService, useValue: { popupDlg } }],
     });
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     try {
@@ -49,7 +50,7 @@ describe('external link navigation policy', () => {
         expect.any(Function),
       );
       const onResult = popupDlg.mock.calls[0][2] as (
-        result: import('./route.service').ConfirmDialogResult | undefined,
+        result: import('./dialog-contracts').ConfirmDialogResult | undefined,
       ) => void;
       onResult({ action: 'secondary' });
       onResult(undefined);

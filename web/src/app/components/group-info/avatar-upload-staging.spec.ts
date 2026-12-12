@@ -1,21 +1,24 @@
+import { HttpClient } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { HttpClient } from '@angular/common/http';
 import { TranslocoService } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
-import { GroupInfoComponent } from './group-info.component';
-import { NewGroupComponent } from '../new-group/new-group.component';
-import { GroupService } from '../../services/group.service';
-import { ConversationListService } from '../../services/conversation-list.service';
-import { RouteService, PopupType } from '../../services/route.service';
-import { NavStateMachineService } from '../../services/nav-state.service';
-import { MemberProfileRepository } from '../../services/member-profile-store.service';
-import { UserService } from '../../services/user.service';
-import { ToastService } from '../../services/toast.service';
 import { ContactCardShareService } from '../../services/contact-card-share.service';
-import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
-import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
+import { ConversationListService } from '../../services/conversation-list.service';
+import { PopupType } from '../../services/dialog-contracts';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogService } from '../../services/dialog.service';
+import { GroupService } from '../../services/group.service';
+import { MemberProfileRepository } from '../../services/member-profile-store.service';
 import { createGroupConversation } from '../../services/model';
+import { NavStateMachineService } from '../../services/nav-state.service';
+import { PanelDialogController } from '../../services/panel-dialog.service';
+import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
+import { ToastService } from '../../services/toast.service';
+import { UserService } from '../../services/user.service';
+import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
+import { NewGroupComponent } from '../new-group/new-group.component';
+import { GroupInfoComponent } from './group-info.component';
 
 type UploadResponse = { code: number; data?: { avatar: string } };
 
@@ -49,6 +52,8 @@ describe.each(['new', 'existing'] as const)(
       updateGroup = vi.fn(() => of({ code: 0 }));
       TestBed.configureTestingModule({
         providers: [
+          { provide: PanelDialogController, useValue: { threadId: 7 } },
+          { provide: DIALOG_REF, useValue: { close: vi.fn() } },
           ...[
             NavStateMachineService,
             UserService,
@@ -88,9 +93,8 @@ describe.each(['new', 'existing'] as const)(
             },
           },
           {
-            provide: RouteService,
+            provide: DialogService,
             useValue: {
-              closeDlg: vi.fn(),
               popupDlg: vi.fn(
                 (
                   _type: PopupType,

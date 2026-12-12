@@ -1,24 +1,27 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   inject,
-  ChangeDetectionStrategy,
 } from '@angular/core';
-import { TranslocoPipe } from '@jsverse/transloco';
 import { MatButtonModule } from '@angular/material/button';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
-import { LoginComponent } from '../../components/login/login.component';
+import { TranslocoPipe } from '@jsverse/transloco';
 import { AuthBrandComponent } from '../../components/auth-brand/auth-brand.component';
 import { AuthToolbarComponent } from '../../components/auth-toolbar/auth-toolbar.component';
 import { BrandLogoComponent } from '../../components/brand-logo/brand-logo.component';
 import {
-  IconComponent,
   AppIconType,
+  IconComponent,
 } from '../../components/icon/icon.component';
-import { RouteService, RoutePage } from '../../services/route.service';
+import { LoginComponent } from '../../components/login/login.component';
+import { AuthViewportDirective } from '../../directives/auth-viewport.directive';
+import {
+  AppNavigationService,
+  RoutePage,
+} from '../../services/app-navigation.service';
 import { ConfigService } from '../../services/config.service';
 import { apiOrigin, apiOriginSecondary, isTauri } from '../../services/runtime';
-import { AuthViewportDirective } from '../../directives/auth-viewport.directive';
 import { ServerConfigDialogService } from '../../services/server-config-dialog.service';
 
 @Component({
@@ -103,7 +106,7 @@ export class LoginPageComponent {
       (this.availableMethods().length > 0 || this.configFailed()),
   );
 
-  constructor(private routeService: RouteService) {
+  constructor(private routeService: AppNavigationService) {
     void this.config.ensureLoaded();
   }
 

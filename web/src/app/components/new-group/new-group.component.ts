@@ -1,31 +1,33 @@
-import {
-  Component,
-  signal,
-  inject,
-  ChangeDetectionStrategy,
-  OnDestroy,
-} from '@angular/core';
 import { HttpClient } from '@angular/common/http';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  inject,
+  OnDestroy,
+  signal,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { RouteService, PopupType } from '../../services/route.service';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
-import { GroupService } from '../../services/group.service';
-import { ConversationListService } from '../../services/conversation-list.service';
-import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.component';
-import { UserAvatarType } from '../user-avatar/model';
-import { FitDialogDirective } from '../../directives/fit-dialog.directive';
-import { apiPrefix } from '../../services/constants';
+import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { finalize, type Subscription } from 'rxjs';
-import { translateBizResult } from '../../services/biz-code';
-import { ToastService } from '../../services/toast.service';
-import { PageHeaderComponent } from '../page-header/page-header.component';
+import { FitDialogDirective } from '../../directives/fit-dialog.directive';
 import {
   limitUnicodeCodePoints,
   unicodeCodePointLength,
 } from '../../lib/unicode-text';
+import { translateBizResult } from '../../services/biz-code';
+import { apiPrefix } from '../../services/constants';
+import { ConversationListService } from '../../services/conversation-list.service';
+import { PopupType } from '../../services/dialog-contracts';
+import { DIALOG_REF, DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogService } from '../../services/dialog.service';
+import { GroupService } from '../../services/group.service';
+import { ToastService } from '../../services/toast.service';
+import { PageHeaderComponent } from '../page-header/page-header.component';
+import { UserAvatarType } from '../user-avatar/model';
+import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.component';
 
 /**
  * New-group dialog for entering the group's name, avatar, and optional description.
@@ -47,7 +49,13 @@ import {
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './new-group.component.scss',
 })
-export class NewGroupComponent implements OnDestroy {
+export class NewGroupComponent implements OnDestroy, DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void {
+    this.dialogRef.close();
+  }
+
   readonly fitOpts = { settleMs: 600, minHeight: 360 } as const;
   readonly UserAvatarType = UserAvatarType;
   readonly NAME_MAX = 31;
@@ -70,7 +78,7 @@ export class NewGroupComponent implements OnDestroy {
   /** Optional group description. */
   readonly description = signal('');
 
-  private readonly routeService = inject(RouteService);
+  private readonly routeService = inject(DialogService);
   private readonly groupService = inject(GroupService);
   private readonly http = inject(HttpClient);
   private readonly transloco = inject(TranslocoService);
@@ -98,7 +106,7 @@ export class NewGroupComponent implements OnDestroy {
   /** Close the dialog unless a create request is in flight. */
   onBack() {
     if (this.submitting()) return;
-    this.routeService.closeDlg();
+    this.dialogRef.close();
   }
 
   /** Pick a group photo via the cropper, preview it locally, and stage the uploaded write value. */
@@ -120,10 +128,10 @@ export class NewGroupComponent implements OnDestroy {
     const fd = new FormData();
     fd.append('file', file);
     this.avatarUpload = this.http
-      .post<{ code: number; data?: { avatar: string } }>(
-        `${apiPrefix()}/upload/avatar`,
-        fd,
-      )
+      .post<{
+        code: number;
+        data?: { avatar: string };
+      }>(`${apiPrefix()}/upload/avatar`, fd)
       .subscribe({
         next: (res) => {
           if (res?.code === 0 && res.data?.avatar)
@@ -175,8 +183,9 @@ export class NewGroupComponent implements OnDestroy {
       .subscribe({
         next: (res) => {
           if (res.code === 0 && res.data) {
-            void this.convList.refreshAfterMutation();
-            this.routeService.closeDlg({ groupId: res.data.groupId });
+            // TODO: Observe the created conversation through committed server feed;
+            // response acceptance must not reconnect the global transport.
+            this.dialogRef.close({ groupId: res.data.groupId });
           } else {
             this.toast.warn(translateBizResult(res, this.transloco));
           }

@@ -224,18 +224,6 @@ export type GroupConversationItem = Extract<
   { type: 'GROUP' }
 >;
 
-/** Only fields explicitly supplied by a local operation may be persisted.
- * Server feed coordinates and group/profile content are not writable here. */
-export interface LocalThreadPatch {
-  muted?: boolean;
-  pinned?: boolean;
-  pinnedAt?: number | null;
-  blocked?: boolean;
-  conversationState?: 'ACTIVE' | 'READ_ONLY';
-  announcementReadFeedId?: number;
-  joinRequestReadFeedId?: number;
-}
-
 /** Display and group-state patches keep their ownership boundaries explicit. */
 export interface GroupThreadPatch {
   profile?: Partial<ThreadProfileSlot>;

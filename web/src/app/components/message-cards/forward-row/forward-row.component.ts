@@ -2,24 +2,30 @@ import {
   Component,
   computed,
   input,
+  inject,
   output,
   ChangeDetectionStrategy,
 } from '@angular/core';
+import { MessageEntryDirective } from '../message-entry.directive';
+import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chat-box-scroller';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { AvatarComponent } from '../../user-avatar/avatar.component';
 import type { AvatarView } from '../../user-avatar/avatar-view';
 import { messageSenderPresentation } from '../message-sender';
 import type { ForwardMessageItem } from '../chat-item';
-import { DateRowComponent } from '../date-row/date-row.component';
 import { QuoteBlockComponent } from '../quote-block/quote-block.component';
 import type { HistoryAnchor } from '../../../services/history-anchor';
 import { parseForwardCard } from './forward-card';
 
 @Component({
   selector: 'app-msg-forward-row',
+  host: { '[attr.data-render-id]': 'entry().renderId' },
   standalone: true,
+  hostDirectives: [{
+    directive: MessageEntryDirective,
+    inputs: ['tombs', 'bindingSignal'],
+  }],
   imports: [
-    DateRowComponent,
     AvatarComponent,
     TranslocoPipe,
     QuoteBlockComponent,
@@ -29,12 +35,30 @@ import { parseForwardCard } from './forward-card';
   styleUrl: './forward-row.component.scss',
 })
 export class ForwardRowComponent {
+  readonly entry = input.required<MessageEntry>();
+  readonly selectionMode = input(false);
+  readonly selected = computed(() => this.entry().selections.has(this.data().msgId));
+  readonly entryChange = output<EntryChange>();
+  private readonly tombSubscription = inject(MessageEntryDirective);
+  private deleted = false;
+
+  constructor() {
+    // TODO: Consume preview-target tombs/updates separately and report fresh previewData
+    // through replace; a preview tomb must never remove this referring message.
+    this.tombSubscription.tomb.subscribe((seqs) => {
+      const entry = this.entry();
+      if (this.deleted || !seqs.has(this.data().msgId)) return;
+      // The card owns no transport; nested view resources end with its removal.
+      this.deleted = true;
+      this.entryChange.emit({ kind: 'remove', renderId: entry.renderId });
+    });
+  }
+
   readonly senderView = input<AvatarView>();
   readonly data = input.required<ForwardMessageItem>();
   readonly quoteJump = output<HistoryAnchor>();
   readonly isShowHead = input(false);
   readonly isGroupStart = input(false);
-  readonly showDate = input(false);
 
   readonly sender = messageSenderPresentation(
     this.data,

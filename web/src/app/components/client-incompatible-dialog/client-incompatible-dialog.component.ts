@@ -1,8 +1,9 @@
-import { Component, ChangeDetectionStrategy, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy,Component,inject,input } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { RouteService } from '../../services/route.service';
-import { IconComponent, AppIconType } from '../icon/icon.component';
+import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+
+import { AppIconType,IconComponent } from '../icon/icon.component';
 
 /**
  * Once-per-launch, non-blocking notice reserved for future client API incompatibility checks.
@@ -97,8 +98,11 @@ import { IconComponent, AppIconType } from '../icon/icon.component';
     }
   `],
 })
-export class ClientIncompatibleDialogComponent {
-  private readonly routeService = inject(RouteService);
+export class ClientIncompatibleDialogComponent implements DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void { /* This notice requires explicit acknowledgement. */ }
+
 
   /** Exposed so the template can reference the fixed warning glyph (`AppIconType.REPORT`). */
   protected readonly AppIconType = AppIconType;
@@ -106,6 +110,6 @@ export class ClientIncompatibleDialogComponent {
   readonly serverVersion = input.required<string>();
 
   acknowledge(): void {
-    this.routeService.closeDlg(undefined);
+    this.dialogRef.close(undefined);
   }
 }

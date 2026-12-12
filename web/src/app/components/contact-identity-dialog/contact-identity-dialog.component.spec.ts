@@ -3,16 +3,18 @@ import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { provideTransloco } from '@jsverse/transloco';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
+import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
+import { PopupType } from '../../services/dialog-contracts';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogService } from '../../services/dialog.service';
+import { LocalDomainService } from '../../services/local-domain.service';
+import { NavStateMachineService } from '../../services/nav-state.service';
+import { UserService } from '../../services/user.service';
+import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import {
   ContactIdentityDialogComponent,
   type ContactIdentityDialogData,
 } from './contact-identity-dialog.component';
-import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
-import { RouteService, PopupType } from '../../services/route.service';
-import { NavStateMachineService } from '../../services/nav-state.service';
-import { UserService } from '../../services/user.service';
-import { LocalDomainService } from '../../services/local-domain.service';
-import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
 
 @Component({ selector: 'app-demand-avatar', template: '' })
 class DemandAvatarStub {
@@ -57,7 +59,8 @@ describe('ContactIdentityDialog rendering and existing navigation', () => {
           config: { availableLangs: ['en'], defaultLang: 'en' },
           loader: InlineTranslocoLoader,
         }),
-        { provide: RouteService, useValue: { popupDlg, closeDlg: vi.fn() } },
+        { provide: DialogService, useValue: { popupDlg } },
+        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
         { provide: NavStateMachineService, useValue: { openChat } },
         {
           provide: LocalDomainService,

@@ -1,16 +1,17 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   inject,
   OnInit,
   signal,
-  ChangeDetectionStrategy,
 } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
-import { MatListModule } from '@angular/material/list';
 import { MatCardModule } from '@angular/material/card';
+import { MatListModule } from '@angular/material/list';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
+import { PopupType } from '../../services/dialog-contracts';
+import { DialogService } from '../../services/dialog.service';
 import { LocalDataManagementService } from '../../services/local-data-management.service';
-import { PopupType, RouteService } from '../../services/route.service';
 import { ToastService } from '../../services/toast.service';
 import { AppIconType } from '../icon/model';
 
@@ -79,7 +80,7 @@ import { AppIconType } from '../icon/model';
   styleUrl: './sub-page.scss',
 })
 export class SettingsDataComponent implements OnInit {
-  private readonly route = inject(RouteService);
+  private readonly route = inject(DialogService);
   private readonly localData = inject(LocalDataManagementService);
   private readonly toast = inject(ToastService);
   private readonly transloco = inject(TranslocoService);

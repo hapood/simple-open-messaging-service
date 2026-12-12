@@ -1,25 +1,26 @@
 import {
-  ChangeDetectionStrategy,
-  Component,
-  Injectable,
-  OnDestroy,
-  inject,
-  signal,
+ChangeDetectionStrategy,
+Component,
+Injectable,
+OnDestroy,
+inject,
+signal,
 } from '@angular/core';
 import { BehaviorSubject } from 'rxjs';
 import { UploadDetailDialogComponent } from '../app/components/upload-detail-dialog/upload-detail-dialog.component';
 import {
-  BrowserSendFiles,
-  SendAttachmentUnavailableError,
+BrowserSendFiles,
+SendAttachmentUnavailableError,
 } from '../app/services/browser-send-files.service';
+import { DIALOG_REF } from '../app/services/dialog-lifecycle';
 import {
-  MediaTransferService,
-  type UploadTaskEvent,
+MediaTransferService,
+type UploadTaskEvent,
 } from '../app/services/media-transfer.service';
-import { RouteService } from '../app/services/route.service';
+
+import type { StoredSendFile } from '../app/services/send-outbox-storage';
 import { SendingTaskPresentation } from '../app/services/sending-task-presentation.service';
 import type { SendingTask } from '../app/services/thread-send-outbox.service';
-import type { StoredSendFile } from '../app/services/send-outbox-storage';
 
 const previewImage = new File(
   [
@@ -147,10 +148,10 @@ const textTask: SendingTask = {
       },
     },
     {
-      provide: RouteService,
+      provide: DIALOG_REF,
       useFactory: () => {
         const preview = inject(TransferPreviewInputs);
-        return { closeDlg: () => preview.action.set('close') };
+        return { close: () => preview.action.set('close') };
       },
     },
   ],

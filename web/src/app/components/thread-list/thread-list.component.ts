@@ -1,45 +1,47 @@
-import { AsyncPipe } from '@angular/common';
 import {
   CdkFixedSizeVirtualScroll,
   CdkVirtualForOf,
   CdkVirtualScrollViewport,
 } from '@angular/cdk/scrolling';
-import { NamespaceDomainPipe } from '../../pipes/namespace-domain.pipe';
+import { AsyncPipe } from '@angular/common';
 import {
-  Component,
-  input,
-  computed,
-  EventEmitter,
-  Output,
-  inject,
-  OnInit,
   afterRenderEffect,
+  ChangeDetectionStrategy,
+  Component,
+  computed,
   effect,
+  EventEmitter,
+  inject,
+  input,
+  OnInit,
+  Output,
   signal,
+  untracked,
   viewChild,
   viewChildren,
-  untracked,
-  ChangeDetectionStrategy,
 } from '@angular/core';
-import { TranslocoService, TranslocoPipe } from '@jsverse/transloco';
-import { RouteService, PopupType } from '../../services/route.service';
+import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
+import { NamespaceDomainPipe } from '../../pipes/namespace-domain.pipe';
+import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
 import {
   ConversationListService,
   ConversationLoadStatus,
 } from '../../services/conversation-list.service';
-import { previewPresentation } from './preview-presentation';
+import { ChatboxActivationService } from '../../services/chatbox-activation.service';
+import { PopupType } from '../../services/dialog-contracts';
+import { DialogService } from '../../services/dialog.service';
+import { LanguageService } from '../../services/language.service';
 import { ConversationItem, displayThreadName } from '../../services/model';
-import { UserAvatarType } from '../user-avatar/model';
-import {
-  conversationAvatarType,
-  conversationAvatarAccount,
-  conversationAvatarNamespaceId,
-} from '../user-avatar/conversation-avatar.util';
-import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
 import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
 import { EmptyStateComponent } from '../empty-state/empty-state.component';
-import { LanguageService } from '../../services/language.service';
 import { formatListTime } from '../message-cards/date-format';
+import {
+  conversationAvatarAccount,
+  conversationAvatarNamespaceId,
+  conversationAvatarType,
+} from '../user-avatar/conversation-avatar.util';
+import { UserAvatarType } from '../user-avatar/model';
+import { previewPresentation } from './preview-presentation';
 import { ThreadListItemComponent } from './thread-list-item.component';
 
 import { ComposerDraftService } from '../../services/composer-draft.service';
@@ -74,7 +76,7 @@ export class ThreadListComponent implements OnInit {
   /** local name search; '' = no filter. */
   readonly searchText = input('');
 
-  private readonly routeService = inject(RouteService);
+  private readonly routeService = inject(DialogService);
   private readonly convList = inject(ConversationListService);
 
   private readonly transloco = inject(TranslocoService);
@@ -244,7 +246,7 @@ export class ThreadListComponent implements OnInit {
   readonly items = this.convList.items;
   readonly status = this.convList.status;
   readonly errorMsg = this.convList.error;
-  readonly activeThreadId = this.convList.activeThreadId;
+  readonly activeThreadId = inject(ChatboxActivationService).activeThreadId;
   /** exposes the enum to the template's @switch */
   readonly LoadStatus: typeof ConversationLoadStatus = ConversationLoadStatus;
 

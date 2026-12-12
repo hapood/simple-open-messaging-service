@@ -36,8 +36,9 @@ export class ExternalLinkService {
       return;
     }
     // Defer loading the dialog registry: it imports message components, which use this service.
-    const { RouteService, PopupType } = await import('./route.service');
-    this.injector.get(RouteService).popupDlg(
+    const { DialogService } = await import('./dialog.service');
+    const { PopupType } = await import('./dialog-contracts');
+    this.injector.get(DialogService).popupDlg(
       PopupType.CONFIRM,
       {
         icon: AppIconType.OPEN_IN_NEW,

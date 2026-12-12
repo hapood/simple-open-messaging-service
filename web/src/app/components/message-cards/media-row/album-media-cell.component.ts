@@ -21,7 +21,7 @@ import { formatDuration } from '../file-meta.util';
 import { AudioPlayerComponent } from '../audio-player/audio-player.component';
 import { MediaDownloadOverlayComponent } from './media-download-overlay.component';
 import { MediaThumbnailComponent } from './media-thumbnail.component';
-import { onCbItemPredestory } from '../../../lib/chat-box/cb-item-activity';
+import { DestroyRef } from '@angular/core';
 
 const KIND_ICONS = {
   image: 'image',
@@ -75,6 +75,7 @@ const PENDING: MediaFileProgress = {
         @case ('audio') {
           @if (audioPlayback()) {
             <app-audio-player
+              [messageSeq]="media().msgId"
               [src]="media().src"
               [duration]="resource.duration"
               [time]="time()"
@@ -232,13 +233,13 @@ export class AlbumMediaCellComponent {
       };
       frame = requestAnimationFrame(tick);
     });
-    onCbItemPredestory(() => {
+    inject(DestroyRef).onDestroy(() => {
       geometry.destroy();
       cancel();
       for (const animation of host.getAnimations()) animation.cancel();
       preference.removeEventListener('change', settle);
     });
-    const observation = effect((onCleanup) => {
+    effect((onCleanup) => {
       const media = this.media();
       this.state.set(PENDING);
       const subscription = this.files.observe(media).subscribe({
@@ -253,6 +254,5 @@ export class AlbumMediaCellComponent {
       });
       onCleanup(() => subscription.unsubscribe());
     });
-    onCbItemPredestory(() => observation.destroy());
   }
 }

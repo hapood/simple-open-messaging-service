@@ -1,7 +1,6 @@
 import {
   Component,
   EventEmitter,
-  input,
   Output,
   signal,
   viewChild,
@@ -11,8 +10,6 @@ import { TranslocoPipe } from '@jsverse/transloco';
 import { ThreadListComponent } from '../../thread-list/thread-list.component';
 import { ConversationItem } from '../../../services/model';
 import { ThreadSearchInputComponent } from '../../thread-search-input/thread-search-input.component';
-import { CallBannerComponent } from '../../call-banner/call-banner.component';
-
 /**
  * Conversation pane: search + the shared thread list.
  */
@@ -22,13 +19,9 @@ import { CallBannerComponent } from '../../call-banner/call-banner.component';
     ThreadListComponent,
     TranslocoPipe,
     ThreadSearchInputComponent,
-    CallBannerComponent,
   ],
   template: `
     <div class="chat-list-pane">
-      @if (showCallBanner()) {
-        <app-call-banner />
-      }
       <app-thread-search-input
         [value]="searchText()"
         [placeholder]="'chat.searchPlaceholder' | transloco"
@@ -69,7 +62,6 @@ import { CallBannerComponent } from '../../call-banner/call-banner.component';
   ],
 })
 export class ChatListPaneComponent {
-  readonly showCallBanner = input(false);
   readonly searchText = signal('');
   readonly threadListCmp = viewChild(ThreadListComponent);
 

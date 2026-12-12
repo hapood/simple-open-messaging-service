@@ -71,10 +71,6 @@ export class MsgService {
     return this.http.post(`${apiPrefix()}/add-user`, params);
   }
 
-  addFriend(account: string) {
-    return this.http.post(`${apiPrefix()}/add-friend`, { account });
-  }
-
   /** Execute the original non-media request without reconstructing it from a display card. */
   sendIntent(task: {
     clientMessageId: string;

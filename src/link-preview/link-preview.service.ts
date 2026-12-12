@@ -102,6 +102,11 @@ export class LinkPreviewService {
     );
   }
 
+  // TODO: Separate follow-up: stage generated preview assets in temporary storage
+  // and promote them to CAS when publishing a message, instead of publishing CAS
+  // assets during generation. Define authenticated preview serving, expiry cleanup,
+  // publication failure/retry and retained-generation reuse before changing storage.
+  // Current behavior intentionally remains generation-time CAS publication.
   private async runGeneration(
     id: string,
     rawUrl: string,

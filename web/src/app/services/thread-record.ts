@@ -4,7 +4,6 @@ import type { LocalThreadAttention } from '../../../../shared/thread-attention';
 import type {
   ConversationItem,
   GroupMetaSlot,
-  LocalThreadPatch,
 } from './model';
 
 /** Complete durable local thread state, not a wire snapshot or a UI item.
@@ -35,34 +34,6 @@ export interface LocalThreadState {
   muted: boolean;
   pinned: boolean;
   pinnedAt: number | null;
-}
-
-/** Apply only operation-supplied fields to the latest row in the write transaction. */
-export function applyLocalThreadPatch(
-  row: LocalThreadState,
-  patch: LocalThreadPatch,
-): LocalThreadState {
-  const next = { ...row };
-  if (patch.muted !== undefined) next.muted = patch.muted;
-  if (patch.pinned !== undefined) next.pinned = patch.pinned;
-  if (patch.pinnedAt !== undefined) next.pinnedAt = patch.pinnedAt;
-  if (patch.blocked !== undefined) next.blocked = patch.blocked;
-  if (patch.conversationState !== undefined)
-    next.conversationState = patch.conversationState;
-  if (patch.announcementReadFeedId !== undefined)
-    next.announcementReadFeedId = Math.max(
-      row.announcementReadFeedId,
-      patch.announcementReadFeedId,
-    );
-  if (
-    patch.joinRequestReadFeedId !== undefined &&
-    row.joinRequestReadFeedId >= 0
-  )
-    next.joinRequestReadFeedId = Math.min(
-      row.joinRequestEndFeedId,
-      Math.max(row.joinRequestReadFeedId, patch.joinRequestReadFeedId),
-    );
-  return next;
 }
 
 /** Dedicated group_meta row mirrored by GroupMetaSlot. */

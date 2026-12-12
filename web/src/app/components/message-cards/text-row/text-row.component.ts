@@ -8,7 +8,8 @@ import {
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { TextMessageItem } from '../chat-item';
-import { DateRowComponent } from '../date-row/date-row.component';
+import { MessageEntryDirective } from '../message-entry.directive';
+import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chat-box-scroller';
 import { AvatarComponent } from '../../user-avatar/avatar.component';
 import type { AvatarView } from '../../user-avatar/avatar-view';
 import { messageSenderPresentation } from '../message-sender';
@@ -24,14 +25,17 @@ import type { HistoryAnchor } from '../../../services/history-anchor';
  * by the isShowHead/isGroupStart inputs and finalized in one pass at render time. Shared visual rules live in
  * _row-base.scss (@use).
  *
- * showDate: the createItem factory passes a per-day show/hide flag (the date label text itself is computed by
- * DateRowComponent from the timestamp + active language); when true, a date pill renders at the top.
+ * Dates are independent Entries; this row never embeds a date separator.
  */
 @Component({
   selector: 'app-msg-text-row',
+  host: { '[attr.data-render-id]': 'entry().renderId' },
   standalone: true,
+  hostDirectives: [{
+    directive: MessageEntryDirective,
+    inputs: ['tombs', 'bindingSignal'],
+  }],
   imports: [
-    DateRowComponent,
     AvatarComponent,
     TranslocoPipe,
     QuoteBlockComponent,
@@ -41,6 +45,25 @@ import type { HistoryAnchor } from '../../../services/history-anchor';
   styleUrl: './text-row.component.scss',
 })
 export class TextRowComponent {
+  readonly entry = input.required<MessageEntry>();
+  readonly selectionMode = input(false);
+  readonly selected = computed(() => this.entry().selections.has(this.data().msgId));
+  readonly entryChange = output<EntryChange>();
+  private readonly tombSubscription = inject(MessageEntryDirective);
+  private deleted = false;
+
+  constructor() {
+    // TODO: Consume preview-target tombs/updates separately and report fresh previewData
+    // through replace; a preview tomb must never remove this referring message.
+    this.tombSubscription.tomb.subscribe((seqs) => {
+      const entry = this.entry();
+      if (this.deleted || !seqs.has(this.data().msgId)) return;
+      // No component-owned request or media resource survives this text message.
+      this.deleted = true;
+      this.entryChange.emit({ kind: 'remove', renderId: entry.renderId });
+    });
+  }
+
   private readonly linkCards = inject(LinkCardService);
   private readonly externalLinks = inject(ExternalLinkService);
   readonly senderView = input<AvatarView>();
@@ -50,7 +73,6 @@ export class TextRowComponent {
   /** New group head on a sender change (inter-group padding-top). */
   readonly isGroupStart = input(false);
   /** Whether a date-separator pill should render above this row (it is the first message of its day). */
-  readonly showDate = input<boolean>(false);
 
   readonly sender = messageSenderPresentation(
     this.data,
@@ -85,6 +107,8 @@ export class TextRowComponent {
   async openLink(event: MouseEvent): Promise<void> {
     event.preventDefault();
     event.stopPropagation();
+    if (this.tombSubscription.bindingSignal().aborted ||
+        this.deleted) return;
     const card = this.linkCard();
     if (card) await this.externalLinks.open(card.url);
   }

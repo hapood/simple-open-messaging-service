@@ -1,35 +1,38 @@
+import { AsyncPipe } from '@angular/common';
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   effect,
   inject,
   signal,
   untracked,
-  ChangeDetectionStrategy,
 } from '@angular/core';
+import { MatButtonModule } from '@angular/material/button';
+import { MatCardModule } from '@angular/material/card';
+import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { firstValueFrom, finalize } from 'rxjs';
-import { AsyncPipe } from '@angular/common';
+import { finalize, firstValueFrom } from 'rxjs';
+import { FocusedInputRevealDirective } from '../../directives/focused-input-reveal.directive';
 import { NamespaceDomainPipe } from '../../pipes/namespace-domain.pipe';
+import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
+import { translateBizResult } from '../../services/biz-code';
+import { ContactCardShareService } from '../../services/contact-card-share.service';
+import { ConversationListService } from '../../services/conversation-list.service';
+import { PopupType } from '../../services/dialog-contracts';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogService } from '../../services/dialog.service';
+import { ConversationItem, displayUserName } from '../../services/model';
+import { NavStateMachineService } from '../../services/nav-state.service';
+import { PanelDialogController } from '../../services/panel-dialog.service';
+import { ToastService } from '../../services/toast.service';
+import { UserService } from '../../services/user.service';
+import { AppIconType, IconComponent } from '../icon/icon.component';
+import { MsgService } from '../../services/message.service';
+import { PageHeaderComponent } from '../page-header/page-header.component';
+import { ThreadAliasEditorComponent } from '../thread-alias-editor/thread-alias-editor.component';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType } from '../user-avatar/model';
-import { ThreadAliasEditorComponent } from '../thread-alias-editor/thread-alias-editor.component';
-import { ConversationListService } from '../../services/conversation-list.service';
-import { NavStateMachineService } from '../../services/nav-state.service';
-import { ConversationItem, displayUserName } from '../../services/model';
-import { UserService } from '../../services/user.service';
-import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
-import { PopupType, RouteService } from '../../services/route.service';
-import { ToastService } from '../../services/toast.service';
-import { translateBizResult } from '../../services/biz-code';
-import { MatCardModule } from '@angular/material/card';
-import { MatButtonModule } from '@angular/material/button';
-import { MatSlideToggleModule } from '@angular/material/slide-toggle';
-import { IconComponent, AppIconType } from '../icon/icon.component';
-import { PageHeaderComponent } from '../page-header/page-header.component';
-import { ContactCardShareService } from '../../services/contact-card-share.service';
-import { FocusedInputRevealDirective } from '../../directives/focused-input-reveal.directive';
-import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
 
 /**
  * P2P (friend) profile panel — rendered in the `aside` auxiliary outlet (`chat/:threadId/(aside:profile)`).
@@ -432,9 +435,15 @@ import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
   ],
 })
 export class PeerProfileComponent {
+  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogOwner = inject(PanelDialogController);
+  requestBack(): void {
+    this.dialogRef.close();
+  }
+
   readonly UserAvatarType = UserAvatarType;
   readonly AppIconType = AppIconType;
-  readonly blockedControl = signal(false);
+  readonly blockedControl = computed(() => this.userMsgTrd()?.blocked === true);
   readonly blockedSaving = signal(false);
   readonly unfriendPending = signal(false);
   readonly mutedSaving = signal(false);
@@ -446,14 +455,14 @@ export class PeerProfileComponent {
   private readonly nav = inject(NavStateMachineService);
   private readonly convList = inject(ConversationListService);
   private readonly userService = inject(UserService);
-  private readonly threadAdapter = inject(MESSAGE_THREAD_ADAPTER);
-  private readonly route = inject(RouteService);
+  private readonly messages = inject(MsgService);
+  private readonly route = inject(DialogService);
   private readonly toast = inject(ToastService);
   private readonly transloco = inject(TranslocoService);
   private readonly contactCardShare = inject(ContactCardShareService);
 
   /** The panel is open over the currently-viewed chat — read its id + item from the shared list. */
-  readonly threadId = this.convList.activeThreadId;
+  readonly threadId = () => this.dialogOwner.threadId;
   readonly userMsgTrd = computed<ConversationItem | undefined>(() => {
     const id = this.threadId();
     return id !== undefined
@@ -474,17 +483,9 @@ export class PeerProfileComponent {
     return p ? displayUserName(p.profile) : '';
   });
 
-  constructor() {
-    effect(() => {
-      const blocked = this.userMsgTrd()?.blocked === true;
-      if (!this.blockedSaving())
-        untracked(() => this.blockedControl.set(blocked));
-    });
-  }
-
   /** Close the aside (back to the chat). Clears the aside signal — back won't re-open it. */
   goBack() {
-    this.nav.closeAside();
+    this.dialogRef.close();
   }
 
   shareContact(): void {
@@ -494,27 +495,24 @@ export class PeerProfileComponent {
   }
 
   openSearch(): void {
-    this.nav.closeAside();
+    this.dialogRef.close();
     this.nav.openSearch();
   }
 
   setMuted(muted: boolean): void {
     const trd = this.userMsgTrd();
     if (!trd || this.mutedSaving()) return;
-    const previous = trd.muted;
-    this.convList.applyThreadMeta(trd.threadId, { muted });
+    // TODO: Apply confirmed mute state from conversation feed, never local patch.
     this.mutedSaving.set(true);
-    this.threadAdapter
+    this.messages
       .setMuted({ threadId: trd.threadId, muted })
       .pipe(finalize(() => this.mutedSaving.set(false)))
       .subscribe({
         next: (res) => {
           if (res.code === 0) return;
-          this.convList.applyThreadMeta(trd.threadId, { muted: previous });
           this.toast.warn(translateBizResult(res, this.transloco));
         },
         error: () => {
-          this.convList.applyThreadMeta(trd.threadId, { muted: previous });
           this.toast.warn(this.transloco.translate('errors.networkError'));
         },
       });
@@ -523,30 +521,17 @@ export class PeerProfileComponent {
   setPinned(pinned: boolean): void {
     const trd = this.userMsgTrd();
     if (!trd || this.pinnedSaving()) return;
-    const previous = trd.pinned;
-    const previousPinnedAt = trd.pinnedAt;
-    this.convList.applyThreadMeta(trd.threadId, {
-      pinned,
-      pinnedAt: pinned ? Date.now() : null,
-    });
+    // TODO: Render pin state from committed conversation facts, not local timestamps.
     this.pinnedSaving.set(true);
-    this.threadAdapter
+    this.messages
       .setPinned({ threadId: trd.threadId, pinned })
       .pipe(finalize(() => this.pinnedSaving.set(false)))
       .subscribe({
         next: (res) => {
           if (res.code === 0) return;
-          this.convList.applyThreadMeta(trd.threadId, {
-            pinned: previous,
-            pinnedAt: previousPinnedAt,
-          });
           this.toast.warn(translateBizResult(res, this.transloco));
         },
         error: () => {
-          this.convList.applyThreadMeta(trd.threadId, {
-            pinned: previous,
-            pinnedAt: previousPinnedAt,
-          });
           this.toast.warn(this.transloco.translate('errors.networkError'));
         },
       });
@@ -556,22 +541,19 @@ export class PeerProfileComponent {
     const trd = this.userMsgTrd();
     if (!trd || this.friendshipEnded() || this.relationshipActionPending())
       return;
-    const previous = trd.blocked === true;
-    this.blockedControl.set(blocked);
+    // Confirmed conversation state drives the control; request state only gates input.
     this.blockedSaving.set(true);
-    this.threadAdapter
+    this.messages
       .setBlocked({ threadId: trd.threadId, blocked })
       .pipe(finalize(() => this.blockedSaving.set(false)))
       .subscribe({
         next: (res) => {
           if (res.code !== 0) {
-            this.blockedControl.set(previous);
             return this.toast.warn(translateBizResult(res, this.transloco));
           }
-          this.convList.applyThreadMeta(trd.threadId, { blocked });
+          // TODO: Consume the confirmed blocked fact through ConversationService.
         },
         error: () => {
-          this.blockedControl.set(previous);
           this.toast.warn(this.transloco.translate('errors.networkError'));
         },
       });
@@ -613,15 +595,12 @@ export class PeerProfileComponent {
       );
       if (res.code !== 0)
         return this.toast.warn(translateBizResult(res, this.transloco));
-      this.convList.applyThreadMeta(trd.threadId, {
-        conversationState: 'READ_ONLY',
-      });
-      this.nav.closeAside();
+      // TODO: Apply relationship state only from committed server facts.
+      this.dialogRef.close();
     } catch {
       this.toast.warn(this.transloco.translate('errors.networkError'));
     } finally {
       this.unfriendPending.set(false);
-      this.convList.load();
     }
   }
 }

@@ -34,7 +34,6 @@ pub(crate) mod profile_namespaces;
 pub(crate) mod profile_subscriptions;
 pub(crate) mod resource_scheduler;
 pub(crate) mod state_feed_sync;
-mod thread_patch;
 mod thread_store;
 mod thread_resource_sync;
 pub(crate) mod unread;

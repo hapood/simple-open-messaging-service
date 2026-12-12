@@ -1,60 +1,60 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   effect,
   forwardRef,
   inject,
   input,
-  signal,
-  ChangeDetectionStrategy,
   OnDestroy,
+  signal,
 } from '@angular/core';
-import { finalize, Subscription } from 'rxjs';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
+import { finalize, Subscription } from 'rxjs';
 import { ConversationListService } from '../../services/conversation-list.service';
+import { DIALOG_REF, DialogLifecycle } from '../../services/dialog-lifecycle';
 import {
   displayThreadName,
   messageCreatorKey,
   type ConversationItem,
 } from '../../services/model';
-import { RouteService } from '../../services/route.service';
-import { UserService } from '../../services/user.service';
-import { SessionStateService } from '../../services/session-state.service';
-import {
-  conversationAvatarAccount,
-  conversationAvatarNamespaceId,
-  conversationAvatarType,
-} from '../user-avatar/conversation-avatar.util';
+
 import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
-import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
-import { UserAvatarType } from '../user-avatar/model';
+import { ForwardRecentTargetsService } from '../../services/forward-recent-targets.service';
+import {
+  LinkCardGenerationService,
+  type LinkCardContent,
+} from '../../services/link-card-generation.service';
+import { LinkCardService } from '../../services/link-card.service';
+import { SessionLifecycleService } from '../../services/session-lifecycle.service';
+import { SessionStateService } from '../../services/session-state.service';
+import { UserService } from '../../services/user.service';
 import {
   ForwardMessageCardComponent,
   type ForwardMessageItem,
   type ForwardRecordKind,
 } from '../forward-message-card/forward-message-card.component';
-import { ThreadSearchInputComponent } from '../thread-search-input/thread-search-input.component';
-import { TextRowComponent } from '../message-cards/text-row/text-row.component';
-import { MediaRowComponent } from '../message-cards/media-row/media-row.component';
-import { FileRowComponent } from '../message-cards/file-row/file-row.component';
-import { LinkRowComponent } from '../message-cards/link-row/link-row.component';
-import { ForwardRowComponent } from '../message-cards/forward-row/forward-row.component';
-import { ContactCardRowComponent } from '../message-cards/contact-card-row/contact-card-row.component';
-import { LinkCardService } from '../../services/link-card.service';
-import {
-  LinkCardGenerationService,
-  type LinkCardContent,
-} from '../../services/link-card-generation.service';
-import type { ChatMsgData } from '../message-cards/chat-item';
-import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
 import { AppIconType, IconComponent } from '../icon/icon.component';
+import type { ChatMsgData } from '../message-cards/chat-item';
+import { ContactCardRowComponent } from '../message-cards/contact-card-row/contact-card-row.component';
+import { FileRowComponent } from '../message-cards/file-row/file-row.component';
+import { ForwardRowComponent } from '../message-cards/forward-row/forward-row.component';
+import { LinkRowComponent } from '../message-cards/link-row/link-row.component';
+import { MediaRowComponent } from '../message-cards/media-row/media-row.component';
+import { TextRowComponent } from '../message-cards/text-row/text-row.component';
 import { PageHeaderComponent } from '../page-header/page-header.component';
 import {
   SplitButtonComponent,
   type SplitButtonOption,
 } from '../split-button/split-button.component';
-import { ForwardRecentTargetsService } from '../../services/forward-recent-targets.service';
-import { SessionLifecycleService } from '../../services/session-lifecycle.service';
+import { ThreadSearchInputComponent } from '../thread-search-input/thread-search-input.component';
+import {
+  conversationAvatarAccount,
+  conversationAvatarNamespaceId,
+  conversationAvatarType,
+} from '../user-avatar/conversation-avatar.util';
+import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
+import { UserAvatarType } from '../user-avatar/model';
 
 export type ForwardMode = 'DIRECT' | 'HISTORY';
 export type ForwardDialogKind =
@@ -80,7 +80,7 @@ export interface ForwardDialogResult {
     ThreadSearchInputComponent,
     TranslocoPipe,
     DemandAvatarComponent,
-    // TextRowComponent opens dialogs through RouteService. RouteService also registers this
+    // TextRowComponent opens dialogs through DialogService. DialogService also registers this
     // forwarding dialog, so defer resolving the row until the module cycle has initialized.
     forwardRef(() => TextRowComponent),
     MediaRowComponent,
@@ -96,9 +96,24 @@ export interface ForwardDialogResult {
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './forward-dialog.component.scss',
 })
-export class ForwardDialogComponent implements OnDestroy {
+export class ForwardDialogComponent implements OnDestroy, DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void {
+    this.dialogRef.close();
+  }
+
   readonly AppIconType = AppIconType;
   readonly UserAvatarType = UserAvatarType;
+  readonly sourceMessages = input<readonly { readonly threadId: number; readonly seq: number }[]>([]);
+  // TODO: Forward UI owns summary loading/generation from source coordinates,
+  // never caller-supplied display summaries. Add a backend query for an explicit
+  // set of message seqs, and a source capability that combines repository cache
+  // reads with backend retrieval for unresolved targets. Sparse target results
+  // must not claim surrounding history coverage. Subscribe to committed tombs
+  // before loading, suppress tombed in-flight results, and update previews and
+  // forwarding eligibility when later tombs arrive. Cancel this consumer on close.
+  // Keep missing/deleted/error outcomes explicit; preview IDs are not send identity.
   readonly messages = input<readonly ForwardMessageItem[]>([]);
   readonly recordKind = input<ForwardRecordKind>('chat');
   readonly kind = input<ForwardDialogKind>('HISTORY_FORWARD');
@@ -108,8 +123,6 @@ export class ForwardDialogComponent implements OnDestroy {
   readonly recentThreadIds = signal<readonly number[]>([]);
   readonly selectedForwardMode = signal<ForwardMode>('HISTORY');
   private readonly conversations = inject(ConversationListService);
-  private readonly threadAdapter = inject(MESSAGE_THREAD_ADAPTER);
-  private readonly route = inject(RouteService);
   private readonly user = inject(UserService);
   private readonly sessionState = inject(SessionStateService);
   private readonly recentTargets = inject(ForwardRecentTargetsService);
@@ -218,9 +231,7 @@ export class ForwardDialogComponent implements OnDestroy {
     }
   });
 
-  private readonly availableConversations = computed(
-    () => this.threadAdapter.forwardTargets() ?? this.conversations.items(),
-  );
+  private readonly availableConversations = this.conversations.items;
 
   constructor() {
     void this.recentTargets.read(this.recentScope).then((ids) => {
@@ -262,7 +273,7 @@ export class ForwardDialogComponent implements OnDestroy {
   }
 
   close(): void {
-    this.route.closeDlg();
+    this.dialogRef.close();
   }
 
   confirm(mode: ForwardMode = this.effectiveForwardMode()): void {
@@ -270,7 +281,7 @@ export class ForwardDialogComponent implements OnDestroy {
     const threadIds = [...this.selectedThreadIds()];
     this.rememberRecentThreadIds(threadIds);
     const generation = this.generation();
-    this.route.closeDlg({
+    this.dialogRef.close({
       threadIds,
       messages: this.messages(),
       mode,

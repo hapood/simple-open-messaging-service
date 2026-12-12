@@ -1,7 +1,6 @@
 <section
   class="forward-viewer"
-  role="dialog"
-  aria-modal="true"
+  role="region"
   [attr.aria-label]="'forward.chatHistory' | transloco"
 >
   <app-page-header [title]="'forward.chatHistory' | transloco" (back)="back()">
@@ -39,7 +38,10 @@
       role="region"
       [attr.aria-label]="'chat.messageListAria' | transloco"
     >
-      <div class="msg-content" #content role="list"></div>
+      <div class="msg-content" #content role="list">
+        <!-- TODO: Render snapshot Entries directly with explicit snapshot identity. -->
+      </div>
     </div>
   }
+  <app-chatbox-popup />
 </section>

@@ -10,9 +10,10 @@ import {
 } from '@jsverse/transloco';
 import { CspSafeIcuTranspiler } from '../../../i18n/csp-safe-icu.transpiler';
 import { InlineTranslocoLoader } from '../../../i18n/transloco.loader';
+import { DialogService } from '../../../services/dialog.service';
 import { ImageDownloadService } from '../../../services/image-download.service';
 import { LinkCardService } from '../../../services/link-card.service';
-import { RouteService } from '../../../services/route.service';
+
 import type { ChatMsgData } from '../chat-item';
 import { TextRowComponent } from './text-row.component';
 
@@ -67,7 +68,7 @@ describe('TextRowComponent — forwarded quote navigation', () => {
           useValue: { matchFirst: () => null },
         },
         {
-          provide: RouteService,
+          provide: DialogService,
           useValue: { popupDlg: () => undefined },
         },
       ],

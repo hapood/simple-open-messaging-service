@@ -4,7 +4,6 @@
   [class.mode-medium]="mode() === 'medium'"
   [class.mode-compact]="mode() === 'compact'"
   [class.chat-open]="chatActive()"
-  [class.aside-open]="asideActive()"
 >
   @if (mode() === 'expanded') {
     <app-icon-rail class="rail" [onThreadListChanged]="refresh" />
@@ -17,15 +16,11 @@
     [style.width.px]="mode() === 'expanded' ? listWidth() : null"
   >
     @if (mode() !== 'expanded') {
-      @if (mode() === 'medium' || !chatActive()) {
-        <app-call-banner />
-      }
       <app-home-header class="header" [onThreadListChanged]="refresh" />
     }
     <div class="section-content">
       <app-chat-list-pane
         class="list"
-        [showCallBanner]="mode() === 'expanded'"
         (selectThread)="openChat($event)"
       />
     </div>
@@ -47,45 +42,8 @@
     ></div>
   }
 
-  <!-- Business selection is immediate; only inert presentation survives the compact leave slide. -->
-  <div
-    class="chat-slot"
-    #chatSlot
-    [attr.inert]="!chatActive() ? '' : null"
-    [attr.aria-hidden]="!chatActive()"
-  >
-    <app-chat-pane [retainOnClose]="retainChatPresentation()" />
+  <!-- Layout placeholder only. The wrapper owns the compact slide and the click shield. -->
+  <div class="chat-slot">
+    <app-chatbox-wrapper />
   </div>
-  <!-- aside panel (peer-profile / group-info / settings): rendered by @switch on the topmost aside
-       entry's panel (asideTop().panel — drill-down pages are pushed above their parent). NO named router-outlet. Slides in from the right on
-       mobile (over the chat); desktop side panel and tablet absolute overlay stay `static`. -->
-  <div class="aside-slot" #asideSlot [attr.inert]="!asideActive() ? '' : null">
-    @switch (asidePanel()) {
-      @case ('profile') {
-        <app-peer-profile />
-      }
-      @case ('group-info') {
-        <app-group-info />
-      }
-      @case ('group-members') {
-        <app-group-info [memberManagerMode]="true" />
-      }
-      @case ('group-join-requests') {
-        @for (entry of asideEntry() ? [asideEntry()!] : []; track entry.id) {
-          <app-group-join-requests
-            [threadId]="asideThreadId()"
-            [initialTab]="entry.payload?.initialTab"
-          />
-        }
-      }
-      <!-- 'settings' is rendered as an inline mobile/tablet section selected from the account menu,
-           not as a chat-scoped aside overlay. -->
-    }
-  </div>
-
-  <!-- Scrim behind the aside drawer on medium + expanded (click → close). Compact's aside slides over a
-       full-screen chat so no mask is needed there. -->
-  @if (mode() !== 'compact' && asideActive()) {
-    <div class="drawer-mask" (click)="closeAside()" aria-hidden="true"></div>
-  }
 </div>

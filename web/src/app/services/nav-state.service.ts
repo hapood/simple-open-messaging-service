@@ -1,4 +1,3 @@
-import { parseNotificationOpening } from '../../../../shared/notification-opening';
 import {
   computed,
   effect,
@@ -7,31 +6,24 @@ import {
   signal,
   type Type,
 } from '@angular/core';
-import { UserService } from './user.service';
-import type { ConversationItem } from './model';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { parseNotificationOpening } from '../../../../shared/notification-opening';
 import {
   notificationTargetKey,
   parseNotificationTarget,
 } from '../../../../shared/notification-target';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { GlobalDialogController } from './dialog-controller';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import {
   validThreadNavigationId,
   type ThreadNavigationIntent,
 } from './thread-navigation-intent';
+import { UserService } from './user.service';
+import {
+  type ForwardWorkspacePage,
+  type WorkspacePage,
+} from './workspace-page';
 
-/** The chat-scoped aside overlay kinds — peer-profile / group-info, opened from within a chat. */
-export type AsidePanel =
-  | 'profile'
-  | 'group-info'
-  | 'group-members'
-  | 'group-join-requests';
-
-/** The active mobile home section (`'chats'` = conversation list; `'settings'` / `'profile'` are opened
- *  from the account menu and swap the section content inline). Desktop never reads this — its icon-rail
- *  branch is independent. NOTE: the `'profile'` here is the SELF profile section, distinct from
- *  {@link AsidePanel}'s `'profile'` (a chat-scoped PEER profile overlay) — TypeScript keeps them apart; the
- *  overlap is only lexical. */
 export type TopSection = 'chats' | 'settings' | 'profile';
 
 /** One-shot visual intent for opening a chat. Ordinary navigation stays lightweight; a successful group
@@ -39,22 +31,16 @@ export type TopSection = 'chats' | 'settings' | 'profile';
  *  accidentally replay it on another conversation. */
 export type ChatOpenTransition = 'standard' | 'group-joined';
 
-/** One entry on the aside overlay stack. */
-export interface AsideEntry {
-  readonly id: number;
-  readonly panel: AsidePanel;
-  readonly payload?: {
-    readonly threadId: number;
-    readonly initialTab?: 'invitations' | 'applications';
-  };
-}
-
-/** Transient pane kinds stacked above the chat/aside layers. The host template renders each by `kind`. */
 export type PaneKind = 'dialog' | 'gallery';
 
 /** Rendering policy for a dialog pane. The root popup owns layout, motion, backdrop, focus, and safe-area
  * behavior for each policy, so individual dialog components only render their content. */
-export type DialogPresentation = 'page' | 'modal' | 'viewer' | 'chatbox';
+export type DialogPresentation =
+  | 'page'
+  | 'modal'
+  | 'viewer'
+  | 'chatbox'
+  | 'right';
 export type DialogDesktopSize = 'standard' | 'wide';
 export type DialogDesktopHeight = 'content' | 'workspace';
 
@@ -71,7 +57,7 @@ export interface PaneEntry {
   readonly payload?: Record<string, unknown>;
   /** Delivered the close result (dialog) or `undefined` (back/cancel). */
   readonly onResult?: (result: unknown) => void;
-  /** Dialog-only rendering policy. Defaults to `page` at the typed RouteService façade. */
+  /** Dialog-only rendering policy. Defaults to `page` at the typed DialogService façade. */
   readonly presentation?: DialogPresentation;
   /** Dialog-only desktop card width. Compact layout is controlled solely by `presentation`. */
   readonly desktopSize?: DialogDesktopSize;
@@ -80,46 +66,52 @@ export interface PaneEntry {
   /** Conversation-local dialogs are rendered inside the matching message thread instead of RootPopup. */
   readonly scopeThreadId?: number;
   /** Prevent dismissal by clicking the backdrop or pressing escape. */
-  readonly disableClose?: boolean;
   /** This dialog owns the mobile Settings drill-down stack. While it is topmost, back peels a category
    * before closing the dialog itself; dialogs pushed above it still close first as usual. */
   readonly settingsDrilldown?: boolean;
 }
 
-let nextPaneId = 0;
-let nextAsideId = 0;
 
-/**
- * The single source of truth for app view state — replaces the Angular Router + the sentinel system for
- * in-app navigation (chat thread, aside panel, transient panes). Browser history is NOT used for app
- * navigation: state mirrors to the URL one-way via `history.replaceState` (history stays a single entry
- * deep, so browser-back naturally exits on desktop/PWA), and mobile intercepts hardware back natively
- * and calls {@link back}.
- *
- * Layered model (back peels top-down): paneStack → aside → search → settingsCategoryStack →
- * topSection → chat. A mobile Settings/Profile section may cover a still-mounted chat; Back removes that
- * visible section first and reveals the preserved chat beneath it.
- *
- * This service owns only the navigation state + the URL mirror. `ConversationListService.activeThreadId`
- * remains the chat data-layer signal, coordinated by `HomeShellComponent` (which reads `chatThreadId` —
- * with the mobile close-slide lag — the way it used to read the routed thread id). All other readers
- * (ChatPane, thread-list, peer-profile, group-info) are unchanged.
- *
- * URL mirror covers the chat thread only (`/` or `/chat/N`). The aside panel, the in-chat search field, the
- * top-level section, and the settings category are session-state, NOT mirrored — they aren't deep-linkable,
- * and an `(aside:…)` URL segment would make the router try to match an auxiliary outlet we no longer have.
- */
+
+/** Workspace navigation and global transient entries. Browser history is mirrored one-way;
+ * dialog back decisions belong to the mounted dialog, never to navigation. */
 @Injectable({ providedIn: 'root' })
 export class NavStateMachineService {
   private readonly userService = inject(UserService);
+  private readonly globalDialogs = inject(GlobalDialogController);
   /** Last-seen {@link UserService.sessionUserId} for the session-end effect — gates the reset to fire only
    *  on a real session → no-session edge (id → null), not on every signal read nor at boot (starts null). */
   private prevSessionId: number | null = null;
 
-  /** The open chat thread id, or `undefined` at the conversation list (home). */
-  readonly chatThreadId = signal<number | undefined>(undefined);
+  /** Sole navigation target for every workspace page kind. */
+  readonly workspacePage = signal<WorkspacePage | undefined>(undefined);
+  /** Chat-only consumers derive their binding; they never own workspace navigation. */
+  readonly chatThreadId = computed(() => {
+    const page = this.workspacePage();
+    return page?.kind === 'chat' ? page.threadId : undefined;
+  });
+
+  openForward(page: ForwardWorkspacePage): void {
+    const threadId = this.chatThreadId();
+    if (threadId !== undefined) this.stashThreadLayers(threadId);
+    this.workspacePage.set(page);
+    this.chatOpening.set(undefined);
+    this.chatOpenIntent.set('tab');
+    this._navigationRevision.update((value) => value + 1);
+  }
+
+  openWorkspacePage(page: WorkspacePage): void {
+    if (page.kind === 'chat')
+      this.openChat(page.threadId, { intent: 'switch' });
+    else {
+      this.openForward(page);
+      this.chatOpenIntent.set('switch');
+    }
+  }
   /** Each explicit entry is observable even when the existing chat stays mounted. */
-  readonly chatOpening = signal<{ threadId: number; latestSeq: number } | undefined>(undefined);
+  readonly chatOpening = signal<
+    { threadId: number; latestSeq: number } | undefined
+  >(undefined);
   private readonly _navigationRevision = signal(0);
   readonly navigationRevision = this._navigationRevision.asReadonly();
   /** A notification cold URL is scoped, unlike an ordinary user-entered deep link.
@@ -129,27 +121,16 @@ export class NavStateMachineService {
   private readonly pendingChatTransition = signal<
     { readonly threadId: number; readonly kind: ChatOpenTransition } | undefined
   >(undefined);
-  /** The aside overlay stack (peer-profile / group-info and their drill-down panels). */
-  readonly aside = signal<readonly AsideEntry[]>([]);
-  /** The topmost aside entry, or `undefined` when the aside is closed. */
-  readonly asideTop = computed(() => {
-    const s = this.aside();
-    return s.length ? s[s.length - 1] : undefined;
-  });
-  /** Whether the in-chat search field is open in the foreground chat. A session-state nav layer (like
-   *  `aside`, NOT mirrored to the URL); {@link back} peels it before the chat so hardware-back exits
-   *  search before leaving the thread. */
   readonly searchOpen = signal(false);
   /** The active mobile home section (`'chats'` = conversation list; `'settings'` / `'profile'` are opened
    *  from the account menu and swap the section content inline). Desktop never reads this. Switching
-   *  sections clears the aside + settings drill-down (clean slate). {@link back} peels a non-chats section
+   *  sections clears settings drill-down (clean slate). {@link back} peels a non-chats section
    *  back to `'chats'` before exit. */
   readonly topSection = signal<TopSection>('chats');
   /** The Settings drill-down stack (mobile settings section). Each entry is an opaque category id; the
    *  settings component owns the id→category mapping, keeping this service decoupled from the category
    *  registry. A STACK so drill-in can be multi-level (root → category → sub-category → …) and {@link back}
-   *  pops one level at a time. Owned here — NOT on the aside stack — so the aside stays a pure chat-scoped
-   *  overlay concept. Mobile-only (desktop Settings is a dialog). */
+   *  pops one level at a time. Mobile-only (desktop Settings is a dialog). */
   readonly settingsCategoryStack = signal<readonly string[]>([]);
   /** The active (topmost) Settings category, or `undefined` at the root list. What readers display. */
   readonly settingsCategoryTop = computed(() => {
@@ -157,9 +138,9 @@ export class NavStateMachineService {
     return s.length ? s[s.length - 1] : undefined;
   });
   /** Transient pane stack (dialogs + overlays). Top = last entry. */
-  readonly paneStack = signal<readonly PaneEntry[]>([]);
+  readonly paneStack = this.globalDialogs.entries;
 
-  /** Dialog entries (derived) — RootPopup reads this (Phase 3 rewire; today RouteService.dlgList still drives it). */
+  /** Dialog entries projected by the dialog manager for RootPopup. */
   readonly dialogs = computed(() =>
     this.paneStack().filter((p) => p.kind === 'dialog'),
   );
@@ -189,7 +170,10 @@ export class NavStateMachineService {
                 : undefined,
         });
         const rawSeq = query.get('latestSeq') ?? '';
-        const opening = parseNotificationOpening({ target, latestSeq: /^(0|[1-9]\d*)$/.test(rawSeq) ? Number(rawSeq) : undefined });
+        const opening = parseNotificationOpening({
+          target,
+          latestSeq: /^(0|[1-9]\d*)$/.test(rawSeq) ? Number(rawSeq) : undefined,
+        });
         if (opening && validThreadNavigationId(sessionId))
           this.bootstrapNotificationIntent = {
             source: 'web',
@@ -198,7 +182,7 @@ export class NavStateMachineService {
             ...opening,
           };
       } else if (validThreadNavigationId(threadId)) {
-        this.chatThreadId.set(threadId);
+        this.workspacePage.set({ kind: 'chat', threadId });
       }
     }
 
@@ -223,7 +207,7 @@ export class NavStateMachineService {
 
     // Session-end reset: when the session ends (sessionUserId → null — owner reset on logout / 401-bounce /
     // account switch), drop ALL nav layers so the next account logging into the same live SPA cannot inherit
-    // this user's open chat, dialogs, aside, or mobile section. Mirrors the session-end effects in the
+    // this user's open chat, dialogs or mobile section. Mirrors the session-end effects in the
     // data-layer services (thread-store / folder / message-repository) that key off the same signal — this
     // service owns the in-memory VIEW state and resets it the same way they reset their caches.
     effect(() => {
@@ -235,31 +219,69 @@ export class NavStateMachineService {
   }
 
   // --- chat layer ---
-  /** Open a chat thread. Closing a chat-scoped aside on a thread switch mirrors the old openChat (which
-   *  cleared the `(aside:…)` outlet): a group-info/peer-profile panel belongs to the previous thread.
-   *  Also clears the pane stack and the in-chat search — a thread switch scopes away any open
-   *  dialog/overlay/search. */
+  /** `replace` rewrites the active tab. `tab` opens one. `switch` selects an existing tab. */
+  readonly chatOpenIntent = signal<'replace' | 'tab' | 'switch'>('replace');
+  /** The next conversation-list click. The tab-strip plus sets this to `tab` for one selection. */
+  readonly pendingListIntent = signal<'replace' | 'tab'>('replace');
+  /** How many chats the wrapper currently has open. Back closes one tab while this is above one. */
+  readonly openChatCount = signal(0);
+  readonly workspaceTabMode = signal(false);
+  /** Bumped when back should close the active tab instead of the whole stage. */
+  readonly closeChatRequest = signal(0);
+  /** Search parked on a background tab. */
+  private readonly threadLayers = new Map<
+    number,
+    {
+      search: boolean;
+    }
+  >();
+
   openChat(
     threadId: number,
-    options: { transition?: ChatOpenTransition; latestSeq?: number } = {},
+    options: {
+      transition?: ChatOpenTransition;
+      latestSeq?: number;
+      intent?: 'replace' | 'tab' | 'switch';
+    } = {},
   ): boolean {
-    const { transition = 'standard', latestSeq = 0 } = options;
+    const {
+      transition = 'standard',
+      latestSeq = 0,
+      intent = this.workspaceTabMode() ? 'tab' : 'replace',
+    } = options;
+    this.chatOpenIntent.set(intent);
     this._navigationRevision.update((value) => value + 1);
     const revision = this.navigationRevision();
-    if (this.chatThreadId() !== threadId) this.aside.set([]);
-    this.searchOpen.set(false);
+    const previous = this.chatThreadId();
+    if (this.workspaceTabMode()) {
+      if (previous !== threadId) {
+        if (previous !== undefined) this.stashThreadLayers(previous);
+        this.restoreThreadLayers(threadId);
+      }
+    } else if (previous !== threadId || intent !== 'switch') {
+      this.searchOpen.set(false);
+      this.threadLayers.clear();
+    }
+    if (intent !== 'switch') this.cancelPanes();
     this.pendingChatTransition.set({ threadId, kind: transition });
-    this.chatThreadId.set(threadId);
+    this.workspacePage.set({ kind: 'chat', threadId });
     this.chatOpening.set({ threadId, latestSeq });
-    this.cancelPanes();
     return this.navigationRevision() === revision;
   }
   /** Dismiss descendants without unbinding a warm same-thread message surface. */
   openExternalChat(threadId: number, latestSeq = 0): boolean {
     this.settingsCategoryStack.set([]);
     this.topSection.set('chats');
-    this.aside.set([]);
-    return this.openChat(threadId, { latestSeq });
+    return this.openChat(threadId, { latestSeq, intent: 'tab' });
+  }
+
+  /** A closed tab drops the layers that belonged to it. */
+  discardChatLayers(threadId: number): void {
+    if (this.chatThreadId() === threadId) {
+      this.cancelPanes();
+      this.searchOpen.set(false);
+    }
+    this.threadLayers.delete(threadId);
   }
 
   /** Consume the transition intent exactly once when ChatPane is ready to reveal the requested thread. */
@@ -269,16 +291,20 @@ export class NavStateMachineService {
     this.pendingChatTransition.set(undefined);
     return pending.kind;
   }
-  /** Leave the chat → home. Also closes the aside + search and clears the pane stack. */
+  /** Leave the chat → home. Also closes search and clears the pane stack. */
   closeChat(): boolean {
     this._navigationRevision.update((value) => value + 1);
     const revision = this.navigationRevision();
     this.pendingChatTransition.set(undefined);
-    this.chatThreadId.set(undefined);
+    const threadId = this.chatThreadId();
+    if (this.workspaceTabMode() && threadId !== undefined)
+      this.stashThreadLayers(threadId);
+    this.workspacePage.set(undefined);
     this.chatOpening.set(undefined);
-    this.aside.set([]);
     this.searchOpen.set(false);
     this.cancelPanes();
+    if (this.workspaceTabMode()) return this.navigationRevision() === revision;
+    this.threadLayers.clear();
     return this.navigationRevision() === revision;
   }
 
@@ -289,50 +315,6 @@ export class NavStateMachineService {
     this.settingsCategoryStack.set([]);
     this.topSection.set('chats');
     return this.closeChat();
-  }
-
-  // --- aside layer ---
-  /** Open a root chat-scoped overlay panel, replacing any current aside hierarchy. */
-  openAside(panel: AsidePanel, payload?: AsideEntry['payload']): void {
-    this._navigationRevision.update((value) => value + 1);
-    this.aside.set([
-      { id: nextAsideId++, panel, ...(payload ? { payload } : {}) },
-    ]);
-  }
-  /** Shared manual/notification entry: requests remain a writable manager-only chat aside. */
-  openGroupJoinRequests(
-    thread: ConversationItem | undefined,
-    initialTab?: 'invitations' | 'applications',
-  ): boolean {
-    if (
-      !thread ||
-      thread.type !== 'GROUP' ||
-      (thread.role !== 'OWNER' && thread.role !== 'ADMIN') ||
-      thread.conversationState === 'READ_ONLY' ||
-      this.chatThreadId() !== thread.threadId
-    )
-      return false;
-    this._navigationRevision.update((value) => value + 1);
-    this.aside.update((stack) => [
-      ...stack,
-      {
-        id: nextAsideId++,
-        panel: 'group-join-requests',
-        payload: { threadId: thread.threadId, initialTab },
-      },
-    ]);
-    return true;
-  }
-
-  /** Drill into a child of the current aside so Back can restore its parent. */
-  pushAside(panel: AsidePanel): void {
-    this._navigationRevision.update((value) => value + 1);
-    this.aside.update((stack) => [...stack, { id: nextAsideId++, panel }]);
-  }
-  /** Close the aside (bound to the desktop scrim click). */
-  closeAside(): void {
-    this._navigationRevision.update((value) => value + 1);
-    this.aside.set([]);
   }
 
   // --- in-chat search layer ---
@@ -358,12 +340,11 @@ export class NavStateMachineService {
     this.settingsCategoryStack.set([]);
   }
 
-  /** Switch the active mobile section. Clears the aside + settings drill-down so each section starts
+  /** Switch the active mobile section. Clears the settings drill-down so each section starts
    *  clean. */
   setTopSection(section: TopSection): void {
     this._navigationRevision.update((value) => value + 1);
     this.topSection.set(section);
-    this.aside.set([]);
     this.settingsCategoryStack.set([]);
   }
 
@@ -371,21 +352,13 @@ export class NavStateMachineService {
   /** Push a pane; returns its id (pass to {@link closePane}). */
   pushPane(entry: Omit<PaneEntry, 'id'>): number {
     this._navigationRevision.update((value) => value + 1);
-    const id = nextPaneId++;
-    this.paneStack.update((s) => [...s, { ...entry, id }]);
-    return id;
+    return this.globalDialogs.openEntry(entry);
   }
   /** Close a pane by id, delivering `result` to its `onResult`. Closing a mid-stack pane also removes
    *  everything above it (nested descendants close with `undefined`). */
   closePane(id: number, result?: unknown): void {
-    const stack = this.paneStack();
-    const idx = stack.findIndex((p) => p.id === id);
-    if (idx === -1) return;
     this._navigationRevision.update((value) => value + 1);
-    const removed = stack.slice(idx); // target + everything above
-    this.paneStack.set(stack.slice(0, idx));
-    for (let i = removed.length - 1; i >= 0; i--)
-      removed[i].onResult?.(i === 0 ? result : undefined);
+    this.globalDialogs.close(id, result);
   }
 
   /** Clear the entire pane stack (each onResult gets `undefined` = cancel). Called by openChat/closeChat
@@ -395,17 +368,26 @@ export class NavStateMachineService {
     this.cancelPanes();
   }
 
-  /** Publish the completed transition before callbacks. Reentrant navigation is
-   * a newer intent, never part of the transition that cancelled these panes. */
+  /** Park navigation chrome only. Dialogs remain with their owning panel. */
+  private stashThreadLayers(threadId: number): void {
+    this.threadLayers.set(threadId, {
+      search: this.searchOpen(),
+    });
+    this.searchOpen.set(false);
+  }
+
+  private restoreThreadLayers(threadId: number): void {
+    const saved = this.threadLayers.get(threadId);
+    this.threadLayers.delete(threadId);
+    this.searchOpen.set(saved?.search ?? false);
+  }
+
   private cancelPanes(): void {
-    const stack = this.paneStack();
-    if (stack.length === 0) return;
-    this.paneStack.set([]);
-    for (let i = stack.length - 1; i >= 0; i--) stack[i].onResult?.(undefined);
+    this.globalDialogs.clear(true);
   }
 
   /** Leave the compact/medium-only top section when entering or leaving expanded layout. Dialogs, media
-   *  overlays, the chat-scoped aside, search, and the open chat all have responsive treatments and therefore
+   *  overlays, search, and the open chat all have responsive treatments and therefore
    *  survive the breakpoint. Only the inline Profile/Settings section has no expanded-layout mount point. */
   resetAdaptiveTopSection(): void {
     this.settingsCategoryStack.set([]);
@@ -413,53 +395,26 @@ export class NavStateMachineService {
   }
 
   /** Drop ALL nav layers — including the open chat. Called on session end (logout / 401-bounce / account
-   *  switch), where the previous user's chat thread, open dialogs, aside, and mobile section must not
+   *  switch), where the previous user's chat thread, open dialogs and mobile section must not
    *  survive into the next account's session. Unlike {@link resetAdaptiveTopSection} (which keeps the chat
    *  and responsive overlays across an expanded-layout boundary), this clears the chat too — a session boundary is a
    *  hard reset, and a stale `chatThreadId` would otherwise make the URL-mirror effect above rewrite the
    *  fresh-login `/` back to the previous user's `/chat/N`. */
   private resetForSessionEnd(): void {
+    this.workspaceTabMode.set(false);
+    this.threadLayers.clear();
     this.closeAllPanes();
     this.pendingChatTransition.set(undefined);
-    this.chatThreadId.set(undefined);
+    this.workspacePage.set(undefined);
     this.chatOpening.set(undefined);
-    this.aside.set([]);
     this.searchOpen.set(false);
     this.settingsCategoryStack.set([]);
     this.topSection.set('chats');
   }
 
-  /**
-   * Peel one layer: topmost pane → aside → search → chat → settings sub-page → top section → home. Returns
-   * whether a layer was consumed. `false` (at home) means the mobile caller should exit the app; on
-   * desktop/PWA browser-back has already exited (history is flat).
-   */
+  /** Top-level fallback only. Dialogs and workspace instances own their preceding back layers. */
   back(): boolean {
     this._navigationRevision.update((value) => value + 1);
-    const stack = this.paneStack();
-    if (stack.length > 0) {
-      const removed = stack[stack.length - 1];
-      if (
-        removed.settingsDrilldown &&
-        this.settingsCategoryStack().length > 0
-      ) {
-        this.settingsCategoryStack.update((s) => s.slice(0, -1));
-        return true;
-      }
-      this.paneStack.set(stack.slice(0, -1));
-      removed.onResult?.(undefined);
-      return true;
-    }
-    if (this.aside().length > 0) {
-      this.aside.update((stack) => stack.slice(0, -1));
-      return true;
-    }
-    // In-chat search is the innermost overlay (it lives in the chat header): peel it right before the
-    // chat itself, so back exits search before leaving the thread.
-    if (this.searchOpen()) {
-      this.searchOpen.set(false);
-      return true;
-    }
     // A drilled Settings level peels one stack entry (sub-page → its parent; the root entry popping leaves
     // the root list, then the next back falls through to the topSection check).
     if (this.settingsCategoryStack().length > 0) {
@@ -469,10 +424,6 @@ export class NavStateMachineService {
     // A non-chats mobile section peels back to Chats before exit.
     if (this.topSection() !== 'chats') {
       this.setTopSection('chats');
-      return true;
-    }
-    if (this.chatThreadId() !== undefined) {
-      this.closeChat();
       return true;
     }
     return false;

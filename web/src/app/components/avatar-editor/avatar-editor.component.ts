@@ -1,29 +1,30 @@
 import {
-  Component,
-  input,
-  output,
-  signal,
-  computed,
-  effect,
-  inject,
-  OnInit,
-  OnDestroy,
-  ElementRef,
-  viewChild,
-  ChangeDetectionStrategy,
+ChangeDetectionStrategy,
+Component,
+computed,
+effect,
+ElementRef,
+inject,
+input,
+OnDestroy,
+OnInit,
+output,
+signal,
+viewChild,
 } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
-import { TranslocoService, TranslocoPipe } from '@jsverse/transloco';
-import { RouteService } from '../../services/route.service';
+import { TranslocoPipe,TranslocoService } from '@jsverse/transloco';
+import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+
 import { FitDialogDirective } from '../../directives/fit-dialog.directive';
 import { PageHeaderComponent } from '../page-header/page-header.component';
 import {
-  computeCropRect,
-  clampOffset,
-  minCoverScale,
-  maxZoomScale,
-  clamp,
-  AVATAR_MAX_OUTPUT_EDGE,
+AVATAR_MAX_OUTPUT_EDGE,
+clamp,
+clampOffset,
+computeCropRect,
+maxZoomScale,
+minCoverScale,
 } from './crop-rect';
 
 /**
@@ -53,8 +54,11 @@ import {
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './avatar-editor.component.scss',
 })
-export class AvatarEditorComponent implements OnInit, OnDestroy {
-  private readonly routeService = inject(RouteService);
+export class AvatarEditorComponent implements OnInit, OnDestroy, DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF, { optional: true });
+
+  requestBack(): void { this.dialogRef?.close(); }
+
   private readonly transloco = inject(TranslocoService);
 
   /** picked file, supplied via popupDlg(PopupType.AVATAR_EDITOR, { file }). */
@@ -340,7 +344,7 @@ export class AvatarEditorComponent implements OnInit, OnDestroy {
 
   cancel() {
     if (this.embedded()) this.canceled.emit();
-    else this.routeService.closeDlg();
+    else this.dialogRef!.close();
   }
 
   async save() {
@@ -368,7 +372,7 @@ export class AvatarEditorComponent implements OnInit, OnDestroy {
       if (!blob) throw new Error('encode failed');
       const file = new File([blob], 'avatar.png', { type: 'image/png' });
       if (this.embedded()) this.completed.emit(file);
-      else this.routeService.closeDlg({ file });
+      else this.dialogRef!.close({ file });
     } catch {
       this.error.set(this.transloco.translate('profile.avatarErrorProcess'));
     } finally {

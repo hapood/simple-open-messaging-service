@@ -1,62 +1,71 @@
-import { SessionStateService } from '../../services/session-state.service';
-import { RequestProjectionStatus } from '../../../../../shared/request-projection-status';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { ToastService } from '../../services/toast.service';
 import { TranslocoService } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
-import { RouteService } from '../../services/route.service';
-import type { UserRef } from '../../services/model';
-import type {
-  PersonalRequestPage,
-} from '../../../../../shared/relationship-request';
-import type { StandardResponse } from '../../services/model';
+import { RequestProjectionStatus } from '../../../../../shared/request-projection-status';
+import { SessionStateService } from '../../services/session-state.service';
+import { ToastService } from '../../services/toast.service';
+
+import type { PersonalRequestPage } from '../../../../../shared/relationship-request';
+import { IdentitySearchStatus } from '../../services/identity-search';
+import type { StandardResponse, UserRef } from '../../services/model';
 import {
   FederatedResolveError,
-  UserService,
   User,
+  UserService,
 } from '../../services/user.service';
-import { IdentitySearchStatus } from '../../services/identity-search';
 import { FriendRequestsComponent } from './friend-requests.component';
 
 describe('FriendRequestsComponent federated search progress', () => {
-  const sessionAccount = signal<{ userId: number; account: string; namespaceId: number } | undefined>(undefined);
+  const sessionAccount = signal<
+    { userId: number; account: string; namespaceId: number } | undefined
+  >(undefined);
   beforeEach(() => sessionAccount.set(undefined));
-  it.each(['bob', '!team'])('keeps the fixed card address for %s across retry and cancellation', (account) => {
-    const userService = {
-      resolveFederatedUser: vi.fn().mockReturnValue(new Subject()),
-    };
-    TestBed.configureTestingModule({
-      imports: [FriendRequestsComponent],
-      providers: [
-        provideZonelessChangeDetection(),
-        { provide: UserService, useValue: userService },
-        { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: RouteService, useValue: {} },
-        { provide: ToastService, useValue: { info: vi.fn() } },
-        { provide: TranslocoService, useValue: { translate: (key: string) => key } },
-      ],
-    }).overrideComponent(FriendRequestsComponent, { set: { template: '' } });
-    const fixture = TestBed.createComponent(FriendRequestsComponent);
-    fixture.componentRef.setInput('initialAddress', {
-      account,
-      domain: 'bravo.test',
-      publicKey: 'p'.repeat(43) + '=',
-    });
-    const component = fixture.componentInstance;
-    component.ngOnInit();
-    expect(component.searchText()).toBe(`${account}@bravo.test`);
-    expect(userService.resolveFederatedUser).toHaveBeenLastCalledWith(
-      { account, domain: 'bravo.test', publicKey: 'p'.repeat(43) + '=' }, expect.any(Function),
-    );
-    component.cancelSearch();
-    expect(component.searchText()).toBe(`${account}@bravo.test`);
-    component.searchText.set('someone@other.test');
-    component.searchUser();
-    expect(userService.resolveFederatedUser).toHaveBeenLastCalledWith(
-      { account, domain: 'bravo.test', publicKey: 'p'.repeat(43) + '=' }, expect.any(Function),
-    );
-  });
+  it.each(['bob', '!team'])(
+    'keeps the fixed card address for %s across retry and cancellation',
+    (account) => {
+      const userService = {
+        resolveFederatedUser: vi.fn().mockReturnValue(new Subject()),
+      };
+      TestBed.configureTestingModule({
+        imports: [FriendRequestsComponent],
+        providers: [
+          provideZonelessChangeDetection(),
+          { provide: UserService, useValue: userService },
+          {
+            provide: SessionStateService,
+            useValue: { account: sessionAccount },
+          },
+          { provide: ToastService, useValue: { info: vi.fn() } },
+          {
+            provide: TranslocoService,
+            useValue: { translate: (key: string) => key },
+          },
+        ],
+      }).overrideComponent(FriendRequestsComponent, { set: { template: '' } });
+      const fixture = TestBed.createComponent(FriendRequestsComponent);
+      fixture.componentRef.setInput('initialAddress', {
+        account,
+        domain: 'bravo.test',
+        publicKey: 'p'.repeat(43) + '=',
+      });
+      const component = fixture.componentInstance;
+      component.ngOnInit();
+      expect(component.searchText()).toBe(`${account}@bravo.test`);
+      expect(userService.resolveFederatedUser).toHaveBeenLastCalledWith(
+        { account, domain: 'bravo.test', publicKey: 'p'.repeat(43) + '=' },
+        expect.any(Function),
+      );
+      component.cancelSearch();
+      expect(component.searchText()).toBe(`${account}@bravo.test`);
+      component.searchText.set('someone@other.test');
+      component.searchUser();
+      expect(userService.resolveFederatedUser).toHaveBeenLastCalledWith(
+        { account, domain: 'bravo.test', publicKey: 'p'.repeat(43) + '=' },
+        expect.any(Function),
+      );
+    },
+  );
 
   it('keeps only the newest incoming reset when overlapping online loads finish out of order', async () => {
     const pending: Array<{
@@ -68,7 +77,8 @@ describe('FriendRequestsComponent federated search progress', () => {
       queryRelationshipRequests: vi.fn().mockImplementation(() => {
         const subject = new Subject<StandardResponse<PersonalRequestPage>>();
         pending.push({
-          resolve: (page) => subject.next({ code: 0, message: 'ok', data: page }),
+          resolve: (page) =>
+            subject.next({ code: 0, message: 'ok', data: page }),
         });
         return subject.asObservable();
       }),
@@ -80,7 +90,6 @@ describe('FriendRequestsComponent federated search progress', () => {
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: RouteService, useValue: {} },
         { provide: ToastService, useValue: { info: vi.fn() } },
         {
           provide: TranslocoService,
@@ -102,7 +111,12 @@ describe('FriendRequestsComponent federated search progress', () => {
           author: { account: name, namespaceId: 0 },
           receiver: { account: 'me', namespaceId: 0 },
           direction: 'INCOMING' as const,
-          authorProfile: { account: name, namespaceId: 0, profileNamespaceId: 0, profileRev: 1 },
+          authorProfile: {
+            account: name,
+            namespaceId: 0,
+            profileNamespaceId: 0,
+            profileRev: 1,
+          },
           status: 'REQUESTED' as const,
           note: '',
           requestedAt: '2026-01-01T00:00:00Z',
@@ -136,8 +150,9 @@ describe('FriendRequestsComponent federated search progress', () => {
       const userService = {
         sessionUserId: signal<number | null>(null),
         friendReqBadge: signal(false),
-        queryRelationshipRequests: vi.fn().mockImplementation(
-          (params: { bucket: 'RECEIVED' | 'SENT' }) =>
+        queryRelationshipRequests: vi
+          .fn()
+          .mockImplementation((params: { bucket: 'RECEIVED' | 'SENT' }) =>
             of({
               code: 0,
               message: 'ok',
@@ -185,7 +200,7 @@ describe('FriendRequestsComponent federated search progress', () => {
                   : {}),
               },
             }),
-        ),
+          ),
         observeIncomingRequestPage: vi.fn().mockResolvedValue(undefined),
       };
       TestBed.configureTestingModule({
@@ -193,8 +208,10 @@ describe('FriendRequestsComponent federated search progress', () => {
         providers: [
           provideZonelessChangeDetection(),
           { provide: UserService, useValue: userService },
-        { provide: SessionStateService, useValue: { account: sessionAccount } },
-          { provide: RouteService, useValue: {} },
+          {
+            provide: SessionStateService,
+            useValue: { account: sessionAccount },
+          },
           { provide: ToastService, useValue: { info: vi.fn() } },
           {
             provide: TranslocoService,
@@ -213,10 +230,17 @@ describe('FriendRequestsComponent federated search progress', () => {
       expect(component.pendingReqList()[0].status).toBe(
         RequestProjectionStatus.REJECTED,
       );
-      expect(component.sentReqList()[0].snapshot).toEqual({ displayName: 'Sent Peer', avatar: null });
-      expect(component.avatarProfile(component.sentReqList()[0])).toBeUndefined();
+      expect(component.sentReqList()[0].snapshot).toEqual({
+        displayName: 'Sent Peer',
+        avatar: null,
+      });
+      expect(
+        component.avatarProfile(component.sentReqList()[0]),
+      ).toBeUndefined();
       expect(component.sentReqList()[0].reqMessage).toBe('Please let me join');
-      expect(component.pendingReqList()[0].reqMessage).toBe('Please let me join');
+      expect(component.pendingReqList()[0].reqMessage).toBe(
+        'Please let me join',
+      );
     },
   );
 
@@ -244,7 +268,6 @@ describe('FriendRequestsComponent federated search progress', () => {
             friendReqBadge: signal(false),
           },
         },
-        { provide: RouteService, useValue: {} },
         { provide: ToastService, useValue: { info: vi.fn() } },
         {
           provide: TranslocoService,
@@ -265,23 +288,42 @@ describe('FriendRequestsComponent federated search progress', () => {
       imports: [FriendRequestsComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: UserService, useValue: {
-          sessionUserId: signal<number | null>(null),
-          relationshipRequestStateRevision: signal(0),
-          relationshipIntentStateRevision: signal(0), friendReqBadge: signal(false),
-        } },
-        { provide: RouteService, useValue: {} },
+        {
+          provide: UserService,
+          useValue: {
+            sessionUserId: signal<number | null>(null),
+            relationshipRequestStateRevision: signal(0),
+            relationshipIntentStateRevision: signal(0),
+            friendReqBadge: signal(false),
+          },
+        },
         { provide: ToastService, useValue: { info: vi.fn() } },
-        { provide: TranslocoService, useValue: { translate: (key: string) => key } },
+        {
+          provide: TranslocoService,
+          useValue: { translate: (key: string) => key },
+        },
       ],
     }).overrideComponent(FriendRequestsComponent, { set: { template: '' } });
     const fixture = TestBed.createComponent(FriendRequestsComponent);
     fixture.componentRef.setInput('initialUser', {
-      id: 0, account: 'alice', name: 'Alice', bio: '', isGroup: false,
-      namespaceId: 7, domain: 'remote.test',
-      profile: { account: 'alice', publisherNamespaceId: 7, profileNamespaceId: 0, rev: 3, linked: true },
+      id: 0,
+      account: 'alice',
+      name: 'Alice',
+      bio: '',
+      isGroup: false,
+      namespaceId: 7,
+      domain: 'remote.test',
+      profile: {
+        account: 'alice',
+        publisherNamespaceId: 7,
+        profileNamespaceId: 0,
+        rev: 3,
+        linked: true,
+      },
     });
-    const search = vi.spyOn(fixture.componentInstance, 'searchUser').mockImplementation(() => undefined);
+    const search = vi
+      .spyOn(fixture.componentInstance, 'searchUser')
+      .mockImplementation(() => undefined);
     fixture.detectChanges();
     expect(search).toHaveBeenCalledTimes(1);
     expect(fixture.componentInstance.searchText()).toBe('alice@remote.test');
@@ -293,8 +335,9 @@ describe('FriendRequestsComponent federated search progress', () => {
     const userService = {
       sessionUserId: signal<number | null>(null),
       friendReqBadge: signal(false),
-      queryRelationshipRequests: vi.fn().mockImplementation(
-        (params: { bucket: 'RECEIVED' | 'SENT' }) =>
+      queryRelationshipRequests: vi
+        .fn()
+        .mockImplementation((params: { bucket: 'RECEIVED' | 'SENT' }) =>
           of({
             code: 0,
             message: 'ok',
@@ -307,7 +350,7 @@ describe('FriendRequestsComponent federated search progress', () => {
                 : {}),
             },
           }),
-      ),
+        ),
       observeIncomingRequestPage: vi.fn().mockResolvedValue(undefined),
     };
     TestBed.resetTestingModule();
@@ -317,7 +360,6 @@ describe('FriendRequestsComponent federated search progress', () => {
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: RouteService, useValue: {} },
         { provide: ToastService, useValue: { info: vi.fn() } },
         {
           provide: TranslocoService,
@@ -383,7 +425,6 @@ describe('FriendRequestsComponent federated search progress', () => {
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: RouteService, useValue: {} },
         { provide: ToastService, useValue: { info: vi.fn() } },
         {
           provide: TranslocoService,
@@ -420,7 +461,11 @@ describe('FriendRequestsComponent federated search progress', () => {
       profileRev: 1,
       isDeleted: false,
     };
-    sessionAccount.set({ userId: self.id, account: self.account, namespaceId: self.namespaceId });
+    sessionAccount.set({
+      userId: self.id,
+      account: self.account,
+      namespaceId: self.namespaceId,
+    });
     const userService = {
       resolveUser: vi.fn().mockReturnValue(of({ code: 0, data: self })),
       localRelationship: vi.fn(),
@@ -432,7 +477,6 @@ describe('FriendRequestsComponent federated search progress', () => {
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: RouteService, useValue: {} },
         { provide: ToastService, useValue: { info: vi.fn() } },
         {
           provide: TranslocoService,
@@ -476,7 +520,6 @@ describe('FriendRequestsComponent federated search progress', () => {
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: RouteService, useValue: {} },
         { provide: ToastService, useValue: { info: vi.fn() } },
         {
           provide: TranslocoService,
@@ -505,7 +548,9 @@ describe('FriendRequestsComponent federated search progress', () => {
     resolve.next({ user: remote });
     resolve.complete();
     expect(component.lookup.connectingDomain()).toBeNull();
-    await vi.waitFor(() => expect(component.lookup.results()).toEqual([remote]));
+    await vi.waitFor(() =>
+      expect(component.lookup.results()).toEqual([remote]),
+    );
     expect(component.lookup.status()).toBe(IdentitySearchStatus.SUCCESS);
     expect(userService.localRelationship).toHaveBeenCalledWith(remote);
   });
@@ -532,7 +577,6 @@ describe('FriendRequestsComponent federated search progress', () => {
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: RouteService, useValue: {} },
         { provide: ToastService, useValue: { info: vi.fn() } },
         {
           provide: TranslocoService,
@@ -577,7 +621,6 @@ describe('FriendRequestsComponent federated search progress', () => {
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: RouteService, useValue: {} },
         { provide: ToastService, useValue: { info: vi.fn() } },
         {
           provide: TranslocoService,
@@ -592,7 +635,9 @@ describe('FriendRequestsComponent federated search progress', () => {
 
     component.searchUser();
 
-    await vi.waitFor(() => expect(component.lookup.results()).toEqual([remote]));
+    await vi.waitFor(() =>
+      expect(component.lookup.results()).toEqual([remote]),
+    );
     expect(component.relationshipLabel(remote)).toBe('friend.addAction');
     component.activateResult(remote);
     expect(component.inviteUser()).toEqual(remote);
@@ -608,7 +653,11 @@ describe('FriendRequestsComponent federated search progress', () => {
       namespaceId: 0,
       isGroup: false,
     };
-    sessionAccount.set({ userId: self.id, account: self.account, namespaceId: self.namespaceId });
+    sessionAccount.set({
+      userId: self.id,
+      account: self.account,
+      namespaceId: self.namespaceId,
+    });
     const userService = {
       resolveFederatedUser: vi.fn().mockReturnValue(of({ user: self })),
     };
@@ -619,7 +668,6 @@ describe('FriendRequestsComponent federated search progress', () => {
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: RouteService, useValue: {} },
         { provide: ToastService, useValue: { info: vi.fn() } },
         {
           provide: TranslocoService,
@@ -654,7 +702,6 @@ describe('FriendRequestsComponent federated search progress', () => {
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: RouteService, useValue: {} },
         { provide: ToastService, useValue: { info: vi.fn() } },
         {
           provide: TranslocoService,
@@ -687,7 +734,6 @@ describe('FriendRequestsComponent federated search progress', () => {
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: RouteService, useValue: {} },
         { provide: ToastService, useValue: { info: vi.fn() } },
         {
           provide: TranslocoService,
@@ -723,35 +769,66 @@ describe('FriendRequestsComponent federated search progress', () => {
         providers: [
           provideZonelessChangeDetection(),
           { provide: UserService, useValue: userService },
-        { provide: SessionStateService, useValue: { account: sessionAccount } },
-          { provide: RouteService, useValue: {} },
+          {
+            provide: SessionStateService,
+            useValue: { account: sessionAccount },
+          },
           { provide: ToastService, useValue: { info: vi.fn() } },
-          { provide: TranslocoService, useValue: { translate: (key: string) => key } },
+          {
+            provide: TranslocoService,
+            useValue: { translate: (key: string) => key },
+          },
         ],
       }).overrideComponent(FriendRequestsComponent, { set: { template: '' } });
-      const component = TestBed.createComponent(FriendRequestsComponent).componentInstance;
+      const component = TestBed.createComponent(
+        FriendRequestsComponent,
+      ).componentInstance;
       vi.spyOn(component, 'loadIncomingInvites').mockResolvedValue(undefined);
       const incoming = {
-        id: '41', requestId: '41', snapshot: null, account: 'alice',
-        namespaceId: 0, direction: 'INCOMING' as const,
-        status: RequestProjectionStatus.REQUESTED, date: 1, errText: '',
+        id: '41',
+        requestId: '41',
+        snapshot: null,
+        account: 'alice',
+        namespaceId: 0,
+        direction: 'INCOMING' as const,
+        status: RequestProjectionStatus.REQUESTED,
+        date: 1,
+        errText: '',
       };
-      const outgoing = { ...incoming, id: '42', requestId: '42', direction: 'OUTGOING' as const };
+      const outgoing = {
+        ...incoming,
+        id: '42',
+        requestId: '42',
+        direction: 'OUTGOING' as const,
+      };
       component.pendingReqList.set([incoming]);
       component.sentReqList.set([outgoing]);
       component.approve(incoming);
       component.rejectIncoming(incoming);
       component.cancelSent(outgoing);
-      expect(component.pendingReqList()[0].status).toBe(RequestProjectionStatus.REQUESTED);
-      expect(component.sentReqList()[0].status).toBe(RequestProjectionStatus.REQUESTED);
-      expect(userService.acceptRelationship).toHaveBeenCalledWith({ requestId: '41' });
-      expect(userService.rejectRelationshipRequest).toHaveBeenCalledWith({ requestId: '41' });
-      expect(userService.withdrawRelationshipRequest).toHaveBeenCalledWith({ requestId: '42' });
+      expect(component.pendingReqList()[0].status).toBe(
+        RequestProjectionStatus.REQUESTED,
+      );
+      expect(component.sentReqList()[0].status).toBe(
+        RequestProjectionStatus.REQUESTED,
+      );
+      expect(userService.acceptRelationship).toHaveBeenCalledWith({
+        requestId: '41',
+      });
+      expect(userService.rejectRelationshipRequest).toHaveBeenCalledWith({
+        requestId: '41',
+      });
+      expect(userService.withdrawRelationshipRequest).toHaveBeenCalledWith({
+        requestId: '42',
+      });
     },
   );
 
   it('retains an in-flight action across a list reset and applies its result by id', async () => {
-    const acceptResult = new Subject<{ code: number; data: { status: 'OK' } }>();
+    const acceptResult = new Subject<{
+      code: number;
+      data: { status: 'OK' };
+    }>();
     let resolveRefresh!: (value: PersonalRequestPage) => void;
     const refreshSubject = () => {
       const subject = new Subject<StandardResponse<PersonalRequestPage>>();
@@ -762,9 +839,7 @@ describe('FriendRequestsComponent federated search progress', () => {
     const userService = {
       friendReqBadge: signal(false),
       acceptRelationship: vi.fn().mockReturnValue(acceptResult),
-      queryRelationshipRequests: vi
-        .fn()
-        .mockImplementation(refreshSubject),
+      queryRelationshipRequests: vi.fn().mockImplementation(refreshSubject),
       observeIncomingRequestPage: vi.fn().mockResolvedValue(undefined),
     };
     TestBed.resetTestingModule();
@@ -774,7 +849,6 @@ describe('FriendRequestsComponent federated search progress', () => {
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: RouteService, useValue: {} },
         { provide: ToastService, useValue: { info: vi.fn() } },
         {
           provide: TranslocoService,

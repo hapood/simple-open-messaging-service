@@ -1,64 +1,62 @@
-import type {
-  ChatSurfaceBinding,
-  ChatSurfaceLifecycle,
-} from '../../components/message-thread/chat-surface-lifecycle';
 import {
-  untracked,
-  Component,
   ChangeDetectionStrategy,
-  ViewEncapsulation,
-  ElementRef,
-  HostListener,
+  Component,
   computed,
   effect,
+  ElementRef,
+  HostListener,
   inject,
   input,
   OnDestroy,
   output,
   signal,
+  untracked,
   viewChild,
+  ViewEncapsulation,
 } from '@angular/core';
 import { TranslocoModule, TranslocoService } from '@jsverse/transloco';
+import { finalize, Subscription } from 'rxjs';
+import type { AccountComposerDraft } from '../../../../../shared/account-state';
 import {
   ChatEditorComponent,
   type ChatMember,
   type ComposerLinkMarker,
 } from '../../components/chat-editor/chat-editor.component';
 import {
-  IconComponent,
   AppIconType,
+  IconComponent,
 } from '../../components/icon/icon.component';
+import type {
+  ChatSurfaceBinding,
+  ChatSurfaceLifecycle,
+} from '../../components/message-thread/chat-surface-lifecycle';
 import { PreventFocusStealDirective } from '../../directives/prevent-focus-steal.directive';
-import { EMOJI_CATEGORIES } from './emoji-data';
-import { firstValueFrom, finalize, Subscription } from 'rxjs';
-import { microphoneStream } from './microphone-stream';
+import { ComposerDraftService } from '../../services/composer-draft.service';
+import { PopupType, type DlgRef } from '../../services/dialog-contracts';
+import { DialogService } from '../../services/dialog.service';
 import { KeyboardInsetService } from '../../services/keyboard-inset.service';
-import {
-  NativeUploadService,
-  type NativeUploadSelection,
-} from '../../services/native-upload.service';
-import { isVoiceRecordingTooShort } from './voice-recording-state';
-import { PreferenceStore } from '../../services/preference-store.service';
 import {
   LinkCardGenerationService,
   type LinkCardContent,
 } from '../../services/link-card-generation.service';
-import {
-  PopupType,
-  RouteService,
-  type DlgRef,
-} from '../../services/route.service';
-import { ComposerDraftService } from '../../services/composer-draft.service';
-import { assetUrl } from '../../services/runtime';
-import { ToastService } from '../../services/toast.service';
 import type { ContactCardPreview } from '../../services/model';
+import {
+  NativeUploadService,
+  type NativeUploadSelection,
+} from '../../services/native-upload.service';
+import { PreferenceStore } from '../../services/preference-store.service';
+import { assetUrl } from '../../services/runtime';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
+import { ToastService } from '../../services/toast.service';
+import { EMOJI_CATEGORIES } from './emoji-data';
+import { microphoneStream } from './microphone-stream';
+import { isVoiceRecordingTooShort } from './voice-recording-state';
 
 /**
  * A structured send intent emitted by {@link ChatInputComponent}. One discriminated union (rather than three
  * separate outputs) so the parent subscribes once and chronological order is preserved across rapid sends,
  * and so the parent's switch is exhaustive (TS forces handling every kind). The component never dispatches —
- * it only reports what the user wants to send; the host owns the optimistic-insert + HTTP/reconcile logic.
+ * it only reports what the user wants to send; the host submits durable outbox intents.
  */
 export type ChatSendIntent =
   | { kind: 'text'; text: string }
@@ -162,8 +160,17 @@ export class ChatInputComponent implements OnDestroy {
   readonly placeholder = input('');
   /** Browser composer drafts are partitioned by conversation. Omit in the playground. */
   readonly threadId = input<number>();
+  /**
+   * `host` means the chatbox owns the draft. This composer applies `seedDraft` once, then reports
+   * edits through `draftChange` and does not read the draft store again.
+   */
+  readonly draftSource = input<'internal' | 'host'>('internal');
+  readonly seedDraft = input<AccountComposerDraft | null>(null);
+  readonly draftChange = output<AccountComposerDraft>();
   readonly enabled = input(true);
   readonly lifecycle = input<ChatSurfaceLifecycle>();
+  /** Read the owning registration directly; binding lifetime never mirrors active. */
+  readonly active = input.required<() => boolean>();
   readonly interactive = signal(false);
   private boundContext?: ChatSurfaceBinding;
   private imagePickerBinding?: ChatSurfaceBinding;
@@ -196,7 +203,7 @@ export class ChatInputComponent implements OnDestroy {
   private readonly keyboardInset = inject(KeyboardInsetService);
   private readonly preferences = inject(PreferenceStore);
   private readonly generations = inject(LinkCardGenerationService);
-  private readonly route = inject(RouteService);
+  private readonly route = inject(DialogService);
   private readonly composerDrafts = inject(ComposerDraftService);
   private recentsWriteRevision = 0;
 
@@ -264,12 +271,10 @@ export class ChatInputComponent implements OnDestroy {
       const subscription = lifecycle.state$.subscribe((state) =>
         untracked(() => {
           this.interactive.set(
-            state.phase === 'bound' && state.foreground && this.enabled(),
+            state.phase === 'bound' && this.active()() && this.enabled(),
           );
           this.synchronizeBinding(
-            state.phase === 'bound' && this.enabled()
-              ? state.binding
-              : undefined,
+            state.phase === 'bound' ? state.binding : undefined,
             this.editor(),
           );
         }),
@@ -279,20 +284,29 @@ export class ChatInputComponent implements OnDestroy {
     effect(() => {
       const lifecycle = this.lifecycle();
       const enabled = this.enabled();
+      const active = this.active()();
       const editor = this.editor();
+      const state = lifecycle?.state();
       untracked(() => {
-        const state = lifecycle?.state();
         this.interactive.set(
-          state?.phase === 'bound' && state.foreground && enabled,
+          state?.phase === 'bound' && active && enabled,
         );
         this.synchronizeBinding(
-          enabled ? lifecycle?.binding : undefined,
+          state?.phase === 'bound' ? state.binding : undefined,
           editor,
         );
       });
     });
   }
 
+  // TODO: Replace lifecycle/seed plumbing with platform-neutral attach(context).
+  // Load the latest existing draft, including link-generation references, without
+  // reapplying it on repeated activation. Save before owner switch or dismiss.
+  // Preserve draft revision/admission guards and existing native/browser storage.
+  // Attach restores link-card state; it must not unconditionally start generation
+  // or replace cached completed state with pending. No second draft/result cache.
+  /** Binding identity owns draft/context changes even while editing is disabled.
+   * Read-only, blocked and selection states gate interaction, not rebinding. */
   private synchronizeBinding(
     binding: ChatSurfaceBinding | undefined,
     editor: ReturnType<ChatInputComponent['editor']>,
@@ -305,7 +319,10 @@ export class ChatInputComponent implements OnDestroy {
     }
     if (!threadId || !editor || this.restoredThreadId === threadId) return;
     this.restoredThreadId = threadId;
-    const draft = this.composerDrafts.get(threadId);
+    const draft =
+      this.draftSource() === 'host'
+        ? (this.seedDraft() ?? undefined)
+        : this.composerDrafts.get(threadId);
     if (!draft) return;
     this.generationTriggered = Boolean(draft.generationTriggered);
     editor.setHtml(draft.html);
@@ -342,6 +359,7 @@ export class ChatInputComponent implements OnDestroy {
   onHtml(h: string): void {
     this.draftRevision++;
     this.draftHtml.set(h);
+    if (this.draftSource() === 'host') this.saveDraft();
   }
 
   /** The editor recognizes native-compatible URL candidates; debounce their presentation here. */
@@ -446,7 +464,7 @@ export class ChatInputComponent implements OnDestroy {
   onComposerInteraction(event: PointerEvent): void {
     if (!this.compact()) return;
     const target = event.target as Element | null;
-    if (target?.closest('.ci-input')) this.route.closeDlg();
+    if (target?.closest('.ci-input')) this.closeGenerationDialog();
   }
 
   private generationDialog?: DlgRef;
@@ -454,7 +472,7 @@ export class ChatInputComponent implements OnDestroy {
   private closeGenerationDialog(): void {
     const dialog = this.generationDialog;
     this.generationDialog = undefined;
-    if (dialog) this.route.closeDialogAndAbove(dialog);
+    dialog?.close();
   }
 
   private openGenerationDialog(): void {
@@ -508,7 +526,7 @@ export class ChatInputComponent implements OnDestroy {
     const editor = this.editor();
     if (!threadId || !editor) return;
     const generation = this.linkGeneration();
-    this.composerDrafts.save({
+    const draft: AccountComposerDraft = {
       threadId,
       html: this.draftHtml(),
       plainText: editor.getText(),
@@ -518,7 +536,9 @@ export class ChatInputComponent implements OnDestroy {
       generationTriggered:
         this.generationTriggered || Boolean(this.generationId()),
       updatedAt: Date.now(),
-    });
+    };
+    if (this.draftSource() === 'host') this.draftChange.emit(draft);
+    else this.composerDrafts.save(draft);
     const pending = this.pendingAdmission;
     if (
       pending &&
@@ -551,7 +571,14 @@ export class ChatInputComponent implements OnDestroy {
     this.detectedLink.set(null);
     this.generationTriggered = false;
     this.resetGeneration();
-    if (threadId) this.composerDrafts.clear(threadId);
+    if (threadId && this.draftSource() === 'host') {
+      this.draftChange.emit({
+        threadId,
+        html: '',
+        plainText: '',
+        updatedAt: Date.now(),
+      });
+    } else if (threadId) this.composerDrafts.clear(threadId);
   }
 
   /** Open/close the emoji panel. Opening to the Recents tab when there are recents (WhatsApp-style). */

@@ -6,20 +6,26 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { PopupType } from './dialog-contracts';
+import { DialogService } from './dialog.service';
+import { PanelDialogRegistry } from './panel-dialog.service';
 
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ConversationListService } from './conversation-list.service';
 import { NavStateMachineService } from './nav-state.service';
-import { UserService } from './user.service';
 import { apiOrigin } from './runtime';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import {
   ThreadNavigationIntentCoordinator,
   type ThreadNavigationIntent,
 } from './thread-navigation-intent';
+import { UserService } from './user.service';
 
 @Injectable({ providedIn: 'root' })
 export class ThreadNavigationIntentService {
+  private readonly panelRegistry = inject(PanelDialogRegistry);
+  private readonly pendingRequests = signal<number | undefined>(undefined);
+
   private readonly conversations = inject(ConversationListService);
   private readonly nav = inject(NavStateMachineService);
   private readonly user = inject(UserService);
@@ -34,6 +40,28 @@ export class ThreadNavigationIntentService {
   private offeredOrigin = apiOrigin();
 
   constructor() {
+    effect(() => {
+      this.panelRegistry.revision();
+      const id = this.pendingRequests();
+      const selected = this.nav.chatThreadId();
+      if (id === undefined) return;
+      if (selected !== id) {
+        this.pendingRequests.set(undefined);
+        return;
+      }
+      if (!this.panelRegistry.find(id)) return;
+      untracked(() => {
+        this.pendingRequests.set(undefined);
+        this.injector
+          .get(DialogService)
+          .popupDlg(
+            PopupType.GROUP_JOIN_REQUESTS,
+            { threadId: id, initialTab: 'applications' },
+            undefined,
+            { scopeThreadId: id },
+          );
+      });
+    });
     this.lifecycle.invalidated$.pipe(takeUntilDestroyed()).subscribe(() => {
       this.coordinator.invalidate();
       this.revision.update((value) => value + 1);
@@ -72,13 +100,23 @@ export class ThreadNavigationIntentService {
               (item) => item.threadId === target.threadId,
             );
             if (!thread) return false;
-            if (!this.nav.openExternalChat(target.threadId, Math.max(thread.messageEndSeq, latestSeq ?? 0))) {
+            if (
+              !this.nav.openExternalChat(
+                target.threadId,
+                Math.max(thread.messageEndSeq, latestSeq ?? 0),
+              )
+            ) {
               return false;
             }
             if (target.kind === 'group-join-requests') {
               // A stale manager notification still opens its chat, but the
               // normal entry gate may decline the privileged child surface.
-              this.nav.openGroupJoinRequests(thread, 'applications');
+              if (
+                thread.type === 'GROUP' &&
+                (thread.role === 'OWNER' || thread.role === 'ADMIN') &&
+                thread.conversationState !== 'READ_ONLY'
+              )
+                this.pendingRequests.set(thread.threadId);
             }
           }
           // These revisions are our own Home → destination transaction, not
@@ -95,10 +133,10 @@ export class ThreadNavigationIntentService {
   private loadFriendPopup(): void {
     if (this.loadingFriendPopup) return;
     this.loadingFriendPopup = true;
-    void import('./route.service')
-      .then(({ RouteService }) => {
+    void import('./dialog.service')
+      .then(({ DialogService }) => {
         this.friendPopup.set(() =>
-          this.injector.get(RouteService).openFriendRequests('pending'),
+          this.injector.get(DialogService).openFriendRequests('pending'),
         );
       })
       .catch((error) => {

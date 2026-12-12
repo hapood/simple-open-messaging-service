@@ -1,10 +1,11 @@
-import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { HomeHeaderComponent } from './home-header.component';
-import { RouteService, PopupType } from '../../services/route.service';
-import { UserService } from '../../services/user.service';
+import { PopupType } from '../../services/dialog-contracts';
+import { DialogService } from '../../services/dialog.service';
 import { ThemeService } from '../../services/theme.service';
+import { UserService } from '../../services/user.service';
+import { HomeHeaderComponent } from './home-header.component';
 
 describe('HomeHeaderComponent navigation', () => {
   const route = {
@@ -19,7 +20,7 @@ describe('HomeHeaderComponent navigation', () => {
     badge.set(false);
     TestBed.configureTestingModule({
       providers: [
-        { provide: RouteService, useValue: route },
+        { provide: DialogService, useValue: route },
         {
           provide: UserService,
           useValue: { friendReqBadge: badge, sessionProfile: signal(null) },

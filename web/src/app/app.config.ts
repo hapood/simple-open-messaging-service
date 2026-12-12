@@ -1,5 +1,11 @@
-import { SessionStartupService } from './services/session-startup.service';
-import { ServiceWorkerLifecycleService } from './services/service-worker-lifecycle.service';
+import {
+  HTTP_INTERCEPTORS,
+  HttpBackend,
+  provideHttpClient,
+  withFetch,
+  withInterceptors,
+  withInterceptorsFromDi,
+} from '@angular/common/http';
 import {
   APP_INITIALIZER,
   ApplicationConfig,
@@ -8,38 +14,38 @@ import {
   isDevMode,
   provideZonelessChangeDetection,
 } from '@angular/core';
-import { provideRouter, Router, withDisabledInitialNavigation, withComponentInputBinding } from '@angular/router';
-import {
-  provideHttpClient,
-  withFetch,
-  withInterceptorsFromDi,
-  withInterceptors,
-  HTTP_INTERCEPTORS,
-  HttpBackend,
-} from '@angular/common/http';
-import { provideAnimationsAsync } from '@angular/platform-browser/animations/async';
 import { MAT_SNACK_BAR_DEFAULT_OPTIONS } from '@angular/material/snack-bar';
+import { provideAnimationsAsync } from '@angular/platform-browser/animations/async';
+import {
+  provideRouter,
+  Router,
+  withComponentInputBinding,
+  withDisabledInitialNavigation,
+} from '@angular/router';
+import { provideServiceWorker } from '@angular/service-worker';
 import {
   provideTransloco,
   provideTranslocoTranspiler,
 } from '@jsverse/transloco';
-import { provideServiceWorker } from '@angular/service-worker';
-import { CspSafeIcuTranspiler } from './i18n/csp-safe-icu.transpiler';
+import { routes } from './app.routes';
 import { AuthInterceptor } from './auth.interceptor';
-import { httpTraceInterceptor } from './http-trace.interceptor';
-import {
-  httpResilienceInterceptor,
-  HTTP_RETRY_CONFIG,
-  DEFAULT_HTTP_RETRY_CONFIG,
-} from './http-resilience.interceptor';
 import { correlationIdInterceptor } from './correlation-id.interceptor';
 import { GlobalErrorHandler } from './global-error.handler';
-import { SseLifecycleService } from './services/sse-lifecycle.service';
-import { routes } from './app.routes';
+import {
+  DEFAULT_HTTP_RETRY_CONFIG,
+  HTTP_RETRY_CONFIG,
+  httpResilienceInterceptor,
+} from './http-resilience.interceptor';
+import { httpTraceInterceptor } from './http-trace.interceptor';
+import { CspSafeIcuTranspiler } from './i18n/csp-safe-icu.transpiler';
 import { InlineTranslocoLoader } from './i18n/transloco.loader';
+import { provideDialogComponents } from './services/dialog-component-registry';
 import { isTauri } from './services/runtime';
-import { TauriHttpBackend } from './tauri-http.backend';
+import { ServiceWorkerLifecycleService } from './services/service-worker-lifecycle.service';
+import { SessionStartupService } from './services/session-startup.service';
+import { SseLifecycleService } from './services/sse-lifecycle.service';
 import { provideWebdbService } from './services/webdb.service';
+import { TauriHttpBackend } from './tauri-http.backend';
 
 /**
  * Read the CSP nonce the Tauri shell stamped onto an inline element at load time, so Angular can replay
@@ -64,6 +70,7 @@ function readCspNonce(): string | null {
 
 export const appConfig: ApplicationConfig = {
   providers: [
+    provideDialogComponents(),
     provideWebdbService(),
     { provide: CSP_NONCE, useValue: readCspNonce() },
     // Native restoration remains awaited. Browser restoration mounts the shared
@@ -71,15 +78,29 @@ export const appConfig: ApplicationConfig = {
     {
       provide: APP_INITIALIZER,
       multi: true,
-      deps: [SseLifecycleService, ServiceWorkerLifecycleService, SessionStartupService, Router],
-      useFactory: (coordinator: SseLifecycleService, workers: ServiceWorkerLifecycleService, startup: SessionStartupService, router: Router) => () => {
-        workers.start();
-        // Do not block bootstrap: a database failure is answered by a Material dialog on the logo screen.
-        void startup.run(() => coordinator.restoreSession()).then(() => {
-          if (!startup.restoring()) router.initialNavigation();
-        });
-        return undefined;
-      },
+      deps: [
+        SseLifecycleService,
+        ServiceWorkerLifecycleService,
+        SessionStartupService,
+        Router,
+      ],
+      useFactory:
+        (
+          coordinator: SseLifecycleService,
+          workers: ServiceWorkerLifecycleService,
+          startup: SessionStartupService,
+          router: Router,
+        ) =>
+        () => {
+          workers.start();
+          // Do not block bootstrap: a database failure is answered by a Material dialog on the logo screen.
+          void startup
+            .run(() => coordinator.restoreSession())
+            .then(() => {
+              if (!startup.restoring()) router.initialNavigation();
+            });
+          return undefined;
+        },
     },
     provideZonelessChangeDetection(),
     {
@@ -91,7 +112,11 @@ export const appConfig: ApplicationConfig = {
     // disjoint from `[http]` (the httpTraceInterceptor) and `[unhandled]` (the main.ts window listeners).
     // See global-error.handler.ts.
     { provide: ErrorHandler, useClass: GlobalErrorHandler },
-    provideRouter(routes, withComponentInputBinding(), withDisabledInitialNavigation()),
+    provideRouter(
+      routes,
+      withComponentInputBinding(),
+      withDisabledInitialNavigation(),
+    ),
     // HTTP transport: a custom `HttpBackend` (TauriHttpBackend) is the terminus of the interceptor chain.
     // Browser: delegates to Angular's stock FetchBackend (same-origin fetch; httpOnly cookie authenticates).
     // Tauri (desktop + Android): routes /api/v1 through the Rust `api_request` IPC command — Android's

@@ -63,11 +63,15 @@ describe('chat motion integration', () => {
       destroy: () => {},
     };
     configure?.(source, rows);
-    scroller = new ChatBoxScroller({
+    scroller = new ChatBoxScroller({ isActive: () => true,
       viewport,
       content,
       config: { thresholdFloor: 20000, initBatch: count },
       onWindowJump,
+      onScroll: () => {},
+      onViewportPaint: () => {},
+      onFullyVisibleEnter: () => {},
+      onItemMounted: () => {},
       hooks: {
         createItem: (item) => {
           const el = document.createElement('div');
@@ -768,7 +772,7 @@ describe('chat motion integration', () => {
     await mount();
     scroller.removeItem(11);
     const stale = [...frames.values()];
-    scroller.scheduleLayoutRemeasure();
+    scroller.viewportChanged();
     for (const callback of stale) callback(now + 16);
     expect(content.style.transform).toBe('');
     expect(viewport.scrollTop).toBe(500);

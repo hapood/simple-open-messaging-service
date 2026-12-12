@@ -270,6 +270,8 @@ declare global {
        *  holes the Angular layout punches (the barcode-scanner overlay technique). Called on mount, resize,
        *  scroll, rotation; pass nulls to hide the surfaces. */
       setVideoRect: (remote: string | null, self: string | null) => void;
+      /** Android in-app minimized window. Web hides its own float while this is shown. */
+      setInAppFloat?: (shown: boolean, video: boolean) => void;
       /** High-frequency self-view drag path in absolute CSS px. Native uses translationX/Y only; the final
        *  position is committed through setVideoRect when the gesture ends. */
       setSelfVideoPosition: (x: number, y: number) => void;
@@ -333,6 +335,7 @@ declare global {
      *  enters PiP (a connected VIDEO call the user backgrounded) + `false` on exit. The call chrome hides
      *  itself in PiP (only the native remote video shows in the PiP window). Installed by CallScreenComponent. */
     __SOMS_PIP__?: (inPip: boolean) => void;
+    __SOMS_CALL_FLOAT__?: (action: 'restore') => void;
     /** Atomic Kotlin→JS IME geometry event, installed before Angular bootstrap. */
     __SOMS_IME_EVENT__?: (event: {
       phase: 'prepare' | 'start' | 'progress' | 'end' | 'change';

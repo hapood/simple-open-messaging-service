@@ -1,15 +1,17 @@
 <div class="msg-header">
-  @if (mode() === 'compact') {
+  @if (mode() === 'compact' || nav.openChatCount() > 1) {
     <button
       class="back-btn"
       type="button"
       (click)="goBack()"
       [attr.aria-label]="
-        'chat.backAria' | transloco
+        nav.openChatCount() > 1
+          ? ('chat.closeTabAria' | transloco)
+          : ('chat.backAria' | transloco)
       "
     >
       <app-icon
-        [type]="AppIconType.BACK"
+        [type]="nav.openChatCount() > 1 ? AppIconType.CLOSE : AppIconType.BACK"
         [style]="{ width: '28px', height: '28px' }"
       ></app-icon>
     </button>

@@ -1,6 +1,29 @@
+/** TODO: Replace the legacy absolute-target contract with relative motion.
+ * Track motion kind explicitly: target travel or overscroll recovery. Recovery
+ * rechecks current overscroll before every frame's integration. If geometry has
+ * already removed the need for recovery, stop immediately without applying stale
+ * velocity/distance or firing target-navigation completion. Target travel must
+ * not stop merely because overscroll becomes zero. Both modes use one player;
+ * stopping recovery invalidates its pending frame without changing DOM position.
+ * Keep signed velocity and signed remaining displacement as motion state. Current
+ * velocity direction may differ from target direction while braking a reversal.
+ * Each frame computes a displacement, applies it to current scroll/overscroll,
+ * and subtracts only that animation displacement from the remaining distance.
+ * DOM-anchor compensation, trimming and composer-height changes must not alter
+ * velocity, remaining distance or the frame clock. Remove targetOffset/rebase
+ * rather than keeping a compatibility target mirror.
+ * Preserve acceleration/deceleration, live boundary safety, reduced-motion snap,
+ * cancellation generations and protection against reentrant callbacks. RAF/time
+ * bookkeeping is execution state, not a retained absolute geometry target.
+ * True boundary arrival and invisible-travel skipping must explicitly account for
+ * animation progress; neither may be confused with DOM-coordinate compensation.
+ * This implementation below is still legacy and is not the new kernel player.
+ */
 export interface OffsetScrollMotionOptions {
   /** Read the continuous visual coordinate, not a rounded or clamped DOM value. */
   getOffset: () => number;
+  /** Current legal visual range, refreshed on every animation frame. */
+  getBounds: () => { min: number; max: number };
   /** Publish a continuous coordinate; mapping it to scroll/transform is caller-owned. */
   setOffset: (offset: number) => void;
   /** Called on arrival or snap unless its setter cancels or starts another trip. */
@@ -13,9 +36,9 @@ const DECELERATION = 5500; // px/s^2
 const MAX_DT_SECONDS = 0.05;
 
 /**
- * Bounds-independent, signed acceleration/cruise/deceleration motion.
- * Retargeting preserves velocity, including the stopping distance when reversing.
- * The caller owns reduced-motion policy (use snap), bounds and coordinate mapping.
+ * Signed acceleration/cruise/deceleration with live boundary braking.
+ * Retargeting preserves velocity. Shrinking boundary space increases braking.
+ * The caller owns reduced-motion policy (use snap) and coordinate mapping.
  * Callbacks must read/write finite, continuous offsets without clamping them.
  */
 export class OffsetScrollMotion {
@@ -125,8 +148,47 @@ export class OffsetScrollMotion {
       this.cancel();
       return;
     }
-    const target = this.target;
-    const result = this.integrate(current, target, dt);
+    const { min, max } = this.options.getBounds();
+    if (readGeneration !== this.generation) return;
+    if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) {
+      this.cancel();
+      return;
+    }
+    // Outside the range, the nearest edge is the recovery destination. Do not
+    // clamp the starting coordinate: that would visibly snap overscroll away.
+    const target = current < min ? min : current > max ? max :
+      Math.max(min, Math.min(this.target, max));
+    const boundary = current < min ? min : current > max ? max :
+      this.velocity > 0 ? max : this.velocity < 0 ? min : target;
+    const distanceToBoundary = boundary - current;
+    const approachingBoundary = this.velocity !== 0 &&
+      Math.sign(distanceToBoundary) === Math.sign(this.velocity);
+    const requiredBraking = approachingBoundary
+      ? this.velocity * this.velocity / (2 * Math.abs(distanceToBoundary))
+      : 0;
+    let result: { offset: number; finished: boolean };
+    if (current >= min && current <= max &&
+        ((current === max && this.velocity > 0) ||
+         (current === min && this.velocity < 0))) {
+      result = { offset: current, finished: true };
+    } else if (requiredBraking >= DECELERATION) {
+      // Integrate braking exactly; a late frame must not carry us across the edge.
+      const stopTime = Math.abs(this.velocity) / requiredBraking;
+      const elapsed = Math.min(dt, stopTime);
+      const acceleration = -Math.sign(this.velocity) * requiredBraking;
+      const offset = current + this.velocity * elapsed + acceleration * elapsed * elapsed / 2;
+      this.velocity += acceleration * elapsed;
+      result = dt >= stopTime
+        ? { offset: boundary, finished: true }
+        : { offset, finished: false };
+    } else {
+      result = this.integrate(current, target, dt);
+    }
+    // Crossing guards apply only from the legal range or toward a recovery edge.
+    if (current <= max && result.offset > max) result = { offset: max, finished: true };
+    if (current >= min && result.offset < min) result = { offset: min, finished: true };
+    if (current < min && result.offset >= min) result = { offset: min, finished: true };
+    if (current > max && result.offset <= max) result = { offset: max, finished: true };
     if (result.finished) this.stop();
     const generation = this.generation;
     this.options.setOffset(result.offset);

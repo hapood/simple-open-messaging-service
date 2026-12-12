@@ -1,34 +1,35 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   OnInit,
   computed,
   inject,
   signal,
-  ChangeDetectionStrategy,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
-import { ToastService } from '../../services/toast.service';
-import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatCardModule } from '@angular/material/card';
 import { MatDialog } from '@angular/material/dialog';
+import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatSelectModule } from '@angular/material/select';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { forkJoin, firstValueFrom } from 'rxjs';
 import dayjs from 'dayjs';
+import { firstValueFrom, forkJoin } from 'rxjs';
 import {
   AuthService,
   type AutoTerminateDays,
   type SessionClient,
   type SessionInfo,
 } from '../../services/auth.service';
-import { RouteService, PopupType } from '../../services/route.service';
+import { PopupType } from '../../services/dialog-contracts';
+import { DialogService } from '../../services/dialog.service';
 import { LanguageService } from '../../services/language.service';
 import { QrScannerService } from '../../services/qr-scanner.service';
 import { isAndroidNative } from '../../services/runtime';
-import { IconComponent, AppIconType } from '../icon/icon.component';
+import { ToastService } from '../../services/toast.service';
 import { AsyncStateComponent } from '../async-state/async-state.component';
+import { AppIconType, IconComponent } from '../icon/icon.component';
 import { SessionDetailsDialogComponent } from './session-details-dialog.component';
 
 /**
@@ -60,7 +61,7 @@ import { SessionDetailsDialogComponent } from './session-details-dialog.componen
 })
 export class SettingsDevicesComponent implements OnInit {
   private readonly auth = inject(AuthService);
-  private readonly route = inject(RouteService);
+  private readonly route = inject(DialogService);
   private readonly qrScanner = inject(QrScannerService);
   private readonly transloco = inject(TranslocoService);
   private readonly language = inject(LanguageService);

@@ -92,6 +92,13 @@ export const DOWNLOAD_ADAPTER = new InjectionToken<DownloadAdapter>('DOWNLOAD_AD
 /** Platform-neutral entry point. Only adapters publishing progress create managed tasks. */
 @Injectable({ providedIn: 'root' })
 export class DownloadService {
+  // TODO: Separate download-list observation from history queries. Subscribe to the
+  // current in-flight list and subsequent changes before querying durable successful
+  // and failed history, newest first with stable cursor pagination. Consumers merge
+  // by download identity; late pages must not overwrite newer completion/removal.
+  // Completion moves a task from active observation into successful/failed history.
+  // No count-only subscription is needed. Unsubscribing never cancels execution.
+  // Keep account isolation, explicit cancellation and file ownership intact.
   private readonly adapter = inject(DOWNLOAD_ADAPTER);
   private readonly lifecycle = inject(SessionLifecycleService);
   private readonly records = inject(WebdbService, { optional: true });

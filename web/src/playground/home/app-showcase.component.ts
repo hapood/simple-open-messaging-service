@@ -65,7 +65,7 @@ export type ShowcaseScene = 'direct' | 'group';
           [class.view--active]="view() === 'chat'"
           [attr.inert]="view() !== 'chat' ? '' : null"
         >
-          <app-message-thread
+          <app-message-thread [workspaceActive]="isActive"
             [threadId]="runtime.conversation()?.threadId"
             [userMsgTrd]="runtime.conversation()"
             [nativeComposerActive]="view() === 'chat'"
@@ -77,6 +77,7 @@ export type ShowcaseScene = 'direct' | 'group';
   `,
 })
 export class AppShowcaseComponent implements AfterViewInit, OnDestroy {
+  readonly isActive = () => true;
   readonly scene = input<ShowcaseScene>('direct');
   readonly chain = input(true);
   readonly sceneChange = output<ShowcaseScene>();

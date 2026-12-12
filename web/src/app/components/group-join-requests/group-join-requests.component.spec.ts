@@ -1,3 +1,5 @@
+import { PanelDialogController } from '../../services/panel-dialog.service';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { of, Subject } from 'rxjs';
@@ -143,6 +145,8 @@ describe('GroupJoinRequestsComponent', () => {
     };
     TestBed.configureTestingModule({
       providers: [
+        { provide: PanelDialogController, useValue: { threadId: inputs.threadId ?? 7 } },
+        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
         { provide: GroupService, useValue: groups },
         { provide: HttpClient, useValue: http },
         {

@@ -6,16 +6,6 @@ import { UserAvatarType } from '../user-avatar/model';
 
 export type SenderDisplayContext = 'direct' | 'group' | 'forward';
 
-/** Content/status/layout updates must not restart an unchanged sender's subscription or image lease. */
-export function messageSenderKey(message: ChatMsgData): string {
-  return JSON.stringify([
-    message.sender ?? { kind: 'snapshot', name: message.name, imageUrl: null },
-    message.isSelf,
-    message.senderDisplayContext,
-    message.threadId,
-  ]);
-}
-
 /** Content-independent policy: grouping affects visibility, never the selected sender data. */
 export function senderRowLayout(
   context: SenderDisplayContext,

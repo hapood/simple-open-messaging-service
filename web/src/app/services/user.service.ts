@@ -2,7 +2,6 @@ import { restoringDatabase } from './session/database-restoration-error';
 import type { SseFrame } from '../../../../shared/sse-client';
 import { consumeAppSse } from './sse-client';
 import { ThreadSendOutbox } from './thread-send-outbox.service';
-import type { RequestSnapshot } from '../../../../shared/request-snapshot';
 import type { RequestRevocationStatus } from '../../../../shared/request-projection-status';
 import { Injectable, signal, computed, inject } from '@angular/core';
 import { HttpClient, HttpContext } from '@angular/common/http';
@@ -26,6 +25,7 @@ import {
   PersonalQuotaState,
 } from './model';
 import { WebdbService } from './webdb.service';
+import { PersonalRequestQueryService } from './personal-request-query.service';
 import {
   ProfileRepository,
   type ResolvedProfile,
@@ -38,10 +38,7 @@ import { type SessionAccount, parseSessionAccount } from './session/session-stor
 import {
   parseIncomingRequestHead,
   type IncomingRequestHead,
-  type PersonalRequestPage,
-  type RequestBucket,
   type RequestDecisionResult,
-  type RequestKind,
 } from '../../../../shared/relationship-request';
 
 export type { User } from './model';
@@ -76,19 +73,9 @@ type RelationshipBusinessRejection = {
   threadId?: never;
 };
 
-type MembershipIntentApplied =
-  | { status: 'APPLIED' }
-  | { status: 'NO_OP'; reason: string };
-
 type ThreadReadPositionResult =
   | { status: 'APPLIED'; lastReadSeq: number }
   | { status: 'REJECTED'; reason: string };
-
-type RequestRelationshipResponse = StandardResponse<
-  | RelationshipIntentApplied
-  | RelationshipBusinessRejection
-  | MembershipIntentApplied
->;
 
 export class FederatedResolveError extends Error {
   constructor(readonly reason: FederatedResolveFailure) {
@@ -147,6 +134,7 @@ export class UserService {
     return BigInt(head.requestEndId) > covered;
   });
   private readonly webdb = inject(WebdbService);
+  private readonly requestQueries = inject(PersonalRequestQueryService);
   private readonly sendOutbox = inject(ThreadSendOutbox);
   private readonly profileRepo = inject(ProfileRepository);
   private readonly sessionLifecycle = inject(SessionLifecycleService);
@@ -603,18 +591,14 @@ export class UserService {
   }
 
   /** Author a relationship request toward one exact user or group identity. */
-  requestRelationship(params: {
-    account: string;
-    namespaceId: number;
-    snapshot: RequestSnapshot;
-    note?: string;
-  }) {
-    return this.http.post<RequestRelationshipResponse>(
-      `${apiPrefix()}/relationship/request`,
-      params,
-    );
-  }
-
+  // TODO: Extract relationship commands and request queries into a relationship-
+  // owned capability, not ConversationService. Audit backend idempotency before
+  // changing payloads: retries of one intent must not create another request round;
+  // requestId decisions must preserve terminal/conflict semantics; stale revocation
+  // retries must not revoke a subsequently re-established relationship. Preserve
+  // account/namespace identity and authoritative response/feed handling. Busy is
+  // only UI interaction control, not a replacement for server deduplication.
+  // Do not optimistically create/delete conversations or force transport reconnect.
   /** Threads own established relationships; pending rounds are queried online. */
   async localRelationship(user: Pick<User, 'id' | 'account' | 'namespaceId'>) {
     const threads = await this.webdb.getThreads();
@@ -628,82 +612,11 @@ export class UserService {
     );
     if (friendship) return 'FRIEND' as const;
     if (isGroup) return 'NONE' as const;
-    if (await this.hasPendingRound('SENT', user))
-      return 'OUTGOING_PENDING' as const;
-    if (await this.hasPendingRound('RECEIVED', user))
+    // Outgoing inbox state is not a submission lock; duplicate intents require
+    // server idempotency. Incoming requests still provide a review destination.
+    if (await this.requestQueries.hasPendingRound('RECEIVED', user, 'FRIEND'))
       return 'INCOMING_PENDING' as const;
     return 'NONE' as const;
-  }
-
-  /** Page the online seven-day window until a live round for one target is found. */
-  private async hasPendingRound(
-    bucket: RequestBucket,
-    target: Pick<User, 'account' | 'namespaceId'>,
-    kind: RequestKind = 'FRIEND',
-  ): Promise<boolean> {
-    let before: string | undefined;
-    for (;;) {
-      const res = await firstValueFrom(
-        this.queryRelationshipRequests({ bucket, before, take: 50 }),
-      );
-      const page = res.data;
-      if (res.code !== 0 || !page) throw new Error(res.message);
-      if (
-        page.items.some((item) => {
-          const peer = bucket === 'SENT' ? item.receiver : item.author;
-          return (
-            item.kind === kind &&
-            item.status === 'REQUESTED' &&
-            peer.account === target.account &&
-            peer.namespaceId === target.namespaceId
-          );
-        })
-      )
-        return true;
-      if (!page.hasMore) return false;
-      if (page.before === null)
-        throw new Error('request page has no continuation');
-      before = page.before;
-    }
-  }
-
-  /** Group cards disable their join action while one live application exists. */
-  async hasPendingGroupApplication(
-    target: Pick<User, 'account' | 'namespaceId'>,
-  ): Promise<boolean> {
-    return this.hasPendingRound('SENT', target, 'GROUP_APPLICATION');
-  }
-
-  queryRelationshipRequests(params: {
-    bucket: RequestBucket;
-    before?: string;
-    take?: number;
-  }) {
-    return this.http.post<StandardResponse<PersonalRequestPage>>(
-      `${apiPrefix()}/relationship/requests`,
-      params,
-    );
-  }
-
-  acceptRelationship(params: { requestId: string }) {
-    return this.http.post<StandardResponse<RequestDecisionResult>>(
-      `${apiPrefix()}/relationship/accept`,
-      params,
-    );
-  }
-
-  rejectRelationshipRequest(params: { requestId: string }) {
-    return this.http.post<StandardResponse<RequestDecisionResult>>(
-      `${apiPrefix()}/relationship/requests/reject`,
-      params,
-    );
-  }
-
-  withdrawRelationshipRequest(params: { requestId: string }) {
-    return this.http.post<StandardResponse<RequestDecisionResult>>(
-      `${apiPrefix()}/relationship/requests/withdraw`,
-      params,
-    );
   }
 
   joinGroupRequest(params: { requestId: string }) {

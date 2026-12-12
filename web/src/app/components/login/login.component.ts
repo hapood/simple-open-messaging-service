@@ -1,37 +1,40 @@
 import {
+  ChangeDetectionStrategy,
   Component,
-  signal,
   computed,
-  Output,
   EventEmitter,
   inject,
-  ChangeDetectionStrategy,
+  Output,
+  signal,
   WritableSignal,
 } from '@angular/core';
-import { finalize } from 'rxjs';
 import { FormsModule } from '@angular/forms';
+import { MatButtonModule } from '@angular/material/button';
+import { MatFormFieldModule } from '@angular/material/form-field';
+import { MatInputModule } from '@angular/material/input';
+import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { ActivatedRoute } from '@angular/router';
-import { TranslocoService, TranslocoPipe } from '@jsverse/transloco';
+import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
+import { finalize } from 'rxjs';
+import {
+  AppIconType,
+  IconComponent,
+} from '../../components/icon/icon.component';
+import {
+  AppNavigationService,
+  RoutePage,
+} from '../../services/app-navigation.service';
 import { AuthService } from '../../services/auth.service';
+import { translateBizResult } from '../../services/biz-code';
 import {
   ConfigService,
   LoginMethod,
   LoginMethodOption,
 } from '../../services/config.service';
-import { ToastService } from '../../services/toast.service';
-import { translateBizResult } from '../../services/biz-code';
-import {
-  IconComponent,
-  AppIconType,
-} from '../../components/icon/icon.component';
-import { RouteService, RoutePage } from '../../services/route.service';
 import { LanguageService } from '../../services/language.service';
-import { MatButtonModule } from '@angular/material/button';
-import { MatFormFieldModule } from '@angular/material/form-field';
-import { MatInputModule } from '@angular/material/input';
-import { MatProgressBarModule } from '@angular/material/progress-bar';
-import { QrStageComponent } from '../qr-stage/qr-stage.component';
+import { ToastService } from '../../services/toast.service';
 import { BrandLogoComponent } from '../brand-logo/brand-logo.component';
+import { QrStageComponent } from '../qr-stage/qr-stage.component';
 import {
   SegmentedButtonComponent,
   SegmentedButtonOption,
@@ -114,7 +117,7 @@ export class LoginComponent {
 
   constructor(
     private authService: AuthService,
-    private routeService: RouteService,
+    private routeService: AppNavigationService,
   ) {
     const routeMode = this.activatedRoute?.snapshot?.queryParamMap?.get(
       'mode',

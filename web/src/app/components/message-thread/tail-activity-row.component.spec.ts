@@ -1,3 +1,4 @@
+import { ScrollerResource } from '../../lib/chat-box/scroller-resource';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import {
   EnvironmentInjector,
@@ -224,7 +225,7 @@ describe('TailActivityRowComponent', () => {
         },
       }),
     );
-    const scroller = new ChatBoxScroller<ChatItemData>({
+    const scroller = new ChatBoxScroller<ChatItemData>({ isActive: () => true,
       viewport,
       content,
       config: { thresholdFloor: 20000, initBatch: 12 },
@@ -247,7 +248,8 @@ describe('TailActivityRowComponent', () => {
         updateTailPresentation: (newest) => thread.syncTailCue(newest),
       },
     });
-    thread.scroller = scroller;
+    thread.scrollerResource = new ScrollerResource<ChatItemData>();
+    thread.scrollerResource.install(scroller, true);
     const notify = vi.spyOn(scroller, 'notifyTailHeightChange');
     const deliverLayout = async () => {
       TestBed.tick();

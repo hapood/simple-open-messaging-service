@@ -11,25 +11,19 @@ import {
   NgZone,
   untracked,
 } from '@angular/core';
-import { CompactOverlayMotion } from './compact-overlay-motion';
-import { prefersReducedMotion } from '../../lib/motion-utils';
 import { LayoutService, type LayoutMode } from '../../services/layout.service';
 import {
   NavStateMachineService,
-  type AsidePanel,
 } from '../../services/nav-state.service';
 import { IconRailComponent } from '../desktop/icon-rail/icon-rail.component';
 import { ChatListPaneComponent } from '../desktop/chat-list-pane/chat-list-pane.component';
-import { ChatPaneComponent } from '../desktop/chat-pane/chat-pane.component';
-import { PeerProfileComponent } from '../peer-profile/peer-profile.component';
-import { GroupInfoComponent } from '../group-info/group-info.component';
-import { GroupJoinRequestsComponent } from '../group-join-requests/group-join-requests.component';
+import { ChatboxWrapperComponent } from '../chatbox-wrapper/chatbox-wrapper.component';
 import { HomeHeaderComponent } from '../home-header/home-header.component';
 import { ConversationItem } from '../../services/model';
 import { ConversationListService } from '../../services/conversation-list.service';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { PreferenceStore } from '../../services/preference-store.service';
-import { CallBannerComponent } from '../call-banner/call-banner.component';
+
 import { ToastService } from '../../services/toast.service';
 
 const LIST_WIDTH_KEY = 'soms.client.listWidth';
@@ -61,39 +55,24 @@ export function crossesExpandedLayout(
   return previous !== next && (previous === 'expanded' || next === 'expanded');
 }
 
-/** Two-column layouts treat the active thread row as a toggle. Compact keeps the existing drill-in
- *  behavior so tapping the selected row cannot unexpectedly dismiss the full-screen chat overlay. */
-export function shouldCloseChatOnThreadSelect(
-  mode: LayoutMode,
-  activeThreadId: number | undefined,
-  selectedThreadId: number,
-): boolean {
-  return mode !== 'compact' && activeThreadId === selectedThreadId;
-}
-
 /**
- * The single responsive home shell. Hosts the always-mounted chat surface + the aside panel — both driven
+ * The single responsive home shell. Hosts the always-mounted chat surface — both driven
  * by {@link NavStateMachineService} signals (NO router-outlets: the router only renders this shell for `/`
  * and `/chat/:threadId`; the state machine owns which thread/panel is shown and mirrors the URL one-way via
  * replaceState). The conversation list is always-mounted chrome (the base view in compact; a column in
  * medium/expanded). The icon rail and resizer exist only in expanded.
  *
- * Layout positioning of the chat/aside slots is CSS-driven and gated by `chat-open` / `aside-open` classes
- * derived from the nav state (e.g. the mobile chat overlay is hidden when no thread is open, so the list
- * shows through).
+ * The chat slot is only a placeholder. Compact enter, leave, and click-shielding belong to
+ * {@link ChatboxWrapperComponent}.
  */
 @Component({
   selector: 'app-home-shell',
   imports: [
     IconRailComponent,
     ChatListPaneComponent,
-    ChatPaneComponent,
-    PeerProfileComponent,
-    GroupInfoComponent,
-    GroupJoinRequestsComponent,
+    ChatboxWrapperComponent,
     HomeHeaderComponent,
     TranslocoPipe,
-    CallBannerComponent,
   ],
   templateUrl: './home-shell.component.html',
   styleUrl: './home-shell.component.scss',
@@ -113,86 +92,16 @@ export class HomeShellComponent {
   /** Conversation-list width (expanded only), persisted across sessions. */
   readonly listWidth = signal<number>(DEFAULT_LIST);
 
-  /** Chat/aside "open" classes position compact overlays and toggle medium/expanded drawers. */
+  /** Chat "open" classes position compact overlays and toggle medium/expanded drawers. */
   readonly chatActive = computed(
-    () => this.navState.chatThreadId() !== undefined,
+    () => this.navState.workspacePage() !== undefined,
   );
-  /** A chat-scoped overlay (peer-profile / group-info) is open. */
-  readonly asideActive = computed(() => this.navState.aside().length > 0);
-  /** The aside panel kind (template @switch), or undefined when no aside is open. Drawn from the topmost
-   *  aside stack entry — drilling into a sub-page keeps the same `panel`, only the entry's `params` change. */
-  readonly asideEntry = this.navState.asideTop;
-  readonly asideThreadId = computed(
-    () => this.asideEntry()?.payload?.threadId ?? this.navState.chatThreadId(),
-  );
-  readonly asidePanel = computed<AsidePanel | undefined>(
-    () => this.navState.asideTop()?.panel,
-  );
-
-  private readonly drawerElement =
-    viewChild<ElementRef<HTMLElement>>('drawerBody');
-  private readonly chatElement = viewChild<ElementRef<HTMLElement>>('chatSlot');
-  private readonly asideElement =
-    viewChild<ElementRef<HTMLElement>>('asideSlot');
-  private readonly zone = inject(NgZone);
-  private readonly destroyRef = inject(DestroyRef);
-  private readonly reducedMotion = signal(prefersReducedMotion());
-  /** Only the outgoing DOM may lag navigation; active selection and business scopes never do. */
-  readonly retainChatPresentation = signal(false);
-  private chatMotion?: CompactOverlayMotion;
-  private asideMotion?: CompactOverlayMotion;
-
   /** Previous adaptive mode, used to distinguish compact↔medium (same top-section model) from transitions
    *  involving expanded layout, where the inline Profile/Settings section has no mount point. */
   private previousMode: LayoutMode | undefined;
 
   constructor() {
     void this.restoreListWidth();
-    const preference =
-      typeof matchMedia === 'undefined'
-        ? undefined
-        : matchMedia('(prefers-reduced-motion: reduce)');
-    const preferenceChanged = () =>
-      this.reducedMotion.set(!!preference?.matches);
-    preference?.addEventListener('change', preferenceChanged);
-    this.destroyRef.onDestroy(() =>
-      preference?.removeEventListener('change', preferenceChanged),
-    );
-    effect(() => {
-      this.drawerElement(); // Apply resting styles when the persistent list first mounts.
-      const chat = this.chatElement()?.nativeElement;
-      const aside = this.asideElement()?.nativeElement;
-      const mode = this.mode();
-      const chatOpen = this.chatActive();
-      const asideOpen = this.asideActive();
-      const reduced = this.reducedMotion();
-      if (!chat || !aside) return;
-      untracked(() =>
-        this.zone.runOutsideAngular(() => {
-          this.chatMotion ??= this.createMotion(
-            chat,
-            (progress, compact) => {
-              const list = this.drawerElement()?.nativeElement;
-              if (list) {
-                list.style.transform = compact
-                  ? `translate3d(${-12 * progress}%, 0, 0)`
-                  : 'none';
-                list.style.opacity = String(compact ? 1 - 0.04 * progress : 1);
-              }
-            },
-            (visible) =>
-              this.zone.run(() => this.retainChatPresentation.set(visible)),
-          );
-          this.asideMotion ??= this.createMotion(aside);
-          this.chatMotion.update(mode, chatOpen, reduced);
-          this.asideMotion.update(mode, asideOpen, reduced);
-        }),
-      );
-    });
-    this.destroyRef.onDestroy(() => {
-      this.chatMotion?.destroy();
-      this.asideMotion?.destroy();
-    });
     // Navigation owns both selection edges immediately; motion retains only inert presentation.
     effect(() => {
       const tid = this.navState.chatThreadId();
@@ -207,13 +116,10 @@ export class HomeShellComponent {
           this.navState.closeChat();
           return;
         }
-        this.convList.open(tid);
-      } else {
-        this.convList.close();
       }
     });
 
-    // Responsive overlays, search, and chat-scoped asides survive resize/rotation. Only a transition into
+    // Responsive overlays and search survive resize/rotation. Only a transition into
     // or out of expanded layout leaves the compact/medium inline Profile/Settings section, because expanded
     // exposes those destinations through the rail/dialog model instead. Compact↔medium keeps everything.
     effect(() => {
@@ -225,45 +131,14 @@ export class HomeShellComponent {
     });
   }
 
-  private createMotion(
-    element: HTMLElement,
-    paintExtra: (progress: number, compact: boolean) => void = () => {},
-    visible: (visible: boolean) => void = () => {},
-  ): CompactOverlayMotion {
-    return new CompactOverlayMotion(
-      (progress, compact) => {
-        element.style.transform = compact
-          ? `translate3d(${(1 - progress) * 100}%, 0, 0)`
-          : 'none';
-        element.style.visibility =
-          !compact || progress > 0 ? 'visible' : 'hidden';
-        paintExtra(progress, compact);
-      },
-      visible,
-      () => this.layout.freezeReflow(),
-      () => this.layout.thawReflow(),
-    );
-  }
-
-  /** Select a conversation. In a two-column layout the active thread row is a toggle, so selecting it
-   *  again closes the chatbox. Otherwise the state machine opens the thread as usual. */
+  /** Selecting a conversation opens or activates it; only Back dismisses the chat. */
   openChat(item: ConversationItem) {
-    if (
-      shouldCloseChatOnThreadSelect(
-        this.mode(),
-        this.navState.chatThreadId(),
-        item.threadId,
-      )
-    ) {
-      this.navState.closeChat();
-      return;
-    }
-    this.navState.openChat(item.threadId, { latestSeq: item.messageEndSeq });
-  }
-
-  /** Close the aside drawer (desktop drawer-mask click). The state machine clears the aside signal. */
-  closeAside() {
-    this.navState.closeAside();
+    const intent = this.navState.workspaceTabMode() ? 'tab' : this.navState.pendingListIntent();
+    this.navState.pendingListIntent.set('replace');
+    this.navState.openChat(item.threadId, {
+      latestSeq: item.messageEndSeq,
+      intent,
+    });
   }
 
   /** After a group is created, refresh the shared thread list (forwarded to icon-rail / nav-drawer). */

@@ -1,6 +1,3 @@
-@if (showDate()) {
-  <app-msg-date-row [ms]="data().createdAtMs" />
-}
 
 <div
   class="msg-row msg-{{ side() }}{{ showAvatar() ? ' msg-has-avatar' : '' }}{{
@@ -38,7 +35,7 @@
           ', ' +
           sizeText()
         "
-        (click)="openFile.emit()"
+        (click)="onOpenFile()"
       >
         <span class="msg-file-ico">
           <app-album-media-cell [media]="media()" [compact]="true" />

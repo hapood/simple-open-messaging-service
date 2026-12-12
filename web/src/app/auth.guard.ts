@@ -1,13 +1,17 @@
 import { inject } from '@angular/core';
-import { CanActivateFn, RedirectCommand } from '@angular/router';
-import { Router } from '@angular/router';
+import { CanActivateFn, RedirectCommand, Router } from '@angular/router';
 import { AuthService } from './services/auth.service';
 import { ConfigService } from './services/config.service';
-import { apiOriginIsEmpty, isTauri, syncApiOriginSignal, tauriInvoke } from './services/runtime';
+import {
+  apiOriginIsEmpty,
+  isTauri,
+  syncApiOriginSignal,
+  tauriInvoke,
+} from './services/runtime';
 
 // Auth-flow history contract: a logged-in user must NEVER be able to press Back from the app and land
 // on /auth/login or /auth/register. That is enforced structurally, not by reacting after the fact:
-//  - Every explicit navigation INTO an auth page uses `replaceUrl: true` via RouteService.redirect()
+//  - Every explicit navigation INTO an auth page uses `replaceUrl: true` via DialogService.redirect()
 //    (login success, register success, logout in icon-rail/nav-drawer, 401-expiry in redoLoginAuth),
 //    so the auth URL overwrites — never stacks on top of — the entry the user is leaving.
 //  - These guard redirects do the same. A guard redirect is a reactive *correction* of an invalid URL
@@ -55,7 +59,9 @@ export const configGuard: CanActivateFn = async () => {
     configured = false;
   }
   if (!configured) {
-    return new RedirectCommand(router.parseUrl('/config'), { replaceUrl: true });
+    return new RedirectCommand(router.parseUrl('/config'), {
+      replaceUrl: true,
+    });
   }
   // Self-heal (existing installs): if Rust has a configured origin but the SPA signal is empty (secureStore
   // drifted — e.g. a pre-merge configure wrote Rust but not secureStore), sync it so HttpClient/SSE reach
@@ -79,5 +85,7 @@ export const registrationOpenGuard: CanActivateFn = async () => {
   await config.ensureLoaded();
   if (config.registrationOpen() === true) return true;
   const router = inject(Router);
-  return new RedirectCommand(router.parseUrl('/auth/login'), { replaceUrl: true });
+  return new RedirectCommand(router.parseUrl('/auth/login'), {
+    replaceUrl: true,
+  });
 };

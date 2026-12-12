@@ -1,28 +1,17 @@
-import {
-  EMPTY,
-  Observable,
-  Subject,
-  catchError,
-  exhaustMap,
-  finalize,
-  of,
-  switchMap,
-  take,
-  takeUntil,
-} from 'rxjs';
+import { A11yModule } from '@angular/cdk/a11y';
 import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  DestroyRef,
   ElementRef,
   HostListener,
   inject,
   input,
+  isDevMode,
   OnInit,
   output,
   signal,
-  DestroyRef,
-  isDevMode,
   ViewChild,
 } from '@angular/core';
 import { FormControl, ReactiveFormsModule, Validators } from '@angular/forms';
@@ -30,27 +19,41 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatProgressBarModule } from '@angular/material/progress-bar';
-import { A11yModule } from '@angular/cdk/a11y';
 import { TranslocoModule } from '@jsverse/transloco';
+import {
+  catchError,
+  EMPTY,
+  exhaustMap,
+  finalize,
+  Observable,
+  of,
+  Subject,
+  switchMap,
+  take,
+  takeUntil,
+} from 'rxjs';
 import { BrandLogoComponent } from '../../components/brand-logo/brand-logo.component';
 import { MaterialDialogComponent } from '../../components/material-dialog/material-dialog.component';
+import { AuthViewportDirective } from '../../directives/auth-viewport.directive';
+import { AppBackDispatcherService } from '../../services/app-back-dispatcher.service';
+import {
+  AppNavigationService,
+  RoutePage,
+} from '../../services/app-navigation.service';
 import { ConfigService } from '../../services/config.service';
 import {
   PushService,
   type FirebaseClientConfigPayload,
 } from '../../services/push.service';
 import {
-  prepareServerSetup,
-  commitServerSetup,
-} from '../../services/server-setup';
-import {
   apiOrigin,
   canonicalOrigin,
   tauriInvoke,
 } from '../../services/runtime';
-import { RouteService, RoutePage } from '../../services/route.service';
-import { AuthViewportDirective } from '../../directives/auth-viewport.directive';
-import { AppBackDispatcherService } from '../../services/app-back-dispatcher.service';
+import {
+  commitServerSetup,
+  prepareServerSetup,
+} from '../../services/server-setup';
 
 /** Server setup phases. The frontend always comes from the installed app package. */
 type Phase = 'form' | 'compat' | 'done';
@@ -147,7 +150,7 @@ export class ServerConfigPageComponent implements OnInit {
   readonly dialog = input(false);
   /** Dialog-only dismissal event. First-run route mode never emits it. */
   readonly closed = output<void>();
-  private readonly route = inject(RouteService);
+  private readonly route = inject(AppNavigationService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly config = inject(ConfigService);
   private readonly push = inject(PushService);
@@ -463,21 +466,22 @@ export class ServerConfigPageComponent implements OnInit {
   /** Confirmation closes first; reconfigure returns to login; the required first-run root exits. */
   private installBackHandler(): void {
     this.unregisterBack = this.appBack.register(() => {
-      if (this.saving()) return;
+      if (this.saving()) return true;
       if (this.confirmHttp()) {
         this.declineHttp();
-        return;
+        return true;
       }
       if (this.autoFill()) {
         this.declineAutoFill();
-        return;
+        return true;
       }
       if (this.canGoBack()) {
         this.goBack();
-        return;
+        return true;
       }
       this.cancelPendingVerification();
       window.SomsBack?.exit();
+      return true;
     });
   }
 }

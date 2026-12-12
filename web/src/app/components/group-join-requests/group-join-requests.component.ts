@@ -1,3 +1,5 @@
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { PanelDialogController } from '../../services/panel-dialog.service';
 import { HttpClient } from '@angular/common/http';
 import { avatarBlobDataUrl } from '../../services/profile-avatar-bytes';
 import { assetUrl } from '../../services/runtime';
@@ -77,6 +79,10 @@ type RequestListKind = 'INVITATION' | 'APPLICATION';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class GroupJoinRequestsComponent implements OnInit, OnDestroy {
+  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogOwner = inject(PanelDialogController);
+  requestBack(): void { this.dialogRef.close(); }
+
   @Input() threadId?: number;
   @Input() initialTab?: 'invitations' | 'applications';
   /** Frozen on mount: compact chat animations may retain the previous activeThreadId. */
@@ -131,7 +137,7 @@ export class GroupJoinRequestsComponent implements OnInit, OnDestroy {
   private applicationBefore?: string;
 
   ngOnInit(): void {
-    const threadId = this.threadId ?? this.conversations.activeThreadId();
+    const threadId = this.dialogOwner.threadId;
     this.groupThreadId = threadId;
     const thread = this.conversations
       .items()
@@ -172,7 +178,7 @@ export class GroupJoinRequestsComponent implements OnInit, OnDestroy {
   }
 
   close(): void {
-    this.nav.back();
+    this.requestBack();
   }
 
   setTab(index: number): void {

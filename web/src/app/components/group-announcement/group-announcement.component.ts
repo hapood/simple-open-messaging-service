@@ -1,19 +1,20 @@
 import {
-  afterNextRender,
-  ChangeDetectionStrategy,
-  Component,
-  computed,
-  inject,
-  input,
-  OnDestroy,
-  signal,
+afterNextRender,
+ChangeDetectionStrategy,
+Component,
+computed,
+inject,
+input,
+OnDestroy,
+signal,
 } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
-import { firstValueFrom } from 'rxjs';
-import dayjs from 'dayjs';
 import { TranslocoPipe } from '@jsverse/transloco';
+import dayjs from 'dayjs';
+import { firstValueFrom } from 'rxjs';
+import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
 import { GroupService } from '../../services/group.service';
-import { RouteService } from '../../services/route.service';
+
 import { ConversationListService } from '../../services/conversation-list.service';
 import { PageHeaderComponent } from '../page-header/page-header.component';
 
@@ -121,7 +122,11 @@ import { PageHeaderComponent } from '../page-header/page-header.component';
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class GroupAnnouncementComponent implements OnDestroy {
+export class GroupAnnouncementComponent implements OnDestroy, DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void { /* This notice requires explicit acknowledgement. */ }
+
   readonly threadId = input.required<number>();
   readonly feedId = input.required<string>();
   readonly text = input.required<string>();
@@ -138,7 +143,6 @@ export class GroupAnnouncementComponent implements OnDestroy {
   );
   readonly failed = signal(false);
   private readonly group = inject(GroupService);
-  private readonly route = inject(RouteService);
   private readonly conversations = inject(ConversationListService);
   private pending = false;
   private destroyed = false;
@@ -195,6 +199,6 @@ export class GroupAnnouncementComponent implements OnDestroy {
   }
 
   close(): void {
-    this.route.closeDlg();
+    this.dialogRef.close();
   }
 }

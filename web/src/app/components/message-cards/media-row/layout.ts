@@ -151,7 +151,7 @@ export function layoutAlbum(
   if (n === 0) return { rects: [], totalH: 0, containerW: baseW };
 
   // Audio — a fixed slim horizontal voice bar (play btn + progress + duration), NOT an image aspect.
-  // Audio is never album-aggregated (merge-items excludes it), so this is always a single cell. Fixed
+  // Audio is never album-aggregated, so this is always a single cell. Fixed
   // integer-px height, and playback only animates a WIDTH fill (never a height change), so the kernel's
   // height-model invariant (totalH === Σ offsetHeight) holds during play.
   if (n === 1 && images[0].kind === 'audio') {

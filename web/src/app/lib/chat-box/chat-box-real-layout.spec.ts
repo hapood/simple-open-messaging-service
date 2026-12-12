@@ -75,7 +75,7 @@ describe('chat-box real browser layout', () => {
       pushLive: () => {},
       destroy: () => {},
     };
-    scroller = new ChatBoxScroller({
+    scroller = new ChatBoxScroller({ isActive: () => true,
       viewport,
       content,
       config: { thresholdFloor: 20000, initBatch: count },
@@ -505,6 +505,7 @@ describe('chat-box real browser layout', () => {
     viewport.style.height = '450px';
     viewport.style.width = '400px';
     await deliverBrowserLayout();
+    step(); // ResizeObserver reports a fact; scheduler admits its coalesced frame.
     expect(viewport.clientHeight).toBe(450);
     expect(viewport.clientWidth).toBe(400);
     expect(content.style.transform).toBe('');

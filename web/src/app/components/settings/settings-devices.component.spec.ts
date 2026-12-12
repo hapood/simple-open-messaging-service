@@ -1,17 +1,17 @@
-import type { Mock } from 'vitest';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
-import { provideZonelessChangeDetection } from '@angular/core';
 import { provideTransloco, TranslocoService } from '@jsverse/transloco';
+import { of } from 'rxjs';
+import type { Mock } from 'vitest';
 import {
   InlineTranslocoLoader,
   translations,
 } from '../../i18n/transloco.loader';
-import { of } from 'rxjs';
-import { SettingsDevicesComponent } from './settings-devices.component';
 import { AuthService, type SessionInfo } from '../../services/auth.service';
-import { RouteService, PopupType } from '../../services/route.service';
+import { PopupType } from '../../services/dialog-contracts';
+import { DialogService } from '../../services/dialog.service';
 import { LanguageService } from '../../services/language.service';
+import { SettingsDevicesComponent } from './settings-devices.component';
 
 /**
  * SettingsDevicesComponent unit tests — the class logic behind the "Devices" list.
@@ -102,7 +102,7 @@ describe('SettingsDevicesComponent', () => {
           } as unknown as AuthService,
         },
         {
-          provide: RouteService,
+          provide: DialogService,
           useValue: {
             popupDlg: vi
               .fn()
@@ -113,7 +113,7 @@ describe('SettingsDevicesComponent', () => {
                   return { id: 0 };
                 },
               ),
-          } as unknown as RouteService,
+          } as unknown as DialogService,
         },
         {
           provide: LanguageService,

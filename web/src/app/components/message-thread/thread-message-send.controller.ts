@@ -6,7 +6,8 @@ import type { ChatSendIntent } from '../../lib/chat-input/chat-input.component';
 import type { StandardResponse } from '../../services/model';
 import type { StoredNonMediaSendContent } from '../../services/send-outbox-storage';
 import type { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
-import type { MessageThreadAdapter } from './message-thread-adapter';
+import { firstValueFrom } from 'rxjs';
+import type { MsgService } from '../../services/message.service';
 
 export interface ThreadMessageSendHost {
   threadId(): number | undefined;
@@ -19,7 +20,7 @@ export interface ThreadMessageSendHost {
 /** Non-media admission and execution. No rendered message or history mutation participates. */
 export class ThreadMessageSendController {
   constructor(
-    private readonly adapter: MessageThreadAdapter,
+    private readonly messages: MsgService,
     private readonly host: ThreadMessageSendHost,
     private readonly outbox: ThreadSendOutbox,
     private readonly lifecycle: SessionLifecycleService,
@@ -58,7 +59,7 @@ export class ThreadMessageSendController {
     const scope = this.lifecycle.capture();
     try {
       this.lifecycle.assertCurrent(scope);
-      const response = await this.adapter.sendIntent(task);
+      const response = await firstValueFrom(this.messages.sendIntent(task));
       this.lifecycle.assertCurrent(scope);
       if (response.code !== 0) {
         this.outbox.setPhase(task.clientMessageId, 'failed');

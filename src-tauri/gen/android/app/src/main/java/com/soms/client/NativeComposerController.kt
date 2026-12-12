@@ -462,6 +462,7 @@ class NativeComposerController(
 
     private var attached = false
     private var contextId = 0L
+    private var heldAsOutgoing = false
     private var threadId = 0L
     private var sequence = 0L
     private var visible = false
@@ -781,9 +782,11 @@ class NativeComposerController(
         ensureAttached()
         visible = true
         root.animate().cancel()
-        // Enter mirrors the hide motion: rise from the offset while fading in over the static Web silhouette.
-        root.alpha = 0f
-        root.translationY = dp(COMPOSER_SLIDE_OFFSET_DP).toFloat()
+        root.alpha = 1f
+        root.translationY = 0f
+        // A fresh surface starts flipped up. An in-flight hide keeps its current angle so the next
+        // show continues that flip instead of restarting it.
+        if (root.visibility != View.VISIBLE) root.rotationX = 90f
         // Keep the view in layout so its geometry can be measured, but do not draw it before Angular
         // publishes the chat-pane bounds. Drawing here briefly exposes the decor-wide/default-bottom
         // position before setBounds() moves it, which looks like a jump to the endpoint followed by the
@@ -809,12 +812,12 @@ class NativeComposerController(
         applyBounds()
         root.post {
             if (!visible || bounds.optLong("contextId") != contextId) return@post
+            hingeComposer()
             root.animate().cancel()
             root.visibility = View.VISIBLE
             root.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setDuration(COMPOSER_FADE_DURATION_MS)
+                .rotationX(0f)
+                .setDuration(COMPOSER_FLIP_DURATION_MS)
                 .setInterpolator(fadeInterpolator)
                 .start()
         }
@@ -921,6 +924,27 @@ class NativeComposerController(
         updateKeyboardButtonState()
     }
 
+    fun isShowingThreadOtherThan(nextThreadId: Long): Boolean =
+        root.visibility == View.VISIBLE && threadId != 0L && threadId != nextThreadId
+
+    /** This composer stays on screen as the outgoing face, then removes itself. */
+    fun holdAsOutgoing() {
+        heldAsOutgoing = true
+        root.animate().setListener(null)
+        root.animate().cancel()
+        dismissKeyboard()
+        cancelMentions()
+        hingeComposer()
+        root.animate()
+            .rotationX(90f)
+            .setDuration(COMPOSER_FLIP_DURATION_MS)
+            .setInterpolator(fadeInterpolator)
+            .withEndAction {
+                if (heldAsOutgoing) destroy()
+            }
+            .start()
+    }
+
     fun hide(requestContextId: Long) {
         if (requestContextId != contextId) return
         input.removeCallbacks(emitLinkMarkers)
@@ -930,16 +954,16 @@ class NativeComposerController(
         dismissKeyboard()
         visible = false
         val hidingContext = contextId
+        hingeComposer()
         root.animate().cancel()
         root.animate()
-            .alpha(0f)
-            .translationY(dp(COMPOSER_SLIDE_OFFSET_DP).toFloat())
-            .setDuration(COMPOSER_FADE_DURATION_MS)
+            .rotationX(90f)
+            .setDuration(COMPOSER_FLIP_DURATION_MS)
             .setInterpolator(fadeInterpolator)
             .setListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     root.animate().setListener(null)
-                    if (visible || contextId != hidingContext) return
+                    if (heldAsOutgoing || visible || contextId != hidingContext) return
                     root.visibility = View.GONE
                     input.text?.clear()
                     hasBounds = false
@@ -1183,6 +1207,13 @@ class NativeComposerController(
             controller.hide(WindowInsetsCompat.Type.ime())
             imm.hideSoftInputFromWindow(input.windowToken, 0)
         }
+    }
+
+    /** Bottom edge stays put while the face turns up over the Web silhouette. */
+    private fun hingeComposer() {
+        root.pivotX = root.width / 2f
+        root.pivotY = root.height.toFloat()
+        root.cameraDistance = 8000f * density
     }
 
     private fun updateBottom() {
@@ -1749,11 +1780,9 @@ class NativeComposerController(
         private const val DEFAULT_EMOJI_HEIGHT_DP = 280
         private const val EMOJI_GAP_DP = 8
         private const val IME_HANDOFF_FALLBACK_MS = 420L
-        /** Composer slide-down fade used for show and hide. Duration, offset and [fadeInterpolator] must equal
-         * the browser composer's --im-composer-fade-duration, --im-composer-slide-offset and
-         * cubic-bezier(0.2, 0, 0, 1) so both platforms move identically. */
-        private const val COMPOSER_FADE_DURATION_MS = 140L
-        private const val COMPOSER_SLIDE_OFFSET_DP = 12
+        /** Upward flip used for show and hide. Duration and [fadeInterpolator] must equal the browser
+         * composer's --im-composer-fade-duration and cubic-bezier(0.2, 0, 0, 1). */
+        private const val COMPOSER_FLIP_DURATION_MS = 180L
         private const val LINK_MARKER_DEBOUNCE_MS = 500L
         private const val ATTACHMENT_DRAWER_DURATION_MS = 140L
         private val PRIMARY = Color.rgb(49, 119, 213)

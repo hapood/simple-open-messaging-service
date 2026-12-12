@@ -1,6 +1,3 @@
-@if (showDate()) {
-  <app-msg-date-row [ms]="data().createdAtMs" />
-}
 <div
   class="msg-row msg-{{ side() }}{{ showAvatar() ? ' msg-has-avatar' : '' }}{{
     isGroupStart() ? ' msg-group-start' : ''

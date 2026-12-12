@@ -1,27 +1,8 @@
-/**
- * Source contract for the generic message-window kernel.
- *
- * Sources return chronological raw messages and explicit non-message rows. Album
- * grouping belongs to the kernel. Display-only rows may have synthetic identities;
- * the source translates those identities into directional history coordinates.
- * The kernel never interprets a message ID as an initialization mode.
- *
- * Sources own cache/transport and boundary evidence. The kernel owns mounted
- * rows, position, and demand subscription lifetime. Trimming forgets rendered
- * content; subsequent paging reads ordinary source history again.
- */
-import type { CbItem } from './chat-box-scroller';
 import type { Observable } from 'rxjs';
+import type { MessageInput, ServerGap } from '../../components/message-cards/message-input';
+import type { CbBuildInput } from './chat-box-scroller';
 
-export interface CbSourceWindowContext {
-  chatId?: number;
-  /** Cancels the binding's consumer; propagate it to owned I/O. */
-  signal?: AbortSignal;
-}
-
-/** Data intent is explicit and independent of source initialization state. */
 export type CbSourceWindowRequest =
-  | { kind: 'cached'; count: number }
   | { kind: 'latest'; count: number }
   | { kind: 'start'; count: number }
   | {
@@ -31,30 +12,47 @@ export type CbSourceWindowRequest =
       newerCount: number;
     };
 
-/** Unsubscription detaches this consumer; underlying cancellation follows source ownership. */
-export type CbDemand<T> = Observable<CbDemandResult<T>>;
-
-export type CbDemandResult<T> =
-  | { readonly kind: 'items'; readonly items: CbItem<T>[] }
-  | { readonly kind: 'boundary' }
+/** Components convert transport results into complete replace/remove Changes.
+ * items + hasMore is sufficient: hasMore supplies directional terminal evidence,
+ * including empty pages. Do not add a second take/through coverage result contract.
+ * MessageInput already includes server-reported ServerGap items. 3dot also
+ * expresses its remaining unfilled interval as that same gap type. Spinner
+ * continuation is different: fixed-direction requests expand continuously from
+ * the mounted edge, so they do not introduce a joining gap. hasMore creates the
+ * next same-direction edge spinner, not a gap for remaining history. Any explicit
+ * server gap in raw items is separate from this continuation rule. Transform merges touching
+ * same-state gaps; mounted gaps own interval requests and payload replacement.
+ * Request-time neighbour boundaries belong to component changes, not page metadata. */
+export type MessagePageResult =
+  | {
+      readonly kind: 'items';
+      readonly items: readonly MessageInput[];
+      /** Source-owned directional evidence; never inferred from an empty page. */
+      readonly hasMore: boolean;
+    }
   | { readonly kind: 'error'; readonly error: unknown };
 
-export interface CbSource<T = unknown> {
-  /** A display interval owns this subscription only while mounted. Each delivery
-   * replaces that interval, never the surrounding message window. */
-  watchInterval?(item: CbItem<T>): Observable<CbItem<T>[]>;
-  /** Load one explicitly selected window; return chronological raw items with boundaries. */
-  loadWindow(
+/** Interval capability is required for gap components, not for finite snapshots. */
+export abstract class GapSource {
+  abstract watchInterval(gap: ServerGap): Observable<readonly MessageInput[]>;
+}
+
+/**
+ * Data APIs used by the host and spinner components, never by the kernel.
+ * The host provides its one-shot binding instance using this class as the DI key.
+ * Binding replacement replaces all child components and aborts the old source.
+ * No root provider: binding abort owns cancellation. Latest seq/author notifications
+ * belong to the scene, subscribed before source initialization. Source returns raw
+ * queried bodies/gaps; it is not a live-push cache or notification relay.
+ */
+export abstract class CbSource {
+  /** Source returns the actual split; newer includes the positioning target. */
+  abstract loadWindow(
     request: CbSourceWindowRequest,
-    context?: CbSourceWindowContext,
-  ): Promise<CbItem<T>[]>;
-  /** Older history excludes the source cursor; the floor completes with boundary. */
-  requestOlder(cursorId: number, count: number): CbDemand<T>;
-  /** Newer history excludes a concrete cursor; at the head it waits for data. */
-  requestNewer(cursorId: number, count: number): CbDemand<T>;
-  /** No history is mounted: wait for messages after the captured entry read position. */
-  requestMessagesForEmptyWindow(count: number): CbDemand<T>;
-  /** External availability never mounts directly; active demand receives the data. */
-  pushLive(items: CbItem<T>[]): void;
-  destroy(): void;
+    signal: AbortSignal,
+  ): Promise<CbBuildInput>;
+  abstract requestOlder(cursorSeq: number, count: number): Observable<MessagePageResult>;
+  abstract requestNewer(cursorSeq: number, count: number): Observable<MessagePageResult>;
+  abstract requestMessagesForEmptyWindow(count: number): Observable<MessagePageResult>;
+  abstract destroy(): void;
 }

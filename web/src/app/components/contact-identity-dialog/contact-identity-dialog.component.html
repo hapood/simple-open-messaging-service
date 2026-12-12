@@ -33,7 +33,6 @@
     <app-dialog-action-footer
       [cancelLabel]="'common.cancel' | transloco"
       [primaryLabel]="key | transloco"
-      [primaryDisabled]="actionDisabled()"
       (cancelled)="cancel()"
       (confirmed)="act()"
     />

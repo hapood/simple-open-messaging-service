@@ -1,10 +1,10 @@
 import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
 import { throwError } from 'rxjs';
 import { LoginComponent } from '../app/components/login/login.component';
+import { AppNavigationService } from '../app/services/app-navigation.service';
 import { AuthService } from '../app/services/auth.service';
 import { ConfigService } from '../app/services/config.service';
 import { LanguageService } from '../app/services/language.service';
-import { RouteService } from '../app/services/route.service';
 import { ToastService } from '../app/services/toast.service';
 
 const loginMethods = signal([
@@ -39,7 +39,7 @@ const config = {
       },
     },
     {
-      provide: RouteService,
+      provide: AppNavigationService,
       useValue: {
         redirect: () => registrationIntent.update((count) => count + 1),
       },

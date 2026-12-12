@@ -41,6 +41,28 @@
   animation: chatbox-popup-surface-in 320ms cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 
+.chatbox-popup__surface--right {
+  inset: 0 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  width: min(400px, 100%);
+  height: 100%;
+  max-height: 100%;
+  padding-top: var(--soms-safe-top, 0px);
+  padding-bottom: var(--soms-safe-bottom, 0px);
+  border-radius: 0;
+  transform: none;
+  animation-name: chatbox-popup-right-in;
+  > :not(ng-container) {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+}
+
+@keyframes chatbox-popup-right-in {
+  from { transform: translateX(100%); }
+}
+
 @keyframes chatbox-popup-backdrop-in {
   from {
     opacity: 0;

@@ -1,6 +1,7 @@
 <app-material-dialog
   [isShow]="rootDialogs().length > 0"
   [instantHide]="instantBackdropHide()"
+  (click)="onBackdrop($event)"
 >
   @for (info of rootDialogs(); track info.id) {
     <div
@@ -21,7 +22,7 @@
       [style]="{ zIndex: $index }"
       [@dialogAnim]="dialogState(info)"
     >
-      <ng-container *ngComponentOutlet="info.component; inputs: info.inputs" />
+      <ng-container [ngComponentOutlet]="info.component" [ngComponentOutletInputs]="info.inputs" [ngComponentOutletInjector]="dialogInjector(info.id)" [dialogRef]="ref(info.id)" />
     </div>
   }
 </app-material-dialog>

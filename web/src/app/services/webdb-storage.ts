@@ -20,7 +20,6 @@ import {
   projectThreadPreview,
   createLocalThreadState,
   threadAttentionFields,
-  applyLocalThreadPatch,
   type StoredGroupMeta,
   type LocalThreadState,
 } from './thread-record';
@@ -49,7 +48,6 @@ import {
 } from 'idb';
 import {
   type ConversationItem,
-  type LocalThreadPatch,
   type DeletedMessageItem,
   type Message,
   type MessageCreator,
@@ -2234,58 +2232,6 @@ export class WebdbStorage implements AccountStateStorage {
       ...projectThreadPreview(preview),
     };
     return result;
-  }
-
-  /** Persist only the fields named by this local operation, against the latest row. */
-  async patchThread(threadId: number, patch: LocalThreadPatch): Promise<void> {
-    return this.runAccountOperation(async () => {
-      if (isTauri() && this.currentUserId != null) {
-        await tauriInvoke('native_db_patch_thread', {
-          userId: Number(this.currentUserId),
-          threadId,
-          patch,
-        });
-        return;
-      }
-      const tx = (await this.db()).transaction('threads', 'readwrite');
-      const row = await tx.store.get(threadId);
-      if (!row) throw new Error('cannot patch thread before feed state exists');
-      await tx.store.put(applyLocalThreadPatch(row, patch));
-      await tx.done;
-      if (patch.joinRequestReadFeedId !== undefined)
-        this.browserNotifications.next({
-          userId: Number(this.currentUserId),
-          entries: [],
-          groupRequestReadChanged: threadId,
-        });
-    });
-  }
-
-  async deleteThread(threadId: number): Promise<void> {
-    return this.runAccountOperation(() => this.deleteThreadInternal(threadId));
-  }
-
-  private async deleteThreadInternal(threadId: number): Promise<void> {
-    if (isTauri() && this.currentUserId != null) {
-      await tauriInvoke('native_db_delete_thread', {
-        userId: Number(this.currentUserId),
-        threadId,
-      });
-      return;
-    }
-    const tx = (await this.db()).transaction(
-      ['threads', 'groupMeta', 'threadPreviews'],
-      'readwrite',
-    );
-    await tx.objectStore('threads').delete(threadId);
-    await tx.objectStore('groupMeta').delete(threadId);
-    await tx.objectStore('threadPreviews').delete(threadId);
-    await tx.done;
-    this.browserNotifications.next({
-      userId: Number(this.currentUserId),
-      entries: [],
-      groupRequestReadChanged: threadId,
-    });
   }
 
   /** Retain observed work before starting network requests; completion never clears it. */

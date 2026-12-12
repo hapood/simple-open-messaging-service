@@ -1,45 +1,46 @@
-import {
-  Component,
-  DestroyRef,
-  computed,
-  inject,
-  input,
-  output,
-  signal,
-  ChangeDetectionStrategy,
-} from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import {
-  defer,
-  filter,
-  finalize,
-  from,
-  fromEvent,
-  map,
-  Observable,
-  of,
-  switchMap,
-  take,
-  takeUntil,
-  throwError,
+ChangeDetectionStrategy,
+Component,
+computed,
+DestroyRef,
+inject,
+input,
+output,
+signal,
+} from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { TranslocoPipe,TranslocoService } from '@jsverse/transloco';
+import {
+defer,
+filter,
+finalize,
+from,
+fromEvent,
+map,
+Observable,
+of,
+switchMap,
+take,
+takeUntil,
+throwError,
 } from 'rxjs';
 import type { RequestSnapshot } from '../../../../../shared/request-snapshot';
-import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { translateBizResult } from '../../services/biz-code';
-import { displayUserName, type InviteSubject } from '../../services/model';
 import { avatarProfileDemand } from '../../services/avatar-profile-ref';
+import { translateBizResult } from '../../services/biz-code';
+import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { displayUserName,type InviteSubject } from '../../services/model';
 import { ProfileRepository } from '../../services/profile-store.service';
-import { UserService } from '../../services/user.service';
-import { RouteService } from '../../services/route.service';
+import { FriendRequestService } from '../../services/friend-request.service';
+
+import { takeUntilDestroyed,toObservable } from '@angular/core/rxjs-interop';
 import { avatarBlobDataUrl } from '../../services/profile-avatar-bytes';
 import { assetUrl } from '../../services/runtime';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
-import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { DialogActionFooterComponent } from '../dialog-action-footer/dialog-action-footer.component';
-import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.component';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType } from '../user-avatar/model';
+import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.component';
 
 @Component({
   selector: 'app-friend-invite-dialog',
@@ -54,10 +55,13 @@ import { UserAvatarType } from '../user-avatar/model';
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './friend-invite-dialog.component.scss',
 })
-export class FriendInviteDialogComponent {
-  private readonly userService = inject(UserService);
+export class FriendInviteDialogComponent implements DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF, { optional: true });
+
+  requestBack(): void { this.dialogRef?.close(); }
+
+  private readonly friendRequests = inject(FriendRequestService);
   private readonly transloco = inject(TranslocoService);
-  private readonly route = inject(RouteService);
   private readonly http = inject(HttpClient);
   private readonly profiles = inject(ProfileRepository);
   private readonly sessionLifecycle = inject(SessionLifecycleService);
@@ -92,7 +96,7 @@ export class FriendInviteDialogComponent {
   });
 
   cancel(): void {
-    if (this.standalone()) this.route.closeDlg();
+    if (this.standalone()) this.dialogRef!.close();
     else this.cancelled.emit();
   }
 
@@ -107,7 +111,7 @@ export class FriendInviteDialogComponent {
       .pipe(
         take(1),
         switchMap((snapshot) =>
-          this.userService.requestRelationship({
+          this.friendRequests.requestRelationship({
             account: user.account,
             namespaceId: user.namespaceId,
             snapshot,
@@ -134,7 +138,7 @@ export class FriendInviteDialogComponent {
                   ? 'FRIEND'
                   : 'OUTGOING_PENDING',
             } as const;
-            if (this.standalone()) this.route.closeDlg(result);
+            if (this.standalone()) this.dialogRef!.close(result);
             else this.completed.emit(result);
             return;
           }

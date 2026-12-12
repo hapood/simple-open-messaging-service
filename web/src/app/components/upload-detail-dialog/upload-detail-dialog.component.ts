@@ -1,47 +1,48 @@
 import {
-  afterRenderEffect,
-  ChangeDetectionStrategy,
-  Component,
-  computed,
-  DestroyRef,
-  effect,
-  inject,
-  input,
-  signal,
-  untracked,
-  viewChild,
-} from '@angular/core';
-import { toObservable, toSignal } from '@angular/core/rxjs-interop';
-import {
-  CdkFixedSizeVirtualScroll,
-  CdkVirtualForOf,
-  CdkVirtualScrollViewport,
+CdkFixedSizeVirtualScroll,
+CdkVirtualForOf,
+CdkVirtualScrollViewport,
 } from '@angular/cdk/scrolling';
+import {
+afterRenderEffect,
+ChangeDetectionStrategy,
+Component,
+computed,
+DestroyRef,
+effect,
+inject,
+input,
+signal,
+untracked,
+viewChild,
+} from '@angular/core';
+import { toObservable,toSignal } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
 import { MatProgressBarModule } from '@angular/material/progress-bar';
-import { switchMap, scan } from 'rxjs';
-import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import {
-  MediaTransferService,
-  reduceUploadTasks,
-} from '../../services/media-transfer.service';
-import {
-  BrowserSendFiles,
-  SendAttachmentUnavailableError,
-} from '../../services/browser-send-files.service';
+import { TranslocoPipe,TranslocoService } from '@jsverse/transloco';
+import { scan,switchMap } from 'rxjs';
 import { parseTextMessageContent } from '../../../../../shared/text-message-content';
-import type { SendingTask } from '../../services/thread-send-outbox.service';
-import { RouteService } from '../../services/route.service';
-import { TransferSpeedMeter } from './transfer-speed-meter';
-import { TransferListFlipAnimator } from './transfer-list-flip';
-import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
-import { PageHeaderComponent } from '../page-header/page-header.component';
 import {
-  categorizeFilename,
-  fileExt,
-  formatBytes,
-  type FileCategory,
+BrowserSendFiles,
+SendAttachmentUnavailableError,
+} from '../../services/browser-send-files.service';
+import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+import {
+MediaTransferService,
+reduceUploadTasks,
+} from '../../services/media-transfer.service';
+import type { SendingTask } from '../../services/thread-send-outbox.service';
+
+import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
+import {
+categorizeFilename,
+fileExt,
+formatBytes,
+type FileCategory,
 } from '../message-cards/file-meta.util';
+import { PageHeaderComponent } from '../page-header/page-header.component';
+import { TransferListFlipAnimator } from './transfer-list-flip';
+import { TransferSpeedMeter } from './transfer-speed-meter';
 
 export const TRANSFER_ROW_HEIGHT = 80;
 const COMPLETE_EXIT_MS = 220;
@@ -84,10 +85,13 @@ interface ExitingHold {
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './upload-detail-dialog.component.scss',
 })
-export class UploadDetailDialogComponent {
+export class UploadDetailDialogComponent implements DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void { this.dialogRef.close(); }
+
   readonly rowHeight = TRANSFER_ROW_HEIGHT;
   readonly threadId = input.required<number>();
-  private readonly route = inject(RouteService);
   private readonly transloco = inject(TranslocoService);
   private readonly transfers = inject(MediaTransferService);
   private readonly viewport = viewChild(CdkVirtualScrollViewport);
@@ -512,7 +516,7 @@ export class UploadDetailDialogComponent {
   }
 
   close(): void {
-    this.route.closeDlg();
+    this.dialogRef.close();
   }
 
   async cancel(task: UploadPresentation): Promise<void> {

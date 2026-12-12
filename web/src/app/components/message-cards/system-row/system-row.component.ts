@@ -2,56 +2,47 @@ import {
   parseSystemMessageContent,
   type SystemEventAddress,
 } from '../../../../../../shared/system-message-content';
-import { CancellationScope, firstValueFromAbortable } from '../../../lib/async/cancellation-scope';
-import { onCbItemPredestory } from '../../../lib/chat-box/cb-item-activity';
-import { MemberProfileRepository } from '../../../services/member-profile-store.service';
-import { ProfileRepository } from '../../../services/profile-store.service';
+import { MessageEntryDirective } from '../message-entry.directive';
+import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chat-box-scroller';
 import { WebdbService } from '../../../services/webdb.service';
 import { ConversationListService } from '../../../services/conversation-list.service';
-import { ProfileNamespaceRepository } from '../../../services/profile-namespace-store.service';
-import { namespaceDisplayDomain } from '../../../services/profile-namespace-domain';
 
 import {
   unevidencedProfileDemand,
   type ProfileDemand,
 } from '../../../../../../shared/profile-demand';
 import { SessionStateService } from '../../../services/session-state.service';
-import { displayUserAccount } from '../../../services/model';
 import {
   Component,
   computed,
-  effect,
-  signal,
   inject,
   input,
+  output,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { TranslocoService } from '@jsverse/transloco';
 import { LanguageService } from '../../../services/language.service';
 import type { SystemMessageItem } from '../chat-item';
-import { DateRowComponent } from '../date-row/date-row.component';
+import { UserNameComponent } from '../../user-name/user-name.component';
+import type { ResolvedProfile } from '../../../services/profile-store.service';
 
 @Component({
   selector: 'app-msg-system-row',
+  host: { '[attr.data-render-id]': 'entry().renderId' },
   standalone: true,
-  imports: [DateRowComponent],
+  hostDirectives: [{
+    directive: MessageEntryDirective,
+    inputs: ['tombs', 'bindingSignal'],
+  }],
+  imports: [UserNameComponent],
   template: `
-    @if (showDate()) {
-      <app-msg-date-row [ms]="data().createdAtMs" />
-    }
-    <div
-      class="system-message-wrap"
-      [class.system-message-wrap--spaced]="!showDate()"
-    >
+    <div class="system-message-wrap">
       <div class="system-message" role="status">
-        @if (labelParts(); as parts) {
-          <span class="system-names">{{ parts.names }}</span>
-          @if (parts.suffix) {
-            <span class="system-suffix">{{ ' ' + parts.suffix }}</span>
-          }
-        } @else {
-          <span class="system-names">{{ label() }}</span>
-        }
+        <span class="system-names">@for (part of labelSegments(); track $index) {@if ($index > 0) {@for (member of names(); track member.key) {@if (!$first) {、}<app-user-name
+          [request]="member.request"
+          [alias]="member.alias"
+          (resolved)="rememberParticipantProfile(member.identity, $event)"
+        />}}{{ part }}}</span>
         @if (!isDeletion() && data().time) {
           <time class="system-suffix">{{ data().time }}</time>
         }
@@ -65,17 +56,16 @@ import { DateRowComponent } from '../date-row/date-row.component';
       box-sizing: border-box;
       padding: 0 var(--chat-timeline-inset-inline);
     }
-    .system-message-wrap--spaced {
+    // TODO: Coordinate separator-adjacent spacing in the Entry renderer without
+    // restoring a message-owned date row or omitting this standalone row's gap.
+    .system-message-wrap {
       padding-top: var(--chat-timeline-gap-item);
     }
     .system-message {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 4px;
+      display: block;
       width: fit-content;
       max-width: min(32rem, 90%);
-      height: 24px;
+      min-height: 24px;
       margin: 0 auto;
       padding: 2px 10px;
       box-sizing: border-box;
@@ -86,16 +76,12 @@ import { DateRowComponent } from '../date-row/date-row.component';
       font-size: 12px;
       line-height: 18px;
       text-align: center;
-      white-space: nowrap;
-      overflow: hidden;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
-    .system-names {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
+    .system-names,
     .system-suffix {
-      flex-shrink: 0;
+      display: inline;
     }
     time {
       margin-left: 2px;
@@ -104,23 +90,21 @@ import { DateRowComponent } from '../date-row/date-row.component';
   `,
 })
 export class SystemRowComponent {
+  readonly entry = input.required<MessageEntry>();
+  readonly selectionMode = input(false);
+  readonly selected = computed(() => this.entry().selections.has(this.data().msgId));
+  readonly entryChange = output<EntryChange>();
+  private readonly tombSubscription = inject(MessageEntryDirective);
+  private deleted = false;
   private readonly transloco = inject(TranslocoService);
   private readonly language = inject(LanguageService);
 
   readonly data = input.required<SystemMessageItem>();
   readonly isShowHead = input(false);
   readonly isGroupStart = input(false);
-  readonly showDate = input(false);
-  private readonly members = inject(MemberProfileRepository);
-  private readonly profiles = inject(ProfileRepository);
   private readonly webdb = inject(WebdbService);
   private readonly conversations = inject(ConversationListService);
-  private readonly namespaces = inject(ProfileNamespaceRepository);
   private readonly sessionState = inject(SessionStateService);
-  private readonly profileNames = signal<Readonly<Record<string, string>>>({});
-  private readonly namespaceDomains = signal<
-    Readonly<Record<string, string | null>>
-  >({});
   readonly isDeletion = computed(() => {
     const data = this.data();
     return data.type === 'system' && data.deletionType !== undefined;
@@ -159,22 +143,51 @@ export class SystemRowComponent {
   );
 
   constructor() {
-    const observation = effect((onCleanup) => {
-      const data = this.data();
-      const identities = this.displayIdentities();
-      this.profileNames.set({});
-      this.namespaceDomains.set({});
-      if (!data.threadId || identities.length === 0) return;
-      const seen = new Set<string>();
-      for (const identity of identities) {
-        const key = this.identityKey(identity);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        this.resolveIdentityDomain(data, identity, key, onCleanup);
-        this.resolveProfiledParticipant(data, identity, key, onCleanup);
-      }
+
+    this.tombSubscription.tomb.subscribe((seqs) => {
+      const entry = this.entry();
+      if (this.deleted || !seqs.has(this.data().msgId)) return;
+      this.deleted = true;
+      this.entryChange.emit({ kind: 'remove', renderId: entry.renderId });
     });
-    onCbItemPredestory(() => observation.destroy());
+    // TODO: Preview-target updates must replace previewData, not remove this message.
+    // Angular owns child reuse and destruction; do not stop name/avatar consumers here.
+  }
+
+  private readonly nameMarker = '\uFFF0system-name\uFFF1';
+  readonly labelSegments = computed(() => this.label().split(this.nameMarker));
+
+  readonly names = computed(() => {
+    const data = this.data();
+    const event = this.event();
+    return this.displayIdentities().map((identity) => {
+      const key = this.identityKey(identity);
+      const revision = data.localSystemProfileRevs?.[key] ?? identity.profileRev;
+      const demand = this.profileDemand(data, identity, revision);
+      const alias = identity.publisherNamespaceId === 0
+        ? this.conversations.items().find((item) => item.type === 'P2P' &&
+            item.account === identity.account &&
+            item.publisherNamespaceId === identity.profileNamespaceId)?.alias ?? ''
+        : '';
+      return {
+        key, identity, alias,
+        request: revision > 0 && revision === identity.profileRev && event &&
+          (event.type === 'FRIEND_ADDED' || (data.isGroupConversation && [
+            'GROUP_CREATED', 'GROUP_JOINED', 'GROUP_ADMIN_GRANTED',
+            'GROUP_ADMIN_REVOKED', 'GROUP_OWNER_TRANSFERRED',
+          ].includes(event.type)))
+          ? demand : unevidencedProfileDemand(demand),
+      };
+    });
+  });
+
+  rememberParticipantProfile(identity: SystemEventAddress, profile: ResolvedProfile): void {
+    const data = this.data();
+    if (!data.threadId || profile.rev === identity.profileRev) return;
+    void this.webdb.correctSystemMessageProfile(
+      data.threadId, data.msgId, identity.account,
+      identity.publisherNamespaceId, identity.profileNamespaceId, profile.rev,
+    );
   }
 
   private identityKey(identity: SystemEventAddress): string {
@@ -183,41 +196,6 @@ export class SystemRowComponent {
       identity.profileNamespaceId,
       identity.account,
     ]);
-  }
-
-  private setProfileName(key: string, name: string): void {
-    this.profileNames.update((prev) =>
-      prev[key] === name ? prev : { ...prev, [key]: name },
-    );
-  }
-
-  private setNamespaceDomain(key: string, domain: string | null): void {
-    this.namespaceDomains.update((prev) =>
-      prev[key] === domain ? prev : { ...prev, [key]: domain },
-    );
-  }
-
-  private profilePair(_data: SystemMessageItem, identity: SystemEventAddress) {
-    return {
-      publisherNamespaceId: identity.publisherNamespaceId,
-      profileNamespaceId: identity.profileNamespaceId,
-    };
-  }
-
-  private resolveIdentityDomain(
-    data: SystemMessageItem,
-    identity: SystemEventAddress,
-    key: string,
-    onCleanup: (callback: () => void) => void,
-  ): void {
-    const subscription = this.namespaces
-      .resolve(this.profilePair(data, identity))
-      .subscribe({
-        next: (binding) =>
-          this.setNamespaceDomain(key, namespaceDisplayDomain(binding)),
-        error: () => this.setNamespaceDomain(key, null),
-      });
-    onCleanup(() => subscription.unsubscribe());
   }
 
   private profileDemand(
@@ -253,98 +231,6 @@ export class SystemRowComponent {
     };
   }
 
-  /** Resolve an exact profile key from the participant body. */
-  private resolveProfiledParticipant(
-    data: SystemMessageItem,
-    identity: SystemEventAddress,
-    participantKey: string,
-    onCleanup: (callback: () => void) => void,
-  ): void {
-    const threadId = data.threadId!;
-    let revision =
-      data.type === 'system'
-        ? (data.localSystemProfileRevs?.[participantKey] ?? identity.profileRev)
-        : identity.profileRev;
-    const requests = new CancellationScope();
-    let cancelled = false;
-    onCleanup(() => {
-      cancelled = true;
-      requests.cancel();
-    });
-    let request = 0;
-    const refresh = () => {
-      const current = ++request;
-      if (!revision) return;
-      void firstValueFromAbortable(
-        this.profiles.resolve(
-          unevidencedProfileDemand(
-            this.profileDemand(data, identity, revision),
-          ),
-        ),
-        requests.signal,
-      )
-        .then((profile) => {
-          if (!cancelled && current === request)
-            this.setProfileName(participantKey, profile.name.trim());
-        })
-        .catch(() => {
-          if (!cancelled && current === request)
-            this.setProfileName(participantKey, '');
-        });
-    };
-    refresh();
-    const subscription = this.members.changed$.subscribe((threadIds) => {
-      if (threadIds.includes(threadId)) refresh();
-    });
-    const event = this.event();
-    let evidence: ProfileDemand | undefined;
-    if (revision > 0 && revision === identity.profileRev && event) {
-      if (
-        data.isGroupConversation &&
-        [
-          'GROUP_CREATED',
-          'GROUP_JOINED',
-          'GROUP_ADMIN_GRANTED',
-          'GROUP_ADMIN_REVOKED',
-          'GROUP_OWNER_TRANSFERRED',
-        ].includes(event.type)
-      )
-        evidence = this.profileDemand(data, identity, revision);
-      else if (event.type === 'FRIEND_ADDED')
-        evidence = this.profileDemand(data, identity, revision);
-    }
-    const profileSubscription = evidence
-      ? this.profiles.resolve(evidence).subscribe({
-          next: (profile) => {
-            if (cancelled) return;
-            if (
-              profile.namespaceId !== evidence.target.profileNamespaceId ||
-              profile.account !== identity.account
-            )
-              return;
-            revision = profile.rev;
-            request++; // Invalidate a slower cache read of the previous revision.
-            this.setProfileName(participantKey, profile.name.trim());
-            if (profile.rev !== identity.profileRev)
-              void this.webdb.correctSystemMessageProfile(
-                threadId,
-                data.msgId,
-                identity.account,
-                identity.publisherNamespaceId,
-                identity.profileNamespaceId,
-                profile.rev,
-              );
-          },
-          error: () => {}, // Preserve the committed local snapshot or address fallback.
-        })
-      : undefined;
-    onCleanup(() => {
-      cancelled = true;
-      subscription.unsubscribe();
-      profileSubscription?.unsubscribe();
-    });
-  }
-
   private isCurrentUser(identity: SystemEventAddress): boolean {
     const self = this.sessionState.account();
     return (
@@ -354,39 +240,6 @@ export class SystemRowComponent {
       identity.profileNamespaceId === 0
     );
   }
-
-  private resolveDisplayName(
-    identity: SystemEventAddress | undefined,
-  ): string {
-    if (!identity) return '';
-    const key = this.identityKey(identity);
-    const alias =
-      identity.publisherNamespaceId === 0
-        ? (this.conversations
-            .items()
-            .find(
-              (item) =>
-                item.type === 'P2P' &&
-                item.account === identity.account &&
-                item.publisherNamespaceId === identity.profileNamespaceId,
-            )
-            ?.alias?.trim() ?? '')
-        : '';
-    return (
-      alias ||
-      this.profileNames()[key] ||
-      displayUserAccount({
-        account: identity.account,
-        namespaceId:
-          identity.profileNamespaceId || identity.publisherNamespaceId,
-        domain: this.namespaceDomains()[key] ?? null,
-      })
-    );
-  }
-
-  private readonly participantName = computed(() =>
-    this.resolveDisplayName(this.displayIdentity()),
-  );
 
   readonly label = computed(() => {
     this.language.lang();
@@ -429,7 +282,7 @@ export class SystemRowComponent {
         });
         return `${direction} · ${media} · ${result} · ${started} · ${waiting}${duration}`;
       }
-      const name = this.participantName();
+      const name = this.displayIdentity() ? this.nameMarker : '';
       const translate = (key: string) =>
         this.transloco.translate(`chat.systemMessage.${key}`, { name });
       switch (body.type) {
@@ -449,7 +302,7 @@ export class SystemRowComponent {
         case 'GROUP_CREATED':
           return translate('groupCreated');
         case 'GROUP_JOINED': {
-          const names = this.formatBatchMemberNames(body.members);
+          const names = this.nameMarker;
           return this.formatBatchAction(
             names,
             body.totalCount,
@@ -464,7 +317,7 @@ export class SystemRowComponent {
           ) {
             return translate('groupLeftSelf');
           }
-          const names = this.formatBatchMemberNames(body.members);
+          const names = this.nameMarker;
           return this.formatBatchAction(
             names,
             body.totalCount,
@@ -486,38 +339,6 @@ export class SystemRowComponent {
       return this.fallback('failed to render system message', error);
     }
   });
-
-  readonly labelParts = computed(
-    (): { names: string; suffix: string } | null => {
-      const body = this.event();
-      if (!body) return null;
-      if (body.type !== 'GROUP_JOINED' && body.type !== 'GROUP_LEFT')
-        return null;
-      if (
-        body.type === 'GROUP_LEFT' &&
-        body.totalCount === 1 &&
-        body.members.some((m) => this.isCurrentUser(m))
-      ) {
-        return null;
-      }
-      this.language.lang();
-      const names = this.formatBatchMemberNames(body.members);
-      const key = body.type === 'GROUP_JOINED' ? 'groupJoined' : 'groupLeft';
-      const full = this.formatBatchAction(
-        '',
-        body.totalCount,
-        body.members.length,
-        key,
-      ).trim();
-      return { names, suffix: full };
-    },
-  );
-
-  private formatBatchMemberNames(
-    members: readonly SystemEventAddress[],
-  ): string {
-    return members.map((member) => this.resolveDisplayName(member)).join('、');
-  }
 
   private formatBatchAction(
     names: string,

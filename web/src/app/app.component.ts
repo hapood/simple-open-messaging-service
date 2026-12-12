@@ -1,58 +1,58 @@
 import {
   afterNextRender,
   ApplicationRef,
-  Component,
-  HostListener,
-  effect,
-  inject,
   ChangeDetectionStrategy,
+  Component,
+  effect,
+  HostListener,
+  inject,
 } from '@angular/core';
+import { MatDialog } from '@angular/material/dialog';
 import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
-import { ThemeService } from './services/theme.service';
-import { LanguageService } from './services/language.service';
-import { PushService } from './services/push.service';
-import { NotificationPermissionService } from './services/notification-permission.service';
-import { WebPushService } from './services/web-push.service';
-import { SseLifecycleService } from './services/sse-lifecycle.service';
-import { UnreadAttentionService } from './services/unread-attention.service';
-import { BackgroundSyncService } from './services/background-sync.service';
-import { NavStateMachineService } from './services/nav-state.service';
-import { ClientCompatService } from './services/client-compat.service';
-import { RouteService, PopupType } from './services/route.service';
+import { TranslocoService } from '@jsverse/transloco';
+import { filter, firstValueFrom, take } from 'rxjs';
+import { stringifyTextMessageContent } from '../../../shared/text-message-content';
+import { AppLaunchOverlayComponent } from './components/app-launch-overlay/app-launch-overlay.component';
+import { ConnectionBannerComponent } from './components/connection-banner/connection-banner.component';
+import { DatabaseInitDialogComponent } from './components/database-init-dialog/database-init-dialog.component';
 import { DebugLogFabComponent } from './components/debug-log/debug-log-fab.component';
-import { isTauri, isAndroid } from './services/runtime';
+import { IndicatorSlotComponent } from './components/indicator-slot/indicator-slot.component';
+import { MaterialDialogComponent } from './components/material-dialog/material-dialog.component';
+import { UpdateBannerComponent } from './components/update-banner/update-banner.component';
+import { uuid } from './lib/uuid';
+import { ServerConfigPageComponent } from './pages/server-config-page/server-config-page.component';
+import { AppBackDispatcherService } from './services/app-back-dispatcher.service';
+import { AuthService } from './services/auth.service';
+import { BackgroundSyncService } from './services/background-sync.service';
+import { CallEventService } from './services/call-event.service';
+import { CallOverlayService } from './services/call-overlay.service';
+import { CallPresentationService } from './services/call-presentation.service';
+import { ChatAppearanceService } from './services/chat-appearance.service';
+import { ClientCompatService } from './services/client-compat.service';
+import { ConfigService } from './services/config.service';
+import { PopupType } from './services/dialog-contracts';
+import { DialogService } from './services/dialog.service';
+import { LanguageService } from './services/language.service';
+import { MsgService } from './services/message.service';
 import {
   failNativeLaunch,
   notifyNativeLaunchReady,
   waitForLaunchPaint,
 } from './services/native-launch';
-import { CallEventService } from './services/call-event.service';
-import { CallOverlayService } from './services/call-overlay.service';
-import { CallPresentationService } from './services/call-presentation.service';
-import { ChatAppearanceService } from './services/chat-appearance.service';
-import { UpdateBannerComponent } from './components/update-banner/update-banner.component';
-import { ComposerGeometryService } from './services/composer-geometry.service';
-import { AuthService } from './services/auth.service';
-import { ConfigService } from './services/config.service';
 import { NativeRecordingAdmissionService } from './services/native-recording-admission.service';
 import { NativeShareService } from './services/native-share.service';
-import { MsgService } from './services/message.service';
-import { ToastService } from './services/toast.service';
-import { SnackbarGeometryService } from './services/snackbar-geometry.service';
-import { TranslocoService } from '@jsverse/transloco';
-import { filter, firstValueFrom, take } from 'rxjs';
-import { uuid } from './lib/uuid';
-import { stringifyTextMessageContent } from '../../../shared/text-message-content';
-import { MaterialDialogComponent } from './components/material-dialog/material-dialog.component';
-import { ServerConfigPageComponent } from './pages/server-config-page/server-config-page.component';
+import { NavStateMachineService } from './services/nav-state.service';
+import { NotificationPermissionService } from './services/notification-permission.service';
+import { PushService } from './services/push.service';
+import { isAndroid, isTauri } from './services/runtime';
 import { ServerConfigDialogService } from './services/server-config-dialog.service';
 import { SessionStartupService } from './services/session-startup.service';
-import { MatDialog } from '@angular/material/dialog';
-import { DatabaseInitDialogComponent } from './components/database-init-dialog/database-init-dialog.component';
-import { IndicatorSlotComponent } from './components/indicator-slot/indicator-slot.component';
-import { ConnectionBannerComponent } from './components/connection-banner/connection-banner.component';
-import { AppBackDispatcherService } from './services/app-back-dispatcher.service';
-import { AppLaunchOverlayComponent } from './components/app-launch-overlay/app-launch-overlay.component';
+import { SnackbarGeometryService } from './services/snackbar-geometry.service';
+import { SseLifecycleService } from './services/sse-lifecycle.service';
+import { ThemeService } from './services/theme.service';
+import { ToastService } from './services/toast.service';
+import { UnreadAttentionService } from './services/unread-attention.service';
+import { WebPushService } from './services/web-push.service';
 @Component({
   selector: 'app-root',
   imports: [
@@ -75,7 +75,6 @@ export class AppComponent {
   private databaseDialogOpen = false;
   protected readonly serverConfigDialog = inject(ServerConfigDialogService);
   // Eagerly instantiate so their effects + listeners are live for the whole session.
-  private readonly composerGeometry = inject(ComposerGeometryService);
   private readonly snackbarGeometry = inject(SnackbarGeometryService);
   // Register the Android ACTION_SEND pull hook before any recipient UI exists. Payloads remain native-owned
   // until the future forwarding flow explicitly acknowledges them.
@@ -111,9 +110,9 @@ export class AppComponent {
   // Read-only client bootstrap probe for an already configured app.
   // Eagerly constructed; its check() is fired after the first paint below.
   private readonly clientCompat = inject(ClientCompatService);
-  // RouteService: opens the once-per-launch shell-incompatibility dialog when the probe finds the
+  // DialogService: opens the once-per-launch shell-incompatibility dialog when the probe finds the
   // backend is too new for this shell.
-  private readonly route = inject(RouteService);
+  private readonly route = inject(DialogService);
   private readonly applicationRef = inject(ApplicationRef);
   private readonly router = inject(Router);
   private readonly auth = inject(AuthService);
@@ -155,20 +154,22 @@ export class AppComponent {
           );
         });
     });
-    // App-shell fallback below temporary AppBackDispatcher handlers: minimize a foreground call, peel one
-    // nav layer, then finish the Activity at the app root. Predictive commit reaches the same fixed entry.
-    if (isTauri() && isAndroid()) {
-      this.appBack.setFallback(() => {
-        if (
-          this.callEvents.callState().phase !== 'idle' &&
-          !this.callPresentation.minimized()
-        ) {
-          this.callPresentation.minimize();
-          return;
-        }
-        if (!this.nav.back()) window.SomsBack?.exit();
-      });
-    }
+    // Dialog and workspace owners run before top-level and platform fallback.
+    this.appBack.setFallback(() => {
+      if (
+        this.callEvents.callState().phase !== 'idle' &&
+        !this.callPresentation.minimized()
+      ) {
+        this.callPresentation.minimize();
+        return true;
+      }
+      if (this.nav.back()) return true;
+      if (isTauri() && isAndroid()) {
+        window.SomsBack?.exit();
+        return true;
+      }
+      return false;
+    });
     this.push.init();
     effect(() => {
       const payload = this.nativeShare.pending();

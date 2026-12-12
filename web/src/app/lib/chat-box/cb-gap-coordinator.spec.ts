@@ -73,14 +73,13 @@ describe('CbGapCoordinator', () => {
       right: 50,
       messages: [{ seq: 35 }, { seq: 40 }, { seq: 45 }],
     });
-    // Buffered tomb is consumed immediately on arrival and released.
-    expect(gap.consumerTombs.size).toBe(0);
-    expect(gap.readyPage?.messages).toEqual([{ seq: 40 }, { seq: 45 }]);
+    // Delivery keeps the original page; all tombs are applied at consumption.
+    expect(gap.consumerTombs.size).toBe(1);
+    expect(gap.readyPage?.messages).toEqual([{ seq: 35 }, { seq: 40 }, { seq: 45 }]);
 
-    // A tomb arriving after prefetch is applied directly to readyPage without re-populating consumerTombs.
     coord.recordTomb(45);
-    expect(gap.consumerTombs.size).toBe(0);
-    expect(gap.readyPage?.messages).toEqual([{ seq: 40 }]);
+    expect(gap.consumerTombs.size).toBe(2);
+    expect(gap.readyPage?.messages).toEqual([{ seq: 35 }, { seq: 40 }, { seq: 45 }]);
 
     const admitted = coord.admitOne({ pinToBottom: true });
     expect(admitted.filteredMessages).toEqual([{ seq: 40 }]);
@@ -119,17 +118,59 @@ describe('CbGapCoordinator', () => {
     expect(gap.direction).toBe('older');
     expect(gap.readyPage).toBeNull();
 
-    // Tomb recorded while lower-half request is in flight is consumed on arrival and released.
+    // Tombs remain buffered until the consumer is removed, protecting either direction.
     coord.recordTomb(95);
     coord.stageReadyPage('tail', {
       left: 80,
       right: 100,
       messages: [{ seq: 95 }, { seq: 100 }],
     });
-    expect(gap.consumerTombs.size).toBe(0);
+    expect(gap.consumerTombs.size).toBe(1);
     expect(coord.admitOne({ pinToBottom: true }).filteredMessages).toEqual([
       { seq: 100 },
     ]);
+  });
+
+  it('clears a failed round and accepts data only after manual retry', () => {
+    const coord = new CbGapCoordinator<Msg>((m) => m.seq);
+    const gap = coord.register({
+      id: 'g', left: -1, right: 10, kind: 'localGap', direction: 'older',
+    });
+    coord.recordTomb(0);
+    coord.stageDirectionalPage('g', 'older', {
+      left: -1, right: 10, messages: [{ seq: 0 }, { seq: 5 }],
+    });
+    coord.fail('g');
+    expect(gap.consumerTombs.size).toBe(0);
+    expect(coord.takeDirectionalPage('g', 'older')).toBeNull();
+    coord.recordTomb(5);
+    expect(gap.consumerTombs.size).toBe(0);
+    expect(coord.stageDirectionalPage('g', 'newer', {
+      left: -1, right: 10, messages: [{ seq: 5 }],
+    })).toBe(false);
+    expect(coord.retry('g')).toBe(true);
+    coord.recordTomb(5);
+    coord.stageDirectionalPage('g', 'newer', {
+      left: -1, right: 10, messages: [{ seq: 5 }, { seq: 6 }],
+    });
+    expect(coord.takeDirectionalPage('g', 'newer')?.messages).toEqual([{ seq: 6 }]);
+  });
+
+  it('consumes a shared result once and includes only the right endpoint', () => {
+    const coord = new CbGapCoordinator<Msg>((m) => m.seq);
+    const gap = coord.register({
+      id: 'g', left: -1, right: 10, kind: 'localGap', direction: 'older',
+    });
+    const page = { left: -1, right: 10, messages: [{ seq: 0 }, { seq: 5 }] };
+    coord.stageDirectionalPage('g', 'older', page);
+    coord.stageDirectionalPage('g', 'newer', page);
+    coord.recordTomb(-1);
+    coord.recordTomb(10);
+    coord.recordTomb(0);
+    expect([...gap.consumerTombs]).toEqual([10, 0]);
+    expect(gap.olderPage).toBe(page);
+    expect(coord.takeDirectionalPage('g', 'older')?.messages).toEqual([{ seq: 5 }]);
+    expect(coord.takeDirectionalPage('g', 'newer')).toBeNull();
   });
 
   it('ignores ready pages staged for removed gaps', () => {

@@ -1,19 +1,20 @@
-import { ChatSurfaceLifecycle } from '../../components/message-thread/chat-surface-lifecycle';
 import {
   ApplicationRef,
   provideZonelessChangeDetection,
   signal,
 } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { TranslocoService } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
 import { vi } from 'vitest';
-import { TranslocoService } from '@jsverse/transloco';
-import { ChatInputComponent } from './chat-input.component';
-import { NativeUploadService } from '../../services/native-upload.service';
+import { ChatSurfaceLifecycle } from '../../components/message-thread/chat-surface-lifecycle';
+import { DialogService } from '../../services/dialog.service';
 import { KeyboardInsetService } from '../../services/keyboard-inset.service';
-import { PreferenceStore } from '../../services/preference-store.service';
 import { LinkCardGenerationService } from '../../services/link-card-generation.service';
-import { RouteService } from '../../services/route.service';
+import { NativeUploadService } from '../../services/native-upload.service';
+import { PreferenceStore } from '../../services/preference-store.service';
+import { ChatInputComponent } from './chat-input.component';
+
 import { ComposerDraftService } from '../../services/composer-draft.service';
 
 describe('ChatInputComponent binding isolation', () => {
@@ -73,7 +74,7 @@ describe('ChatInputComponent binding isolation', () => {
             begin$: () => pendingGeneration,
           },
         },
-        { provide: RouteService, useValue: {} },
+        { provide: DialogService, useValue: {} },
         {
           provide: ComposerDraftService,
           useValue: { get: vi.fn(), save: vi.fn() },
@@ -492,10 +493,10 @@ describe('ChatInputComponent link generation', () => {
     });
     const popup = vi.fn((_type, _inputs, result) => {
       cancel = () => result(undefined);
-      return { id: 17 };
+      return { id: 17, close };
     });
     Object.assign(component, {
-      route: { popupDlg: popup, closeDialogAndAbove: close },
+      route: { popupDlg: popup },
       generationId: signal('preview'),
       generationStarting: signal(false),
       generationStartFailed: signal(false),
@@ -509,7 +510,7 @@ describe('ChatInputComponent link generation', () => {
     component.openGenerationDialog();
     expect(popup).toHaveBeenCalledOnce();
     component.resetGeneration();
-    expect(close).toHaveBeenCalledExactlyOnceWith({ id: 17 });
+    expect(close).toHaveBeenCalledExactlyOnceWith();
     expect(component.generationDialog).toBeUndefined();
     expect(cancel).toBeUndefined();
     expect(start).not.toHaveBeenCalled();
@@ -551,7 +552,7 @@ describe('ChatInputComponent link generation', () => {
             forget: vi.fn(),
           },
         },
-        { provide: RouteService, useValue: { popupDlg: vi.fn() } },
+        { provide: DialogService, useValue: { popupDlg: vi.fn() } },
         {
           provide: ComposerDraftService,
           useValue: { drafts: signal(0), get: vi.fn(), save: vi.fn() },

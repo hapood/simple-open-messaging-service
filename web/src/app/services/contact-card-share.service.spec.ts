@@ -2,16 +2,17 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideTransloco } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
-import { InlineTranslocoLoader } from '../i18n/transloco.loader';
-import { createGroupConversation, createP2PConversation } from './model';
-import { MsgService } from './message.service';
-import { PopupType, RouteService } from './route.service';
-import { ToastService } from './toast.service';
-import { SessionStateService } from './session-state.service';
-import { UserService } from './user.service';
-import { ContactCardShareService } from './contact-card-share.service';
-import { ProfileNamespaceRepository } from './profile-namespace-store.service';
 import type { ForwardDialogResult } from '../components/forward-dialog/forward-dialog.component';
+import { InlineTranslocoLoader } from '../i18n/transloco.loader';
+import { ContactCardShareService } from './contact-card-share.service';
+import { PopupType } from './dialog-contracts';
+import { DialogService } from './dialog.service';
+import { MsgService } from './message.service';
+import { createGroupConversation, createP2PConversation } from './model';
+import { ProfileNamespaceRepository } from './profile-namespace-store.service';
+import { SessionStateService } from './session-state.service';
+import { ToastService } from './toast.service';
+import { UserService } from './user.service';
 import type { ProfileNamespaceBinding } from './webdb-storage';
 
 describe('ContactCardShareService', () => {
@@ -37,7 +38,7 @@ describe('ContactCardShareService', () => {
           loader: InlineTranslocoLoader,
         }),
         ContactCardShareService,
-        { provide: RouteService, useValue: { popupDlg } },
+        { provide: DialogService, useValue: { popupDlg } },
         { provide: MsgService, useValue: { sendContactCard } },
         {
           provide: ProfileNamespaceRepository,
@@ -50,7 +51,9 @@ describe('ContactCardShareService', () => {
         },
         {
           provide: SessionStateService,
-          useValue: { account: signal({ userId: 1, account: 'me', namespaceId: 0 }) },
+          useValue: {
+            account: signal({ userId: 1, account: 'me', namespaceId: 0 }),
+          },
         },
         {
           provide: UserService,

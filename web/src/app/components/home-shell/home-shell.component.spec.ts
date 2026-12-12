@@ -1,6 +1,5 @@
 import {
   Component,
-  input,
   provideZonelessChangeDetection,
   signal,
 } from '@angular/core';
@@ -13,27 +12,15 @@ import { NavStateMachineService } from '../../services/nav-state.service';
 import { PreferenceStore } from '../../services/preference-store.service';
 import { ToastService } from '../../services/toast.service';
 
-@Component({ selector: 'app-motion-test-pane', template: '' })
-class TestPane {
-  readonly retainOnClose = input(false);
-}
+@Component({ selector: 'app-chatbox-wrapper', template: '' })
+class TestWrapper {}
 
 describe('HomeShell presentation lifecycle', () => {
   afterEach(() => vi.restoreAllMocks());
-  it('opens business selection before arrival, closes before departure, and snaps on resize', async () => {
+  it('selects the thread without moving the list or the chat placeholder', async () => {
     const mode = signal<LayoutMode>('compact');
     const chatThreadId = signal<number | undefined>(undefined);
     const activeThreadId = signal<number | undefined>(undefined);
-    const frames = new Map<number, FrameRequestCallback>();
-    let id = 0;
-    let freezes = 0;
-    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
-      frames.set(++id, callback);
-      return id;
-    });
-    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((handle) => {
-      frames.delete(handle);
-    });
     const aside = signal([]);
     TestBed.configureTestingModule({
       imports: [HomeShellComponent],
@@ -43,12 +30,8 @@ describe('HomeShell presentation lifecycle', () => {
           provide: LayoutService,
           useValue: {
             mode,
-            freezeReflow: () => {
-              freezes++;
-            },
-            thawReflow: () => {
-              freezes--;
-            },
+            freezeReflow: () => {},
+            thawReflow: () => {},
           },
         },
         {
@@ -79,51 +62,25 @@ describe('HomeShell presentation lifecycle', () => {
     });
     TestBed.overrideComponent(HomeShellComponent, {
       set: {
-        imports: [TestPane],
-        template: `<div class="drawer" #drawerBody></div><div class="chat" #chatSlot><app-motion-test-pane [retainOnClose]="retainChatPresentation()" /></div><div #asideSlot></div>`,
+        imports: [TestWrapper],
+        template: `<div class="drawer" #drawerBody></div><div class="chat"><app-chatbox-wrapper /></div><div #asideSlot></div>`,
       },
     });
     const fixture = TestBed.createComponent(HomeShellComponent);
     await fixture.whenStable();
     const chat = (fixture.nativeElement as HTMLElement)
       .children[1] as HTMLElement;
-    expect(chat.style.visibility).toBe('hidden');
+    const drawer = (fixture.nativeElement as HTMLElement)
+      .children[0] as HTMLElement;
     chatThreadId.set(42);
     await fixture.whenStable();
     expect(activeThreadId()).toBe(42);
-    expect(fixture.componentInstance.retainChatPresentation()).toBe(true);
-    expect(freezes).toBe(1);
-    const tick = [...frames.values()][0];
-    frames.clear();
-    tick(performance.now() + 80);
-    expect(chat.style.transform).not.toBe('translate3d(0%, 0, 0)');
+    expect(chat.style.transform).toBe('');
+    expect(drawer.style.transform).toBe('');
     chatThreadId.set(undefined);
     await fixture.whenStable();
     expect(activeThreadId()).toBeUndefined();
-    expect(fixture.componentInstance.retainChatPresentation()).toBe(true);
-    expect(freezes).toBe(1);
-    mode.set('medium');
-    await fixture.whenStable();
-    expect(chat.style.transform).toBe('none');
-    expect(chat.style.visibility).toBe('visible');
-    expect(fixture.componentInstance.retainChatPresentation()).toBe(false);
-    expect(frames.size).toBe(0);
-    expect(freezes).toBe(0);
-    mode.set('compact');
-    await fixture.whenStable();
-    expect(chat.style.visibility).toBe('hidden');
-    expect(frames.size).toBe(0);
-    mode.set('expanded');
-    chatThreadId.set(42);
-    await fixture.whenStable();
-    mode.set('compact');
-    await fixture.whenStable();
-    const drawer = (fixture.nativeElement as HTMLElement).querySelector(
-      '.drawer',
-    ) as HTMLElement;
-    expect(drawer.style.transform).toBe('translate3d(-12%, 0px, 0px)');
-    expect(drawer.style.opacity).toBe('0.96');
-    expect(frames.size).toBe(0);
+    expect(drawer.style.opacity).toBe('');
     fixture.destroy();
   });
 });

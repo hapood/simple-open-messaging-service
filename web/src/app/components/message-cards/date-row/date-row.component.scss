@@ -1,5 +1,12 @@
 :host {
   display: block;
+  position: sticky;
+  top: var(--chat-date-sticky-top, 0px);
+  z-index: 1;
+  // The host remains in flow; all date Entries share the timeline container.
+  // TODO: Wire the applied top reserve to --chat-date-sticky-top (integer px).
+  // Verify the shared positioning wrapper does not introduce an overflow ancestor
+  // or a per-row containing block that prevents sticking to the scroll viewport.
   // Vertical whitespace uses padding, not margin (offsetHeight excludes margin → otherwise the next bubble stacks on top).
   padding: var(--chat-timeline-gap-separator) var(--chat-timeline-inset-inline);
   box-sizing: border-box;

@@ -1,35 +1,38 @@
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import '@angular/compiler';
-import { LogoutDecisionService } from '../logout-decision.service';
 import {
   type DestroyableInjector,
   Injector,
   inject,
   runInInjectionContext,
 } from '@angular/core';
-import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Observable, firstValueFrom } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AuthService } from '../auth.service';
-import { AppDataLifetime, RESTART_APP_DOCUMENT } from '../app-data-lifetime.service';
-import { UserService } from '../user.service';
 import {
-  BROWSER_SESSION,
-  BrowserSessionService,
-} from '../browser-session.service';
-import { PreferenceStore } from '../preference-store.service';
-import { SessionLifecycleService } from '../session-lifecycle.service';
-import { SessionStateService } from '../session-state.service';
-import { SessionStartupService } from '../session-startup.service';
-import { registrationDouble } from '../service-worker-test-doubles';
-import { ServerConfigDialogService } from '../server-config-dialog.service';
-import { WebdbStorage } from '../webdb-storage';
+  AppDataLifetime,
+  RESTART_APP_DOCUMENT,
+} from '../app-data-lifetime.service';
+import { AuthService } from '../auth.service';
 import {
   advanceNotificationSince,
   readNotificationSince,
 } from '../browser-notification-checkpoint';
 import {
-  parseLoginSessionId,
+  BROWSER_SESSION,
+  BrowserSessionService,
+} from '../browser-session.service';
+import { LogoutDecisionService } from '../logout-decision.service';
+import { PreferenceStore } from '../preference-store.service';
+import { ServerConfigDialogService } from '../server-config-dialog.service';
+import { registrationDouble } from '../service-worker-test-doubles';
+import { SessionLifecycleService } from '../session-lifecycle.service';
+import { SessionStartupService } from '../session-startup.service';
+import { SessionStateService } from '../session-state.service';
+import { UserService } from '../user.service';
+import { WebdbStorage } from '../webdb-storage';
+import {
   SessionSupersededError,
+  parseLoginSessionId,
 } from './session-identity';
 
 type Request = {
@@ -160,7 +163,13 @@ async function signIn(app: ReturnType<typeof client>) {
   const request = app.requests[count];
   expect(request.url).toMatch(/\/auth\/login$/);
   document.cookie = 'logged_in=1; Path=/';
-  request.flush({ code: 0, data: { session_token: 'never-persisted-in-js', account: { userId: 1, account: 'alice', namespaceId: 0 } } });
+  request.flush({
+    code: 0,
+    data: {
+      session_token: 'never-persisted-in-js',
+      account: { userId: 1, account: 'alice', namespaceId: 0 },
+    },
+  });
   await done;
   expect(app.lifecycle.capture().sessionId).toBe(app.owner!.currentSession?.id);
   expect(app.lifecycle.capture().signal.aborted).toBe(false);
@@ -237,7 +246,9 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
     const app = client();
     const original = await signIn(app);
     const mutation = vi.fn();
-    await expect(app.owner!.authenticate(mutation)).rejects.toBeInstanceOf(SessionSupersededError);
+    await expect(app.owner!.authenticate(mutation)).rejects.toBeInstanceOf(
+      SessionSupersededError,
+    );
     expect(mutation).not.toHaveBeenCalled();
     expect(app.owner!.currentSession?.id).toBe(original.id);
     expect(app.appData.signal.aborted).toBe(false);
@@ -249,14 +260,18 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
     let close!: () => void;
     const originalClose = app.database.close.bind(app.database);
     vi.spyOn(app.database, 'close').mockImplementationOnce(async () => {
-      await new Promise<void>((resolve) => { close = resolve; });
+      await new Promise<void>((resolve) => {
+        close = resolve;
+      });
       await originalClose();
     });
     app.auth.redoLoginAuth();
     expect(app.appData.signal.aborted).toBe(true);
     await vi.waitFor(() => expect(close).toBeDefined());
     expect(app.restart).not.toHaveBeenCalled();
-    await expect(firstValueFrom(app.auth.qrCreate('web'))).rejects.toBeInstanceOf(SessionSupersededError);
+    await expect(
+      firstValueFrom(app.auth.qrCreate('web')),
+    ).rejects.toBeInstanceOf(SessionSupersededError);
     close();
     await vi.waitFor(() => expect(app.restart).toHaveBeenCalledOnce());
   });
@@ -286,9 +301,9 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
     ).not.toContain(previous.indexedDbName);
     expect(app.appData.signal.aborted).toBe(true);
     expect(app.restart).toHaveBeenCalledOnce();
-    await expect(firstValueFrom(
-      app.auth.login({ account: 'alice', password: 'pw' }),
-    )).rejects.toBeInstanceOf(SessionSupersededError);
+    await expect(
+      firstValueFrom(app.auth.login({ account: 'alice', password: 'pw' })),
+    ).rejects.toBeInstanceOf(SessionSupersededError);
     expect(app.requests).toHaveLength(2);
     app.destroy();
     const successor = client();
@@ -316,9 +331,9 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
     await deletionRequested;
     expect(app.appData.signal.aborted).toBe(true);
     expect(app.restart).not.toHaveBeenCalled();
-    await expect(firstValueFrom(
-      app.auth.login({ account: 'alice', password: 'pw' }),
-    )).rejects.toBeInstanceOf(SessionSupersededError);
+    await expect(
+      firstValueFrom(app.auth.login({ account: 'alice', password: 'pw' })),
+    ).rejects.toBeInstanceOf(SessionSupersededError);
     expect(app.requests).toHaveLength(1);
     expect(app.owner!.currentSession).toBeNull();
     blocker.close();

@@ -26,9 +26,12 @@ export interface ManagedGap<M> {
   readonly right: number;
   readonly kind: UnifiedGapKind;
   direction: 'older' | 'newer';
+  failed: boolean;
   /** Tombs observed while this specific consumer was active; never inherited by replacement gaps. */
   readonly consumerTombs: Set<number>;
   readyPage: GapReadyPage<M> | null;
+  olderPage: GapReadyPage<M> | null;
+  newerPage: GapReadyPage<M> | null;
 }
 
 export interface GapAdmissionResult<M> {
@@ -51,11 +54,32 @@ export class CbGapCoordinator<M> {
   }): ManagedGap<M> {
     const managed: ManagedGap<M> = {
       ...gap,
+      failed: false,
       consumerTombs: new Set<number>(),
       readyPage: null,
+      olderPage: null,
+      newerPage: null,
     };
     this.gaps.set(gap.id, managed);
     return managed;
+  }
+
+  /** The failed round owns no ready results or tomb buffer. */
+  fail(id: string): void {
+    const gap = this.gaps.get(id);
+    if (!gap) return;
+    gap.failed = true;
+    gap.readyPage = null;
+    gap.olderPage = null;
+    gap.newerPage = null;
+    gap.consumerTombs.clear();
+  }
+
+  retry(id: string): boolean {
+    const gap = this.gaps.get(id);
+    if (!gap?.failed) return false;
+    gap.failed = false;
+    return true;
   }
 
   remove(id: string): void {
@@ -93,35 +117,46 @@ export class CbGapCoordinator<M> {
     return replacements.map((r) => this.register(r));
   }
 
-  /** Record a tomb fact against currently active consumers whose interval covers `seq`.
-   *  When a ready page is already staged, filter it immediately instead of retaining the tomb. */
+  /** Buffer facts inside (left, right], including facts arriving after a page is ready. */
   recordTomb(seq: number): void {
     for (const gap of this.gaps.values()) {
-      if (seq > gap.left && seq <= gap.right) {
-        if (gap.readyPage !== null) {
-          gap.readyPage = {
-            ...gap.readyPage,
-            messages: gap.readyPage.messages.filter((m) => this.seqOf(m) !== seq),
-          };
-        } else {
-          gap.consumerTombs.add(seq);
-        }
-      }
+      if (!gap.failed && seq > gap.left && seq <= gap.right) gap.consumerTombs.add(seq);
     }
   }
 
-  /** Attach a ready page to an active gap consumer, consuming and releasing buffered tombs immediately.
-   *  Returns false if the gap is no longer active. */
+  /** Stage the response unchanged. Tomb filtering belongs to consumption, not delivery. */
   stageReadyPage(id: string, page: GapReadyPage<M>): boolean {
     const gap = this.gaps.get(id);
-    if (!gap) return false;
-    const messages =
-      gap.consumerTombs.size > 0
-        ? page.messages.filter((m) => !gap.consumerTombs.has(this.seqOf(m)))
-        : page.messages;
-    gap.consumerTombs.clear();
-    gap.readyPage = { ...page, messages };
+    if (!gap || gap.failed) return false;
+    gap.readyPage = page;
     return true;
+  }
+
+  /** Store one side without discarding the other side's result. */
+  stageDirectionalPage(
+    id: string,
+    direction: 'older' | 'newer',
+    page: GapReadyPage<M>,
+  ): boolean {
+    const gap = this.gaps.get(id);
+    if (!gap || gap.failed) return false;
+    if (direction === 'older') gap.olderPage = page;
+    else gap.newerPage = page;
+    return true;
+  }
+
+  takeDirectionalPage(id: string, direction: 'older' | 'newer'): GapReadyPage<M> | null {
+    const gap = this.gaps.get(id);
+    if (!gap) return null;
+    const page = direction === 'older' ? gap.olderPage : gap.newerPage;
+    if (page === null) return null;
+    // A merged response is shared by both slots and must be consumed only once.
+    if (gap.olderPage === page) gap.olderPage = null;
+    if (gap.newerPage === page) gap.newerPage = null;
+    return {
+      ...page,
+      messages: page.messages.filter((message) => !gap.consumerTombs.has(this.seqOf(message))),
+    };
   }
 
   /**
@@ -154,7 +189,7 @@ export class CbGapCoordinator<M> {
     chosen.readyPage = null;
     return {
       admitted: chosen,
-      filteredMessages: page.messages,
+      filteredMessages: page.messages.filter((message) => !chosen.consumerTombs.has(this.seqOf(message))),
       hasMoreReady: ready.length > 1,
     };
   }

@@ -1,47 +1,64 @@
 import {
-  notificationDouble,
-  registrationDouble,
-  workerDouble,
-} from './service-worker-test-doubles';
-import { RESTART_APP_DOCUMENT } from './app-data-lifetime.service';
-import { LOGOUT_REQUEST_AUTHORITY, LogoutRequestAuthority } from './session/logout-request-authority';
-import { HttpClient, HttpContext } from '@angular/common/http';
-import { SessionSupersededError } from './session/session-identity';
-import { apiPrefix } from './constants';
-import { DatabaseRestorationError } from './session/database-restoration-error';
-import { SessionStartupService } from './session-startup.service';
-import type { Mock } from 'vitest';
-import { TestBed } from '@angular/core/testing';
-import { provideZonelessChangeDetection } from '@angular/core';
-import { HTTP_INTERCEPTORS, provideHttpClient, withInterceptors, withInterceptorsFromDi, withXhr } from '@angular/common/http';
-import { AuthInterceptor } from '../auth.interceptor';
-import { httpResilienceInterceptor, HTTP_RETRY_CONFIG, DEFAULT_HTTP_RETRY_CONFIG } from '../http-resilience.interceptor';
-import { AppDataLifetime } from './app-data-lifetime.service';
+  HTTP_INTERCEPTORS,
+  HttpClient,
+  HttpContext,
+  provideHttpClient,
+  withInterceptors,
+  withInterceptorsFromDi,
+  withXhr,
+} from '@angular/common/http';
 import {
   HttpTestingController,
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
-import { firstValueFrom, Observable } from 'rxjs';
-import { BusinessCode } from './biz-code';
+import { provideZonelessChangeDetection } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
-import { LogoutDecisionService } from './logout-decision.service';
-import { BROWSER_SESSION } from './browser-session.service';
-import { AuthService } from './auth.service';
-import { REQUEST_SCOPE, RequestScope } from '../request-context';
-import { RouteService } from './route.service';
-import { PushService } from './push.service';
-import { WebPushService } from './web-push.service';
-import { UserService } from './user.service';
-import { ToastService } from './toast.service';
+import { firstValueFrom, Observable } from 'rxjs';
+import type { Mock } from 'vitest';
+import { AuthInterceptor } from '../auth.interceptor';
 import {
-  WebdbService,
+  DEFAULT_HTTP_RETRY_CONFIG,
+  HTTP_RETRY_CONFIG,
+  httpResilienceInterceptor,
+} from '../http-resilience.interceptor';
+import { REQUEST_SCOPE, RequestScope } from '../request-context';
+import {
+  AppDataLifetime,
+  RESTART_APP_DOCUMENT,
+} from './app-data-lifetime.service';
+import { AppNavigationService } from './app-navigation.service';
+import { AuthService } from './auth.service';
+import { BusinessCode } from './biz-code';
+import { BROWSER_SESSION } from './browser-session.service';
+import { apiPrefix } from './constants';
+import { LogoutDecisionService } from './logout-decision.service';
+import {
+  notificationDouble,
+  registrationDouble,
+  workerDouble,
+} from './service-worker-test-doubles';
+import { SessionStartupService } from './session-startup.service';
+import { DatabaseRestorationError } from './session/database-restoration-error';
+import {
+  LOGOUT_REQUEST_AUTHORITY,
+  LogoutRequestAuthority,
+} from './session/logout-request-authority';
+import { SessionSupersededError } from './session/session-identity';
+
+import { deleteDB } from 'idb';
+import { PreferenceStore } from './preference-store.service';
+import { PushService } from './push.service';
+import { prepareTestSessionCache } from './session/session-cache.test-helper';
+import { resetTestAppState } from './session/session-store.test-helper';
+import { ToastService } from './toast.service';
+import { UserService } from './user.service';
+import { WebPushService } from './web-push.service';
+import {
   provideWebdbService,
   STATE_FEED_WORKER_FACTORY,
+  WebdbService,
 } from './webdb.service';
-import { PreferenceStore } from './preference-store.service';
-import { resetTestAppState } from './session/session-store.test-helper';
-import { prepareTestSessionCache } from './session/session-cache.test-helper';
-import { deleteDB } from 'idb';
 
 /**
  * AuthService session-token contract — BROWSER (pure-httpOnly) path.
@@ -87,7 +104,11 @@ describe('AuthService (session-token contract, browser path)', () => {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
-        provideHttpClient(withXhr(), withInterceptorsFromDi(), withInterceptors([httpResilienceInterceptor])),
+        provideHttpClient(
+          withXhr(),
+          withInterceptorsFromDi(),
+          withInterceptors([httpResilienceInterceptor]),
+        ),
         { provide: HTTP_INTERCEPTORS, useClass: AuthInterceptor, multi: true },
         { provide: HTTP_RETRY_CONFIG, useValue: DEFAULT_HTTP_RETRY_CONFIG },
         provideHttpClientTesting(),
@@ -114,7 +135,7 @@ describe('AuthService (session-token contract, browser path)', () => {
           },
         },
         {
-          provide: RouteService,
+          provide: AppNavigationService,
           useValue: {
             redirect: vi.fn().mockName('redirect'),
             openSettings: () => {},
@@ -194,7 +215,14 @@ describe('AuthService (session-token contract, browser path)', () => {
     expect(typeof req.request.body.device).toBe('string');
     expect(req.request.body.device.length).toBeGreaterThan(0);
 
-    req.flush({ code: 0, message: 'ok', data: { session_token: 'st-1', account: { userId: 1, account: 'alice', namespaceId: 0 } } });
+    req.flush({
+      code: 0,
+      message: 'ok',
+      data: {
+        session_token: 'st-1',
+        account: { userId: 1, account: 'alice', namespaceId: 0 },
+      },
+    });
     await done;
     expect(closeNotification).toHaveBeenCalledTimes(1);
     // Pure-httpOnly browser: the token lives in the (JS-unreadable) httpOnly cookie the backend set — JS
@@ -211,7 +239,9 @@ describe('AuthService (session-token contract, browser path)', () => {
     const complete = vi.fn();
     const next = vi.fn();
     const bounce = vi.spyOn(svc, 'redoLoginAuth');
-    TestBed.inject(HttpClient).get('/api/v1/data').subscribe({ error, complete, next });
+    TestBed.inject(HttpClient)
+      .get('/api/v1/data')
+      .subscribe({ error, complete, next });
     const request = httpMock.expectOne('/api/v1/data');
     TestBed.inject(AppDataLifetime).end();
     expect(request.cancelled).toBe(true);
@@ -224,10 +254,17 @@ describe('AuthService (session-token contract, browser path)', () => {
   it('actively unsubscribes a retry delay on runtime termination', () => {
     const stopped = vi.fn();
     const retry = TestBed.inject(HTTP_RETRY_CONFIG);
-    vi.spyOn(retry, 'retryDelay').mockReturnValue(new Observable(() => stopped));
+    vi.spyOn(retry, 'retryDelay').mockReturnValue(
+      new Observable(() => stopped),
+    );
     const error = vi.fn();
     TestBed.inject(HttpClient).get('/api/v1/data').subscribe({ error });
-    httpMock.expectOne('/api/v1/data').flush({ code: BusinessCode.RATE_LIMITED }, { status: 429, statusText: 'Limited' });
+    httpMock
+      .expectOne('/api/v1/data')
+      .flush(
+        { code: BusinessCode.RATE_LIMITED },
+        { status: 429, statusText: 'Limited' },
+      );
     expect(stopped).not.toHaveBeenCalled();
     TestBed.inject(AppDataLifetime).end();
     expect(stopped).toHaveBeenCalledOnce();
@@ -239,10 +276,14 @@ describe('AuthService (session-token contract, browser path)', () => {
     TestBed.inject(AppDataLifetime).end();
     const owner = new AbortController();
     const authority = new LogoutRequestAuthority(owner.signal);
-    const context = new HttpContext().set(REQUEST_SCOPE, RequestScope.Authentication).set(LOGOUT_REQUEST_AUTHORITY, authority);
+    const context = new HttpContext()
+      .set(REQUEST_SCOPE, RequestScope.Authentication)
+      .set(LOGOUT_REQUEST_AUTHORITY, authority);
     const error = vi.fn();
     const complete = vi.fn();
-    TestBed.inject(HttpClient).post(`${apiPrefix()}/auth/logout`, {}, { context }).subscribe({ error, complete });
+    TestBed.inject(HttpClient)
+      .post(`${apiPrefix()}/auth/logout`, {}, { context })
+      .subscribe({ error, complete });
     const request = httpMock.expectOne(`${apiPrefix()}/auth/logout`);
     expect(request.cancelled).toBe(false);
     owner.abort();
@@ -259,14 +300,27 @@ describe('AuthService (session-token contract, browser path)', () => {
       .set(REQUEST_SCOPE, RequestScope.Authentication)
       .set(LOGOUT_REQUEST_AUTHORITY, authority);
     const http = TestBed.inject(HttpClient);
-    await expect(firstValueFrom(http.post(`${apiPrefix()}/auth/login`, {}, { context })))
-      .rejects.toBeInstanceOf(SessionSupersededError);
-    await expect(firstValueFrom(http.post(`${apiPrefix()}/auth/logout`, {}, {
-      context: new HttpContext().set(REQUEST_SCOPE, RequestScope.Authentication),
-    }))).rejects.toBeInstanceOf(SessionSupersededError);
+    await expect(
+      firstValueFrom(http.post(`${apiPrefix()}/auth/login`, {}, { context })),
+    ).rejects.toBeInstanceOf(SessionSupersededError);
+    await expect(
+      firstValueFrom(
+        http.post(
+          `${apiPrefix()}/auth/logout`,
+          {},
+          {
+            context: new HttpContext().set(
+              REQUEST_SCOPE,
+              RequestScope.Authentication,
+            ),
+          },
+        ),
+      ),
+    ).rejects.toBeInstanceOf(SessionSupersededError);
     owner.abort();
-    await expect(firstValueFrom(http.post(`${apiPrefix()}/auth/logout`, {}, { context })))
-      .rejects.toBeInstanceOf(SessionSupersededError);
+    await expect(
+      firstValueFrom(http.post(`${apiPrefix()}/auth/logout`, {}, { context })),
+    ).rejects.toBeInstanceOf(SessionSupersededError);
     httpMock.expectNone(() => true);
   });
 
@@ -277,7 +331,11 @@ describe('AuthService (session-token contract, browser path)', () => {
     expect(svc.isLoggedIn()).toBe(false);
 
     await TestBed.inject(BROWSER_SESSION)!.authenticate((signal) =>
-      TestBed.inject(BROWSER_SESSION)!.activate(signal, { userId: 1, account: 'alice', namespaceId: 0 }),
+      TestBed.inject(BROWSER_SESSION)!.activate(signal, {
+        userId: 1,
+        account: 'alice',
+        namespaceId: 0,
+      }),
     );
     const done = firstValueFrom(svc.logout());
     expect(TestBed.inject(AppDataLifetime).signal.aborted).toBe(true);
@@ -301,7 +359,9 @@ describe('AuthService (session-token contract, browser path)', () => {
 
   it('waits for explicit local-only consent after HTTP failure before unsubscribing', async () => {
     const browser = TestBed.inject(BROWSER_SESSION)!;
-    await browser.authenticate((signal) => browser.activate(signal, { userId: 1, account: 'alice', namespaceId: 0 }));
+    await browser.authenticate((signal) =>
+      browser.activate(signal, { userId: 1, account: 'alice', namespaceId: 0 }),
+    );
     document.cookie = 'logged_in=1; Path=/';
     let decide!: (choice: 'localOnly') => void;
     const decision = vi
@@ -333,7 +393,9 @@ describe('AuthService (session-token contract, browser path)', () => {
 
   it('sends another revocation only after an explicit retry decision', async () => {
     const browser = TestBed.inject(BROWSER_SESSION)!;
-    await browser.authenticate((signal) => browser.activate(signal, { userId: 1, account: 'alice', namespaceId: 0 }));
+    await browser.authenticate((signal) =>
+      browser.activate(signal, { userId: 1, account: 'alice', namespaceId: 0 }),
+    );
     document.cookie = 'logged_in=1; Path=/';
     let decide!: (choice: 'retry') => void;
     const decision = vi
@@ -366,7 +428,11 @@ describe('AuthService (session-token contract, browser path)', () => {
   it('waits for local handles to close before remote logout', async () => {
     document.cookie = 'logged_in=1; Path=/';
     await TestBed.inject(BROWSER_SESSION)!.authenticate((signal) =>
-      TestBed.inject(BROWSER_SESSION)!.activate(signal, { userId: 1, account: 'alice', namespaceId: 0 }),
+      TestBed.inject(BROWSER_SESSION)!.activate(signal, {
+        userId: 1,
+        account: 'alice',
+        namespaceId: 0,
+      }),
     );
     let finishCacheClear!: () => void;
     const cacheClear = new Promise<void>((resolve) => {
@@ -394,7 +460,11 @@ describe('AuthService (session-token contract, browser path)', () => {
   it('stays signed out and reports local resource release failure', async () => {
     document.cookie = 'logged_in=1; Path=/';
     await TestBed.inject(BROWSER_SESSION)!.authenticate((signal) =>
-      TestBed.inject(BROWSER_SESSION)!.activate(signal, { userId: 1, account: 'alice', namespaceId: 0 }),
+      TestBed.inject(BROWSER_SESSION)!.activate(signal, {
+        userId: 1,
+        account: 'alice',
+        namespaceId: 0,
+      }),
     );
     vi.spyOn(TestBed.inject(WebdbService), 'close').mockRejectedValueOnce(
       new Error('cache busy'),
@@ -420,13 +490,15 @@ describe('AuthService (session-token contract, browser path)', () => {
       new DatabaseRestorationError(new Error('missing cache')),
     );
     const startup = TestBed.inject(SessionStartupService);
-    void vi.waitFor(() => expect(startup.databaseFailure()).toBe('structural')).then(() =>
-      startup.answerDatabase('rebuild'),
-    );
+    void vi
+      .waitFor(() => expect(startup.databaseFailure()).toBe('structural'))
+      .then(() => startup.answerDatabase('rebuild'));
 
     await svc.restoreSession();
 
-    expect(TestBed.inject(RouteService).redirect).not.toHaveBeenCalled();
+    expect(
+      TestBed.inject(AppNavigationService).redirect,
+    ).not.toHaveBeenCalled();
     httpMock.expectNone((request) => /\/auth\/logout$/.test(request.url));
     expect(document.cookie).not.toContain('logged_in=1');
     expect(svc.isLoggedIn()).toBe(false);
@@ -459,7 +531,13 @@ describe('AuthService (session-token contract, browser path)', () => {
           httpMock.expectOne((r) => /auth\/login$/.test(r.url)),
         );
         document.cookie = 'logged_in=1; Path=/';
-        req.flush({ code: 0, data: { session_token: 'next-token', account: { userId: 1, account: 'alice', namespaceId: 0 } } });
+        req.flush({
+          code: 0,
+          data: {
+            session_token: 'next-token',
+            account: { userId: 1, account: 'alice', namespaceId: 0 },
+          },
+        });
       }
       await next;
       expect(svc.isLoggedIn()).toBe(action === 'login');

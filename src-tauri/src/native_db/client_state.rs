@@ -125,61 +125,6 @@ pub(crate) async fn native_db_threads(user_id: i64) -> Result<Vec<Value>, String
         .map_err(|e| format!("join thread read: {e}"))?
 }
 
-#[tauri::command]
-pub(crate) async fn native_db_patch_thread(
-    user_id: i64,
-    thread_id: i64,
-    patch: Value,
-) -> Result<(), String> {
-    let work = super::capture_database_work()?;
-    super::spawn_owned_database(Ok(work.clone()), move |conn| {
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| format!("begin local thread patch: {e}"))?;
-        super::thread_patch::apply(&tx, user_id, thread_id, &patch)?;
-        tx.commit()
-            .map_err(|e| format!("commit local thread patch: {e}"))?;
-        super::notifications::refresh_requests(work, user_id);
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("join local thread patch: {e}"))?
-}
-
-#[tauri::command]
-pub(crate) async fn native_db_delete_thread(user_id: i64, thread_id: i64) -> Result<(), String> {
-    let work = super::capture_database_work()?;
-    super::spawn_owned_database(Ok(work.clone()), move |conn| {
-        delete_thread(conn, user_id, thread_id)?;
-        super::notifications::refresh_requests(work, user_id);
-        Ok(())
-    })
-        .await
-        .map_err(|e| format!("join delete thread: {e}"))?
-}
-
-pub(super) fn delete_thread(
-    conn: &mut Connection,
-    user_id: i64,
-    thread_id: i64,
-) -> Result<(), String> {
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| format!("begin delete thread: {e}"))?;
-    tx.execute(
-        "DELETE FROM thread_previews WHERE user_id=?1 AND thread_id=?2",
-        params![user_id, thread_id],
-    )
-    .map_err(|e| format!("delete thread preview: {e}"))?;
-    tx.execute(
-        "DELETE FROM threads WHERE user_id=?1 AND thread_id=?2",
-        params![user_id, thread_id],
-    )
-    .map_err(|e| format!("delete thread structure: {e}"))?;
-    tx.commit()
-        .map_err(|e| format!("commit delete thread: {e}"))
-}
-
 pub(super) fn begin_group_meta_recovery(
     conn: &mut Connection,
     user_id: i64,

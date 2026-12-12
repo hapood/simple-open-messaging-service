@@ -1,8 +1,13 @@
 import { signal } from '@angular/core';
 import { BehaviorSubject } from 'rxjs';
 
-/** Conversation parameters and cancellation shared by bound capabilities.
- * Each capability owns its subscriptions and releases them in its unbind path. */
+/** Conversation identity and cancellation shared by one-shot bound capabilities.
+ * Each capability owns its subscriptions and releases them on this signal's abort.
+ * Foreground changes do not end the binding or control workspace animations. */
+/** TODO: This is the legacy ordinary-conversation binding, not the generic host
+ * contract. Move thread identity into conversation-scene configuration and migrate
+ * composer/read/send consumers together. Host binding keeps only cancellation;
+ * do not replace threadId with an optional field or a sentinel for other scenes. */
 export interface ChatSurfaceBinding {
   readonly threadId: number;
   readonly signal: AbortSignal;
@@ -13,7 +18,6 @@ export type ChatSurfaceState =
   | {
       readonly phase: 'bound';
       readonly binding: ChatSurfaceBinding;
-      readonly foreground: boolean;
     };
 
 /** Synchronous lifecycle authority. Loading/presentation belong to the message
@@ -37,15 +41,8 @@ export class ChatSurfaceLifecycle {
       throw new Error('chat surface is not unbound');
     this.abort = new AbortController();
     const binding = { threadId, signal: this.abort.signal };
-    this.publish({ phase: 'bound', binding, foreground: false });
+    this.publish({ phase: 'bound', binding });
     return binding;
-  }
-
-  activate(binding: ChatSurfaceBinding, foreground: boolean): void {
-    const state = this.value();
-    if (state.phase !== 'bound' || state.foreground === foreground) return;
-    if (binding.signal.aborted) return;
-    this.publish({ phase: 'bound', binding, foreground });
   }
 
   unbind(): void {

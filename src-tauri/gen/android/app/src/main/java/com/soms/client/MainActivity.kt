@@ -115,7 +115,7 @@ class MainActivity : TauriActivity() {
         nativePhotoRequestId = null
         NativeUploadManager.pickerReturned(requestId)
         NativeUploadManager.accept(this, uris, "image", requestId)
-        nativeComposer.restoreAfterExternalPicker()
+        composer().restoreAfterExternalPicker()
     }
     private data class DocumentSaveTarget(val filename: String, val mimeType: String)
 
@@ -186,7 +186,7 @@ class MainActivity : TauriActivity() {
         nativeFileRequestId = null
         NativeUploadManager.pickerReturned(requestId)
         NativeUploadManager.accept(this, uris, "file", requestId)
-        nativeComposer.restoreAfterExternalPicker()
+        composer().restoreAfterExternalPicker()
     }
 
     // System-bar insets (status bar / gesture bar) in CSS px, measured per-device via WindowInsets
@@ -223,7 +223,26 @@ class MainActivity : TauriActivity() {
     @Volatile private var imeVisible = false
     @Volatile private var imeRequestId: Long? = null
     @Volatile private var imeRequestVisible: Boolean? = null
-    private val nativeComposer by lazy { NativeComposerController(this) }
+    private var composerSlot: NativeComposerController? = null
+    private var outgoingComposer: NativeComposerController? = null
+
+    internal fun composer(): NativeComposerController =
+        composerSlot ?: NativeComposerController(this).also { composerSlot = it }
+
+    /** The visible composer becomes the outgoing face. A new composer takes the next thread. */
+    internal fun openComposer(contextJson: String) {
+        val nextThread = runCatching { JSONObject(contextJson).optString("threadId").toLongOrNull() ?: 0L }
+            .getOrDefault(0L)
+        val current = composer()
+        if (current.isShowingThreadOtherThan(nextThread)) {
+            outgoingComposer?.destroy()
+            composerSlot = NativeComposerController(this)
+            outgoingComposer = current
+            current.holdAsOutgoing()
+        }
+        composer().show(contextJson)
+    }
+    private val callFloat by lazy { CallInAppFloat(this) }
     private var nativeVoiceRecorder: MediaRecorder? = null
     private var nativeVoiceFile: File? = null
     private var nativeVoiceStartedAt = 0L
@@ -295,7 +314,7 @@ class MainActivity : TauriActivity() {
 
             override fun handleOnBackStarted(backEvent: BackEventCompat) {
                 gestureStarted = true
-                nativeOwnsGesture = nativeComposer.canHandleBack()
+                nativeOwnsGesture = composer().canHandleBack()
                 if (!nativeOwnsGesture) emitPredictiveBack("start", backEvent)
             }
 
@@ -313,9 +332,9 @@ class MainActivity : TauriActivity() {
                 // Three-button navigation may commit without a predictive start callback. In that case sample
                 // native ownership now; a gesture that did start keeps its frozen owner through commit.
                 val handledNatively = if (gestureStarted) {
-                    nativeOwnsGesture && nativeComposer.handleBack()
+                    nativeOwnsGesture && composer().handleBack()
                 } else {
-                    nativeComposer.handleBack()
+                    composer().handleBack()
                 }
                 gestureStarted = false
                 nativeOwnsGesture = false
@@ -507,7 +526,7 @@ class MainActivity : TauriActivity() {
         // outside touch dismisses the native composer keyboard and changes the WebView geometry.
         // The same event is dispatched exactly once; no delayed or synthetic click is needed.
         val handled = super.dispatchTouchEvent(event)
-        nativeComposer.handleOutsideTouch(event)
+        composer().handleOutsideTouch(event)
         return handled
     }
 
@@ -526,7 +545,7 @@ class MainActivity : TauriActivity() {
             val derived = computeImeFromVisibleFrame(content, navBottomDevicePx)
             val css = Math.max(0, Math.round(derived / resources.displayMetrics.density))
             val visible = derived > 0
-            nativeComposer.updateImeAnimationProgress(derived, navBottomDevicePx)
+            composer().updateImeAnimationProgress(derived, navBottomDevicePx)
             if (css == imeHeightCss && visible == imeVisible) return
             imeHeightCss = css
             imeVisible = visible
@@ -572,7 +591,7 @@ class MainActivity : TauriActivity() {
                         isFinal = true,
                     )
                 }
-                nativeComposer.updateInsets(ime.bottom, navBottomDevicePx)
+                composer().updateInsets(ime.bottom, navBottomDevicePx)
             } else {
                 acceptLegacyImeObservation()
             }
@@ -599,7 +618,7 @@ class MainActivity : TauriActivity() {
                 object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_STOP) {
                     override fun onPrepare(animation: WindowInsetsAnimationCompat) {
                         if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) {
-                            nativeComposer.onImeAnimationPrepare()
+                            composer().onImeAnimationPrepare()
                             imeAnimationStartCss = imeHeightCss
                             imeAnimationPrepared = true
                             imeAnimationId += 1
@@ -646,7 +665,7 @@ class MainActivity : TauriActivity() {
                         val d = resources.displayMetrics.density
                         imeHeightCss = Math.max(0, Math.round(insets.getInsets(WindowInsetsCompat.Type.ime()).bottom / d))
                         imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
-                        nativeComposer.updateImeAnimationProgress(
+                        composer().updateImeAnimationProgress(
                             insets.getInsets(WindowInsetsCompat.Type.ime()).bottom,
                             navBottomDevicePx,
                         )
@@ -677,7 +696,7 @@ class MainActivity : TauriActivity() {
                                 isFinal = true,
                                 requestId = imeAnimationRequestId,
                             )
-                            nativeComposer.onImeAnimationEnd()
+                            composer().onImeAnimationEnd()
                             imeAnimationRequestId = null
                         }
                     }
@@ -1279,7 +1298,8 @@ class MainActivity : TauriActivity() {
         pendingNotificationPermissionRequest = false
         if (activeLaunchActivity?.get() === this) activeLaunchActivity = null
         finishNativeVoiceRecording(cancel = true)
-        nativeComposer.destroy()
+        composer().destroy()
+        outgoingComposer?.destroy()
         // Drop the webview reference so a destroyed activity can be GC'd; the FCM service may keep
         // running in the process but its eval() becomes a no-op until the next activity attaches.
         SomsBridge.webView = null
@@ -1340,14 +1360,14 @@ class MainActivity : TauriActivity() {
             nativeVoiceDurationMs = 0L
             nativeVoiceContextId = contextId
             nativeVoiceThreadId = threadId
-            nativeComposer.onVoiceRecordingStarted()
+            composer().onVoiceRecordingStarted()
             nativeVoiceCapTask = Runnable {
                 val active = nativeVoiceRecorder ?: return@Runnable
                 nativeVoiceDurationMs = VoiceRecordingGesture.MAX_DURATION_MS
                 nativeVoiceRecorder = null
                 runCatching { active.stop() }
                 runCatching { active.release() }
-                nativeComposer.onVoiceRecordingCapped()
+                composer().onVoiceRecordingCapped()
                 // Keep nativeVoiceFile and the composer gesture alive. ACTION_UP still chooses send/cancel.
             }.also {
                 window.decorView.postDelayed(it, VoiceRecordingGesture.MAX_DURATION_MS)
@@ -1356,7 +1376,7 @@ class MainActivity : TauriActivity() {
             runCatching { recorder.release() }
             file.delete()
             SomsLog.w("Voice", error) { "native recorder start failed" }
-            nativeComposer.onVoiceRecordingFinished()
+            composer().onVoiceRecordingFinished()
             android.widget.Toast.makeText(
                 this,
                 getString(R.string.composer_recording_failed),
@@ -1379,7 +1399,7 @@ class MainActivity : TauriActivity() {
         nativeVoiceRecorder = null
         nativeVoiceFile = null
         nativeVoiceDurationMs = 0L
-        nativeComposer.onVoiceRecordingFinished()
+        composer().onVoiceRecordingFinished()
         if (recorder != null) {
             runCatching { recorder.stop() }
             runCatching { recorder.release() }
@@ -2061,35 +2081,35 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun showComposer(contextJson: String) {
             activityRef.get()?.runOnUiThread {
-                activityRef.get()?.nativeComposer?.show(contextJson)
+                activityRef.get()?.openComposer(contextJson)
             }
         }
 
         @JavascriptInterface
         fun setComposerBounds(boundsJson: String) {
             activityRef.get()?.runOnUiThread {
-                activityRef.get()?.nativeComposer?.setBounds(boundsJson)
+                activityRef.get()?.composer()?.setBounds(boundsJson)
             }
         }
 
         @JavascriptInterface
         fun updateComposer(patchJson: String) {
             activityRef.get()?.runOnUiThread {
-                activityRef.get()?.nativeComposer?.update(patchJson)
+                activityRef.get()?.composer()?.update(patchJson)
             }
         }
 
         @JavascriptInterface
         fun acknowledgeComposerAction(actionId: Long, accepted: Boolean) {
             activityRef.get()?.runOnUiThread {
-                activityRef.get()?.nativeComposer?.acknowledge(actionId, accepted)
+                activityRef.get()?.composer()?.acknowledge(actionId, accepted)
             }
         }
 
         @JavascriptInterface
         fun hideComposer(contextId: Long) {
             activityRef.get()?.runOnUiThread {
-                activityRef.get()?.nativeComposer?.hide(contextId)
+                activityRef.get()?.composer()?.hide(contextId)
             }
         }
 
@@ -2255,6 +2275,15 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun setVideoRect(remote: String?, self: String?) {
             CallController.setVideoRect(remote, self)
+        }
+
+        /** In-app minimized call. The web float stays hidden; this view owns the window. */
+        @JavascriptInterface
+        fun setInAppFloat(shown: Boolean, video: Boolean) {
+            val a = activityRef.get() ?: return
+            a.runOnUiThread {
+                if (shown) a.callFloat.show(video) else a.callFloat.hide()
+            }
         }
 
         /** High-frequency self-view drag path. Unlike setVideoRect this only applies a native compositor

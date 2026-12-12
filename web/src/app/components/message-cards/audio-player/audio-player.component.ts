@@ -1,7 +1,8 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, computed, ElementRef, inject, input, signal, viewChild } from '@angular/core';
 import { formatDuration } from '../file-meta.util';
 import { AudioPlaybackCoordinator } from './audio-playback-coordinator.service';
-import { onCbItemPredestory } from '../../../lib/chat-box/cb-item-activity';
+import { DestroyRef, effect } from '@angular/core';
+import { MessageEntryDirective } from '../message-entry.directive';
 
 /**
  * Flat progress-bar voice player, rendered inside an AUDIO cell of {@link MediaRowComponent}.
@@ -9,8 +10,7 @@ import { onCbItemPredestory } from '../../../lib/chat-box/cb-item-activity';
  * Self-contained: owns one `<audio>` element + play/pause state + a progress fill driven by `timeupdate`.
  * Takes `src` (a CAS shard URL) and `duration` (seconds). The component FILLS its
  * cell (100% width/height); the cell's height is locked to an integer px by layoutAlbum's audio branch, and
- * playback only animates a width fill — never a height change — so the virtual-scroll kernel's height-model
- * invariant (totalH === Σ offsetHeight) holds during playback.
+ * playback only animates a width fill, leaving the integer-pixel DOM layout stable.
  *
  * The `<audio>` has no `controls` attribute (the play button + progress bar ARE the controls). A decode/load
  * failure (unsupported codec, federated localize 4xx) flips to a muted, non-functional button via `failed`.
@@ -27,19 +27,17 @@ import { onCbItemPredestory } from '../../../lib/chat-box/cb-item-activity';
 export class AudioPlayerComponent {
   /** Audio source URL — a /uploads/cas/… CAS URL. */
   readonly src = input.required<string>();
+  readonly messageSeq = input.required<number>();
+  private readonly messageEntry = inject(MessageEntryDirective, { optional: true });
   /** Clip duration in seconds (client-probed / recorded). Display + the progress denominator. */
   readonly duration = input(0);
   readonly time = input('');
   readonly showUnplayed = input(true);
 
   private readonly audioRef = viewChild<ElementRef<HTMLAudioElement>>('audio');
-  /** Pause the clip — a STABLE callback (created once) so the coordinator can identify "this player" by
-   *  reference and pause any other clip playing elsewhere in the app when this one starts. */
-  private readonly coordinator = inject(AudioPlaybackCoordinator);
+  private readonly playback = inject(AudioPlaybackCoordinator).register();
   private readonly cdr = inject(ChangeDetectorRef);
-  private readonly pauseFn = (): void => {
-    this.audioRef()?.nativeElement?.pause();
-  };
+  private playGeneration = 0;
 
   readonly playing = signal(false);
   /** 0..1 playback progress (driven by timeupdate). */
@@ -54,35 +52,68 @@ export class AudioPlayerComponent {
   private retired = false;
 
   constructor() {
-    onCbItemPredestory(() => {
-      this.retired = true;
-      this.cdr.detach();
-      this.coordinator.release(this.pauseFn);
+    effect((onCleanup) => {
+      const active = this.playback.active();
       const audio = this.audioRef()?.nativeElement;
+      const generation = ++this.playGeneration;
       if (!audio) return;
-      audio.pause();
-      audio.removeAttribute('src');
-      audio.load(); // Cancel native media I/O; the visible controls stay frozen.
+      if (!active || this.retired) {
+        audio.pause();
+        return;
+      }
+      onCleanup(() => {
+        ++this.playGeneration;
+        audio.pause();
+      });
+      void audio.play().then(() => {
+        if (this.retired || !this.playback.active()) audio.pause();
+      }).catch(() => {
+        if (this.retired || generation !== this.playGeneration || !this.playback.active()) return;
+        this.failed.set(true);
+        this.playback.deactivate();
+      });
     });
+    inject(DestroyRef).onDestroy(() => this.stopPlayback());
+    // Reuse the owning message's tomb subscription; never create a global relay.
+    const entry = this.messageEntry;
+    if (entry) {
+      const subscription = entry.tomb.subscribe((tombs) => {
+        if (tombs.has(this.messageSeq())) this.stopPlayback();
+      });
+      inject(DestroyRef).onDestroy(() => subscription.unsubscribe());
+      effect((onCleanup) => {
+        const binding = entry.bindingSignal();
+        const stop = () => this.stopPlayback();
+        if (binding.aborted) stop();
+        else binding.addEventListener('abort', stop, { once: true });
+        onCleanup(() => binding.removeEventListener('abort', stop));
+      });
+    }
+  }
+
+  private stopPlayback(): void {
+    if (this.retired) return;
+    this.retired = true;
+    this.playing.set(false);
+    ++this.playGeneration;
+    this.playback.release();
+    const audio = this.audioRef()?.nativeElement;
+    if (!audio) return;
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
   }
 
   toggle(): void {
     if (this.retired) return;
     const el = this.audioRef()?.nativeElement;
     if (!el || this.failed()) return;
-    if (this.playing()) {
+    if (this.playback.active()) {
+      this.playback.deactivate();
       el.pause();
-      return;
+    } else {
+      this.playback.activate();
     }
-    // Pause any other voice clip currently playing elsewhere in the app (single-active, WhatsApp-style).
-    this.coordinator.begin(this.pauseFn);
-    // el.play() resolves on success (the 'play' event then sets `playing`); it rejects when the browser
-    // blocks it (rare for a user-gesture-initiated play) or the source is unplayable → mark failed.
-    void el.play().catch(() => {
-      if (this.retired) return;
-      this.failed.set(true);
-      this.render();
-    });
   }
 
   onTimeUpdate(): void {
@@ -120,7 +151,10 @@ export class AudioPlayerComponent {
   }
 
   onPlay(): void {
-    if (this.retired) return;
+    if (this.retired || !this.playback.active()) {
+      this.audioRef()?.nativeElement.pause();
+      return;
+    }
     this.played.set(true);
     this.playing.set(true);
     this.render();
@@ -132,6 +166,7 @@ export class AudioPlayerComponent {
   }
   onEnded(): void {
     if (this.retired) return;
+    this.playback.deactivate();
     this.playing.set(false);
     this.progress.set(0);
     const el = this.audioRef()?.nativeElement;
@@ -140,6 +175,7 @@ export class AudioPlayerComponent {
   }
   onError(): void {
     if (this.retired) return;
+    this.playback.deactivate();
     this.failed.set(true);
     this.playing.set(false);
     this.render();

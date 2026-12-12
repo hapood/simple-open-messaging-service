@@ -1,43 +1,42 @@
-import { SessionStateService } from '../../services/session-state.service';
-import { RequestProjectionStatus, type RequestProjectionStatusValue } from '../../../../../shared/request-projection-status';
-import type { RequestRecord } from '../../../../../shared/relationship-request';
-import { parseRequestSnapshot, type RequestSnapshot } from '../../../../../shared/request-snapshot';
-import type { RequestDecisionResult } from '../../../../../shared/relationship-request';
-import {
-  Component,
-  computed,
-  effect,
-  input,
-  inject,
-  signal,
-  untracked,
-  viewChild,
-  OnDestroy,
-  ChangeDetectionStrategy,
-} from '@angular/core';
 import { AsyncPipe } from '@angular/common';
-import { Observable, Subject, Subscription, finalize } from 'rxjs';
-import { firstValueFrom } from 'rxjs';
+import {
+ChangeDetectionStrategy,
+Component,
+OnDestroy,
+computed,
+inject,
+input,
+signal,
+viewChild
+} from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCardModule } from '@angular/material/card';
 import { MatTabsModule } from '@angular/material/tabs';
+import { TranslocoPipe,TranslocoService } from '@jsverse/transloco';
+import { Observable,Subject,Subscription,finalize,firstValueFrom } from 'rxjs';
+import type { RequestDecisionResult,RequestRecord } from '../../../../../shared/relationship-request';
+import { RequestProjectionStatus,type RequestProjectionStatusValue } from '../../../../../shared/request-projection-status';
+import { parseRequestSnapshot,type RequestSnapshot } from '../../../../../shared/request-snapshot';
+import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { SessionStateService } from '../../services/session-state.service';
 import { ToastService } from '../../services/toast.service';
-import { TranslocoService, TranslocoPipe } from '@jsverse/transloco';
-import { RouteService } from '../../services/route.service';
-import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
-import { PageHeaderComponent } from '../page-header/page-header.component';
-import { UserService, User } from '../../services/user.service';
-import { type InviteSubject, type StandardResponse } from '../../services/model';
-import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
-import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.component';
-import { UserAvatarType } from '../user-avatar/model';
-import { translateBizResult } from '../../services/biz-code';
+
 import dayjs from 'dayjs';
-import { FriendInviteDialogComponent } from '../friend-invite-dialog/friend-invite-dialog.component';
-import { VirtualInfiniteListComponent } from '../virtual-infinite-list/virtual-infinite-list.component';
-import { FriendRequestCardComponent } from '../friend-request-card/friend-request-card.component';
-import { UserIdentityLabelComponent } from '../user-identity-label/user-identity-label.component';
 import { NamespaceDomainPipe } from '../../pipes/namespace-domain.pipe';
+import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
+import { translateBizResult } from '../../services/biz-code';
+import { type InviteSubject,type StandardResponse } from '../../services/model';
+import { User,UserService } from '../../services/user.service';
+import { FriendRequestService } from '../../services/friend-request.service';
+import { PersonalRequestQueryService } from '../../services/personal-request-query.service';
+import { FriendInviteDialogComponent } from '../friend-invite-dialog/friend-invite-dialog.component';
+import { FriendRequestCardComponent } from '../friend-request-card/friend-request-card.component';
+import { PageHeaderComponent } from '../page-header/page-header.component';
+import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
+import { UserAvatarType } from '../user-avatar/model';
+import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.component';
+import { UserIdentityLabelComponent } from '../user-identity-label/user-identity-label.component';
+import { VirtualInfiniteListComponent } from '../virtual-infinite-list/virtual-infinite-list.component';
 
 import { IdentitySearch } from '../../services/identity-search';
 import { IdentitySearchComponent } from '../identity-search/identity-search.component';
@@ -87,7 +86,11 @@ type RelationshipState =
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './friend-requests.component.scss',
 })
-export class FriendRequestsComponent implements OnDestroy {
+export class FriendRequestsComponent implements OnDestroy, DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void { this.dialogRef.close(); }
+
   private readonly sessionState = inject(SessionStateService);
   readonly RequestProjectionStatus = RequestProjectionStatus;
   readonly searchText = signal('');
@@ -175,7 +178,7 @@ export class FriendRequestsComponent implements OnDestroy {
     this.runInviteAction(
       req,
       () =>
-        this.userService.rejectRelationshipRequest({ requestId: req.requestId }),
+        this.friendRequests.rejectRelationshipRequest({ requestId: req.requestId }),
       (res) => {
         if (res.code === 0 && res.data !== undefined && res.data.status === 'OK') {
           this.pendingReqList.update((items) =>
@@ -226,8 +229,9 @@ export class FriendRequestsComponent implements OnDestroy {
   }
 
   constructor(
-    private routeService: RouteService,
     private userService: UserService,
+    private friendRequests: FriendRequestService,
+    private requestQueries: PersonalRequestQueryService,
     private transloco: TranslocoService,
     private toastService: ToastService,
   ) {}
@@ -263,14 +267,14 @@ export class FriendRequestsComponent implements OnDestroy {
       return;
     }
     if (this.initialUser()) {
-      this.routeService.closeDlg();
+      this.dialogRef.close();
       return;
     }
     if (this.inviteUser()) {
       this.inviteUser.set(null);
       return;
     }
-    this.routeService.closeDlg();
+    this.dialogRef.close();
   }
 
   searchUser() {
@@ -299,7 +303,8 @@ export class FriendRequestsComponent implements OnDestroy {
       this.setTab(1);
       return;
     }
-    if (status === 'NONE') this.openInviteDialog(user);
+    if (status === 'NONE' || status === 'OUTGOING_PENDING')
+      this.openInviteDialog(user);
   }
 
   openInviteDialog(user: InviteSubject) {
@@ -322,7 +327,7 @@ export class FriendRequestsComponent implements OnDestroy {
     status: 'OUTGOING_PENDING' | 'FRIEND';
   }) {
     if (this.initialUser()) {
-      this.routeService.closeDlg(result);
+      this.dialogRef.close(result);
       return;
     }
     this.relationshipStates.update((states) =>
@@ -341,7 +346,7 @@ export class FriendRequestsComponent implements OnDestroy {
         : 'friend.joinGroup';
     switch (this.relationshipStates().get(this.userIdentity(user))) {
       case 'OUTGOING_PENDING':
-        return 'friend.sentStatus';
+        return 'friend.addAction';
       case 'INCOMING_PENDING':
         return 'friend.reviewRequest';
       case 'FRIEND':
@@ -366,7 +371,7 @@ export class FriendRequestsComponent implements OnDestroy {
     if (!this.pendingReqList().some((item) => item.id === req.id)) return;
     this.runInviteAction(
       req,
-      () => this.userService.acceptRelationship({ requestId: req.requestId }),
+      () => this.friendRequests.acceptRelationship({ requestId: req.requestId }),
       (res) => {
         const outcome = res.code === 0 ? res.data : undefined;
         const settled = outcome?.status === 'OK';
@@ -398,7 +403,7 @@ export class FriendRequestsComponent implements OnDestroy {
   cancelSent(req: PendingReq) {
     this.runInviteAction(
       req,
-      () => this.userService.withdrawRelationshipRequest({ requestId: req.requestId }),
+      () => this.friendRequests.withdrawRelationshipRequest({ requestId: req.requestId }),
       (res) => {
         if (res.code === 0 && res.data !== undefined && res.data.status === 'OK') {
           // Keep the tombstone visible so the sent-request history reflects the final state.
@@ -564,7 +569,7 @@ export class FriendRequestsComponent implements OnDestroy {
     // The online query is the only source; there is no durable local request list.
     try {
       const res = await firstValueFrom(
-        this.userService.queryRelationshipRequests({
+        this.requestQueries.queryRelationshipRequests({
           bucket: 'RECEIVED',
           ...(this.pendingCursor
             ? { before: this.pendingCursor }
@@ -617,7 +622,7 @@ export class FriendRequestsComponent implements OnDestroy {
 
     try {
       const res = await firstValueFrom(
-        this.userService.queryRelationshipRequests({
+        this.requestQueries.queryRelationshipRequests({
           bucket: 'SENT',
           ...(this.sentCursor ? { before: this.sentCursor } : {}),
           take: 20,

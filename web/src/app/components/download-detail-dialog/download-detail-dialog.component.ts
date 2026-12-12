@@ -1,4 +1,9 @@
 import {
+  CdkFixedSizeVirtualScroll,
+  CdkVirtualForOf,
+  CdkVirtualScrollViewport,
+} from '@angular/cdk/scrolling';
+import {
   afterRenderEffect,
   ChangeDetectionStrategy,
   Component,
@@ -11,18 +16,14 @@ import {
   viewChild,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import {
-  CdkFixedSizeVirtualScroll,
-  CdkVirtualForOf,
-  CdkVirtualScrollViewport,
-} from '@angular/cdk/scrolling';
 import { MatButtonModule } from '@angular/material/button';
 import { MatRippleModule } from '@angular/material/core';
 import { MatProgressBarModule } from '@angular/material/progress-bar';
-import { scan } from 'rxjs';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { PageHeaderComponent } from '../page-header/page-header.component';
-import { PopupType, RouteService } from '../../services/route.service';
+import { scan } from 'rxjs';
+import { PopupType } from '../../services/dialog-contracts';
+import { DIALOG_REF, DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogService } from '../../services/dialog.service';
 import {
   DownloadService,
   reduceDownloadTasks,
@@ -37,8 +38,9 @@ import {
   formatBytes,
   type FileCategory,
 } from '../message-cards/file-meta.util';
-import { TransferSpeedMeter } from '../upload-detail-dialog/transfer-speed-meter';
+import { PageHeaderComponent } from '../page-header/page-header.component';
 import { TransferListFlipAnimator } from '../upload-detail-dialog/transfer-list-flip';
+import { TransferSpeedMeter } from '../upload-detail-dialog/transfer-speed-meter';
 import { TRANSFER_ROW_HEIGHT } from '../upload-detail-dialog/upload-detail-dialog.component';
 
 const DISMISS_EXIT_MS = 180;
@@ -72,9 +74,15 @@ interface ExitingDownloadHold {
   templateUrl: './download-detail-dialog.component.html',
   styleUrl: './download-detail-dialog.component.scss',
 })
-export class DownloadDetailDialogComponent {
+export class DownloadDetailDialogComponent implements DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void {
+    this.dialogRef.close();
+  }
+
   readonly rowHeight = TRANSFER_ROW_HEIGHT;
-  private readonly route = inject(RouteService);
+  private readonly route = inject(DialogService);
   private readonly downloads = inject(DownloadService);
   private readonly transloco = inject(TranslocoService);
   private readonly toast = inject(ToastService, { optional: true });
@@ -133,7 +141,9 @@ export class DownloadDetailDialogComponent {
       const currentIds = new Set(current.map((row) => row.task.id));
       const reducedMotion =
         typeof window !== 'undefined' &&
-        Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+        Boolean(
+          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+        );
 
       if (!reducedMotion && this.previousLiveRows.length > 0) {
         const holds = new Map(untracked(this.exitingHolds));
@@ -276,7 +286,7 @@ export class DownloadDetailDialogComponent {
     row.task.id;
 
   close(): void {
-    this.route.closeDlg(PopupType.DOWNLOAD_DETAIL);
+    this.dialogRef.close();
   }
 
   hasHistory(): boolean {
@@ -434,9 +444,7 @@ export class DownloadDetailDialogComponent {
   subtitleText(task: DownloadTask): string {
     if (task.phase === 'failed') {
       const reason =
-        task.error ||
-        this.transloco.translate('downloadTasks.failed') ||
-        '';
+        task.error || this.transloco.translate('downloadTasks.failed') || '';
       if (task.loaded > 0) {
         return `${reason} · ${this.bytesText(task)}`;
       }

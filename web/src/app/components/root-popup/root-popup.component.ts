@@ -1,27 +1,32 @@
 import {
+  animate,
+  state,
+  style,
+  transition,
+  trigger,
+} from '@angular/animations';
+import { A11yModule } from '@angular/cdk/a11y';
+import { NgComponentOutlet } from '@angular/common';
+import {
+  ChangeDetectionStrategy,
   Component,
   HostListener,
+  Injector,
   Signal,
   computed,
   effect,
   inject,
   signal,
-  ChangeDetectionStrategy,
 } from '@angular/core';
-import { NgComponentOutlet } from '@angular/common';
-import {
-  trigger,
-  transition,
-  state,
-  style,
-  animate,
-} from '@angular/animations';
-import { A11yModule } from '@angular/cdk/a11y';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { RouteService, DlgInfo } from '../../services/route.service';
-import { MaterialDialogComponent } from '../material-dialog/material-dialog.component';
+import { DlgInfo } from '../../services/dialog-contracts';
+import { DialogHostDirective } from '../../services/dialog-host.directive';
+import { DialogRegistry } from '../../services/dialog-lifecycle';
+import { DialogService } from '../../services/dialog.service';
 import { LayoutService } from '../../services/layout.service';
-import { NavStateMachineService } from '../../services/nav-state.service';
+import { GlobalDialogController } from '../../services/dialog-controller';
+import { AppBackDispatcherService } from '../../services/app-back-dispatcher.service';
+import { MaterialDialogComponent } from '../material-dialog/material-dialog.component';
 
 // Shared motion policy for routed popups. Medium/expanded always render a centered card; compact page
 // surfaces mount immediately, modal cards scale+fade, and immersive viewers fade. This rendering layer
@@ -69,6 +74,7 @@ const dialogAnim = trigger('dialogAnim', [
 @Component({
   selector: 'app-root-popup',
   imports: [
+    DialogHostDirective,
     A11yModule,
     MaterialDialogComponent,
     NgComponentOutlet,
@@ -80,18 +86,26 @@ const dialogAnim = trigger('dialogAnim', [
   styleUrl: './root-popup.component.scss',
 })
 export class RootPopupComponent {
+  protected readonly lifecycle = inject(DialogRegistry);
+  private readonly parentInjector = inject(Injector);
+  protected ref(id: number) {
+    return this.controller.ref(id);
+  }
+  protected dialogInjector(id: number) {
+    return this.lifecycle.injector(this.ref(id), this.parentInjector);
+  }
+
   dlgList: Signal<DlgInfo[]>;
-  protected readonly rootDialogs = computed(() =>
-    this.dlgList().filter((dialog) => dialog.presentation !== 'chatbox'),
-  );
+  protected readonly rootDialogs = computed(() => this.dlgList());
   /** Retains the closing dialog's mode after dlgList becomes empty, so MaterialDialog can choose the
    * correct backdrop exit behavior during that same render pass. */
   protected readonly instantBackdropHide = signal(false);
   // Medium/expanded render popups as centered cards; compact uses a full-screen overlay.
   protected readonly isCard = inject(LayoutService).isAtLeastMedium;
-  private readonly nav = inject(NavStateMachineService);
+  private readonly controller = inject(GlobalDialogController);
+  private readonly appBack = inject(AppBackDispatcherService);
 
-  constructor(private routeService: RouteService) {
+  constructor(private routeService: DialogService) {
     this.dlgList = this.routeService.dlgList;
     effect(() => {
       const top = this.rootDialogs().at(-1);
@@ -117,17 +131,22 @@ export class RootPopupComponent {
   protected dialogState(
     info: DlgInfo,
   ): 'desktop' | 'page' | 'modal' | 'viewer' {
-    if (info.presentation === 'chatbox') return 'modal';
+    if (info.presentation === 'chatbox' || info.presentation === 'right')
+      return 'modal';
     return this.isCard() ? 'desktop' : info.presentation;
+  }
+
+  onBackdrop(event: MouseEvent): void {
+    if ((event.target as HTMLElement).classList.contains('material-modal')) {
+      const top = this.rootDialogs().at(-1);
+      if (top) this.lifecycle.requestBack(top.id);
+    }
   }
 
   @HostListener('document:keydown.escape', ['$event'])
   onEscape(event: Event): void {
-    const stack = this.nav.paneStack();
-    const top = stack.at(-1);
-    if (top?.kind !== 'dialog' || top.disableClose) return;
+    if (!this.appBack.handleBack()) return;
     event.preventDefault();
     event.stopPropagation();
-    this.nav.back();
   }
 }

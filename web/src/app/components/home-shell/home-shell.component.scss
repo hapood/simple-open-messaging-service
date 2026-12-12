@@ -33,31 +33,15 @@
 
 // Both persistent slots are flex columns; the routed component fills the slot (router-outlet itself
 // renders nothing and collapses).
-.chat-slot,
-.aside-slot {
+.chat-slot {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
 }
-.chat-slot > :not(router-outlet),
-.aside-slot > :not(router-outlet) {
+.chat-slot > * {
   flex: 1 1 auto;
   min-height: 0;
-}
-// The aside panel (peer-profile / group-info / settings) owns its gesture-bar inset itself: the slot
-// spans the full screen edge-to-edge (inset:0 / bottom:0 below) and this bottom padding pushes its
-// scrollable content above the system bar, while the slot's --app-surface background extends under the
-// bar (seamless, no tonal strip). .chat-slot does NOT get this — its input bar owns the inset instead
-// (see .ci-input-bar), and padding here would shrink the host and break the KbdOffsetDirective math.
-.aside-slot {
-  box-sizing: border-box;
-  // The slot spans full-screen edge-to-edge on mobile, so its --app-surface background extends under BOTH
-  // the status bar (top) and the gesture bar (bottom) — seamless, no tonal strip — while each panel's own
-  // header/body/footer (settings, peer-profile, group-info) sit inside the system bars. 0 on desktop/browser;
-  // the desktop/tablet absolute overlay drawer is unaffected when no native inset is injected.
-  padding-top: var(--soms-safe-top, 0px);
-  padding-bottom: var(--soms-safe-bottom, 0px);
 }
 
 // ── expanded: icon rail | resizable list | chat | aside overlay ──
@@ -127,27 +111,6 @@
   .chat-slot {
     flex: 1 1 auto;
   }
-  /* Desktop aside = an OVERLAY drawer floating over the chat from the right (NOT an inline flex column —
-     it no longer squeezes the chat). Pairs with the global .drawer-mask behind it: click the mask to
-     close. Motion resets the inline transform/visibility immediately on layout changes;
-     display:none here fully hides the slot when no aside is open. */
-  .aside-slot {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: 360px;
-    max-width: 60%;
-    z-index: 25;
-    display: none;
-    overflow: hidden;
-    background: var(--app-surface);
-    box-shadow: -8px 0 28px rgba(0, 0, 0, 0.18);
-    border-left: 1px solid var(--app-border);
-  }
-}
-.mode-expanded.aside-open .aside-slot {
-  display: flex;
 }
 
 // ── medium: conversation list | chat; aside overlays the chat ──
@@ -160,73 +123,20 @@
   .chat-slot {
     flex: 1 1 auto;
   }
-  .aside-slot {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: min(400px, 56vw);
-    z-index: 25;
-    display: none;
-    overflow: hidden;
-    background: var(--app-surface);
-    box-shadow: var(--app-shadow-3);
-    border-left: 1px solid var(--app-border);
-  }
-}
-.mode-medium.aside-open .aside-slot {
-  display: flex;
-}
-
-/* Global scrim behind the medium/expanded aside drawer. Compact uses a full-screen slide-over and
-   therefore renders no mask. */
-.drawer-mask {
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-}
-.mode-medium .drawer-mask,
-.mode-expanded .drawer-mask {
-  z-index: 24;
 }
 // ── compact: list(shell-sized) | chat(shell overlay) | aside(overlay) ──
 .mode-compact {
   .drawer-body {
     flex: 1 1 auto;
     min-width: 0;
-    transform: translate3d(0, 0, 0);
-    opacity: 1;
-    will-change: transform, opacity;
   }
   .chat-slot {
-    // The shell owns the available surface, which need not start at the window origin.
+    // Always stacked over the list, never a hit target. The wrapper covers it when a chat is open.
     position: absolute;
     inset: 0;
     z-index: 30;
-    background: var(--app-surface);
-    /* Fill the shell edge-to-edge: the input bar (.ci-input-bar) owns the gesture-bar inset itself,
-       so its background extends seamlessly under the system bar when the shell is full-screen.
-       Do not subtract safe-area insets from this slot; the keyboard policy remains on .msg-container. */
-    /* Initial hidden position; the RAF owner writes presentation without changing layout. */
-    transform: translate3d(100%, 0, 0);
-    visibility: hidden;
-    will-change: transform;
-  }
-  .aside-slot {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    max-width: none;
-    z-index: 40;
-    background: var(--app-surface);
-    border-left: 0;
-    box-shadow: none;
-    /* Shell-sized; the shared .aside-slot padding-bottom carries the gesture-bar inset so the panel's
-       scrollable content clears the bar while its background extends under it. */
-    transform: translate3d(100%, 0, 0);
-    visibility: hidden;
-    will-change: transform;
+    background: transparent;
+    pointer-events: none;
   }
 }
 

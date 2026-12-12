@@ -4,9 +4,10 @@ import {
   signal,
 } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { type DlgInfo } from '../../services/dialog-contracts';
+import { DialogService } from '../../services/dialog.service';
 import { LayoutService } from '../../services/layout.service';
-import { NavStateMachineService } from '../../services/nav-state.service';
-import { type DlgInfo, RouteService } from '../../services/route.service';
+import { AppBackDispatcherService } from '../../services/app-back-dispatcher.service';
 import { RootPopupComponent } from './root-popup.component';
 
 describe('RootPopupComponent presentation policy', () => {
@@ -16,10 +17,9 @@ describe('RootPopupComponent presentation policy', () => {
     paneStack: signal<
       readonly {
         kind: string;
-        disableClose?: boolean;
       }[]
     >([]),
-    back: vi.fn().mockName('back'),
+    back: vi.fn().mockReturnValue(true).mockName('back'),
   };
   let component: RootPopupComponent;
 
@@ -33,13 +33,15 @@ describe('RootPopupComponent presentation policy', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: LayoutService, useValue: { isAtLeastMedium } },
-        { provide: NavStateMachineService, useValue: nav },
+        { provide: AppBackDispatcherService, useValue: { handleBack: nav.back } },
       ],
     });
 
     component = TestBed.runInInjectionContext(
       () =>
-        new RootPopupComponent({ dlgList: dialogs } as unknown as RouteService),
+        new RootPopupComponent({
+          dlgList: dialogs,
+        } as unknown as DialogService),
     );
   });
 
@@ -67,13 +69,13 @@ describe('RootPopupComponent presentation policy', () => {
     expect((component as any).dialogState(info('chatbox'))).toBe('modal');
   });
 
-  it('leaves chatbox dialogs to the conversation-local host', () => {
+  it('renders only the global entries supplied by its owner', () => {
     dialogs.set([info('modal'), { ...info('chatbox'), id: 2 }]);
     TestBed.inject(ApplicationRef).tick();
 
     expect(
       (component as any).rootDialogs().map((dialog: DlgInfo) => dialog.id),
-    ).toEqual([1]);
+    ).toEqual([1, 2]);
   });
 
   it('retains instant backdrop close only for a compact page after its entry is removed', () => {
@@ -122,16 +124,16 @@ describe('RootPopupComponent presentation policy', () => {
     expect(nav.back).toHaveBeenCalled();
   });
 
-  it('does not dismiss via Escape when topmost dialog has disableClose=true', () => {
+  it('consumes Escape when navigation dispatches to a dialog that may ignore back', () => {
     const event = new KeyboardEvent('keydown', {
       key: 'Escape',
       cancelable: true,
     });
-    nav.paneStack.set([{ kind: 'dialog', disableClose: true }]);
+    nav.paneStack.set([{ kind: 'dialog' }]);
 
     component.onEscape(event);
 
-    expect(event.defaultPrevented).toBe(false);
-    expect(nav.back).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(true);
+    expect(nav.back).toHaveBeenCalled();
   });
 });

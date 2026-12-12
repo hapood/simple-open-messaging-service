@@ -8,6 +8,15 @@
   visibility: hidden !important;
 }
 
+/* Angular host only. It must not add a box outside the measured row. */
+.cb-row-host {
+  display: block;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 // Composer reserve is independent of historical edge and interval-gap rendering.
 .cb-bottom-reserve {
   box-sizing: border-box;

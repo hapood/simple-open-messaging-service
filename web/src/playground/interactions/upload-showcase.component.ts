@@ -1,22 +1,23 @@
 import {
   AfterViewInit,
-  afterRenderEffect,
   ChangeDetectionStrategy,
   Component,
   ElementRef,
   Injectable,
   OnDestroy,
+  afterRenderEffect,
   computed,
   effect,
-  untracked,
   inject,
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
-import { UploadFixtureTickets } from '../upload-task-fixture';
 import { BehaviorSubject } from 'rxjs';
+import { DIALOG_REF } from '../../app/services/dialog-lifecycle';
+import { UploadFixtureTickets } from '../upload-task-fixture';
 
 import type {
   ContactCardMessageItem,
@@ -27,33 +28,37 @@ import type {
 
 import { ContactPickerDialogComponent } from '../../app/components/contact-picker-dialog/contact-picker-dialog.component';
 
-import { ThreadListItemComponent } from '../../app/components/thread-list/thread-list-item.component';
 import { HomeHeaderComponent } from '../../app/components/home-header/home-header.component';
+import { ThreadListItemComponent } from '../../app/components/thread-list/thread-list-item.component';
 
-import { UploadDetailDialogComponent } from '../../app/components/upload-detail-dialog/upload-detail-dialog.component';
-import { AppIconType } from '../../app/components/icon/model';
 import { ConfirmDialogComponent } from '../../app/components/confirm-dialog/confirm-dialog.component';
-import { SendingTaskPresentation } from '../../app/services/sending-task-presentation.service';
+import { AppIconType } from '../../app/components/icon/model';
+import { MessageThreadComponent } from '../../app/components/message-thread/friend-message.component';
+import { UploadDetailDialogComponent } from '../../app/components/upload-detail-dialog/upload-detail-dialog.component';
+import { BrowserSendFiles } from '../../app/services/browser-send-files.service';
+import {
+  PopupType,
+  type ConfirmDialogResult,
+} from '../../app/services/dialog-contracts';
+import { DialogService } from '../../app/services/dialog.service';
 import {
   MediaTransferService,
   type UploadTaskEvent,
 } from '../../app/services/media-transfer.service';
-import { BrowserSendFiles } from '../../app/services/browser-send-files.service';
-import { RouteService, PopupType, type ConfirmDialogResult } from '../../app/services/route.service';
+import type { ConversationItem } from '../../app/services/model';
 import { ProfileRepository } from '../../app/services/profile-store.service';
-import { showcaseProviders } from '../showcase-providers';
-import { ShowcaseRuntime } from '../showcase-runtime';
-import { MessageThreadComponent } from '../../app/components/message-thread/friend-message.component';
+import { SendingTaskPresentation } from '../../app/services/sending-task-presentation.service';
 import {
   ThreadSendOutbox,
   type SendingTask,
 } from '../../app/services/thread-send-outbox.service';
-import type { ConversationItem } from '../../app/services/model';
 import { thread as baseThread } from '../fixtures';
 import {
   playgroundAvatars,
   playgroundProfileRepository,
 } from '../playground-avatars';
+import { showcaseProviders } from '../showcase-providers';
+import { ShowcaseRuntime } from '../showcase-runtime';
 
 export type UploadDemoMode = 'merged' | 'background' | 'manage' | 'separate';
 
@@ -427,7 +432,9 @@ function makeFileMsg(
 
 @Injectable()
 class DemoConfirmBridge {
-  readonly selectedContact = signal<import('../../app/services/model').ContactCardPreview | null>(null);
+  readonly selectedContact = signal<
+    import('../../app/services/model').ContactCardPreview | null
+  >(null);
   readonly uploadDetails = signal<{
     threadId: number;
     messageActions: {
@@ -436,7 +443,9 @@ class DemoConfirmBridge {
     };
   } | null>(null);
   readonly confirmation = signal<Record<string, unknown> | null>(null);
-  private confirmationResult?: (result: ConfirmDialogResult | undefined) => void;
+  private confirmationResult?: (
+    result: ConfirmDialogResult | undefined,
+  ) => void;
   openConfirmation(
     inputs: Record<string, unknown>,
     result?: (value: ConfirmDialogResult | undefined) => void,
@@ -728,7 +737,7 @@ class DemoUploadTransferState {
     },
     BrowserSendFiles,
     {
-      provide: RouteService,
+      provide: DialogService,
       useFactory: (bridge: DemoConfirmBridge) => ({
         dlgList: () => [],
         back: () => {},
@@ -748,7 +757,17 @@ class DemoUploadTransferState {
           else if (type === PopupType.UPLOAD_DETAIL)
             bridge.uploadDetails.set(inputs);
         },
-        closeDlg: (result?: ConfirmDialogResult | import('../../app/services/model').ContactCardPreview) => {
+      }),
+      deps: [DemoConfirmBridge],
+    },
+    {
+      provide: DIALOG_REF,
+      useFactory: (bridge: DemoConfirmBridge) => ({
+        close: (
+          result?:
+            | ConfirmDialogResult
+            | import('../../app/services/model').ContactCardPreview,
+        ) => {
           if (result && !('action' in result)) {
             bridge.selectedContact.set(result);
           } else if (bridge.confirmation()) {
@@ -813,7 +832,7 @@ class DemoUploadTransferState {
           [class.view--active]="view() === 'chat'"
           [attr.aria-hidden]="view() !== 'chat'"
         >
-          <app-message-thread
+          <app-message-thread [workspaceActive]="isActive"
             [threadId]="1"
             [userMsgTrd]="threadRows()[0].item"
             [nativeComposerActive]="view() === 'chat'"
@@ -824,7 +843,9 @@ class DemoUploadTransferState {
         <div
           class="view view--detail"
           [class.view--active]="detailOpen() && !!confirmBridge.uploadDetails()"
-          [attr.aria-hidden]="!(detailOpen() && !!confirmBridge.uploadDetails())"
+          [attr.aria-hidden]="
+            !(detailOpen() && !!confirmBridge.uploadDetails())
+          "
         >
           @if (detailOpen() && confirmBridge.uploadDetails(); as details) {
             <app-upload-detail-dialog
@@ -874,6 +895,7 @@ class DemoUploadTransferState {
   `,
 })
 export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
+  readonly isActive = () => true;
   readonly AppIconType = AppIconType;
   readonly mode = input<UploadDemoMode>('merged');
   /** Interactions page replays itself. Home advances to the next demo instead. */
@@ -1085,8 +1107,13 @@ export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
       this.contactPickerOpen.set(true);
     });
     this.schedule(run, 17200, () => {
-      const buttons = this.screenEl()?.nativeElement.parentElement?.querySelectorAll<HTMLButtonElement>('app-contact-picker-dialog button');
-      Array.from(buttons ?? []).find(button => button.textContent?.trim() === 'Noah')?.click();
+      const buttons =
+        this.screenEl()?.nativeElement.parentElement?.querySelectorAll<HTMLButtonElement>(
+          'app-contact-picker-dialog button',
+        );
+      Array.from(buttons ?? [])
+        .find((button) => button.textContent?.trim() === 'Noah')
+        ?.click();
     });
 
     this.schedule(run, 19600, () => this.complete('merged'));

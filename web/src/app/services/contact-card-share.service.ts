@@ -1,17 +1,18 @@
 import { inject, Injectable } from '@angular/core';
-import { firstValueFrom } from 'rxjs';
 import { TranslocoService } from '@jsverse/transloco';
+import { firstValueFrom } from 'rxjs';
+import type { ForwardDialogResult } from '../components/forward-dialog/forward-dialog.component';
+import type { ChatMsgData } from '../components/message-cards/chat-item';
+import { uuid } from '../lib/uuid';
+import { PopupType } from './dialog-contracts';
+import { DialogService } from './dialog.service';
+import { MsgService } from './message.service';
 import { ConversationItem, messageCreatorKey } from './model';
 import { namespaceDisplayDomain } from './profile-namespace-domain';
 import { ProfileNamespaceRepository } from './profile-namespace-store.service';
-import { MsgService } from './message.service';
-import { UserService } from './user.service';
 import { SessionStateService } from './session-state.service';
-import { PopupType, RouteService } from './route.service';
 import { ToastService } from './toast.service';
-import type { ChatMsgData } from '../components/message-cards/chat-item';
-import type { ForwardDialogResult } from '../components/forward-dialog/forward-dialog.component';
-import { uuid } from '../lib/uuid';
+import { UserService } from './user.service';
 
 /** Opens the contact-card picker and sends the selected conversation identity to its recipients. */
 @Injectable({ providedIn: 'root' })
@@ -19,7 +20,7 @@ export class ContactCardShareService {
   private readonly messages = inject(MsgService);
   private readonly users = inject(UserService);
   private readonly sessionState = inject(SessionStateService);
-  private readonly route = inject(RouteService);
+  private readonly route = inject(DialogService);
   private readonly toast = inject(ToastService);
   private readonly transloco = inject(TranslocoService);
   private readonly profileNamespaces = inject(ProfileNamespaceRepository);

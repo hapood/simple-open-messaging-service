@@ -1,31 +1,32 @@
+import { NgComponentOutlet } from '@angular/common';
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   effect,
   inject,
   input,
   signal,
-  ChangeDetectionStrategy,
 } from '@angular/core';
-import { NgComponentOutlet } from '@angular/common';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { IconComponent, AppIconType } from '../icon/icon.component';
-import { RouteService } from '../../services/route.service';
-import { ThemeService } from '../../services/theme.service';
-import { LanguageService } from '../../services/language.service';
+import { DIALOG_REF, DialogLifecycle } from '../../services/dialog-lifecycle';
+import { AppIconType, IconComponent } from '../icon/icon.component';
+
 import { BackgroundSyncService } from '../../services/background-sync.service';
+import { LanguageService } from '../../services/language.service';
+import { ThemeService } from '../../services/theme.service';
 import { WebPushService } from '../../services/web-push.service';
 import { WebsocketService } from '../../services/websocket.service';
+import { PageHeaderComponent } from '../page-header/page-header.component';
 import {
   buildSettingsCategories,
   type SettingsCategory,
   type SettingsCategoryId,
 } from './settings-categories';
-import { PageHeaderComponent } from '../page-header/page-header.component';
 
 /**
  * The DESKTOP/TABLET Settings surface — a wide two-column Material dialog (category list on the left,
- * the selected category's detail on the right), opened via {@link RouteService.openSettingsDialog}.
+ * the selected category's detail on the right), opened via the dialog manager.
  *
  * Unlike the mobile {@link SettingsComponent} (drill-in: root → sliding sub-page), this is FLAT: both
  * columns are visible at once and selecting a category just updates a local signal — there is no
@@ -84,14 +85,19 @@ import { PageHeaderComponent } from '../page-header/page-header.component';
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './settings-dialog.component.scss',
 })
-export class SettingsDialogComponent {
+export class SettingsDialogComponent implements DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void {
+    this.dialogRef.close();
+  }
+
   readonly AppIconType = AppIconType;
 
-  /** Optional deep-link target: when the dialog is opened via {@link RouteService.openSettings} with a
+  /** Optional deep-link target: when the dialog is opened via the dialog manager with a
    *  category (e.g. Edit Profile → Devices), the right-hand pane starts on it instead of the first row. */
   readonly initialCategoryId = input<SettingsCategoryId | null>(null);
 
-  private readonly routeService = inject(RouteService);
   private readonly transloco = inject(TranslocoService);
   private readonly theme = inject(ThemeService);
   private readonly language = inject(LanguageService);
@@ -145,9 +151,8 @@ export class SettingsDialogComponent {
     this.selectedId.set(id);
   }
 
-  /** Close the dialog. `closeDlg` peels the topmost dialog pane — the same thing hardware-back does via
-   *  `nav.back()`. */
+  /** Close this dialog by its owner-bound reference. */
   goBack(): void {
-    this.routeService.closeDlg();
+    this.dialogRef.close();
   }
 }

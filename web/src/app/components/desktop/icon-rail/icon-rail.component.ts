@@ -1,19 +1,20 @@
-import { DownloadButtonComponent } from '../../download-detail-dialog/download-button.component';
 import {
+  ChangeDetectionStrategy,
   Component,
+  computed,
   inject,
   input,
-  computed,
-  ChangeDetectionStrategy,
 } from '@angular/core';
-import { TranslocoService, TranslocoPipe } from '@jsverse/transloco';
+import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
+import { PopupType } from '../../../services/dialog-contracts';
+import { DialogService } from '../../../services/dialog.service';
+import { LanguageService } from '../../../services/language.service';
+import { ThemeService } from '../../../services/theme.service';
+import { UserService } from '../../../services/user.service';
+import { DownloadButtonComponent } from '../../download-detail-dialog/download-button.component';
+import { AppIconType, IconComponent } from '../../icon/icon.component';
 import { DemandAvatarComponent } from '../../user-avatar/demand-avatar.component';
 import { UserAvatarType } from '../../user-avatar/model';
-import { IconComponent, AppIconType } from '../../icon/icon.component';
-import { RouteService, PopupType } from '../../../services/route.service';
-import { UserService } from '../../../services/user.service';
-import { ThemeService } from '../../../services/theme.service';
-import { LanguageService } from '../../../services/language.service';
 
 /**
  * Telegram-style left rail (desktop): account avatar + navigation actions (friend requests / new group /
@@ -25,7 +26,12 @@ import { LanguageService } from '../../../services/language.service';
  */
 @Component({
   selector: 'app-icon-rail',
-  imports: [DemandAvatarComponent, IconComponent, TranslocoPipe, DownloadButtonComponent],
+  imports: [
+    DemandAvatarComponent,
+    IconComponent,
+    TranslocoPipe,
+    DownloadButtonComponent,
+  ],
   template: `
     <div class="icon-rail">
       <div class="top">
@@ -161,7 +167,7 @@ export class IconRailComponent {
   /** fired after a group is created so the parent can refresh the thread list */
   readonly onThreadListChanged = input<(() => void) | undefined>(undefined);
 
-  private readonly routeService = inject(RouteService);
+  private readonly routeService = inject(DialogService);
   private readonly userService = inject(UserService);
   private readonly themeService = inject(ThemeService);
   private readonly languageService = inject(LanguageService);

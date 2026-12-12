@@ -1,3 +1,5 @@
+import { GlobalDialogController } from './dialog-controller';
+import { DialogRegistry } from './dialog-lifecycle';
 import {
   ApplicationRef,
   provideZonelessChangeDetection,
@@ -108,48 +110,8 @@ describe('NavStateMachineService', () => {
     );
   });
 
-  it.each(['OWNER', 'ADMIN', 'MEMBER'])(
-    'shares the normal group role gate for %s',
-    (role) => {
-      const thread = { threadId: 7, type: 'GROUP', role } as ConversationItem;
-      svc.openChat(7);
-      svc.openAside('group-info');
-      const allowed = role !== 'MEMBER';
-      expect(svc.openGroupJoinRequests(thread)).toBe(allowed);
-      expect(svc.aside().length).toBe(allowed ? 2 : 1);
-      svc.openExternalChat(7);
-      expect(svc.openGroupJoinRequests(thread, 'applications')).toBe(allowed);
-      expect(svc.aside().length).toBe(allowed ? 1 : 0);
-      if (allowed)
-        expect(svc.asideTop()?.payload).toEqual({
-          threadId: 7,
-          initialTab: 'applications',
-        });
-    },
-  );
-
-  it('rejects read-only, non-group and mismatched-thread request entry', () => {
-    svc.openChat(7);
-    for (const thread of [
-      {
-        threadId: 7,
-        type: 'GROUP',
-        role: 'OWNER',
-        conversationState: 'READ_ONLY',
-      },
-      { threadId: 7, type: 'P2P', role: 'OWNER' },
-      { threadId: 8, type: 'GROUP', role: 'ADMIN' },
-    ])
-      expect(
-        svc.openGroupJoinRequests(thread as ConversationItem, 'applications'),
-      ).toBe(false);
-    expect(svc.aside()).toEqual([]);
-  });
-
   it('dismisses descendants while retaining the same-thread surface and refresh target', () => {
     svc.openChat(7);
-    svc.openAside('group-info');
-    svc.pushAside('group-join-requests');
     svc.openSearch();
     svc.setTopSection('settings');
     svc.openSettingsCategory('account');
@@ -163,14 +125,14 @@ describe('NavStateMachineService', () => {
     expect(svc.openExternalChat(7, 13)).toBe(true);
     expect(svc.chatOpening()).not.toBe(previousOpening);
     expect(cancel).toHaveBeenCalledOnce();
-    expect(svc.aside()).toEqual([]);
     expect(svc.paneStack()).toEqual([]);
     expect(svc.settingsCategoryStack()).toEqual([]);
     expect(svc.topSection()).toBe('chats');
     expect(svc.searchOpen()).toBe(false);
-    expect(svc.back()).toBe(true);
-    expect(svc.chatThreadId()).toBeUndefined();
     expect(svc.back()).toBe(false);
+    expect(svc.chatThreadId()).toBe(7);
+    svc.closeChat();
+    expect(svc.chatThreadId()).toBeUndefined();
   });
 
   it.each([
@@ -195,66 +157,32 @@ describe('NavStateMachineService', () => {
     ).toBeUndefined();
   });
 
-  // ── back() layering: pane → aside → search → settingsCategoryStack → topSection → chat → exit ──
+  // Dialog ownership is separate from the top-level settings/section fallback.
 
-  it('back() peels the topmost pane before anything beneath it', () => {
-    svc.openChat(1); // chat first, then a dialog stacked over it
-    svc.pushPane({ kind: 'dialog' });
-    expect(svc.back()).toBe(true);
-    expect(svc.paneStack().length).toBe(0);
-    expect(svc.chatThreadId()).toBe(1); // the chat was not reached yet
+  it('dispatches back to the top dialog without falling through when ignored', () => {
+    svc.openChat(1);
+    const id = svc.pushPane({ kind: 'dialog' });
+    const requestBack = vi.fn();
+    TestBed.inject(DialogRegistry).bind(id, result => svc.closePane(id, result)).register({ requestBack });
+    expect(TestBed.inject(GlobalDialogController).handleBack()).toBe(true);
+    expect(requestBack).toHaveBeenCalledOnce();
+    expect(svc.paneStack()).toHaveLength(1);
+    expect(svc.chatThreadId()).toBe(1);
   });
 
-  it('back() peels a mobile Settings category before its owning page dialog', () => {
-    svc.pushPane({ kind: 'dialog', settingsDrilldown: true });
-    svc.openSettingsCategory('devices');
-    expect(svc.back()).toBe(true);
-    expect(svc.settingsCategoryTop()).toBeUndefined();
-    expect(svc.paneStack().length).toBe(1);
-    expect(svc.back()).toBe(true);
-    expect(svc.paneStack().length).toBe(0);
+  it('lets the dialog explicitly close its exact reference', () => {
+    const id = svc.pushPane({ kind: 'dialog' });
+    const ref = TestBed.inject(DialogRegistry).bind(id, result => svc.closePane(id, result));
+    ref.register({ requestBack: () => ref.close() });
+    expect(TestBed.inject(GlobalDialogController).handleBack()).toBe(true);
+    expect(svc.paneStack()).toHaveLength(0);
   });
 
-  it('back() closes a nested dialog above mobile Settings before its category', () => {
-    svc.pushPane({ kind: 'dialog', settingsDrilldown: true });
-    svc.openSettingsCategory('devices');
-    svc.pushPane({ kind: 'dialog' });
-    expect(svc.back()).toBe(true);
-    expect(svc.settingsCategoryTop()).toBe('devices');
-    expect(svc.paneStack().length).toBe(1);
-  });
-
-  it('back() closes a root chat-scoped aside overlay', () => {
-    svc.openAside('profile');
-    expect(svc.back()).toBe(true);
-    expect(svc.aside().length).toBe(0);
-  });
-
-  it('back() returns from an aside drill-down to its parent', () => {
-    svc.openAside('group-info');
-    svc.pushAside('group-join-requests');
-
-    expect(svc.asideTop()?.panel).toBe('group-join-requests');
-    expect(svc.back()).toBe(true);
-    expect(svc.asideTop()?.panel).toBe('group-info');
-    expect(svc.back()).toBe(true);
-    expect(svc.aside()).toEqual([]);
-  });
-
-  it('uses the same aside drill-down stack for group member management', () => {
-    svc.openAside('group-info');
-    svc.pushAside('group-members');
-
-    expect(svc.asideTop()?.panel).toBe('group-members');
-    expect(svc.back()).toBe(true);
-    expect(svc.asideTop()?.panel).toBe('group-info');
-  });
-
-  it('back() closes in-chat search before the chat itself', () => {
+  it('top-level back never reaches into panel search state', () => {
     svc.openChat(7);
     svc.openSearch();
-    expect(svc.back()).toBe(true);
-    expect(svc.searchOpen()).toBe(false);
+    expect(svc.back()).toBe(false);
+    expect(svc.searchOpen()).toBe(true);
     expect(svc.chatThreadId()).toBe(7); // chat still open
   });
 
@@ -264,8 +192,8 @@ describe('NavStateMachineService', () => {
     expect(svc.back()).toBe(true);
     expect(svc.chatThreadId()).toBe(3);
     expect(svc.topSection()).toBe('chats');
-    expect(svc.back()).toBe(true);
-    expect(svc.chatThreadId()).toBeUndefined();
+    expect(svc.back()).toBe(false);
+    expect(svc.chatThreadId()).toBe(3);
   });
 
   it('back() peels the Settings drill stack one level at a time (multi-level)', () => {
@@ -307,10 +235,8 @@ describe('NavStateMachineService', () => {
     svc.openSettingsCategory('devices');
     svc.pushPane({ kind: 'dialog' });
     svc.openSearch();
-    svc.openAside('profile');
     svc.resetAdaptiveTopSection();
     expect(svc.paneStack().length).toBe(1);
-    expect(svc.aside().length).toBe(1);
     expect(svc.searchOpen()).toBe(true);
     expect(svc.settingsCategoryTop()).toBeUndefined();
     expect(svc.topSection()).toBe('chats');
@@ -319,14 +245,22 @@ describe('NavStateMachineService', () => {
 
   // ── openChat / closeChat scope-clearing ──
 
+  it('keeps search on the tab it was opened from', () => {
+    svc.workspaceTabMode.set(true);
+    svc.openChat(1);
+    svc.openSearch();
+    svc.openChat(2, { intent: 'switch' });
+    expect(svc.searchOpen()).toBe(false);
+    svc.openChat(1, { intent: 'switch' });
+    expect(svc.searchOpen()).toBe(true);
+  });
+
   it('openChat clears panes + search + aside on a thread switch', () => {
     svc.pushPane({ kind: 'dialog' });
     svc.openSearch();
-    svc.openAside('profile');
     svc.openChat(2);
     expect(svc.paneStack().length).toBe(0);
     expect(svc.searchOpen()).toBe(false);
-    expect(svc.aside().length).toBe(0);
     expect(svc.chatThreadId()).toBe(2);
   });
 
@@ -347,11 +281,9 @@ describe('NavStateMachineService', () => {
     svc.openChat(4);
     svc.pushPane({ kind: 'dialog' });
     svc.openSearch();
-    svc.openAside('profile');
     svc.closeChat();
     expect(svc.chatThreadId()).toBeUndefined();
     expect(svc.paneStack().length).toBe(0);
-    expect(svc.aside().length).toBe(0);
     expect(svc.searchOpen()).toBe(false);
   });
 
@@ -364,7 +296,6 @@ describe('NavStateMachineService', () => {
     sessionUserId.set(5);
     tick();
     svc.openChat(123);
-    svc.openAside('profile');
     svc.openSearch();
     svc.openSettingsCategory('devices');
     svc.pushPane({ kind: 'dialog' });
@@ -376,7 +307,6 @@ describe('NavStateMachineService', () => {
 
     expect(svc.topSection()).toBe('chats');
     expect(svc.chatThreadId()).toBeUndefined();
-    expect(svc.aside()).toEqual([]);
     expect(svc.searchOpen()).toBe(false);
     expect(svc.settingsCategoryStack()).toEqual([]);
     expect(svc.paneStack()).toEqual([]);
@@ -386,7 +316,6 @@ describe('NavStateMachineService', () => {
     TestBed.inject(ApplicationRef).tick();
     expect(sessionUserId()).toBeNull();
     svc.openChat(39);
-    svc.openAside('profile');
     svc.openSearch();
     svc.openSettingsCategory('devices');
     svc.pushPane({ kind: 'dialog' });
@@ -395,7 +324,6 @@ describe('NavStateMachineService', () => {
     TestBed.inject(SessionLifecycleService).endSession();
 
     expect(svc.chatThreadId()).toBeUndefined();
-    expect(svc.aside()).toEqual([]);
     expect(svc.searchOpen()).toBe(false);
     expect(svc.settingsCategoryStack()).toEqual([]);
     expect(svc.paneStack()).toEqual([]);
@@ -404,7 +332,6 @@ describe('NavStateMachineService', () => {
 
   it('external navigation reveals Chats and preserves only the target thread layers', () => {
     svc.openChat(1);
-    svc.openAside('group-info');
     svc.openSearch();
     svc.pushPane({ kind: 'dialog' });
     svc.setTopSection('settings');
@@ -413,7 +340,6 @@ describe('NavStateMachineService', () => {
     expect(svc.topSection()).toBe('chats');
     expect(svc.chatThreadId()).toBe(5);
     expect(svc.navigationRevision()).toBeGreaterThan(revision);
-    expect(svc.aside()).toEqual([]);
     expect(svc.paneStack()).toEqual([]);
     expect(svc.searchOpen()).toBe(false);
   });

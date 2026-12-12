@@ -1,28 +1,31 @@
-import { SendingTaskIndicatorComponent } from './sending-task-indicator.component';
-import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
-import { TextFaceComponent } from '../text-face/text-face.component';
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
-  linkedSignal,
   inject,
   input,
+  linkedSignal,
   output,
-  ChangeDetectionStrategy,
 } from '@angular/core';
 import { TranslocoModule } from '@jsverse/transloco';
-import { IconComponent, AppIconType } from '../icon/icon.component';
-import { MessageSearchComponent } from '../message-search/message-search.component';
-import { ConversationItem, displayUserName } from '../../services/model';
-import { LayoutService } from '../../services/layout.service';
-import { ConversationListService } from '../../services/conversation-list.service';
-import { NavStateMachineService } from '../../services/nav-state.service';
+import { uuid } from '../../lib/uuid';
 import { CallAdapterService } from '../../services/call-adapter';
 import { CallEventService } from '../../services/call-event.service';
-import { uuid } from '../../lib/uuid';
-import { hasUnreadGroupJoinRequests } from '../../services/group-join-request-state';
-import { RouteService, PopupType } from '../../services/route.service';
+import { ConversationListService } from '../../services/conversation-list.service';
+import { PopupType } from '../../services/dialog-contracts';
+import { DialogService } from '../../services/dialog.service';
 import { currentGroupAnnouncement } from '../../services/group-announcement';
+import { hasUnreadGroupJoinRequests } from '../../services/group-join-request-state';
+import { LayoutService } from '../../services/layout.service';
+import { ConversationItem, displayUserName } from '../../services/model';
+import { NavStateMachineService } from '../../services/nav-state.service';
+import { AppBackDispatcherService } from '../../services/app-back-dispatcher.service';
+import { PanelDialogController } from '../../services/panel-dialog.service';
+import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
+import { AppIconType, IconComponent } from '../icon/icon.component';
+import { MessageSearchComponent } from '../message-search/message-search.component';
+import { TextFaceComponent } from '../text-face/text-face.component';
+import { SendingTaskIndicatorComponent } from './sending-task-indicator.component';
 
 /**
  * Chat surface header: back (mobile), the centered thread title, and the top-right MORE button.
@@ -46,6 +49,10 @@ import { currentGroupAnnouncement } from '../../services/group-announcement';
   styleUrl: './message-header.component.scss',
 })
 export class MessageHeaderComponent {
+  private readonly dialogOwner = inject(PanelDialogController);
+  private readonly appBack = inject(AppBackDispatcherService);
+  private readonly dialogs = inject(DialogService);
+
   readonly AppIconType = AppIconType;
   readonly userMsgTrd = input<ConversationItem>();
   readonly composerEditing = input(false);
@@ -72,7 +79,7 @@ export class MessageHeaderComponent {
   readonly callActive = computed(
     () => this.callEvents.callState().phase !== 'idle',
   );
-  private readonly route = inject(RouteService);
+  private readonly route = inject(DialogService);
   readonly announcement = computed(() =>
     currentGroupAnnouncement(this.userMsgTrd()),
   );
@@ -200,14 +207,7 @@ export class MessageHeaderComponent {
     return this.presentedProfile()?.bio ?? '';
   });
 
-  readonly moreExpanded = computed(() => {
-    const trd = this.userMsgTrd();
-    if (!trd) return false;
-    return (
-      this.nav.asideTop()?.panel ===
-      (trd.type === 'GROUP' ? 'group-info' : 'profile')
-    );
-  });
+  readonly moreExpanded = computed(() => this.dialogOwner.dialogs().length > 0);
   readonly hasUnreadJoinRequests = computed(() => {
     const trd = this.userMsgTrd();
     return trd?.type === 'GROUP' && hasUnreadGroupJoinRequests(trd);
@@ -217,27 +217,19 @@ export class MessageHeaderComponent {
   }
 
   /** Mobile back arrow: delegate to the nav stack's `back`, which peels layers in priority order
-   *  (panes → aside → search → chat). This unifies the UI back arrow with the Android hardware-back path
+   *  (global dialogs → active panel dialogs → search → chat). This unifies the UI back arrow with the Android hardware-back path
    *  (which also calls `nav.back()` via the `__SOMS_BACK__` bridge), so search is always exited before leaving
    *  the thread. */
   goBack(): void {
-    this.nav.back();
+    this.appBack.handleBack();
   }
 
-  /**
-   * Open (or toggle) the peer-profile / group-info panel in the `aside` slot. The panels resolve their
-   * thread from `ConversationListService.activeThreadId`, so no threadId is needed. Toggling the SAME panel
-   * closed just clears the aside signal (≈ hardware-back). This is intentionally reached from the MORE
-   * button; the centered title is presentation only.
-   */
+  /** More belongs to this message panel, including all of its descendants. */
   showThreadInfo(): void {
-    const trd = this.userMsgTrd();
-    if (!trd) return;
-    const seg = trd.type === 'GROUP' ? 'group-info' : 'profile';
-    if (this.nav.asideTop()?.panel === seg) {
-      this.nav.closeAside();
-      return;
-    }
-    this.nav.openAside(seg);
+    const thread = this.userMsgTrd();
+    if (!thread) return;
+    this.dialogs.popupDlg(
+      thread.type === 'GROUP' ? PopupType.GROUP_INFO : PopupType.PEER_PROFILE,
+    );
   }
 }

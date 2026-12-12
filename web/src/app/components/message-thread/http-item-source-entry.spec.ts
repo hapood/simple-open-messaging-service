@@ -103,7 +103,7 @@ function mountKernel(source: HttpItemSource, height = 200) {
   viewport.style.cssText = `height:${height}px;overflow:auto;`;
   viewport.append(content);
   document.body.append(viewport);
-  const kernel = new ChatBoxScroller<ChatItemData>({
+  const kernel = new ChatBoxScroller<ChatItemData>({ isActive: () => true,
     viewport,
     content,
     config: { edge: 1, thresholdFloor: 20000 },

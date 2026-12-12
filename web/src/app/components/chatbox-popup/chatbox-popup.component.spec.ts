@@ -1,97 +1,46 @@
-import {
-  Component,
-  provideZonelessChangeDetection,
-  signal,
-} from '@angular/core';
+import { Component, inject } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideTransloco } from '@jsverse/transloco';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
-import { DlgInfo, RouteService } from '../../services/route.service';
 import { ChatboxPopupComponent } from './chatbox-popup.component';
+import { PanelDialogController } from '../../services/panel-dialog.service';
+import { DIALOG_REF, DialogLifecycle } from '../../services/dialog-lifecycle';
 
-@Component({
-  template: '<div>Dummy Dialog</div>',
-  standalone: true,
-})
-class DummyDialogComponent {}
+@Component({ template: 'Dialog' })
+class TestDialog implements DialogLifecycle {
+  readonly ref = inject(DIALOG_REF);
+  requestBack(): void { this.ref.close(); }
+}
 
-describe('ChatboxPopupComponent', () => {
-  let closeDlg: ReturnType<typeof vi.fn>;
-  const dlgList = signal<DlgInfo[]>([]);
+@Component({ template: 'Requires acknowledgement' })
+class BlockingDialog implements DialogLifecycle {
+  requestBack(): void { /* Explicitly ignore back. */ }
+}
 
-  beforeEach(() => {
-    closeDlg = vi.fn();
-    dlgList.set([]);
-
-    TestBed.configureTestingModule({
+describe('ChatboxPopupComponent owner dispatch', () => {
+  it('closes the mounted instance through its lifecycle', async () => {
+    await TestBed.configureTestingModule({
       imports: [ChatboxPopupComponent],
-      providers: [
-        provideZonelessChangeDetection(),
-        provideTransloco({
-          config: { availableLangs: ['en'], defaultLang: 'en' },
-          loader: InlineTranslocoLoader,
-        }),
-        {
-          provide: RouteService,
-          useValue: { dlgList, closeDlg },
-        },
-      ],
-    });
-  });
-
-  function createComponent(threadId = 10) {
+      providers: [PanelDialogController, provideTransloco({ config: { availableLangs: ['en'], defaultLang: 'en' }, loader: InlineTranslocoLoader })],
+    }).compileComponents();
+    const owner = TestBed.inject(PanelDialogController);
+    owner.open({ component: TestDialog, presentation: 'chatbox', desktopSize: 'standard', desktopHeight: 'content' });
     const fixture = TestBed.createComponent(ChatboxPopupComponent);
-    fixture.componentRef.setInput('threadId', threadId);
     fixture.detectChanges();
-    return fixture;
-  }
-
-  it('closes dialog on backdrop click when disableClose is false/absent', () => {
-    dlgList.set([
-      {
-        id: 1,
-        component: DummyDialogComponent,
-        presentation: 'chatbox',
-        desktopSize: 'standard',
-        desktopHeight: 'content',
-        scopeThreadId: 10,
-        disableClose: false,
-      },
-    ]);
-
-    const fixture = createComponent(10);
-    const element: HTMLElement = fixture.nativeElement;
-    const backdrop = element.querySelector<HTMLButtonElement>(
-      '.chatbox-popup__backdrop',
-    )!;
-    expect(backdrop).not.toBeNull();
-
-    backdrop.click();
-    expect(closeDlg).toHaveBeenCalledTimes(1);
+    fixture.nativeElement.querySelector('button').click();
+    expect(owner.dialogs()).toHaveLength(0);
   });
 
-  it('prevents backdrop close when topmost dialog has disableClose=true', () => {
-    dlgList.set([
-      {
-        id: 1,
-        component: DummyDialogComponent,
-        presentation: 'chatbox',
-        desktopSize: 'standard',
-        desktopHeight: 'content',
-        scopeThreadId: 10,
-        disableClose: true,
-      },
-    ]);
-
-    const fixture = createComponent(10);
-    const element: HTMLElement = fixture.nativeElement;
-    const backdrop = element.querySelector<HTMLButtonElement>(
-      '.chatbox-popup__backdrop',
-    )!;
-    expect(backdrop).not.toBeNull();
-    expect(backdrop.classList).toContain('chatbox-popup__backdrop--disabled');
-
-    backdrop.click();
-    expect(closeDlg).not.toHaveBeenCalled();
+  it('consumes back without closing a blocking dialog', async () => {
+    await TestBed.configureTestingModule({
+      imports: [ChatboxPopupComponent],
+      providers: [PanelDialogController, provideTransloco({ config: { availableLangs: ['en'], defaultLang: 'en' }, loader: InlineTranslocoLoader })],
+    }).compileComponents();
+    const owner = TestBed.inject(PanelDialogController);
+    owner.open({ component: BlockingDialog, presentation: 'chatbox', desktopSize: 'standard', desktopHeight: 'content' });
+    const fixture = TestBed.createComponent(ChatboxPopupComponent);
+    fixture.detectChanges();
+    expect(owner.handleBack()).toBe(true);
+    expect(owner.dialogs()).toHaveLength(1);
   });
 });

@@ -1,27 +1,30 @@
 import {
+  ChangeDetectionStrategy,
   Component,
-  signal,
   computed,
   effect,
   inject,
-  ChangeDetectionStrategy,
+  signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { TranslocoService, TranslocoPipe } from '@jsverse/transloco';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatProgressBarModule } from '@angular/material/progress-bar';
+import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { AuthBrandComponent } from '../../components/auth-brand/auth-brand.component';
 import { AuthToolbarComponent } from '../../components/auth-toolbar/auth-toolbar.component';
 import {
-  IconComponent,
   AppIconType,
+  IconComponent,
 } from '../../components/icon/icon.component';
-import { AuthService } from '../../services/auth.service';
-import { RouteService, RoutePage } from '../../services/route.service';
-import { translateBizResult } from '../../services/biz-code';
 import { AuthViewportDirective } from '../../directives/auth-viewport.directive';
+import {
+  AppNavigationService,
+  RoutePage,
+} from '../../services/app-navigation.service';
+import { AuthService } from '../../services/auth.service';
+import { translateBizResult } from '../../services/biz-code';
 
 /**
  * Forced set-own-password screen — reached proactively after any login (password / OTP / QR) whose session
@@ -54,7 +57,7 @@ export class SetPasswordPageComponent {
   protected readonly AppIcon = AppIconType;
   private readonly transloco = inject(TranslocoService);
   private readonly auth = inject(AuthService);
-  private readonly routeService = inject(RouteService);
+  private readonly routeService = inject(AppNavigationService);
 
   password = signal('');
   password2 = signal('');
@@ -66,8 +69,7 @@ export class SetPasswordPageComponent {
   isDisabled = computed(() => this.isSubmitting() || this.isPwdVld() === false);
 
   // The same grammar the backend enforces: 6-64 printable characters without spaces.
-  private readonly _passwordRegex =
-    /^[\x21-\x7E]{6,64}$/;
+  private readonly _passwordRegex = /^[\x21-\x7E]{6,64}$/;
 
   constructor() {
     // Re-validate the password on every keystroke → drive the submit button + the inline hint. The effect

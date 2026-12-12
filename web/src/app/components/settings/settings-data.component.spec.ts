@@ -1,31 +1,36 @@
 import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
-import { SettingsDataComponent } from './settings-data.component';
+import { DialogService } from '../../services/dialog.service';
 import { LocalDataManagementService } from '../../services/local-data-management.service';
-import { RouteService } from '../../services/route.service';
+import { SettingsDataComponent } from './settings-data.component';
+
 import { ToastService } from '../../services/toast.service';
 
 describe('SettingsDataComponent storage statistics', () => {
   it('refreshes statistics after confirmed cleanup and restores the button', async () => {
-    const stats = vi
-      .fn()
-      .mockResolvedValue({
-        messageCount: 0,
-        mediaBytes: 0,
-        avatarBytes: 128,
-        temporaryUploadBytes: 512,
-      });
+    const stats = vi.fn().mockResolvedValue({
+      messageCount: 0,
+      mediaBytes: 0,
+      avatarBytes: 128,
+      temporaryUploadBytes: 512,
+    });
     const clearChatCache = vi.fn().mockResolvedValue(undefined);
-    let confirm: ((value: import('../../services/route.service').ConfirmDialogResult) => void) | undefined;
+    let confirm:
+      | ((
+          value: import('../../services/dialog-contracts').ConfirmDialogResult,
+        ) => void)
+      | undefined;
     TestBed.configureTestingModule({
       providers: [
         {
-          provide: RouteService,
+          provide: DialogService,
           useValue: {
             popupDlg: (
               _type: unknown,
               _options: unknown,
-              callback: (value: import('../../services/route.service').ConfirmDialogResult) => void,
+              callback: (
+                value: import('../../services/dialog-contracts').ConfirmDialogResult,
+              ) => void,
             ) => {
               confirm = callback;
             },
@@ -59,7 +64,7 @@ describe('SettingsDataComponent storage statistics', () => {
   it('distinguishes loading, unavailable measurements and measured bytes', async () => {
     TestBed.configureTestingModule({
       providers: [
-        { provide: RouteService, useValue: {} },
+        { provide: DialogService, useValue: {} },
         { provide: ToastService, useValue: { warn: vi.fn() } },
         {
           provide: TranslocoService,

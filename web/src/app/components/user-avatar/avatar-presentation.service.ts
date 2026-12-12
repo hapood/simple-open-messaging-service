@@ -88,18 +88,6 @@ export class AvatarPresentationService {
   private readonly injector = inject(Injector);
   private readonly active = new Map<string, Observable<AvatarView>>();
 
-  /** A retiring painter can stop observing while retaining its current bytes.
-   * Only URLs owned by this service receive a lease; external/snapshot URLs
-   * remain owned by their original provider. Call while the view is still live. */
-  retainImage(view: Pick<AvatarView, 'imageUrl'>): () => void {
-    if (view.imageUrl) {
-      for (const [digest, entry] of images) {
-        if (entry.url === view.imageUrl) return retainImageEntry(digest, entry);
-      }
-    }
-    return () => {};
-  }
-
   resolve(source: AvatarSource): Observable<AvatarView> {
     // Forward resource selection belongs to its domain; it exposes no author identity.
     if (source.kind === 'forward') return of(initialAvatarView(source));

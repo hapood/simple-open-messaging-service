@@ -1,17 +1,20 @@
-import { Component, ChangeDetectionStrategy } from '@angular/core';
-import { TranslocoPipe } from '@jsverse/transloco';
+import { ChangeDetectionStrategy, Component } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
-import { RegisterComponent } from '../../components/register/register.component';
+import { TranslocoPipe } from '@jsverse/transloco';
 import { AuthBrandComponent } from '../../components/auth-brand/auth-brand.component';
 import { AuthToolbarComponent } from '../../components/auth-toolbar/auth-toolbar.component';
+import { BrandLogoComponent } from '../../components/brand-logo/brand-logo.component';
 import {
-  IconComponent,
   AppIconType,
+  IconComponent,
 } from '../../components/icon/icon.component';
-import { RouteService, RoutePage } from '../../services/route.service';
+import { RegisterComponent } from '../../components/register/register.component';
+import {
+  AppNavigationService,
+  RoutePage,
+} from '../../services/app-navigation.service';
 import { AuthService } from '../../services/auth.service';
 import { isTauri } from '../../services/runtime';
-import { BrandLogoComponent } from '../../components/brand-logo/brand-logo.component';
 import { ServerConfigDialogService } from '../../services/server-config-dialog.service';
 
 @Component({
@@ -37,7 +40,7 @@ export class RegisterPageComponent {
   protected readonly AppIcon = AppIconType;
 
   constructor(
-    private routeService: RouteService,
+    private routeService: AppNavigationService,
     private authService: AuthService,
     private serverConfigDialog: ServerConfigDialogService,
   ) {}

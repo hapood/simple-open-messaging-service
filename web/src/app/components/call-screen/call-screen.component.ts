@@ -55,7 +55,15 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
         [class.incoming]="snap().phase === 'incoming'"
         [class.controls-hidden]="!controlsVisible()"
         [class.pip]="inPip()"
-        (pointerdown)="onScreenTap()"
+        [class.float]="minimized()"
+        [class.voice-float]="floatVoice()"
+        [class.edge-left]="floatEdge() === 'left'"
+        [style.transform]="floatDragTransform()"
+        (pointerdown)="onScreenPointerDown($event)"
+        (pointermove)="onFloatPointerMove($event)"
+        (pointerup)="onFloatPointerUp($event)"
+        (pointercancel)="onFloatPointerUp($event)"
+        (click)="onFloatClick($event)"
         (mousemove)="onScreenMouseMove()"
       >
         <button
@@ -183,6 +191,21 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
             <div class="timer">{{ timer() }}</div>
           }
         </div>
+
+        @if (floatVoice() && snap().phase !== 'ended') {
+          <button
+            class="float-hangup"
+            type="button"
+            (pointerdown)="$event.stopPropagation()"
+            (click)="hangUp(); $event.stopPropagation()"
+            [attr.aria-label]="'call.end' | transloco"
+          >
+            <app-icon
+              [type]="AppIconType.PHONE_END"
+              [style]="actionIconSize"
+            ></app-icon>
+          </button>
+        }
 
         @if (!isVideo()) {
           <!-- AUDIO: centered peer avatar. VIDEO: hidden (the avatar would sit behind the full-bleed remote
@@ -473,8 +496,56 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
          PiP window is tiny, the chrome would be unreadable clutter; the remote video is the whole point. */
       .call-screen.pip .top-bar,
       .call-screen.pip .controls,
-      .call-screen.pip .self-view {
+      .call-screen.pip .self-view,
+      .call-screen.float .top-bar,
+      .call-screen.float .controls,
+      .call-screen.float .self-view,
+      .call-screen.float .minimize {
         display: none;
+      }
+      .call-screen.float {
+        inset: auto;
+        right: 16px;
+        bottom: calc(var(--soms-bottom-occupation, 72px) + 16px);
+        touch-action: none;
+        width: 120px;
+        height: 160px;
+        padding: 0;
+        gap: 0;
+        border-radius: 12px;
+        overflow: hidden;
+        cursor: pointer;
+        pointer-events: auto;
+      }
+      .call-screen.float.edge-left {
+        right: auto;
+        left: 16px;
+      }
+      .call-screen.float.voice-float {
+        width: 96px;
+        height: 96px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .call-screen.float.voice-float .avatar {
+        width: 64px;
+        height: 64px;
+      }
+      .float-hangup {
+        position: absolute;
+        right: 8px;
+        bottom: 8px;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        border: 0;
+        border-radius: 16px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--app-danger, #c62828);
+        color: #fff;
       }
       .self-view {
         position: absolute;
@@ -772,6 +843,7 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
   ],
 })
 export class CallScreenComponent implements OnDestroy {
+  private readonly elementRef = inject<ElementRef<HTMLElement>>(ElementRef);
   readonly events = inject(CallEventService);
   readonly adapter = inject(CallAdapterService);
   private readonly transloco = inject(TranslocoService);
@@ -851,7 +923,7 @@ export class CallScreenComponent implements OnDestroy {
     // Auto-hide the chrome in a steady connected VIDEO call (immersive viewing); reveal it for every other
     //  phase (so ringing / connecting / reconnecting keep the controls reachable). Re-arms on each phase change.
     effect(() => {
-      if (this.presentation.minimized()) {
+      if (this.presentation.minimized() && !this.isVideo()) {
         this.adapter.setVideoRect(null, null);
         this.adapter.setVideoElements(null, null);
       } else if (this.isVideo()) {
@@ -1032,9 +1104,14 @@ export class CallScreenComponent implements OnDestroy {
       this.remoteVideo()?.nativeElement ?? null,
       this.selfVideo()?.nativeElement ?? null,
     );
-    const remote = { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
+    const float = this.floatVideo();
+    const screen = this.elementRef.nativeElement.querySelector('.call-screen');
+    const remote =
+      float && screen instanceof HTMLElement
+        ? this.rectOf(screen)
+        : { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
     // In PiP only the remote video shows (the self PiP is hidden) → pass self=null so native detaches it.
-    if (this.inPip()) {
+    if (this.inPip() || float) {
       this.adapter.setVideoRect(JSON.stringify(remote), null);
       return;
     }
@@ -1147,9 +1224,74 @@ export class CallScreenComponent implements OnDestroy {
 
   /** Any pointer down on the call screen reveals the controls + re-arms the auto-hide. The self-PiP is
    *  excluded (its pointerdown stops propagation — it swaps video, not chrome). */
+  readonly floatEdge = signal<'left' | 'right'>('right');
+  private readonly floatOffset = signal<{ x: number; y: number } | null>(null);
+  readonly floatDragTransform = computed(() => {
+    const offset = this.floatOffset();
+    return offset ? `translate(${offset.x}px, ${offset.y}px)` : 'none';
+  });
+  private floatOrigin?: { x: number; y: number; px: number; py: number };
+  private suppressFloatClick = false;
+
+  onScreenPointerDown(event: PointerEvent): void {
+    if (!this.minimized()) {
+      this.revealControls();
+      return;
+    }
+    if (!(event.currentTarget instanceof HTMLElement)) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const offset = this.floatOffset() ?? { x: 0, y: 0 };
+    this.floatOrigin = {
+      x: offset.x,
+      y: offset.y,
+      px: event.clientX,
+      py: event.clientY,
+    };
+    this.suppressFloatClick = false;
+  }
+
+  onFloatPointerMove(event: PointerEvent): void {
+    const origin = this.floatOrigin;
+    if (!origin) return;
+    const x = origin.x + event.clientX - origin.px;
+    const y = origin.y + event.clientY - origin.py;
+    if (Math.abs(x) > 4 || Math.abs(y) > 4) this.suppressFloatClick = true;
+    this.floatOffset.set({ x, y });
+  }
+
+  onFloatPointerUp(event: PointerEvent): void {
+    if (!this.floatOrigin) return;
+    this.floatOrigin = undefined;
+    this.floatOffset.set(null);
+    if (!this.suppressFloatClick) return;
+    const screen = event.currentTarget;
+    const center =
+      screen instanceof HTMLElement
+        ? screen.getBoundingClientRect().left +
+          screen.getBoundingClientRect().width / 2
+        : event.clientX;
+    this.floatEdge.set(center < window.innerWidth / 2 ? 'left' : 'right');
+    if (this.floatVideo()) requestAnimationFrame(() => this.reportVideoRects());
+  }
+
+  onFloatClick(event: Event): void {
+    if (!this.minimized()) return;
+    if (this.suppressFloatClick) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.suppressFloatClick = false;
+      return;
+    }
+    this.presentation.restore();
+  }
+
   onScreenTap(): void {
     this.revealControls();
   }
+
+  readonly minimized = computed(() => this.presentation.minimized());
+  readonly floatVoice = computed(() => this.minimized() && !this.isVideo());
+  readonly floatVideo = computed(() => this.minimized() && this.isVideo());
 
   /** Desktop pointer activity keeps the video controls visible. Every mouse movement restarts the inactivity
    *  countdown; touch movement is intentionally excluded so a finger drag does not keep the chrome open. */

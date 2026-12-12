@@ -1,4 +1,4 @@
-import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal, type Signal } from '@angular/core';
 import { WebdbService } from './webdb.service';
 import { BrowserSendFiles } from './browser-send-files.service';
 import { isTauri } from './runtime';
@@ -98,6 +98,15 @@ export class ThreadSendOutbox {
 
   forThread(threadId: number): readonly SendingTask[] {
     return this.tasks().filter(row => row.task.threadId === threadId);
+  }
+
+  /** Create once per consumer/binding. No per-view queue or retained subscriber map.
+   * Disposing a view never cancels durable sends; account lifetime owns isolation. */
+  selectThread(threadId: number): Signal<readonly SendingTask[]> {
+    return computed(() => this.forThread(threadId), {
+      equal: (previous, next) => previous.length === next.length &&
+        previous.every((task, index) => task === next[index]),
+    });
   }
 
   get(clientMessageId: string): SendingTask | undefined {
@@ -267,17 +276,10 @@ export class ThreadSendOutbox {
     return cleanup.promise;
   }
 
-  /** Preview text and sequence must come from the same committed projection. */
-  acknowledgePreview(threadId: number, seq: number): void {
-    this.publications.update(previous => {
-      const next = new Map(previous);
-      for (const [id, receipt] of previous) {
-        if (receipt.threadId === threadId && receipt.seq <= seq && !this.projection().has(id))
-          next.delete(id);
-      }
-      return next.size === previous.size ? previous : next;
-    });
-  }
+  // TODO: Replace retained presentation receipts with lossless publication events.
+  // Consumers own display convergence; no preview acknowledgement may retire facts
+  // for other consumers. Preserve terminal guards until durable cleanup succeeds,
+  // then release receipt bookkeeping independently of any rendered conversation.
 
   /** Canonical server messages can confirm multiple parts represented by one gallery row. */
   async confirm(threadId: number, clientMessageIds: readonly string[]): Promise<void> {

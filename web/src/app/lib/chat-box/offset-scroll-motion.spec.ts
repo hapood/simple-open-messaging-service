@@ -36,6 +36,36 @@ describe('OffsetScrollMotion', () => {
     expect(frames.size).toBe(0);
   }
 
+  it('increases braking when the live edge moves inside the stopping distance', () => {
+    const state = create();
+    state.bounds.min = 0;
+    state.bounds.max = 2000;
+    state.motion.setTarget(1500);
+    for (let i = 0; i < 10; i++) frame();
+    const speed = state.motion.currentVelocity;
+    expect(speed).toBeGreaterThan(0);
+    const edge = state.offset + 20;
+    state.bounds.max = edge;
+    frame();
+    expect(state.offset).toBeLessThanOrEqual(edge);
+    expect(state.motion.currentVelocity).toBeLessThan(speed);
+    flush();
+    expect(state.offset).toBe(edge);
+    expect(state.onFinish).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers overscroll without snapping its initial coordinate', () => {
+    const state = create(150);
+    state.bounds.min = 0;
+    state.bounds.max = 100;
+    state.motion.setTarget(100);
+    expect(state.offset).toBe(150);
+    frame();
+    expect(state.offset).toBeGreaterThan(100);
+    flush();
+    expect(state.offset).toBe(100);
+  });
+
   function create(initial = 0) {
     let offset = initial;
     const setOffset = vi.fn((value: number) => {
@@ -44,12 +74,15 @@ describe('OffsetScrollMotion', () => {
     });
     const getOffset = vi.fn(() => offset);
     const onFinish = vi.fn();
+    const bounds = { min: -Number.MAX_VALUE, max: Number.MAX_VALUE };
     const motion = new OffsetScrollMotion({
+      getBounds: () => bounds,
       getOffset,
       setOffset,
       onFinish,
     });
     return {
+      bounds,
       motion,
       getOffset,
       setOffset,

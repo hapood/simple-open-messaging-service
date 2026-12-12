@@ -12,7 +12,7 @@ describe('GroupInfoComponent dissolution acknowledgement', () => {
     const applyThreadMeta = vi.fn();
     const applyGroupUpdate = vi.fn();
     const refreshAfterMutation = vi.fn().mockResolvedValue(undefined);
-    const closeAside = vi.fn();
+    const closeDialog = vi.fn();
     Object.assign(component, {
       groupId: () => 42,
       isOwner: () => true,
@@ -29,10 +29,10 @@ describe('GroupInfoComponent dissolution acknowledgement', () => {
         refreshAfterMutation,
         load: vi.fn(),
       },
-      nav: { closeAside },
+      dialogRef: { close: closeDialog },
     });
     await component['dissolve']();
-    expect(closeAside).toHaveBeenCalledOnce();
+    expect(closeDialog).toHaveBeenCalledOnce();
     expect(refreshAfterMutation).toHaveBeenCalledOnce();
     expect(applyThreadMeta).not.toHaveBeenCalled();
     expect(applyGroupUpdate).not.toHaveBeenCalled();

@@ -1,6 +1,3 @@
-@if (showDate()) {
-  <app-msg-date-row [ms]="data().createdAtMs" />
-}
 
 <div
   class="msg-row msg-{{ side() }}{{ showAvatar() ? ' msg-has-avatar' : '' }}{{
@@ -94,6 +91,7 @@
             @for (c of cells(); track c.media?.msgId ?? $index) {
               <app-album-media-cell
                 [class.msg-media-cell--enter]="enteringIds().has(c.media.msgId)"
+                [class.msg-media-cell--selected]="selectionMode() && entry().selections.has(c.media.msgId)"
                 [media]="c.media"
                 [rect]="c.rect"
                 [audioPlayback]="true"

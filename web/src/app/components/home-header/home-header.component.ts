@@ -1,22 +1,23 @@
-import { DownloadButtonComponent } from '../download-detail-dialog/download-button.component';
+import { OverlayModule } from '@angular/cdk/overlay';
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   inject,
   input,
   signal,
-  ChangeDetectionStrategy,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { OverlayModule } from '@angular/cdk/overlay';
-import { AppIconType, IconComponent } from '../icon/icon.component';
+import { PopupType } from '../../services/dialog-contracts';
+import { DialogService } from '../../services/dialog.service';
+import { ThemeService } from '../../services/theme.service';
+import { UserService } from '../../services/user.service';
 import {
   ChatActionMenuComponent,
   type ChatMenuEntry,
 } from '../chat-action-menu/chat-action-menu.component';
-import { RouteService, PopupType } from '../../services/route.service';
-import { UserService } from '../../services/user.service';
-import { ThemeService } from '../../services/theme.service';
+import { DownloadButtonComponent } from '../download-detail-dialog/download-button.component';
+import { AppIconType, IconComponent } from '../icon/icon.component';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType } from '../user-avatar/model';
 
@@ -39,7 +40,7 @@ export class HomeHeaderComponent {
   readonly AppIconType = AppIconType;
   readonly UserAvatarType = UserAvatarType;
   readonly onThreadListChanged = input<(() => void) | undefined>(undefined);
-  private readonly routeService = inject(RouteService);
+  private readonly routeService = inject(DialogService);
   private readonly userService = inject(UserService);
   private readonly themeService = inject(ThemeService);
   readonly friendReqBadge = this.userService.friendReqBadge;

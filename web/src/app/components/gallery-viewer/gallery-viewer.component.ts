@@ -22,7 +22,7 @@ import { firstValueFrom } from 'rxjs';
 import { MsgService } from '../../services/message.service';
 import { mediaSource } from '../message-cards/media-source';
 import { FileIconComponent } from '../message-cards/file-icon.component';
-import { MessageRepository } from '../../services/message-repository.service';
+import { WebdbService } from '../../services/webdb.service';
 import {
   MediaFileProgressService,
   type MediaFileProgress,
@@ -191,7 +191,7 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
 
   private readonly messageApi = inject(MsgService);
   private readonly fileProgress = inject(MediaFileProgressService);
-  private readonly messages = inject(MessageRepository);
+  private readonly database = inject(WebdbService);
   private readonly i18n = inject(TranslocoService);
   private readonly downloadService = inject(DownloadService);
   private readonly toast = inject(ToastService);
@@ -237,7 +237,7 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
       if (!media) return;
       // Timeline deletion coordinates are independent of download authorization.
       const threadId = this.threadId();
-      const deletion = this.messages.deletedLive$.subscribe((event) => {
+      const deletion = this.database.tombstoneCommitted$.subscribe((event) => {
         if (event.threadId !== threadId) return;
         if (event.deletions.some((item) => item.seq === media.msgId))
           this.close.emit();

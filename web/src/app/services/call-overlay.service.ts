@@ -4,6 +4,7 @@ import { ComponentPortal } from '@angular/cdk/portal';
 import { CallEventService } from './call-event.service';
 import { CallScreenComponent } from '../components/call-screen/call-screen.component';
 import { CallPresentationService } from './call-presentation.service';
+import { isAndroidNative } from './runtime';
 
 /**
  * Mounts the {@link CallScreenComponent} as a fullscreen BODY-LEVEL CDK overlay (a sibling of `<app-root>`,
@@ -37,18 +38,32 @@ export class CallOverlayService {
   private ref: OverlayRef | null = null;
 
   constructor() {
+    window.__SOMS_CALL_FLOAT__ = (action) => {
+      if (action === 'restore') this.presentation.restore();
+    };
     // Re-evaluated on every callState change. effect() needs an injection context; the service ctor provides
     // one (providedIn: 'root' → constructed lazily on first inject, here eagerly from AppComponent).
     effect(() => {
       const state = this.events.callState();
       const active = state.phase !== 'idle';
       const minimized = this.presentation.minimized();
-      const video = active && !minimized && state.callType === 'VIDEO';
-      // The transparency treatment is VIDEO-only — an AUDIO call keeps the opaque dark .call-screen bg.
-      document.documentElement.classList.toggle('in-video-call', video);
-      const fullscreen = active && !minimized;
-      if (fullscreen && !this.ref) this.open();
-      else if (!fullscreen && this.ref) this.close();
+      const video = state.callType === 'VIDEO';
+      const nativeVoice = isAndroidNative() && !video;
+      const pip = active && minimized && !nativeVoice;
+      // Fullscreen video clears the app so the native surface can show through. The in-app
+      // window stays opaque around a small transparent hole, so that class stays off.
+      document.documentElement.classList.toggle(
+        'in-video-call',
+        active && !minimized && video,
+      );
+      const webShown = active && (!minimized || !nativeVoice);
+      if (webShown && !this.ref) this.open();
+      else if (!webShown && this.ref) this.close();
+      this.ref?.overlayElement.classList.toggle('call-pane-pip', pip);
+      this.ref?.overlayElement.classList.toggle('call-pane-voice', pip && !video);
+      if (isAndroidNative()) {
+        window.SomsCall!.setInAppFloat?.(active && minimized && !video, false);
+      }
       if (!active) this.presentation.restore();
     });
   }

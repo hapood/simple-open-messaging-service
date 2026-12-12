@@ -25,7 +25,10 @@ export function serializeEditorBlocks(blocks: EditorJsonNode[]): string {
   return blocks.map((block) => serializeInline(block.content ?? [])).join('\n');
 }
 
-/** Convert Android EditText UTF-16 ranges into canonical Message.content. */
+/** Convert Android EditText UTF-16 ranges into canonical Message.content.
+ * TODO: Move native conversion to Rust and migrate the event producer/consumer
+ * atomically before removing this function. Browser Tiptap serialization remains
+ * browser-owned; preserve identical escaping and mention entity semantics. */
 export function serializeNativeComposerText(
   text: string,
   ranges: readonly NativeMentionRange[],

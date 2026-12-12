@@ -15,11 +15,11 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { takeUntil, timeout } from 'rxjs';
+import { AuthService } from '../../services/auth.service';
+import { sessionClient } from '../../services/runtime';
+import { ServerConfigDialogService } from '../../services/server-config-dialog.service';
 import { AppIconType, IconComponent } from '../icon/icon.component';
 import { QrCodeComponent } from '../qr-code/qr-code.component';
-import { AuthService } from '../../services/auth.service';
-import { ServerConfigDialogService } from '../../services/server-config-dialog.service';
-import { sessionClient } from '../../services/runtime';
 
 type QrView = 'loading' | 'pending' | 'scanned' | 'error';
 

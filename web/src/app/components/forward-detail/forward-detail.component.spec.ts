@@ -1,4 +1,7 @@
 import { signal } from '@angular/core';
+import { ScrollerResource } from '../../lib/chat-box/scroller-resource';
+import type { ChatBoxScroller } from '../../lib/chat-box/chat-box-scroller';
+import type { ChatItemData } from '../message-cards/chat-item';
 import { ForwardDetailComponent } from './forward-detail.component';
 import type {
   ForwardManifestMessage,
@@ -29,7 +32,9 @@ describe('forward snapshot window ownership', () => {
           }),
       ),
     };
-    Object.assign(component, { scroller: kernel, snapshotItems: [] });
+    const scrollerResource = new ScrollerResource<ChatItemData>();
+    scrollerResource.install({ ...kernel, setActive: vi.fn() } as unknown as ChatBoxScroller<ChatItemData>, true);
+    Object.assign(component, { scrollerResource, snapshotItems: [] });
     return { component, kernel, pending };
   }
 

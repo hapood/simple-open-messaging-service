@@ -13,8 +13,10 @@ const browserClock: OverlayFrameClock = {
 };
 
 /** One presentation owner: no layout reads or framework updates on animation frames.
- * Progress is normalized, so reversal starts at the last painted position even after resize.
- * Layout changes are commands to snap, never animated navigation commands. */
+ * Whether to slide or show the resting frame is decided when a transition starts.
+ * A later layout change does not cancel that slide. Message-scroll motion is outside
+ * this owner and still stops on resize, so a running slide releases the reflow freeze
+ * when the mode changes and lets that cancellation through. */
 export class CompactOverlayMotion {
   private mode?: LayoutMode;
   private target = false;
@@ -22,7 +24,10 @@ export class CompactOverlayMotion {
   private frame?: number;
   private generation = 0;
   private moving = false;
+  private frozen = false;
   private disposed = false;
+  /** Resting open state to apply if the mode leaves compact before the slide ends. */
+  private restOpen?: boolean;
 
   constructor(
     private readonly paint: (progress: number, compact: boolean) => void,
@@ -36,8 +41,24 @@ export class CompactOverlayMotion {
     if (this.disposed) return;
     const changedMode = this.mode !== mode;
     this.mode = mode;
+    if (this.moving && !reducedMotion && !changedMode) {
+      this.restOpen = undefined;
+      if (open === this.target) {
+        this.paint(this.progress, true);
+        return;
+      }
+      this.target = open;
+      this.move(open ? 1 : 0);
+      return;
+    }
+    if (this.moving && changedMode && !reducedMotion) {
+      this.release();
+      this.restOpen = open;
+      return;
+    }
     if (changedMode || mode !== 'compact' || reducedMotion) {
       this.target = open;
+      this.restOpen = undefined;
       this.cancel();
       this.progress = open ? 1 : 0;
       this.paint(this.progress, mode === 'compact');
@@ -86,7 +107,7 @@ export class CompactOverlayMotion {
     // A reversal travels only the remaining distance, without resetting to an endpoint.
     const duration = (to === 1 ? 300 : 200) * Math.abs(to - from);
     this.moving = true;
-    this.freeze();
+    this.hold();
     this.visible(true);
     const tick: FrameRequestCallback = (now) => {
       if (generation !== this.generation || this.disposed) return;
@@ -101,9 +122,18 @@ export class CompactOverlayMotion {
       }
       this.frame = undefined;
       this.moving = false;
-      this.thaw();
-      // Hide first, release retained presentation only after the endpoint was painted.
-      this.visible(to > 0);
+      this.release();
+      const restOpen = this.restOpen;
+      this.restOpen = undefined;
+      if (this.mode !== 'compact' && restOpen !== undefined) {
+        this.target = restOpen;
+        this.progress = restOpen ? 1 : 0;
+        this.paint(this.progress, false);
+        this.visible(false);
+      } else {
+        this.paint(this.progress, true);
+        this.visible(to > 0);
+      }
       onHidden?.();
     };
     this.frame = this.clock.request(tick);
@@ -113,10 +143,21 @@ export class CompactOverlayMotion {
     this.generation++;
     if (this.frame !== undefined) this.clock.cancel(this.frame);
     this.frame = undefined;
-    if (this.moving) {
-      this.moving = false;
-      this.thaw();
-    }
+    this.moving = false;
+    this.restOpen = undefined;
+    this.release();
+  }
+
+  private hold(): void {
+    if (this.frozen) return;
+    this.frozen = true;
+    this.freeze();
+  }
+
+  private release(): void {
+    if (!this.frozen) return;
+    this.frozen = false;
+    this.thaw();
   }
 }
 

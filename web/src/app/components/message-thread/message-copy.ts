@@ -1,4 +1,6 @@
-import type { ChatMsgData, TextMessageItem } from '../message-cards/chat-item';
+import type { Message } from '../../services/model';
+import { toDisplayText } from '../../lib/message-entity';
+import { requireTextMessageContent } from '../../../../../shared/text-message-content';
 import { formatDuration } from '../message-cards/file-meta.util';
 import { parseForwardCard } from '../message-cards/forward-row/forward-card';
 
@@ -11,142 +13,96 @@ export interface MessageCopyLabels {
   forward: string;
 }
 
-/** Media and file cards only have descriptive fallback text, so their context menu does not offer copy. */
-export function canCopyMessage(message: ChatMsgData): boolean {
-  return !['IMAGE', 'VIDEO', 'AUDIO', 'FILE', 'GALLERY'].includes(
-    message.contentType,
-  );
+/** Descriptive media fallbacks belong to transcripts, not single-message copy menus. */
+export function canCopyMessage(message: Message): boolean {
+  return !message.isDeleted && ![
+    'IMAGE', 'VIDEO', 'AUDIO', 'FILE', 'GALLERY',
+  ].includes(message.contentType);
 }
 
-/** Turn a rendered message into portable plain text without leaking storage URLs or wire JSON. */
-export function messageCopyBody(
-  message: ChatMsgData,
-  labels: MessageCopyLabels,
-): string {
+/** Pure raw-content conversion. Never copy wire JSON, storage URLs or rendered HTML. */
+export function messageCopyBody(message: Message, labels: MessageCopyLabels): string {
+  if (message.isDeleted) return '';
   switch (message.contentType) {
     case 'PURE_TEXT':
-      return visibleMessageText(message);
-    case 'LINK':
-      return message.text.trim();
+      return toDisplayText(requireTextMessageContent(message.content).text).trim();
+    case 'LINK': {
+      const content = contentObject(message.content);
+      return [text(content['title']), text(content['description']), text(content['url'])]
+        .filter((value, index, values) => value && values.indexOf(value) === index)
+        .join('\n');
+    }
     case 'CONTACT_CARD': {
-      try {
-        const card = JSON.parse(message.text) as {
-          account?: unknown;
-          domain?: unknown;
-        };
-        return typeof card.account === 'string' &&
-          typeof card.domain === 'string'
-          ? `${card.account}@${card.domain}`
-          : '';
-      } catch {
-        return '';
-      }
+      const content = contentObject(message.content);
+      const account = text(content['account']);
+      const domain = text(content['domain']);
+      return account && domain ? `${account}@${domain}` : '';
     }
     case 'FILE':
-      return joinLabel(labels.file, message.file?.name);
+      return joinLabel(labels.file, text(contentObject(message.content)['name']));
     case 'IMAGE':
+      return joinLabel(labels.photo, text(contentObject(message.content)['name']));
     case 'VIDEO':
+      return joinLabel(labels.video, text(contentObject(message.content)['name']));
     case 'AUDIO': {
-      const media = message.images?.[0];
-      const label =
-        message.contentType === 'IMAGE'
-          ? labels.photo
-          : message.contentType === 'VIDEO'
-            ? labels.video
-            : labels.voice;
-      const detail =
-        media?.kind === 'audio'
-          ? formatDuration(media.duration)
-          : media?.name ?? undefined;
-      return joinLabel(label, detail);
+      const duration = contentObject(message.content)['duration'];
+      return joinLabel(labels.voice,
+        typeof duration === 'number' && Number.isFinite(duration) && duration >= 0
+          ? formatDuration(duration) : '');
     }
-    case 'GALLERY':
-      return `${labels.photo} × ${message.images?.length ?? 0}`;
+    case 'GALLERY': {
+      const items = contentObject(message.content)['items'];
+      return Array.isArray(items) ? `${labels.photo} × ${items.length}` : labels.photo;
+    }
     case 'SYSTEM':
       return '[System message]';
     case 'FORWARD': {
-      const card = parseForwardCard(message.text);
-      return joinLabel(
-        labels.forward,
-        card ? String(card.messageCount) : undefined,
-      );
+      const card = parseForwardCard(message.content);
+      return joinLabel(labels.forward, card ? String(card.messageCount) : '');
     }
+    default:
+      return '';
   }
 }
 
-/** Build a chronological transcript suitable for pasting outside the application. */
+/** Caller owns querying, tomb filtering and name resolution. No display-message cache. */
 export function selectedMessagesCopyText(
-  messages: readonly ChatMsgData[],
+  messages: readonly Message[],
   labels: MessageCopyLabels,
+  senderName: (message: Message) => string,
 ): string {
+  const threadId = messages[0]?.threadId;
+  if (messages.some((message) => message.threadId !== threadId))
+    throw new Error('Copy selection must belong to one thread');
   return messages
-    .slice()
-    .sort((a, b) => a.createdAtMs - b.createdAtMs)
-    .map(
-      (message) =>
-        `[${formatCopyTimestamp(message.createdAtMs)}] ${message.name}\n${messageCopyBody(message, labels)}`,
+    .filter((message) => !message.isDeleted)
+    .sort((a, b) => a.seq - b.seq)
+    .map((message) =>
+      `[${formatCopyTimestamp(message.createdAt)}] ${senderName(message)}\n${messageCopyBody(message, labels)}`,
     )
     .join('\n\n');
+}
+
+function contentObject(content: string): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(content);
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? value as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function joinLabel(label: string, detail: string): string {
+  return detail ? `${label} ${detail}` : label;
 }
 
 function formatCopyTimestamp(ms: number): string {
   const date = new Date(ms);
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function visibleMessageText(message: TextMessageItem): string {
-  if (message.textSegments?.length) {
-    return message.textSegments
-      .map((segment) => segment.text)
-      .join('')
-      .trim();
-  }
-  if (!message.rich) return message.text.trim();
-
-  const template = document.createElement('template');
-  template.innerHTML = message.text;
-  return nodeText(template.content)
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-function nodeText(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
-  if (!(node instanceof Element) && !(node instanceof DocumentFragment))
-    return '';
-
-  let result = '';
-  for (const child of Array.from(node.childNodes)) {
-    if (child instanceof HTMLBRElement) {
-      result += '\n';
-      continue;
-    }
-    const block =
-      child instanceof Element &&
-      [
-        'ADDRESS',
-        'BLOCKQUOTE',
-        'DIV',
-        'H1',
-        'H2',
-        'H3',
-        'H4',
-        'H5',
-        'H6',
-        'LI',
-        'P',
-        'PRE',
-      ].includes(child.tagName);
-    const text = nodeText(child);
-    if (block && result && !result.endsWith('\n')) result += '\n';
-    result += text;
-    if (block && !result.endsWith('\n')) result += '\n';
-  }
-  return result;
-}
-
-function joinLabel(label: string, detail?: string): string {
-  const value = detail?.trim();
-  return value ? `${label} ${value}` : label;
 }

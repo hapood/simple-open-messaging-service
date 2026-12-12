@@ -1,26 +1,29 @@
 import {
-  Component,
-  signal,
-  computed,
-  Output,
-  EventEmitter,
-  effect,
-  inject,
   ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  EventEmitter,
+  inject,
+  Output,
+  signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { TranslocoService, TranslocoPipe } from '@jsverse/transloco';
-import { translateBizResult } from '../../services/biz-code';
-import { UserService } from '../../services/user.service';
-import {
-  IconComponent,
-  AppIconType,
-} from '../../components/icon/icon.component';
-import { RouteService, RoutePage } from '../../services/route.service';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatProgressBarModule } from '@angular/material/progress-bar';
+import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
+import {
+  AppIconType,
+  IconComponent,
+} from '../../components/icon/icon.component';
+import {
+  AppNavigationService,
+  RoutePage,
+} from '../../services/app-navigation.service';
+import { translateBizResult } from '../../services/biz-code';
+import { UserService } from '../../services/user.service';
 
 @Component({
   selector: 'app-register',
@@ -72,7 +75,7 @@ export class RegisterComponent {
   private _passwordRegx: RegExp = /^[\x21-\x7E]{6,64}$/;
   constructor(
     private userService: UserService,
-    private routeService: RouteService,
+    private routeService: AppNavigationService,
   ) {
     effect(() => {
       const account = this.account();
@@ -132,25 +135,23 @@ export class RegisterComponent {
       return;
     }
     this.isReging.set(true);
-    this.userService
-      .register({ account, password })
-      .subscribe({
-        next: (res) => {
-          if (res.code === 0) {
-            this.onSuccess.emit({ account, password });
-            this.isReging.set(false);
-            this.isSuccess.set(true);
-          } else {
-            this.resp.set(translateBizResult(res, this.transloco));
-          }
+    this.userService.register({ account, password }).subscribe({
+      next: (res) => {
+        if (res.code === 0) {
+          this.onSuccess.emit({ account, password });
           this.isReging.set(false);
-        },
-        error: (err) => {
-          console.error(err);
-          this.resp.set(this.transloco.translate('auth.unknownError'));
-          this.isReging.set(false);
-        },
-      });
+          this.isSuccess.set(true);
+        } else {
+          this.resp.set(translateBizResult(res, this.transloco));
+        }
+        this.isReging.set(false);
+      },
+      error: (err) => {
+        console.error(err);
+        this.resp.set(this.transloco.translate('auth.unknownError'));
+        this.isReging.set(false);
+      },
+    });
   }
 
   jumpToLogin() {

@@ -1,3 +1,4 @@
+import { DIALOG_REF, DialogLifecycle } from '../../services/dialog-lifecycle';
 import {
   Component,
   computed,
@@ -72,7 +73,11 @@ const pageSlide = trigger('pageSlide', [
   changeDetection: ChangeDetectionStrategy.OnPush,
   animations: [pageSlide],
 })
-export class SettingsComponent {
+export class SettingsComponent implements DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void { this.goBack(); }
+
   readonly AppIconType = AppIconType;
 
   private readonly nav = inject(NavStateMachineService);
@@ -114,6 +119,10 @@ export class SettingsComponent {
   /** Back: pops one Settings drill level, or closes the page dialog at its root. Hardware-back follows
    * the same path through {@link NavStateMachineService.back}. */
   goBack(): void {
-    this.nav.back();
+    if (this.nav.settingsCategoryStack().length) {
+      this.nav.settingsCategoryStack.update(stack => stack.slice(0, -1));
+    } else {
+      this.dialogRef.close();
+    }
   }
 }

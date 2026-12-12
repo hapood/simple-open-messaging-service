@@ -1,7 +1,7 @@
 import {
   crossesExpandedLayout,
   nextConversationListWidth,
-  shouldCloseChatOnThreadSelect,
+  HomeShellComponent,
 } from './home-shell.component';
 
 describe('expanded conversation-list keyboard resizer', () => {
@@ -37,20 +37,19 @@ describe('adaptive top-section reconciliation', () => {
   });
 });
 
-describe('two-column thread selection', () => {
-  it('closes the chatbox on PC when the open thread is selected again', () => {
-    expect(shouldCloseChatOnThreadSelect('expanded', 42, 42)).toBe(true);
-  });
-
-  it('closes the chatbox on Pad when the open thread is selected again', () => {
-    expect(shouldCloseChatOnThreadSelect('medium', 42, 42)).toBe(true);
-  });
-
-  it('opens a different thread normally', () => {
-    expect(shouldCloseChatOnThreadSelect('expanded', 42, 7)).toBe(false);
-  });
-
-  it('keeps the existing behavior in the compact single-column layout', () => {
-    expect(shouldCloseChatOnThreadSelect('compact', 42, 42)).toBe(false);
+describe('thread selection', () => {
+  it('routes repeated selections through opening rather than closing', () => {
+    const opened: number[] = [];
+    const host = {
+      navState: {
+        workspaceTabMode: () => true,
+        pendingListIntent: { set: () => undefined },
+        openChat: (id: number) => opened.push(id),
+      },
+    };
+    const select = HomeShellComponent.prototype.openChat;
+    Reflect.apply(select, host, [{ threadId: 42, messageEndSeq: 100 }]);
+    Reflect.apply(select, host, [{ threadId: 42, messageEndSeq: 101 }]);
+    expect(opened).toEqual([42, 42]);
   });
 });

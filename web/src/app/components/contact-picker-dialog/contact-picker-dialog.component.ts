@@ -1,15 +1,16 @@
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import { ChangeDetectionStrategy,Component,inject } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { ConversationListService } from '../../services/conversation-list.service';
-import { displayThreadName, type ConversationItem } from '../../services/model';
-import { RouteService } from '../../services/route.service';
-import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
-import {
-  conversationAvatarAccount,
-  conversationAvatarNamespaceId,
-  conversationAvatarType,
-} from '../user-avatar/conversation-avatar.util';
+import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { displayThreadName,type ConversationItem } from '../../services/model';
+
 import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
+import {
+conversationAvatarAccount,
+conversationAvatarNamespaceId,
+conversationAvatarType,
+} from '../user-avatar/conversation-avatar.util';
+import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 
 @Component({
   selector: 'app-contact-picker-dialog',
@@ -19,9 +20,12 @@ import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
   styleUrl: './contact-picker-dialog.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class ContactPickerDialogComponent {
+export class ContactPickerDialogComponent implements DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void { this.dialogRef.close(); }
+
   private readonly conversations = inject(ConversationListService);
-  private readonly route = inject(RouteService);
   readonly items = this.conversations.items;
   readonly displayName = displayThreadName;
   readonly avatarType = conversationAvatarType;
@@ -34,7 +38,7 @@ export class ContactPickerDialogComponent {
    *  avatar) from the pinned target when the message is sent. Identity
    *  verification belongs to the add-friend flow, not this picker. */
   choose(item: ConversationItem): void {
-    this.route.closeDlg({
+    this.dialogRef.close({
       target: {
         account: item.account,
         namespaceId: item.publisherNamespaceId,

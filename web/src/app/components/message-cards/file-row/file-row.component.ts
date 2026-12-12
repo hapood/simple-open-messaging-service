@@ -2,14 +2,16 @@ import {
   Component,
   computed,
   input,
+  inject,
   output,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { fileMedia } from '../file-media';
 import { AlbumMediaCellComponent } from '../media-row/album-media-cell.component';
+import { MessageEntryDirective } from '../message-entry.directive';
+import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chat-box-scroller';
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { FileMessageItem } from '../chat-item';
-import { DateRowComponent } from '../date-row/date-row.component';
 import { QuoteBlockComponent } from '../quote-block/quote-block.component';
 import type { HistoryAnchor } from '../../../services/history-anchor';
 import { AvatarComponent } from '../../user-avatar/avatar.component';
@@ -30,10 +32,14 @@ import { formatBytes } from '../file-meta.util';
  */
 @Component({
   selector: 'app-msg-file-row',
+  host: { '[attr.data-render-id]': 'entry().renderId' },
   standalone: true,
+  hostDirectives: [{
+    directive: MessageEntryDirective,
+    inputs: ['tombs', 'bindingSignal'],
+  }],
   imports: [
     QuoteBlockComponent,
-    DateRowComponent,
     AvatarComponent,
     TranslocoPipe,
     AlbumMediaCellComponent,
@@ -43,12 +49,35 @@ import { formatBytes } from '../file-meta.util';
   styleUrl: './file-row.component.scss',
 })
 export class FileRowComponent {
+  readonly entry = input.required<MessageEntry>();
+  readonly selectionMode = input(false);
+  readonly selected = computed(() => this.entry().selections.has(this.data().msgId));
+  readonly entryChange = output<EntryChange>();
+  private readonly tombSubscription = inject(MessageEntryDirective);
+  private deleted = false;
+
+  constructor() {
+    // TODO: Preview-target tombs/updates replace previewData, not this outer message.
+    this.tombSubscription.tomb.subscribe((seqs) => {
+      const entry = this.entry();
+      if (this.deleted || !seqs.has(this.data().msgId)) return;
+      this.deleted = true;
+      // Child media/avatar resources remain owned by their Angular lifetimes.
+      this.entryChange.emit({ kind: 'remove', renderId: entry.renderId });
+    });
+  }
+
+  onOpenFile(): void {
+    if (this.tombSubscription.bindingSignal().aborted ||
+        this.deleted) return;
+    this.openFile.emit();
+  }
+
   readonly senderView = input<AvatarView>();
   readonly data = input.required<FileMessageItem>();
   readonly quoteJump = output<HistoryAnchor>();
   readonly isShowHead = input(false);
   readonly isGroupStart = input(false);
-  readonly showDate = input<boolean>(false);
 
   readonly sender = messageSenderPresentation(
     this.data,

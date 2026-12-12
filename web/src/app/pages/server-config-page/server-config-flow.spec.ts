@@ -1,9 +1,9 @@
 import { TestBed } from '@angular/core/testing';
-import { ServerConfigPageComponent } from './server-config-page.component';
-import { RouteService } from '../../services/route.service';
+import { AppBackDispatcherService } from '../../services/app-back-dispatcher.service';
+import { AppNavigationService } from '../../services/app-navigation.service';
 import { ConfigService } from '../../services/config.service';
 import { PushService } from '../../services/push.service';
-import { AppBackDispatcherService } from '../../services/app-back-dispatcher.service';
+import { ServerConfigPageComponent } from './server-config-page.component';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -52,7 +52,7 @@ describe('ServerConfigPage flow', () => {
     await TestBed.configureTestingModule({
       imports: [ServerConfigPageComponent],
       providers: [
-        { provide: RouteService, useValue: { redirect: vi.fn() } },
+        { provide: AppNavigationService, useValue: { redirect: vi.fn() } },
         { provide: ConfigService, useValue: { reload: vi.fn() } },
         { provide: PushService, useValue: { applyFirebaseConfig: vi.fn() } },
         {

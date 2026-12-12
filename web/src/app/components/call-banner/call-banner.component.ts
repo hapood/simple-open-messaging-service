@@ -3,6 +3,7 @@ import {
   Component,
   computed,
   inject,
+  signal,
 } from '@angular/core';
 import { TranslocoModule, TranslocoService } from '@jsverse/transloco';
 import { CallAdapterService } from '../../services/call-adapter';
@@ -19,11 +20,19 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
   imports: [IconComponent, TranslocoModule, DemandAvatarComponent],
   template: `
     @if (visible()) {
-      <div class="call-banner" role="status">
+      <div
+        class="call-banner"
+        role="status"
+        [style.transform]="dragTransform()"
+        (pointerdown)="onDragStart($event)"
+        (pointermove)="onDragMove($event)"
+        (pointerup)="onDragEnd($event)"
+        (pointercancel)="onDragEnd($event)"
+      >
         <button
           class="call-summary"
           type="button"
-          (click)="presentation.restore()"
+          (click)="restore($event)"
           [attr.aria-label]="'call.returnToCall' | transloco"
         >
           <span class="avatar">
@@ -87,19 +96,32 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
     `
       :host {
         display: block;
-        flex: 0 0 auto;
-        background: var(--app-surface);
+        position: fixed;
+        z-index: 40;
+        bottom: calc(var(--soms-bottom-occupation, 72px) + 16px);
+        width: max-content;
+        max-width: 240px;
+        pointer-events: none;
+      }
+      :host(.edge-left) {
+        left: 16px;
+      }
+      :host(.edge-right) {
+        right: 16px;
       }
       .call-banner {
-        min-height: 48px;
+        height: 48px;
         box-sizing: border-box;
         display: flex;
         align-items: center;
         gap: 6px;
-        padding: 4px 8px;
-        border-bottom: 1px solid var(--app-border);
+        padding: 0 8px;
+        border: 1px solid var(--app-border);
+        border-radius: 24px;
         color: var(--app-text);
-        background: color-mix(in srgb, var(--app-brand) 9%, var(--app-surface));
+        background: var(--app-surface);
+        box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+        pointer-events: auto;
       }
       .call-summary {
         min-width: 0;
@@ -156,6 +178,7 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
       }
     `,
   ],
+  host: { '[class.edge-left]': 'edge() === "left"', '[class.edge-right]': 'edge() !== "left"' },
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class CallBannerComponent {
@@ -176,11 +199,60 @@ export class CallBannerComponent {
   readonly peerName = this.peerView.name;
   readonly peerProfile = this.peerView.profile;
   readonly visible = computed(
-    () => this.presentation.minimized() && this.state().phase !== 'idle',
+    () =>
+      this.presentation.minimized() &&
+      this.state().phase !== 'idle' &&
+      this.state().callType !== 'VIDEO',
   );
   readonly AppIconType = AppIconType;
   readonly UserAvatarType = UserAvatarType;
   readonly iconSize = { width: '20px', height: '20px' };
+  readonly edge = signal<'left' | 'right'>('right');
+  private readonly drag = signal<{ x: number; y: number } | null>(null);
+  readonly dragTransform = computed(() => {
+    const drag = this.drag();
+    return drag ? `translate(${drag.x}px, ${drag.y}px)` : 'none';
+  });
+  private dragOrigin?: { pointerX: number; pointerY: number; x: number; y: number };
+  private suppressClick = false;
+
+  onDragStart(event: PointerEvent): void {
+    if (!(event.target instanceof Element) || event.target.closest('.action')) return;
+    event.currentTarget instanceof HTMLElement &&
+      event.currentTarget.setPointerCapture(event.pointerId);
+    this.dragOrigin = {
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      x: this.drag()?.x ?? 0,
+      y: this.drag()?.y ?? 0,
+    };
+  }
+
+  onDragMove(event: PointerEvent): void {
+    const origin = this.dragOrigin;
+    if (!origin) return;
+    const x = origin.x + event.clientX - origin.pointerX;
+    const y = origin.y + event.clientY - origin.pointerY;
+    if (Math.abs(x) > 4 || Math.abs(y) > 4) this.suppressClick = true;
+    this.drag.set({ x, y });
+  }
+
+  restore(event: Event): void {
+    if (!this.suppressClick) {
+      this.presentation.restore();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.suppressClick = false;
+  }
+
+  onDragEnd(event: PointerEvent): void {
+    if (!this.dragOrigin) return;
+    this.dragOrigin = undefined;
+    this.drag.set(null);
+    this.edge.set(event.clientX < window.innerWidth / 2 ? 'left' : 'right');
+  }
   readonly status = computed(() =>
     this.transloco.translate(`call.${this.state().phase}`),
   );

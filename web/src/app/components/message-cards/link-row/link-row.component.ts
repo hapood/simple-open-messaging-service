@@ -6,9 +6,10 @@ import {
   output,
   ChangeDetectionStrategy,
 } from '@angular/core';
+import { MessageEntryDirective } from '../message-entry.directive';
+import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chat-box-scroller';
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { LinkMessageItem } from '../chat-item';
-import { DateRowComponent } from '../date-row/date-row.component';
 import { QuoteBlockComponent } from '../quote-block/quote-block.component';
 import type { HistoryAnchor } from '../../../services/history-anchor';
 import { AvatarComponent } from '../../user-avatar/avatar.component';
@@ -42,11 +43,15 @@ interface LinkCard {
  */
 @Component({
   selector: 'app-msg-link-row',
+  host: { '[attr.data-render-id]': 'entry().renderId' },
   standalone: true,
+  hostDirectives: [{
+    directive: MessageEntryDirective,
+    inputs: ['tombs', 'bindingSignal'],
+  }],
   imports: [
     QuoteBlockComponent,
     AvatarComponent,
-    DateRowComponent,
     TranslocoPipe,
     LinkCardContentComponent,
   ],
@@ -55,6 +60,25 @@ interface LinkCard {
   styleUrl: './link-row.component.scss',
 })
 export class LinkRowComponent {
+  readonly entry = input.required<MessageEntry>();
+  readonly selectionMode = input(false);
+  readonly selected = computed(() => this.entry().selections.has(this.data().msgId));
+  readonly entryChange = output<EntryChange>();
+  private readonly tombSubscription = inject(MessageEntryDirective);
+  private deleted = false;
+
+  constructor() {
+    // TODO: Consume preview-target tombs/updates separately and report fresh previewData
+    // through replace; a preview tomb must never remove this referring message.
+    this.tombSubscription.tomb.subscribe((seqs) => {
+      const entry = this.entry();
+      if (this.deleted || !seqs.has(this.data().msgId)) return;
+      // Disable navigation while the host defers removal; no request is owned here.
+      this.deleted = true;
+      this.entryChange.emit({ kind: 'remove', renderId: entry.renderId });
+    });
+  }
+
   private readonly externalLinks = inject(ExternalLinkService);
   readonly senderView = input<AvatarView>();
   readonly data = input.required<LinkMessageItem>();
@@ -62,7 +86,6 @@ export class LinkRowComponent {
   readonly isShowHead = input(false);
   readonly isGroupStart = input(false);
   /** Whether a date-separator pill should render above this row (first message of its day). */
-  readonly showDate = input<boolean>(false);
 
   readonly sender = messageSenderPresentation(
     this.data,
@@ -97,6 +120,8 @@ export class LinkRowComponent {
 
   /** Attempt to open the shared target via the OS handler (Tauri) or browser. */
   async openUrl(): Promise<void> {
+    if (this.tombSubscription.bindingSignal().aborted ||
+        this.deleted) return;
     const url = this.link().url;
     if (!url) return;
     try {

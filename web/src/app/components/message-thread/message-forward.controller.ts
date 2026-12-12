@@ -1,101 +1,82 @@
-import { firstValueFrom } from 'rxjs';
 import { TranslocoService } from '@jsverse/transloco';
-import type { CbItem } from '../../lib/chat-box/chat-box-scroller';
+import { firstValueFrom } from 'rxjs';
 import { BusinessCode, translateBizResult } from '../../services/biz-code';
-import { PopupType, RouteService } from '../../services/route.service';
-import { ToastService } from '../../services/toast.service';
-import type { ChatMsgData } from '../message-cards/chat-item';
+import { PopupType } from '../../services/dialog-contracts';
+import { DialogService } from '../../services/dialog.service';
 import type { StandardResponse } from '../../services/model';
+import { ToastService } from '../../services/toast.service';
 import type { ForwardDialogResult } from '../forward-dialog/forward-dialog.component';
-import type { ForwardMessageItem } from '../forward-message-card/forward-message-card.component';
-import { MessageThreadAdapter } from './message-thread-adapter';
+import type { MsgService } from '../../services/message.service';
 
 /** Coordinates the forward dialog and fan-out requests independently of thread rendering. */
 export class MessageForwardController {
   constructor(
-    private readonly adapter: MessageThreadAdapter,
-    private readonly route: RouteService,
+    private readonly messages: MsgService,
+    private readonly route: DialogService,
     private readonly toast: ToastService,
     private readonly transloco: TranslocoService,
     private readonly newClientMessageId: () => string,
   ) {}
 
   open(
-    items: readonly CbItem<ChatMsgData>[],
+    selections: ReadonlyMap<number, boolean>,
     mode: 'DIRECT' | 'HISTORY',
     sourceThreadId: number,
     recordKind: 'group' | 'chat',
     onComplete: () => void,
   ): void {
-    const messages = items
-      .slice()
-      .sort((a, b) => a.data.createdAtMs - b.data.createdAtMs)
-      .map(
-        (item): ForwardMessageItem => ({
-          id: item.id,
-          name: item.data.name,
-          summary: this.summary(item.data),
-          original: item.data,
-        }),
-      );
+    // TODO: Forward UI queries raw targets through the source and generates its
+    // own summaries. Before sending, use its current tomb-filtered source coords,
+    // not this initial selection snapshot or preview object IDs. Wire that result
+    // contract together with the explicit-seq backend/source query capability.
+    // Forward submission must reject the whole request if any source seq no longer
+    // exists; never silently skip it or report partial success within one request.
+    // UI tomb filtering cannot replace authoritative backend validation at send time.
+    // Fan-out to separate destination requests remains a separate outcome boundary.
+    const seqs = [...selections.keys()].sort((a, b) => a - b);
+    if (!seqs.length) return;
+    const sourceMessages = seqs.map((seq) => ({ threadId: sourceThreadId, seq }));
     this.route.popupDlg(
       PopupType.FORWARD,
-      { messages, kind: mode === 'DIRECT' ? 'DIRECT_FORWARD' : 'HISTORY_FORWARD', recordKind },
+      {
+        sourceMessages,
+        kind: mode === 'DIRECT' ? 'DIRECT_FORWARD' : 'HISTORY_FORWARD',
+        recordKind,
+      },
       (result) => {
         if (result)
-          void this.send(result, sourceThreadId).then((completed) => {
+          void this.send(result, sourceThreadId, seqs).then((completed) => {
             if (completed) onComplete();
           });
       },
     );
   }
 
-  summary(message: ChatMsgData): string {
-    if (message.contentType === 'PURE_TEXT' || message.contentType === 'LINK')
-      return (
-        message.text.trim() || this.transloco.translate('forward.emptyMessage')
-      );
-    if (message.contentType === 'FILE')
-      return (
-        message.file?.name || this.transloco.translate('chat.preview.file')
-      );
-    const keys: Partial<Record<ChatMsgData['contentType'], string>> = {
-      IMAGE: 'chat.preview.photo',
-      VIDEO: 'chat.preview.video',
-      AUDIO: 'chat.preview.voice',
-      GALLERY: 'chat.fileGroup',
-    };
-    return this.transloco.translate(
-      keys[message.contentType] ?? 'forward.message',
-    );
-  }
-
   private async send(
     result: ForwardDialogResult,
     sourceThreadId: number,
+    seqs: readonly number[],
   ): Promise<boolean> {
     const outcomes = await Promise.all(
       result.threadIds.map(async (threadId) => {
         const batches =
           result.mode === 'DIRECT'
-            ? result.messages.map((message) => [message])
-            : [result.messages];
+            ? seqs.map((seq) => [seq])
+            : [seqs];
         const responses = [] as StandardResponse<unknown>[];
         let transportFailed = false;
         for (const batch of batches) {
           try {
             const response = await firstValueFrom(
-              this.adapter
-                .sendForward({
-                  threadId,
-                  sourceMessages: batch.map((message) => ({
-                    threadId: sourceThreadId,
-                    seq: message.id,
-                  })),
-                  mode: result.mode,
-                  clientMessageId: this.newClientMessageId(),
-                })
-,
+              this.messages.sendForward({
+                threadId,
+                sourceMessages: batch.map((seq) => ({
+                  threadId: sourceThreadId,
+                  seq,
+                })),
+                mode: result.mode,
+                clientMessageId: this.newClientMessageId(),
+              }),
             );
             responses.push(response);
           } catch {

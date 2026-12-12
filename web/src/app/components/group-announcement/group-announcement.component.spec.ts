@@ -1,20 +1,21 @@
 import { ComponentRef, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
 import { provideTransloco } from '@jsverse/transloco';
+import { of, throwError } from 'rxjs';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { ConversationListService } from '../../services/conversation-list.service';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
 import { GroupService } from '../../services/group.service';
-import { RouteService } from '../../services/route.service';
+
 import { GroupAnnouncementComponent } from './group-announcement.component';
 
 describe('GroupAnnouncementComponent', () => {
-  let closeDlg: ReturnType<typeof vi.fn>;
+  let closeDialog: ReturnType<typeof vi.fn>;
   let markAnnouncementRead: ReturnType<typeof vi.fn>;
   let markAnnouncementReadLocally: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    closeDlg = vi.fn();
+    closeDialog = vi.fn();
     markAnnouncementRead = vi
       .fn()
       .mockReturnValue(
@@ -30,7 +31,7 @@ describe('GroupAnnouncementComponent', () => {
           config: { availableLangs: ['en', 'zh-CN'], defaultLang: 'en' },
           loader: InlineTranslocoLoader,
         }),
-        { provide: RouteService, useValue: { closeDlg } },
+        { provide: DIALOG_REF, useValue: { close: closeDialog } },
         { provide: GroupService, useValue: { markAnnouncementRead } },
         {
           provide: ConversationListService,
@@ -61,7 +62,7 @@ describe('GroupAnnouncementComponent', () => {
     expect(times?.textContent).not.toContain('Published:');
   });
 
-  it('closes via route.closeDlg() when header back button is clicked', () => {
+  it('closes via its owner-bound dialog reference when header back button is clicked', () => {
     const ref = createComponent();
     const element: HTMLElement = ref.location.nativeElement;
 
@@ -69,10 +70,10 @@ describe('GroupAnnouncementComponent', () => {
       element.querySelector<HTMLButtonElement>('.page-header__back')!;
     backButton.click();
 
-    expect(closeDlg).toHaveBeenCalledTimes(1);
+    expect(closeDialog).toHaveBeenCalledTimes(1);
   });
 
-  it('closes via route.closeDlg() and marks read when confirm button is clicked', async () => {
+  it('closes via its owner-bound dialog reference and marks read when confirm button is clicked', async () => {
     const ref = createComponent();
     const element: HTMLElement = ref.location.nativeElement;
 
@@ -81,7 +82,7 @@ describe('GroupAnnouncementComponent', () => {
     )!;
     confirmButton.click();
 
-    expect(closeDlg).toHaveBeenCalledTimes(1);
+    expect(closeDialog).toHaveBeenCalledTimes(1);
   });
 
   it('displays retry button when acknowledgement fails', async () => {

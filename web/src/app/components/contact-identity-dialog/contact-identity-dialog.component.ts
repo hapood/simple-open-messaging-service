@@ -8,15 +8,17 @@ import {
   signal,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { RouteService, PopupType } from '../../services/route.service';
-import { NavStateMachineService } from '../../services/nav-state.service';
-import type { ProfileUserRef } from '../../services/model';
 import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
-import { UserService } from '../../services/user.service';
+import { PopupType } from '../../services/dialog-contracts';
+import { DIALOG_REF, DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogService } from '../../services/dialog.service';
 import { LocalDomainService } from '../../services/local-domain.service';
+import type { ProfileUserRef } from '../../services/model';
+import { NavStateMachineService } from '../../services/nav-state.service';
+import { UserService } from '../../services/user.service';
+import { DialogActionFooterComponent } from '../dialog-action-footer/dialog-action-footer.component';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType } from '../user-avatar/model';
-import { DialogActionFooterComponent } from '../dialog-action-footer/dialog-action-footer.component';
 
 export interface ContactIdentityDialogData {
   userId?: number;
@@ -48,16 +50,19 @@ export type RelationshipState =
   styleUrl: './contact-identity-dialog.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class ContactIdentityDialogComponent {
-  private readonly route = inject(RouteService);
+export class ContactIdentityDialogComponent implements DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void {
+    this.dialogRef.close();
+  }
+
+  private readonly route = inject(DialogService);
   private readonly nav = inject(NavStateMachineService);
   private readonly userService = inject(UserService);
   private readonly localDomain = inject(LocalDomainService);
   readonly identity = input.required<ContactIdentityDialogData>();
   readonly relationship = signal<RelationshipState | undefined>(undefined);
-  readonly optimisticFriendThreadId = signal<number | undefined>(undefined);
-  readonly joiningGroup = signal(false);
-  readonly groupJoinRequested = signal(false);
   readonly effectiveRelationship = computed(
     () =>
       this.relationship() ??
@@ -76,15 +81,13 @@ export class ContactIdentityDialogComponent {
     const identity = this.identity();
     if (this.isGroup())
       return identity.groupThreadId === undefined
-        ? this.groupJoinRequested()
-          ? 'friend.sentStatus'
-          : 'friend.joinGroup'
+        ? 'friend.joinGroup'
         : 'contactCard.enterGroup';
     switch (this.effectiveRelationship()) {
       case 'SELF':
         return null;
       case 'OUTGOING_PENDING':
-        return 'friend.sentStatus';
+        return 'friend.addAction';
       case 'INCOMING_PENDING':
         return 'friend.reviewRequest';
       case 'FRIEND':
@@ -94,30 +97,11 @@ export class ContactIdentityDialogComponent {
     }
   });
 
-  readonly actionDisabled = computed(
-    () =>
-      this.effectiveRelationship() === 'OUTGOING_PENDING' ||
-      this.groupJoinRequested() ||
-      this.joiningGroup() ||
-      (this.effectiveRelationship() === 'FRIEND' &&
-        this.identity().friendThreadId === undefined &&
-        this.optimisticFriendThreadId() === undefined),
-  );
-
   constructor() {
     effect(() => {
       const identity = this.identity();
-      if (this.isGroup()) {
-        if (identity.groupThreadId !== undefined) return;
-        void this.userService
-          .hasPendingGroupApplication({
-            account: identity.account,
-            namespaceId: identity.namespaceId,
-          })
-          .then((pending) => this.groupJoinRequested.set(pending))
-          .catch(() => undefined);
-        return;
-      }
+      // Group submission does not use an inbox scan as duplicate protection.
+      if (this.isGroup()) return;
       if (
         identity.relationship === 'SELF' ||
         identity.friendThreadId !== undefined
@@ -134,18 +118,23 @@ export class ContactIdentityDialogComponent {
   }
 
   cancel(): void {
-    this.route.closeDlg();
+    this.dialogRef.close();
   }
 
   act(): void {
-    if (this.actionDisabled()) return;
     const identity = this.identity();
     const threadId = this.isGroup()
       ? identity.groupThreadId
-      : (identity.friendThreadId ?? this.optimisticFriendThreadId());
+      : identity.friendThreadId;
     if (threadId !== undefined) {
-      this.route.closeDlg();
-      this.nav.openChat(threadId);
+      this.dialogRef.close();
+      this.nav.openChat(threadId, { intent: 'tab' });
+      return;
+    }
+    if (this.effectiveRelationship() === 'FRIEND') {
+      // TODO: Submit an open-conversation intent by account/namespace identity.
+      // Resolve the conversation in the navigation owner and show an error if not
+      // found; never pre-disable the button or fall back to a friend application.
       return;
     }
     if (this.isGroup()) {
@@ -153,13 +142,13 @@ export class ContactIdentityDialogComponent {
       return;
     }
     if (this.effectiveRelationship() === 'INCOMING_PENDING') {
-      this.route.closeDlg();
+      this.dialogRef.close();
       this.route.popupDlg(PopupType.FRIEND_REQUESTS, {
         initialTab: 'pending',
       });
       return;
     }
-    this.route.closeDlg();
+    this.dialogRef.close();
     this.route.popupDlg(PopupType.FRIEND_REQUESTS, {
       initialUser: {
         id: identity.namespaceId === 0 ? (identity.userId ?? 0) : 0,
@@ -176,7 +165,7 @@ export class ContactIdentityDialogComponent {
 
   private openGroupJoinRequest(identity: ContactIdentityDialogData): void {
     const open = (user: ProfileUserRef) => {
-      this.route.closeDlg();
+      this.dialogRef.close();
       this.route.popupDlg(PopupType.FRIEND_INVITE, { user, standalone: true });
     };
     const user: ProfileUserRef = {

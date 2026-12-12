@@ -93,6 +93,7 @@ export class QrScannerComponent implements OnInit, OnDestroy {
     // Register above ordinary app navigation while the native scan surface is alive.
     this.unregisterBack = this.appBack.register(() => {
       void this.cancelScan();
+      return true;
     });
     void this.start();
   }

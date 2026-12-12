@@ -1,79 +1,77 @@
-import { Injectable, inject } from '@angular/core';
-import { deleteDB } from 'idb';
 import { HttpClient, HttpContext } from '@angular/common/http';
-import {
-  EMPTY,
-  Observable,
-  defer,
-  firstValueFrom,
-  from,
-  mergeMap,
-  tap,
-  takeUntil,
-} from 'rxjs';
+import { Injectable, inject } from '@angular/core';
 import { TranslocoService } from '@jsverse/transloco';
-import { ServerConfigDialogService } from './server-config-dialog.service';
-import { apiPrefix } from './constants';
-import {
-  apiOrigin,
-  isTauri,
-  isAndroidNative,
-  tauriInvoke,
-  exitApplication,
-  sessionClient,
-  pickLoginOrigin,
-} from './runtime';
+import { deleteDB } from 'idb';
+import { EMPTY, Observable, defer, from, mergeMap, takeUntil, tap } from 'rxjs';
 import {
   REQUEST_SCOPE,
   RequestScope,
   SUPPRESS_HTTP_ERROR_TOAST,
 } from '../request-context';
+import { apiPrefix } from './constants';
 import { PushService } from './push.service';
-import { WebPushService } from './web-push.service';
-import { UserService } from './user.service';
+import {
+  exitApplication,
+  isAndroidNative,
+  isTauri,
+  pickLoginOrigin,
+  sessionClient,
+  tauriInvoke,
+} from './runtime';
+import { ServerConfigDialogService } from './server-config-dialog.service';
 import { ToastService } from './toast.service';
+import { UserService } from './user.service';
 import { CALL_SESSION_ENDING_EVENT } from './web-call.adapter';
+import { WebPushService } from './web-push.service';
 
-import { SessionStateService } from './session-state.service';
-import type { LogoutOutcome } from './session/logout-outcome';
-import { LogoutDecisionService } from './logout-decision.service';
 import { BROWSER_SESSION } from './browser-session.service';
+import { LogoutDecisionService } from './logout-decision.service';
 import { PreferenceStorage } from './preference-storage';
+import {
+  SessionLifecycleService,
+  type SessionWorkScope,
+} from './session-lifecycle.service';
+import { SessionStartupService } from './session-startup.service';
+import { SessionStateService } from './session-state.service';
 import { deleteBrowserSessionCache } from './session/browser-session-cache';
-import { DatabaseRestorationError } from './session/database-restoration-error';
 import { classifyDatabaseInitFailure } from './session/database-init-failure';
-import { SessionStore, parseSessionAccount, type SessionAccount } from './session/session-store';
+import { DatabaseRestorationError } from './session/database-restoration-error';
+import type { LogoutOutcome } from './session/logout-outcome';
 import {
   LOGOUT_REQUEST_AUTHORITY,
   LogoutRequestAuthority,
 } from './session/logout-request-authority';
-import { SessionStartupService } from './session-startup.service';
-import { sessionRequest } from './session/session-request';
 import {
   SessionSupersededError,
   isSessionSupersededError,
   parseLoginSessionId,
   type LoginSessionId,
 } from './session/session-identity';
+import { sessionRequest } from './session/session-request';
 import {
-  SessionLifecycleService,
-  type SessionWorkScope,
-} from './session-lifecycle.service';
+  SessionStore,
+  parseSessionAccount,
+  type SessionAccount,
+} from './session/session-store';
 
 /** On-screen duration (ms) for important auth notices (forced-logout / persist-failure) — longer than the
  *  default toast so a user looking away still catches why they're back at the sign-in screen. */
 const IMPORTANT_NOTICE_MS = 6000;
 
-import { clearSessionNotifications } from './notification-session';
 import {
   AppDataLifetime,
   RESTART_APP_DOCUMENT,
 } from './app-data-lifetime.service';
+import { clearSessionNotifications } from './notification-session';
 
 type LoginRes = {
   code: number;
   message: string;
-  data?: { session_token?: string; mustChangePassword?: boolean; account: SessionAccount };
+  data?: {
+    session_token?: string;
+    mustChangePassword?: boolean;
+    account: SessionAccount;
+  };
 };
 type LogoutRes = { code: number; message: string };
 type NativeAuthentication = Readonly<{
@@ -325,7 +323,11 @@ export class AuthService {
               // Await activation so Rust's ProxyState.token is populated BEFORE this observable emits — the
               // caller's post-login navigation then issues its first authenticated request with the Bearer
               // already in place (closes the login race; no JS-side token needed on the wire).
-              await this.activateSession(res.data.session_token, context, parseSessionAccount(res.data.account));
+              await this.activateSession(
+                res.data.session_token,
+                context,
+                parseSessionAccount(res.data.account),
+              );
             }
             return res;
           }),
@@ -358,7 +360,11 @@ export class AuthService {
         .pipe(
           mergeMap(async (res) => {
             if (res.code === 0 && res.data?.session_token) {
-              await this.activateSession(res.data.session_token, context, parseSessionAccount(res.data.account));
+              await this.activateSession(
+                res.data.session_token,
+                context,
+                parseSessionAccount(res.data.account),
+              );
             }
             return res;
           }),
@@ -428,7 +434,11 @@ export class AuthService {
         .pipe(
           mergeMap(async (res) => {
             if (res.code === 0 && res.data?.session_token) {
-              await this.activateSession(res.data.session_token, context, parseSessionAccount(res.data.account));
+              await this.activateSession(
+                res.data.session_token,
+                context,
+                parseSessionAccount(res.data.account),
+              );
             }
             return res;
           }),
@@ -511,7 +521,10 @@ export class AuthService {
     this.lifecycle.assertCurrent(context.work);
     this.appData.assertCanAuthenticate();
     // The original operation supplies the UUID, never the mutable current-login mirror.
-    const snapshot = await tauriInvoke<{ sessionUuid: string; account: SessionAccount }>('set_session_token', {
+    const snapshot = await tauriInvoke<{
+      sessionUuid: string;
+      account: SessionAccount;
+    }>('set_session_token', {
       token,
       sessionUuid: context.id,
       account,
@@ -596,7 +609,11 @@ export class AuthService {
       }
       return;
     }
-    const recovery = { work, sessionUuid: null as string | null, rustActivated: false };
+    const recovery = {
+      work,
+      sessionUuid: null as string | null,
+      rustActivated: false,
+    };
     if (isAndroidNative()) {
       try {
         const t = window.SomsFcm!.getSessionToken(); // synchronous JNI
@@ -628,7 +645,11 @@ export class AuthService {
 
   private async handleNativeRestoreFailure(
     error: unknown,
-    recovery: { work: SessionWorkScope; sessionUuid: string | null; rustActivated?: boolean },
+    recovery: {
+      work: SessionWorkScope;
+      sessionUuid: string | null;
+      rustActivated?: boolean;
+    },
   ): Promise<void> {
     if (
       !this.lifecycle.isCurrent(recovery.work) ||
@@ -656,13 +677,20 @@ export class AuthService {
    * never authorize resetting the current store. */
   private async restoreNativeSession(
     credential: { token: string; sessionUuid: string },
-    recovery: { work: SessionWorkScope; sessionUuid: string | null; rustActivated?: boolean },
+    recovery: {
+      work: SessionWorkScope;
+      sessionUuid: string | null;
+      rustActivated?: boolean;
+    },
   ): Promise<void> {
     const work = recovery.work;
     this.lifecycle.assertCurrent(work);
     let snapshot: { sessionUuid: string; account: SessionAccount } | null;
     try {
-      snapshot = await tauriInvoke<{ sessionUuid: string; account: SessionAccount } | null>('login_session_for_token', {
+      snapshot = await tauriInvoke<{
+        sessionUuid: string;
+        account: SessionAccount;
+      } | null>('login_session_for_token', {
         token: credential.token,
         sessionUuid: credential.sessionUuid,
       });
@@ -708,7 +736,9 @@ export class AuthService {
       (scope) => {
         recovery.work = scope;
       },
-      () => { recovery.rustActivated = true; },
+      () => {
+        recovery.rustActivated = true;
+      },
     );
     recovery.work = admitted;
     this.lifecycle.assertCurrent(admitted);

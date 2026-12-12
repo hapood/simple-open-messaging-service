@@ -1,7 +1,7 @@
 export type ViewportAnchor =
   | { mode: 'bottom' }
   | { mode: 'offset'; offset: number }
-  | { mode: 'item'; id: number; offset: number; fallbackId: number | null };
+  | { mode: 'item'; renderId: string; offset: number };
 
 /** Explicit alignment is used only when placing a newly loaded window. */
 export function alignedItemOffset(

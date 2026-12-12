@@ -1,33 +1,36 @@
-import type { Mock } from 'vitest';
-import { TestBed } from '@angular/core/testing';
+import { AsyncPipe } from '@angular/common';
 import {
   NO_ERRORS_SCHEMA,
   provideZonelessChangeDetection,
   signal,
   WritableSignal,
 } from '@angular/core';
-import { provideTransloco, TranslocoPipe } from '@jsverse/transloco';
-import { AsyncPipe } from '@angular/common';
-import { NamespaceDomainPipe } from '../../pipes/namespace-domain.pipe';
-import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
-import type { ProfileNamespaceBinding } from '../../services/webdb-storage';
 import type { ComponentFixture } from '@angular/core/testing';
+import { TestBed } from '@angular/core/testing';
+import { provideTransloco, TranslocoPipe } from '@jsverse/transloco';
+import type { Mock } from 'vitest';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
-import { PeerProfileComponent } from './peer-profile.component';
+import { NamespaceDomainPipe } from '../../pipes/namespace-domain.pipe';
 import { ConversationListService } from '../../services/conversation-list.service';
-import { NavStateMachineService } from '../../services/nav-state.service';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogService } from '../../services/dialog.service';
+import { MsgService } from '../../services/message.service';
 import {
-  createP2PConversation,
   ConversationItem,
+  createP2PConversation,
   User,
 } from '../../services/model';
+import { NavStateMachineService } from '../../services/nav-state.service';
+import { PanelDialogController } from '../../services/panel-dialog.service';
+import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import { UserService } from '../../services/user.service';
-import { MsgService } from '../../services/message.service';
-import { RouteService } from '../../services/route.service';
-import { ToastService } from '../../services/toast.service';
+import type { ProfileNamespaceBinding } from '../../services/webdb-storage';
+import { PeerProfileComponent } from './peer-profile.component';
+
 import { BehaviorSubject, of } from 'rxjs';
-import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
 import { ContactCardShareService } from '../../services/contact-card-share.service';
+import { ToastService } from '../../services/toast.service';
+import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
 
 /**
  * PeerProfileComponent unit tests — profile resolution and panel navigation.
@@ -67,7 +70,7 @@ describe('PeerProfileComponent', () => {
   let resolve: Mock;
   let items: WritableSignal<ConversationItem[]>;
   let activeThreadId: WritableSignal<number | undefined>;
-  let closeAside: Mock;
+  let closeDialog: Mock;
   let openSearch: Mock;
   let applyThreadMeta: Mock;
   let shareContact: Mock;
@@ -81,7 +84,7 @@ describe('PeerProfileComponent', () => {
     items = signal<ConversationItem[]>([item]);
     activeThreadId = signal<number | undefined>(5);
 
-    closeAside = vi.fn().mockName('closeAside');
+    closeDialog = vi.fn().mockName('closeDialog');
     openSearch = vi.fn().mockName('openSearch');
     applyThreadMeta = vi.fn().mockName('applyThreadMeta');
     shareContact = vi.fn().mockName('shareContact');
@@ -104,6 +107,15 @@ describe('PeerProfileComponent', () => {
 
     TestBed.configureTestingModule({
       providers: [
+        {
+          provide: PanelDialogController,
+          useValue: {
+            get threadId() {
+              return activeThreadId();
+            },
+          },
+        },
+        { provide: DIALOG_REF, useValue: { close: closeDialog } },
         provideZonelessChangeDetection(),
         provideTransloco({
           config: {
@@ -120,7 +132,7 @@ describe('PeerProfileComponent', () => {
         { provide: ProfileNamespaceRepository, useValue: { resolve } },
         { provide: UserService, useValue: {} },
         { provide: MsgService, useValue: {} },
-        { provide: RouteService, useValue: {} },
+        { provide: DialogService, useValue: {} },
         { provide: ToastService, useValue: {} },
         { provide: ContactCardShareService, useValue: { open: shareContact } },
         {
@@ -142,7 +154,7 @@ describe('PeerProfileComponent', () => {
         {
           provide: NavStateMachineService,
           useValue: {
-            closeAside,
+            closeDialog,
             openSearch,
           } as unknown as NavStateMachineService,
         },
@@ -217,13 +229,13 @@ describe('PeerProfileComponent', () => {
 
   it('closes the profile panel when navigating back', () => {
     comp.goBack();
-    expect(closeAside).toHaveBeenCalled();
+    expect(closeDialog).toHaveBeenCalled();
   });
 
   it('closes the panel and opens in-chat search', () => {
     comp.openSearch();
 
-    expect(closeAside).toHaveBeenCalled();
+    expect(closeDialog).toHaveBeenCalled();
     expect(openSearch).toHaveBeenCalled();
   });
 

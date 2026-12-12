@@ -1,23 +1,23 @@
 import { type Type } from '@angular/core';
 import { TranslocoService } from '@jsverse/transloco';
-import { AppIconType } from '../icon/model';
-import { ThemeService } from '../../services/theme.service';
-import { LanguageService } from '../../services/language.service';
 import { BackgroundSyncService } from '../../services/background-sync.service';
+import { LanguageService } from '../../services/language.service';
+import { isAndroid, isTauri } from '../../services/runtime';
+import { ThemeService } from '../../services/theme.service';
 import { WebPushService } from '../../services/web-push.service';
 import { WebsocketService } from '../../services/websocket.service';
-import { isAndroid, isTauri } from '../../services/runtime';
 import { appVersion } from '../../version';
+import { AppIconType } from '../icon/model';
+import { SettingsAboutComponent } from './settings-about.component';
 import { SettingsAppearanceComponent } from './settings-appearance.component';
+import { SettingsConnectionComponent } from './settings-connection.component';
+import { SettingsDataComponent } from './settings-data.component';
+import { SettingsDesktopNotificationsComponent } from './settings-desktop-notifications.component';
+import { SettingsDevicesComponent } from './settings-devices.component';
 import { SettingsLanguageComponent } from './settings-language.component';
 import { SettingsMediaComponent } from './settings-media.component';
-import { SettingsPushComponent } from './settings-push.component';
 import { SettingsNotificationsComponent } from './settings-notifications.component';
-import { SettingsDesktopNotificationsComponent } from './settings-desktop-notifications.component';
-import { SettingsConnectionComponent } from './settings-connection.component';
-import { SettingsAboutComponent } from './settings-about.component';
-import { SettingsDevicesComponent } from './settings-devices.component';
-import { SettingsDataComponent } from './settings-data.component';
+import { SettingsPushComponent } from './settings-push.component';
 
 /** Identifiers for the Settings categories (drives the aside-stack `params.category` on mobile, and the
  *  local selection signal in the desktop/tablet dialog). */
@@ -35,7 +35,7 @@ export type SettingsCategoryId =
 /**
  * One row on the Settings category list. `summary`/`visible` close over the injected preference services
  * so the list previews each category's current value (and hides platform-specific categories). Mirrors
- * the `PopupType` + `componentDict` registry pattern in `RouteService`, but built via a factory so the
+ * the `PopupType` + `componentDict` registry pattern in `DialogService`, but built via a factory so the
  * callbacks can read services. Adding a setting = append an entry in {@link buildSettingsCategories} +
  * write a body-only component.
  */

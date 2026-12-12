@@ -1,31 +1,33 @@
+import { provideHttpClient, withXhr } from '@angular/common/http';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
-import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
-import { signal, provideZonelessChangeDetection } from '@angular/core';
 import {
   provideTransloco,
   provideTranslocoTranspiler,
 } from '@jsverse/transloco';
+import { of } from 'rxjs';
 import { CspSafeIcuTranspiler } from '../../i18n/csp-safe-icu.transpiler';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
-import { provideHttpClient, withXhr } from '@angular/common/http';
-import { MessageHeaderComponent } from './message-header.component';
-import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
+import { CallAdapterService, IDLE_CALL } from '../../services/call-adapter';
+import { CallEventService } from '../../services/call-event.service';
 import { ConversationListService } from '../../services/conversation-list.service';
-import { NavStateMachineService } from '../../services/nav-state.service';
+import { PopupType } from '../../services/dialog-contracts';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogService } from '../../services/dialog.service';
+import { GroupService } from '../../services/group.service';
 import { LayoutService } from '../../services/layout.service';
 import { MsgService } from '../../services/message.service';
-import { UserService } from '../../services/user.service';
-import { GroupService } from '../../services/group.service';
-import { RouteService } from '../../services/route.service';
-import { CallAdapterService } from '../../services/call-adapter';
-import { CallEventService } from '../../services/call-event.service';
-import { IDLE_CALL } from '../../services/call-adapter';
 import {
   ConversationItem,
   createGroupConversation,
   createP2PConversation,
 } from '../../services/model';
+import { NavStateMachineService } from '../../services/nav-state.service';
+import { PanelDialogController } from '../../services/panel-dialog.service';
+import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
+import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
+import { UserService } from '../../services/user.service';
+import { MessageHeaderComponent } from './message-header.component';
 
 /**
  * Covers the header's local computed state and action dispatch. ConversationListService is stubbed with controllable
@@ -66,6 +68,11 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
     TestBed.configureTestingModule({
       imports: [MessageHeaderComponent],
       providers: [
+        {
+          provide: PanelDialogController,
+          useValue: { dialogs: () => (asideTop() ? [{}] : []) },
+        },
+        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
         provideZonelessChangeDetection(),
         {
           provide: ProfileNamespaceRepository,
@@ -92,7 +99,12 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
         },
         {
           provide: NavStateMachineService,
-          useValue: { searchOpen: signal(false), openAside, asideTop },
+          useValue: {
+            searchOpen: signal(false),
+            openAside,
+            asideTop,
+            openChatCount: signal(0),
+          },
         },
         {
           provide: LayoutService,
@@ -119,7 +131,7 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
           },
         },
         { provide: GroupService, useValue: {} },
-        { provide: RouteService, useValue: {} },
+        { provide: DialogService, useValue: { popupDlg: openAside } },
         { provide: CallAdapterService, useValue: {} },
         {
           provide: CallEventService,
@@ -239,7 +251,7 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
 
     comp.toggleMenu();
 
-    expect(openAside).toHaveBeenCalledWith('profile');
+    expect(openAside).toHaveBeenCalledWith(PopupType.PEER_PROFILE);
   });
 
   it('opens group info directly from More for a group conversation', () => {
@@ -254,7 +266,7 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
 
     comp.toggleMenu();
 
-    expect(openAside).toHaveBeenCalledWith('group-info');
+    expect(openAside).toHaveBeenCalledWith(PopupType.GROUP_INFO);
   });
 
   it('reports group More as expanded while the group panel is open', () => {
@@ -289,7 +301,7 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
     expect(comp.groupInactive()).toBe(true);
     expect(comp.groupMemberCount()).toBe(1);
     comp.toggleMenu();
-    expect(openAside).toHaveBeenCalledWith('group-info');
+    expect(openAside).toHaveBeenCalledWith(PopupType.GROUP_INFO);
     asideTop.set({ panel: 'group-info' });
     expect(comp.moreExpanded()).toBe(true);
   });

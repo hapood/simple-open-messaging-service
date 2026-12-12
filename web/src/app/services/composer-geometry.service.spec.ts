@@ -142,4 +142,32 @@ describe('ComposerGeometryService', () => {
     stopBackground();
     stopForeground();
   });
+
+  it('keeps measuring a composer the switch cube parked outside the thread', async () => {
+    const service = new ComposerGeometryService();
+    const pane = document.createElement('div');
+    const composer = document.createElement('app-chat-input');
+    const bar = document.createElement('div');
+    bar.classList.add('ci-input-bar');
+    bar.style.paddingBottom = '8px';
+    Object.defineProperty(composer, 'offsetHeight', {
+      configurable: true,
+      value: 90,
+    });
+    composer.append(bar);
+    pane.append(composer);
+    document.body.append(pane);
+    const stop = service.observe(pane);
+    const cube = document.createElement('div');
+    document.body.append(cube);
+    cube.append(composer);
+    pane.append(document.createElement('span'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(composer.isConnected).toBe(true);
+    expect(pane.style.getPropertyValue('--soms-composer-height')).toBe('90px');
+    cube.remove();
+    pane.remove();
+    stop();
+  });
 });

@@ -18,9 +18,26 @@ import { createP2PConversation } from '../../services/model';
 import { ThreadScrollController } from './thread-scroll.controller';
 import { BusinessCode } from '../../services/biz-code';
 
+import { ScrollerResource } from '../../lib/chat-box/scroller-resource';
+
+function fixtureResource(kernel: any): ScrollerResource<ChatItemData> {
+  const resource = new ScrollerResource<ChatItemData>();
+  kernel.setActive ??= vi.fn();
+  kernel.setFollowBottom ??= vi.fn();
+  kernel.notifyNewerAvailable ??= vi.fn();
+  resource.install(kernel, true);
+  return resource;
+}
+
+function createThreadFixture() {
+  const component = Object.create(MessageThreadComponent.prototype);
+  component.scrollerResource = new ScrollerResource<ChatItemData>();
+  return component;
+}
+
 describe('MessageThreadComponent binding lifecycle', () => {
   it('selects the kernel tail host without consuming message or album seqs', () => {
-    const component = Object.create(MessageThreadComponent.prototype);
+    const component = createThreadFixture();
     const sync = vi.fn(() => false);
     Object.assign(component, {
       tailCues: new Map([[document.createElement('div'), { sync, contains: (id: number) => id === 10 }]]),
@@ -34,7 +51,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
   });
 
   it('scopes task actions to the opening binding, including reopening the same thread', async () => {
-    const component = Object.create(MessageThreadComponent.prototype);
+    const component = createThreadFixture();
     const lifecycle = new ChatSurfaceLifecycle();
     const popupDlg = vi.fn();
     const cancelPending = vi.fn(async () => {});
@@ -75,10 +92,11 @@ describe('MessageThreadComponent binding lifecycle', () => {
         blocked,
       }),
     );
-    const component = Object.create(MessageThreadComponent.prototype);
+    const component = createThreadFixture();
     const lifecycle = new ChatSurfaceLifecycle();
     Object.assign(component, {
       lifecycle,
+      workspaceActive: signal(false),
       nav: { chatOpening: signal(null) },
       convList: { latestSeq: () => undefined },
       windowJumpState: signal('idle'),
@@ -89,7 +107,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       userMsgTrd: thread,
       viewportRef: () => ({ nativeElement: {} }),
       contentRef: () => ({ nativeElement: {} }),
-      scroller: { unbind: vi.fn(), releasePresentation: vi.fn(), destroy: vi.fn() },
+      scrollerResource: fixtureResource({ unbind: vi.fn(), releasePresentation: vi.fn(), destroy: vi.fn() }),
       chatInput: () => ({ unbind: vi.fn() }),
       hideNativeComposer: vi.fn(),
       blockedPeer: () => thread().blocked,
@@ -194,7 +212,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
     viewport.appendChild(content);
     document.body.appendChild(viewport);
     Object.defineProperty(viewport, 'clientHeight', { get: () => 600 });
-    const kernel = new ChatBoxScroller<ChatItemData>({
+    const kernel = new ChatBoxScroller<ChatItemData>({ isActive: () => true,
       viewport,
       content,
       config: { followBottom: false },
@@ -210,7 +228,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       onMountedTomb: ({ seq, type }) =>
         component.replaceMountedDeletedMessage(seq, type),
     });
-    component.scroller = kernel;
+    component.scrollerResource = fixtureResource(kernel);
     vi.spyOn(kernel, 'mutateItem');
     kernel.bind(
       {
@@ -228,13 +246,13 @@ describe('MessageThreadComponent binding lifecycle', () => {
       threadId: 99,
       deletions: [{ seq: 11, type: 'MODERATION_REMOVAL' }],
     });
-    expect(component.scroller.mutateItem).not.toHaveBeenCalled();
+    expect(component.scrollerResource.context.kernel.mutateItem).not.toHaveBeenCalled();
     deletedLive$.next({
       threadId: 6,
       deletions: [{ seq: 11, type: 'MODERATION_REMOVAL' }],
     });
     // The kernel owns mounted tomb application; the thread only cleans surfaces.
-    expect(component.scroller.mutateItem).toHaveBeenCalledTimes(1);
+    expect(component.scrollerResource.context.kernel.mutateItem).toHaveBeenCalledTimes(1);
     expect(
       component.galleryViewer.closeIfDeleted,
     ).toHaveBeenCalledExactlyOnceWith(6, 11);
@@ -243,7 +261,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
     ).toHaveBeenCalledExactlyOnceWith(11);
     await Promise.resolve();
     await Promise.resolve();
-    expect(component.scroller.mutateItem).toHaveBeenCalledTimes(1);
+    expect(component.scrollerResource.context.kernel.mutateItem).toHaveBeenCalledTimes(1);
     mounted = [10, 11, 12].map((seq) => kernel.getMountedGeometry(seq)!.item);
     expect(mounted.map((item) => item.id)).toEqual([10, 11, 12]);
     expect(mounted[1].data).toMatchObject({
@@ -260,7 +278,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
     expect(component.reload).not.toHaveBeenCalled();
     kernel.unbind();
     mounted = [];
-    component.scroller.mutateItem.mockClear();
+    component.scrollerResource.context.kernel.mutateItem.mockClear();
     component.galleryViewer.closeIfDeleted.mockClear();
     component.messageInteraction.removeMessage.mockClear();
     // An open gallery/file/menu can still own an unmounted message.
@@ -270,7 +288,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
     });
     await Promise.resolve();
     expect(mounted).toEqual([]);
-    expect(component.scroller.mutateItem).not.toHaveBeenCalled();
+    expect(component.scrollerResource.context.kernel.mutateItem).not.toHaveBeenCalled();
     expect(
       component.galleryViewer.closeIfDeleted,
     ).toHaveBeenCalledExactlyOnceWith(6, 12);
@@ -334,7 +352,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       galleryViewer: { closeIfDeleted: vi.fn() },
       messageInteraction: { removeMessage: vi.fn() },
     });
-    const scroller = new ChatBoxScroller<ChatItemData>({
+    const scroller = new ChatBoxScroller<ChatItemData>({ isActive: () => true,
       viewport,
       content,
       config: { followBottom: false },
@@ -353,7 +371,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       committedTombs$: deletedLive$,
       onMountedTomb,
     });
-    component.scroller = scroller;
+    component.scrollerResource = fixtureResource(scroller);
     let firstRead = true;
     const source = () => ({
       loadWindow: async () => {
@@ -411,7 +429,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
     document.body.appendChild(viewport);
     Object.defineProperty(viewport, 'clientHeight', { get: () => 600 });
     const onMountedTomb = vi.fn();
-    const kernel = new ChatBoxScroller<ChatItemData>({
+    const kernel = new ChatBoxScroller<ChatItemData>({ isActive: () => true,
       viewport,
       content,
       config: { followBottom: false },
@@ -425,7 +443,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       committedTombs$: deletedLive$,
       onMountedTomb,
     });
-    component.scroller = kernel;
+    component.scrollerResource = fixtureResource(kernel);
     const item = {
       id: 10,
       data: { type: 'msg', msgId: 10 },
@@ -514,7 +532,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       component.convList.latestSeq = () => latest();
       const refreshLatest = vi.fn();
       component.source = { refreshLatest };
-      component.scroller.goToLatest = vi.fn();
+      component.scrollerResource.context.kernel.goToLatest = vi.fn();
       component.bind();
       thread.update((value) => ({ ...value, messageEndSeq: 10 }));
       TestBed.runInInjectionContext(() =>
@@ -532,7 +550,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       await TestBed.inject(ApplicationRef).whenStable();
       expect(refreshLatest).toHaveBeenLastCalledWith(13);
       expect(component.initScroller).toHaveBeenCalledTimes(1);
-      expect(component.scroller.goToLatest).not.toHaveBeenCalled();
+      expect(component.scrollerResource.context.kernel.goToLatest).not.toHaveBeenCalled();
     } finally {
       TestBed.resetTestingModule();
     }
@@ -590,15 +608,18 @@ describe('MessageThreadComponent binding lifecycle', () => {
         finishLocalInit: vi.fn(),
       };
       const deleted = new Subject();
+      let callbacks: any;
       const scroller = {
+        notifyNewerAvailable: vi.fn(),
+        mutateItem: vi.fn(),
         bind: vi.fn(),
         openWindow: vi.fn(() => pending),
         unbind: vi.fn(),
         releasePresentation: vi.fn(),
       };
       Object.assign(component, {
-        scroller,
-        threadAdapter: { deletedLive$: deleted, createSource: () => source },
+        scrollerResource: fixtureResource(scroller),
+        threadAdapter: { deletedLive$: deleted, createSource: (_thread: unknown, _read: unknown, hooks: unknown) => { callbacks = hooks; return source; } },
         optimistic: { bind: vi.fn(), reset: vi.fn() },
         transferStackRef: () => undefined,
         contentRef: () => ({ nativeElement: { querySelector: () => null } }),
@@ -623,6 +644,11 @@ describe('MessageThreadComponent binding lifecycle', () => {
       expect(deleted.observed).toBe(false);
       expect(scroller.unbind).toHaveBeenCalled();
       expect(component.initializationSubscription).toBeUndefined();
+      callbacks.onNewerAvailable(100, 99);
+      callbacks.onQuoteUpdated(1, {});
+      callbacks.onQuoteDeleted(1, 2);
+      expect(scroller.notifyNewerAvailable).not.toHaveBeenCalled();
+      expect(scroller.mutateItem).not.toHaveBeenCalled();
       if (outcome === 'resolve') resolve();
       else reject(new Error('cancelled initial load'));
       await Promise.resolve();
@@ -634,6 +660,41 @@ describe('MessageThreadComponent binding lifecycle', () => {
     },
   );
 
+  it('keeps the panel source and its callbacks across same-binding window navigation', () => {
+    const { component, thread } = pane();
+    component.bind();
+    let callbacks: any;
+    const source = { prepareEntry: () => new Promise(() => {}) };
+    const createSource = vi.fn((_thread, _read, hooks) => {
+      callbacks = hooks;
+      return source;
+    });
+    const kernel = {
+      bind: vi.fn(),
+      openWindow: vi.fn(() => new Promise(() => {})),
+      releasePresentation: vi.fn(),
+      notifyNewerAvailable: vi.fn(),
+      mutateItem: vi.fn(),
+    };
+    Object.assign(component, {
+      scrollerResource: fixtureResource(kernel),
+      threadAdapter: { createSource },
+      convList: { entryReadSeq: () => 0, captureUnreadEntryBoundary: () => null },
+      scrollState: { open: vi.fn(), noteNewerAvailable: vi.fn() },
+    });
+    component.openMessageWindow(thread(), { kind: 'openConversation' });
+    void component.replaceMessageWindow({ kind: 'latest' });
+    expect(createSource).toHaveBeenCalledOnce();
+    expect(kernel.bind).toHaveBeenCalledOnce();
+    expect(component.source).toBe(source);
+    callbacks.onNewerAvailable(100, 99);
+    expect(kernel.notifyNewerAvailable).toHaveBeenCalledExactlyOnceWith(99);
+    component.unbind();
+    callbacks.onNewerAvailable(101, 100);
+    expect(kernel.notifyNewerAvailable).toHaveBeenCalledTimes(1);
+    component.initializationSubscription?.unsubscribe();
+  });
+
   it('local navigation bypasses asynchronous coordinate resolution and cancelled search stays silent', async () => {
     const { component } = pane();
     const resolveHistoryAnchor = vi.fn();
@@ -641,7 +702,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
     const warn = vi.fn();
     Object.assign(component, {
       source: { resolveHistoryAnchor },
-      scroller: { smoothScrollToMessage },
+      scrollerResource: fixtureResource({ smoothScrollToMessage }),
       toast: { warn },
     });
     await component.onSearchJump(10);
@@ -657,7 +718,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
     const smoothScrollToMessage = vi.fn().mockResolvedValue(true);
     const warn = vi.fn();
     Object.assign(component, {
-      scroller: { smoothScrollToMessage },
+      scrollerResource: fixtureResource({ smoothScrollToMessage }),
       toast: { warn },
       source: {
         resolveHistoryAnchor: (_anchor: object, cancellation: AbortSignal) => {
@@ -695,7 +756,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       const smoothScrollToMessage = vi.fn().mockResolvedValue(true);
       const warn = vi.fn();
       Object.assign(component, {
-        scroller: { smoothScrollToMessage },
+        scrollerResource: fixtureResource({ smoothScrollToMessage }),
         toast: { warn },
         source: {
           resolveHistoryAnchor: (_anchor: object, signal: AbortSignal) =>
@@ -750,7 +811,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       );
     let successor!: Promise<boolean>;
     Object.assign(component, {
-      scroller: { smoothScrollToMessage },
+      scrollerResource: fixtureResource({ smoothScrollToMessage }),
       source: { resolveHistoryAnchor: lookup },
       transloco: { translate: (key: string) => key },
       toast: {
@@ -808,7 +869,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
     const foreground = signal(false);
     const activeThreadId = signal(6);
     Object.assign(component, {
-      nativeComposerActive: foreground,
+      workspaceActive: foreground,
       convList: { activeThreadId },
     });
     component.bind();
@@ -828,6 +889,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
     expect(component.kernelReady).toBe(false);
     expect(component.unreadDividerReady()).toBe(false);
     activeThreadId.set(7);
+    foreground.set(false);
     component.synchronizeForeground();
     expect(lifecycle.state()).toMatchObject({
       phase: 'bound',
@@ -914,13 +976,13 @@ describe('MessageThreadComponent binding lifecycle', () => {
       stickyOverlays: () => undefined,
       optimistic: { reset: vi.fn() },
     });
-    const kernel = component.scroller;
+    const kernel = component.scrollerResource.context.kernel;
     // Ignore the lifecycle's initial Unbound replay before this operation.
     component.hideNativeComposer.mockClear();
     component.closeMessageWindow();
     expect(initRelease).toHaveBeenCalledOnce();
     expect(kernel.unbind).toHaveBeenCalledOnce();
-    expect(component.scroller).toBe(kernel);
+    expect(component.scrollerResource.context.kernel).toBe(kernel);
     expect(lifecycle.binding).toBe(binding);
     expect(binding?.signal.aborted).toBe(false);
     expect(deletionRelease).not.toHaveBeenCalled();
@@ -944,7 +1006,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       surfacePresentation: { clearSticky: fail },
     });
     expect(() => component.teardown({ retainPresentation: true })).toThrow(AggregateError);
-    expect(component.scroller.unbind).toHaveBeenCalledWith({ retainPresentation: true });
+    expect(component.scrollerResource.context.kernel.unbind).toHaveBeenCalledWith({ retainPresentation: true });
     expect(component.nativeDraft.reset).toHaveBeenCalledOnce();
     expect(component.messageInteraction.reset).toHaveBeenCalledOnce();
     expect(component.stableRead.reset).toHaveBeenCalledOnce();
@@ -970,7 +1032,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
       scrollState: { reset: vi.fn() },
       stickyOverlays: () => undefined,
     });
-    const kernel = component.scroller;
+    const kernel = component.scrollerResource.context.kernel;
     kernel.releasePresentation.mockClear();
     kernel.unbind.mockImplementation(() => {
       expect(binding.signal.aborted).toBe(true);
@@ -1046,11 +1108,11 @@ describe('MessageThreadComponent binding lifecycle', () => {
       stickyOverlays: () => undefined,
       optimistic: { reset: vi.fn() },
     });
-    const kernel = component.scroller;
+    const kernel = component.scrollerResource.context.kernel;
     component.teardown();
     expect(kernel.unbind).toHaveBeenCalledOnce();
     expect(kernel.destroy).not.toHaveBeenCalled();
-    expect(component.scroller).toBe(kernel);
+    expect(component.scrollerResource.context.kernel).toBe(kernel);
   });
 
   it.each([
@@ -1105,7 +1167,7 @@ describe('MessageThreadComponent binding lifecycle', () => {
           destroy: vi.fn(),
         }),
       },
-      scroller: { bind: vi.fn(), openWindow: () => Promise.reject(error) },
+      scrollerResource: fixtureResource({ bind: vi.fn(), openWindow: () => Promise.reject(error) }),
       optimistic: { bind: vi.fn() },
       transferStackRef: () => undefined,
       contentRef: () => undefined,
@@ -1143,7 +1205,7 @@ describe('MessageThreadComponent independent contracts', () => {
   it.each([BusinessCode.FRIEND_NOT_FOUND, BusinessCode.GROUP_DISSOLVED])(
     'reports business failure %s without altering relationship projections',
     (code) => {
-      const component = Object.create(MessageThreadComponent.prototype);
+      const component = createThreadFixture();
       const applyThreadMeta = vi.fn();
       const applyGroupUpdate = vi.fn();
       const warn = vi.fn();
@@ -1164,7 +1226,7 @@ describe('MessageThreadComponent independent contracts', () => {
       providers: [provideZonelessChangeDetection()],
     });
     try {
-      const component = Object.create(MessageThreadComponent.prototype);
+      const component = createThreadFixture();
       const event = signal<{ kind: 'draft'; text: string } | null>(null);
       const stored = signal(0);
       const save = vi.fn(() => {
@@ -1191,7 +1253,7 @@ describe('MessageThreadComponent independent contracts', () => {
   });
 
   it('saves native text before sending and clears the persisted draft only after admission', async () => {
-    const component = Object.create(MessageThreadComponent.prototype);
+    const component = createThreadFixture();
     const lifecycle = new ChatSurfaceLifecycle();
     lifecycle.bind(42);
     const text = signal('');
@@ -1230,7 +1292,7 @@ describe('MessageThreadComponent independent contracts', () => {
   it.each(['resolve', 'reject'] as const)(
     'ignores a native attachment picker %s after same-thread rebind',
     async (outcome) => {
-      const component = Object.create(MessageThreadComponent.prototype);
+      const component = createThreadFixture();
       const lifecycle = new ChatSurfaceLifecycle();
       lifecycle.bind(42);
       let resolve!: (value: unknown[]) => void;
@@ -1270,12 +1332,12 @@ describe('MessageThreadComponent independent contracts', () => {
   it.each(['missing', 'failure'] as const)(
     'does not display an old quote navigation %s after unbind',
     async (outcome) => {
-      const component = Object.create(MessageThreadComponent.prototype);
+      const component = createThreadFixture();
       let resolve!: (value: null) => void;
       let reject!: (error: Error) => void;
       const warn = vi.fn();
       Object.assign(component, {
-        scroller: { smoothScrollToMessage: vi.fn() },
+        scrollerResource: fixtureResource({ smoothScrollToMessage: vi.fn() }),
         source: {
           resolveHistoryAnchor: () =>
             new Promise((yes, no) => {
@@ -1303,7 +1365,7 @@ describe('MessageThreadComponent independent contracts', () => {
   it.each(['sendChosenWebAttachments', 'sendChosenNativeAttachments'])(
     'does not submit %s when confirmation outlives its binding',
     async (method) => {
-      const component = Object.create(MessageThreadComponent.prototype);
+      const component = createThreadFixture();
       const lifecycle = new ChatSurfaceLifecycle();
       lifecycle.bind(42);
       let confirm!: (value: boolean) => void;
@@ -1329,17 +1391,17 @@ describe('MessageThreadComponent independent contracts', () => {
   );
 
   it('replaces unread dividers in place', () => {
-    const component = Object.create(MessageThreadComponent.prototype);
+    const component = createThreadFixture();
     const scrollState = new ThreadScrollController();
     scrollState.open(11);
     const mutateItem = vi.fn().mockReturnValue(true);
     const captureUnreadEntryBoundary = vi.fn().mockReturnValue(undefined);
     Object.assign(component, {
       scrollState,
-      scroller: {
+      scrollerResource: fixtureResource({
         getMountedGeometry: (seq: number) => ({ item: { id: seq } }),
         mutateItem,
-      },
+      }),
       convList: { captureUnreadEntryBoundary },
       updateStickyOverlays: vi.fn(),
       pendingDividerRefresh: [],

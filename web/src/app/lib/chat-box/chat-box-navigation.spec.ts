@@ -64,11 +64,15 @@ describe('chat navigation lifecycle', () => {
     extraHooks: Partial<CbHooks<number>> = {},
   ): Promise<CbSource<number>> {
     const source = sourceFor();
-    scroller = new ChatBoxScroller({
+    scroller = new ChatBoxScroller({ isActive: () => true,
       viewport,
       content,
       config: { thresholdFloor: 20000, initBatch: 12 },
       onWindowJump,
+      onScroll: () => {},
+      onViewportPaint: () => {},
+      onFullyVisibleEnter: () => {},
+      onItemMounted: () => {},
       hooks: {
         createItem: () => {
           const el = document.createElement('div');

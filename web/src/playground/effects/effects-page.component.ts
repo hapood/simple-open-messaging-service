@@ -115,7 +115,7 @@ import { TransferSceneComponent } from '../transfer-scene.component';
         </section>
         <section id="messages">
           <h2>Messages & scrolling</h2>
-          <code>ChatBoxScroller + TextRowComponent</code>
+          <code>app-message-thread</code>
           <app-message-scene />
         </section>
         <section id="sticky-date">
@@ -128,12 +128,12 @@ import { TransferSceneComponent } from '../transfer-scene.component';
         </section>
         <section id="sticky-avatar">
           <h2>Sticky avatar handoff</h2>
-          <code>createMsgCbElement + ChatboxStickyOverlaysComponent</code>
+          <code>app-message-thread</code>
           <app-sticky-avatar-scene />
         </section>
         <section id="album-scroll">
           <h2>Album growth and scroll compensation</h2>
-          <code>ChatBoxScroller + absorbAlbumTail + MediaRowComponent</code>
+          <code>app-message-thread</code>
           <app-album-scroll-scene />
         </section>
         <section id="media">

@@ -1,24 +1,28 @@
+import { HttpClient } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { HttpClient } from '@angular/common/http';
 import { TranslocoService } from '@jsverse/transloco';
 import { Subject } from 'rxjs';
-import { GroupInfoComponent } from './group-info.component';
-import { NavStateMachineService } from '../../services/nav-state.service';
+import { ConversationListService } from '../../services/conversation-list.service';
+import { PanelDialogController } from '../../services/panel-dialog.service';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { provideDialogComponents } from '../../services/dialog-component-registry';
+import { DialogService } from '../../services/dialog.service';
 import { GroupService } from '../../services/group.service';
 import { MemberProfileRepository } from '../../services/member-profile-store.service';
+import { NavStateMachineService } from '../../services/nav-state.service';
 import { SessionStateService } from '../../services/session-state.service';
-import { ConversationListService } from '../../services/conversation-list.service';
-import { RouteService } from '../../services/route.service';
-import { ToastService } from '../../services/toast.service';
+import { GroupInfoComponent } from './group-info.component';
+
 import { ContactCardShareService } from '../../services/contact-card-share.service';
-import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
-import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
-import type { ProfileNamespaceBinding } from '../../services/webdb-storage';
 import {
   createGroupConversation,
   type ConversationItem,
 } from '../../services/model';
+import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
+import { ToastService } from '../../services/toast.service';
+import type { ProfileNamespaceBinding } from '../../services/webdb-storage';
+import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
 
 describe('GroupInfoComponent reactive display identity', () => {
   const group = (threadId: number, namespaceId: number) =>
@@ -60,12 +64,15 @@ describe('GroupInfoComponent reactive display identity', () => {
     resolve = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second);
     TestBed.configureTestingModule({
       providers: [
+        provideDialogComponents(),
+        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
+        { provide: PanelDialogController, useValue: { get threadId() { return activeThreadId(); } } },
         ...[
           NavStateMachineService,
           GroupService,
           MemberProfileRepository,
           SessionStateService,
-          RouteService,
+          DialogService,
           HttpClient,
           TranslocoService,
           ToastService,
@@ -78,7 +85,10 @@ describe('GroupInfoComponent reactive display identity', () => {
             account: signal({ userId: 1, account: 'me', namespaceId: 0 }),
           },
         },
-        { provide: ConversationListService, useValue: { items, activeThreadId } },
+        {
+          provide: ConversationListService,
+          useValue: { items, activeThreadId },
+        },
         { provide: ProfileNamespaceRepository, useValue: { resolve } },
       ],
     });
@@ -90,7 +100,11 @@ describe('GroupInfoComponent reactive display identity', () => {
     expect(component.myUserId()).toBe(1);
     expect(component.sessionAccount()).toBe('me');
     vi.spyOn(component, 'myRole').mockReturnValue('OWNER');
-    const member = { account: 'me', namespaceId: 0, role: 'MEMBER' } as Parameters<GroupInfoComponent['canActOn']>[0];
+    const member = {
+      account: 'me',
+      namespaceId: 0,
+      role: 'MEMBER',
+    } as Parameters<GroupInfoComponent['canActOn']>[0];
     expect(component.canActOn(member)).toBe(false);
     expect(component.canActOn({ ...member, namespaceId: 7 })).toBe(true);
   });

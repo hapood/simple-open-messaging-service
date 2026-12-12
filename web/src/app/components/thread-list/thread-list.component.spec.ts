@@ -1,43 +1,44 @@
-import { of } from 'rxjs';
-import { ProfileRepository } from '../../services/profile-store.service';
 import { CdkVirtualScrollViewport } from '@angular/cdk/scrolling';
-import { ThreadListItemComponent } from './thread-list-item.component';
-import { UnreadCountComponent } from '../unread-count/unread-count.component';
-import { SendingTaskIndicatorComponent } from '../message-header/sending-task-indicator.component';
-import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
-import type { Mock } from 'vitest';
-import { TestBed, ComponentFixture } from '@angular/core/testing';
+import { provideHttpClient, withXhr } from '@angular/common/http';
 import {
   DestroyRef,
-  signal,
   provideZonelessChangeDetection,
+  signal,
 } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import {
   provideTransloco,
   provideTranslocoTranspiler,
   TranslocoService,
 } from '@jsverse/transloco';
+import { of } from 'rxjs';
+import type { Mock } from 'vitest';
 import { CspSafeIcuTranspiler } from '../../i18n/csp-safe-icu.transpiler';
-import { ThreadListComponent } from './thread-list.component';
-import { SessionStateService } from '../../services/session-state.service';
-import { UserService } from '../../services/user.service';
-import { RouteService, PopupType } from '../../services/route.service';
+import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { ConversationListService } from '../../services/conversation-list.service';
-import { ConversationLoadStatus } from '../../services/thread-store.service';
+import { PopupType } from '../../services/dialog-contracts';
+import { DialogService } from '../../services/dialog.service';
+import { ForegroundPresentation } from '../../services/foreground-presentation.service';
 import {
   ConversationItem,
   createGroupConversation,
   createP2PConversation,
   P2PConversationItem,
 } from '../../services/model';
-import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
-import { provideHttpClient, withXhr } from '@angular/common/http';
-import { WebdbService, WebdbStorage } from '../../services/webdb.service';
+import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
+import { ProfileRepository } from '../../services/profile-store.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
-import { By } from '@angular/platform-browser';
-import { AppIconType, IconComponent } from '../icon/icon.component';
-import { ForegroundPresentation } from '../../services/foreground-presentation.service';
+import { SessionStateService } from '../../services/session-state.service';
+import { ConversationLoadStatus } from '../../services/thread-store.service';
 import { UnreadPresentation } from '../../services/unread-presentation.service';
+import { UserService } from '../../services/user.service';
+import { WebdbService, WebdbStorage } from '../../services/webdb.service';
+import { AppIconType, IconComponent } from '../icon/icon.component';
+import { SendingTaskIndicatorComponent } from '../message-header/sending-task-indicator.component';
+import { UnreadCountComponent } from '../unread-count/unread-count.component';
+import { ThreadListItemComponent } from './thread-list-item.component';
+import { ThreadListComponent } from './thread-list.component';
 
 /**
  * ThreadListComponent is a thin view over the shared ConversationListService. This spec covers the
@@ -128,7 +129,7 @@ describe('ThreadListComponent', () => {
               new SessionLifecycleService(),
             ) as WebdbService,
         },
-        { provide: RouteService, useValue: { popupDlg: popupSpy } },
+        { provide: DialogService, useValue: { popupDlg: popupSpy } },
       ],
     });
     fixture = TestBed.createComponent(ThreadListComponent);

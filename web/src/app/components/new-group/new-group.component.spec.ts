@@ -1,16 +1,18 @@
+import { HttpClient } from '@angular/common/http';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { HttpClient } from '@angular/common/http';
 import { TranslocoService } from '@jsverse/transloco';
 import { Subject } from 'rxjs';
+import { ConversationListService } from '../../services/conversation-list.service';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogService } from '../../services/dialog.service';
 import { GroupService, GrpCreateInfo } from '../../services/group.service';
 import { StandardResponse } from '../../services/model';
-import { ConversationListService } from '../../services/conversation-list.service';
-import { WebdbService, WebdbStorage } from '../../services/webdb.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
-import { RouteService } from '../../services/route.service';
-import { NewGroupComponent } from './new-group.component';
+import { WebdbService, WebdbStorage } from '../../services/webdb.service';
+
 import { ToastService } from '../../services/toast.service';
+import { NewGroupComponent } from './new-group.component';
 
 describe('NewGroupComponent', () => {
   function createComponent() {
@@ -20,13 +22,21 @@ describe('NewGroupComponent', () => {
         provideZonelessChangeDetection(),
         { provide: ToastService, useValue: { warn: vi.fn() } },
         { provide: GroupService, useValue: { createGroup: vi.fn() } },
-        { provide: RouteService, useValue: { closeDlg: vi.fn() } },
+        { provide: DialogService, useValue: {} },
+        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
         {
           provide: ConversationListService,
           useValue: { items: signal([]) },
         },
         { provide: HttpClient, useValue: {} },
-        { provide: WebdbService, useFactory: () => new WebdbStorage(() => null, new SessionLifecycleService()) as WebdbService },
+        {
+          provide: WebdbService,
+          useFactory: () =>
+            new WebdbStorage(
+              () => null,
+              new SessionLifecycleService(),
+            ) as WebdbService,
+        },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -51,20 +61,28 @@ describe('NewGroupComponent', () => {
   it('allows only one create request while submission is pending', () => {
     const response = new Subject<StandardResponse<GrpCreateInfo>>();
     const groupService = { createGroup: vi.fn().mockReturnValue(response) };
-    const routeService = { closeDlg: vi.fn() };
+    const dialogRef = { close: vi.fn() };
     TestBed.configureTestingModule({
       imports: [NewGroupComponent],
       providers: [
         provideZonelessChangeDetection(),
         { provide: ToastService, useValue: { warn: vi.fn() } },
         { provide: GroupService, useValue: groupService },
-        { provide: RouteService, useValue: routeService },
+        { provide: DialogService, useValue: {} },
+        { provide: DIALOG_REF, useValue: dialogRef },
         {
           provide: ConversationListService,
           useValue: { items: signal([]) },
         },
         { provide: HttpClient, useValue: {} },
-        { provide: WebdbService, useFactory: () => new WebdbStorage(() => null, new SessionLifecycleService()) as WebdbService },
+        {
+          provide: WebdbService,
+          useFactory: () =>
+            new WebdbStorage(
+              () => null,
+              new SessionLifecycleService(),
+            ) as WebdbService,
+        },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -88,6 +106,6 @@ describe('NewGroupComponent', () => {
     response.next({ code: 10000, message: 'invalid' });
     response.complete();
     expect(component.submitting()).toBe(false);
-    expect(routeService.closeDlg).not.toHaveBeenCalled();
+    expect(dialogRef.close).not.toHaveBeenCalled();
   });
 });

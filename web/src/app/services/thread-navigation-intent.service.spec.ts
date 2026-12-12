@@ -1,21 +1,23 @@
-import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
-import { ConversationListService } from './conversation-list.service';
-import { NavStateMachineService } from './nav-state.service';
-import { UserService } from './user.service';
-import { SessionLifecycleService } from './session-lifecycle.service';
-import { apiOrigin } from './runtime';
-import { ThreadNavigationIntentService } from './thread-navigation-intent.service';
-import { RouteService } from './route.service';
+import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
+import { ConversationListService } from './conversation-list.service';
+import { provideDialogComponents } from './dialog-component-registry';
+import { PopupType } from './dialog-contracts';
+import { DialogService } from './dialog.service';
 import { LayoutService } from './layout.service';
-import type { ConversationItem } from './model';
+import { NavStateMachineService } from './nav-state.service';
+import { PanelDialogRegistry } from './panel-dialog.service';
+import { apiOrigin } from './runtime';
+import { SessionLifecycleService } from './session-lifecycle.service';
+import { ThreadNavigationIntentService } from './thread-navigation-intent.service';
+import { UserService } from './user.service';
 
 describe('notification navigation with real navigation and route services', () => {
   const ready = signal(false);
   const acknowledge = vi.fn();
   let nav: NavStateMachineService;
-  let route: RouteService;
+  let route: DialogService;
   let service: ThreadNavigationIntentService;
   beforeEach(() => {
     history.replaceState(null, '', '/');
@@ -23,6 +25,7 @@ describe('notification navigation with real navigation and route services', () =
     acknowledge.mockClear();
     TestBed.configureTestingModule({
       providers: [
+        provideDialogComponents(),
         provideZonelessChangeDetection(),
         { provide: Router, useValue: {} },
         { provide: LayoutService, useValue: { mode: signal('compact') } },
@@ -40,7 +43,7 @@ describe('notification navigation with real navigation and route services', () =
       ],
     });
     nav = TestBed.inject(NavStateMachineService);
-    route = TestBed.inject(RouteService);
+    route = TestBed.inject(DialogService);
     service = TestBed.inject(ThreadNavigationIntentService);
     nav.openChat(7);
     TestBed.tick();
@@ -50,64 +53,45 @@ describe('notification navigation with real navigation and route services', () =
     history.replaceState(null, '', '/');
   });
 
-  it.each([
-    'settings',
-    'profile',
-    'friends',
-    'aside',
-    'child',
-    'group',
-    'back',
-    'search',
-  ])('retires waiting taps on manual %s', (entry) => {
-    service.offer({
-      source: 'android',
-      id: 'waiting',
-      target: { kind: 'thread', threadId: 7 },
-      latestSeq: 8,
-      acknowledge,
-    });
-    TestBed.tick();
-    switch (entry) {
-      case 'settings':
-        route.openSettings();
-        break;
-      case 'profile':
-        route.openProfile();
-        break;
-      case 'friends':
-        route.openFriendRequests('add');
-        break;
-      case 'aside':
-        nav.openAside('group-info');
-        break;
-      case 'child':
-        nav.pushAside('group-members');
-        break;
-      case 'group':
-        nav.openGroupJoinRequests({
-          threadId: 7,
-          type: 'GROUP',
-          role: 'ADMIN',
-        } as ConversationItem);
-        break;
-      case 'back':
-        nav.back();
-        break;
-      case 'search':
-        nav.openSearch();
-        break;
-    }
-    const revision = nav.navigationRevision();
-    ready.set(true);
-    TestBed.tick();
-    expect(acknowledge).not.toHaveBeenCalled();
-    expect(nav.navigationRevision()).toBe(revision);
-  });
+  it.each(['settings', 'profile', 'friends', 'back', 'search'])(
+    'retires waiting taps on manual %s',
+    (entry) => {
+      service.offer({
+        source: 'android',
+        id: 'waiting',
+        target: { kind: 'thread', threadId: 7 },
+        latestSeq: 8,
+        acknowledge,
+      });
+      TestBed.tick();
+      switch (entry) {
+        case 'settings':
+          route.openSettings();
+          break;
+        case 'profile':
+          route.openProfile();
+          break;
+        case 'friends':
+          route.openFriendRequests('add');
+          break;
+        case 'back':
+          nav.back();
+          break;
+        case 'search':
+          nav.openSearch();
+          break;
+      }
+      const revision = nav.navigationRevision();
+      ready.set(true);
+      TestBed.tick();
+      expect(acknowledge).not.toHaveBeenCalled();
+      expect(nav.navigationRevision()).toBe(revision);
+    },
+  );
 
   it('refreshes repeated same-thread openings without unbinding the warm chat', () => {
     ready.set(true);
-    const setThread = vi.spyOn(nav.chatThreadId, 'set');
+    const setThread = vi.spyOn(nav.workspacePage, 'set');
     for (const [id, latestSeq, ceiling] of [
       ['first', 8, 10],
       ['second', 14, 14],
@@ -187,7 +171,7 @@ describe('ThreadNavigationIntentService session readiness and fencing', () => {
     navigationRevision.update((v) => v + 1);
     return true;
   });
-  const openAside = vi.fn();
+  const openPanelDialog = vi.fn();
   const popupDlg = vi.fn();
   let service: ThreadNavigationIntentService;
   let lifecycle: SessionLifecycleService;
@@ -208,12 +192,17 @@ describe('ThreadNavigationIntentService session readiness and fencing', () => {
     openExternalChat.mockClear();
     acknowledge.mockClear();
     returnToThreadList.mockClear();
-    openAside.mockClear();
+    openPanelDialog.mockClear();
     popupDlg.mockClear();
     TestBed.configureTestingModule({
       providers: [
+        provideDialogComponents(),
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: { sessionId } },
+        {
+          provide: PanelDialogRegistry,
+          useValue: { revision: signal(0), find: () => ({ threadId: 7 }) },
+        },
         {
           provide: ConversationListService,
           useValue: { navigationReady, items },
@@ -224,16 +213,16 @@ describe('ThreadNavigationIntentService session readiness and fencing', () => {
             openExternalChat,
             navigationRevision,
             returnToThreadList,
-            openGroupJoinRequests: openAside,
+            chatThreadId: () => 7,
           },
         },
         {
-          provide: RouteService,
+          provide: DialogService,
           useFactory: () => {
             // Model the dialog graph reaching notification services again. Lazy
             // resolution must happen after this service has finished construction.
             TestBed.inject(ThreadNavigationIntentService);
-            return { openFriendRequests: popupDlg };
+            return { openFriendRequests: popupDlg, popupDlg: openPanelDialog };
           },
         },
       ],
@@ -263,13 +252,15 @@ describe('ThreadNavigationIntentService session readiness and fencing', () => {
     });
     TestBed.tick();
     expect(openExternalChat).toHaveBeenCalledExactlyOnceWith(7, 10);
-    expect(openAside).toHaveBeenCalledExactlyOnceWith(
-      items()[0],
-      'applications',
+    expect(openPanelDialog).toHaveBeenCalledExactlyOnceWith(
+      PopupType.GROUP_JOIN_REQUESTS,
+      { threadId: 7, initialTab: 'applications' },
+      undefined,
+      { scopeThreadId: 7 },
     );
     expect(acknowledge).toHaveBeenCalledOnce();
     TestBed.tick();
-    expect(openAside).toHaveBeenCalledOnce();
+    expect(openPanelDialog).toHaveBeenCalledOnce();
   });
   it('uses the shared friend entry after Home with no conversation rows', async () => {
     sessionId.set(11);

@@ -9,12 +9,13 @@ import {
 } from '@angular/core';
 import { EMPTY, of } from 'rxjs';
 import { ThreadListComponent } from '../app/components/thread-list/thread-list.component';
-import { ConversationLoadStatus } from '../app/services/conversation-load-status';
 import { ComposerDraftService } from '../app/services/composer-draft.service';
 import { ConversationListService } from '../app/services/conversation-list.service';
+import { ConversationLoadStatus } from '../app/services/conversation-load-status';
+import { DialogService } from '../app/services/dialog.service';
 import type { ConversationItem } from '../app/services/model';
 import { ProfileNamespaceRepository } from '../app/services/profile-namespace-store.service';
-import { RouteService } from '../app/services/route.service';
+
 import { SendingTaskPresentation } from '../app/services/sending-task-presentation.service';
 import { UnreadPresentation } from '../app/services/unread-presentation.service';
 import { thread } from './fixtures';
@@ -70,7 +71,7 @@ class ThreadWindowInputs {
       provide: UnreadPresentation,
       useValue: { suppresses: () => false, report: () => {}, clear: () => {} },
     },
-    { provide: RouteService, useValue: { popupDlg: () => {} } },
+    { provide: DialogService, useValue: { popupDlg: () => {} } },
     {
       provide: ProfileNamespaceRepository,
       useValue: { resolve: () => EMPTY, watch: () => of(null) },

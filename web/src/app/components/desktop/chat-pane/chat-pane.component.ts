@@ -5,97 +5,91 @@ import {
   effect,
   inject,
   input,
+  output,
   ElementRef,
-  isDevMode,
   OnDestroy,
   signal,
   untracked,
   viewChild,
+  viewChildren,
   ChangeDetectionStrategy,
 } from '@angular/core';
+import { ChatboxActivationService } from '../../../services/chatbox-activation.service';
+import type { WorkspacePanel } from '../../../services/workspace-pool';
+import { WorkspacePanelBinding } from '../../../services/workspace-back';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { MessageThreadComponent } from '../../message-thread/friend-message.component';
+import { ChatboxComponent } from '../../message-thread/chatbox.component';
 import { ChatEmptyComponent } from '../../chat-empty/chat-empty.component';
 import { ConversationListService } from '../../../services/conversation-list.service';
 import { NavStateMachineService } from '../../../services/nav-state.service';
 import { LayoutService } from '../../../services/layout.service';
 import { NativeComposerService } from '../../../services/native-composer.service';
-import { prefersReducedMotion } from '../../../lib/motion-utils';
+import {
+  cubeFace,
+  cubeOrigin,
+  InterruptibleMotion,
+  prefersReducedMotion,
+} from '../../../lib/motion-utils';
 import type { ConversationItem } from '../../../services/model';
+import { ComposerDraftService } from '../../../services/composer-draft.service';
+import type { AccountComposerDraft } from '../../../../../../shared/account-state';
+import {
+  composerCubeFaces,
+  settleComposerCube,
+  stepComposerCube,
+  type ComposerCube,
+} from './composer-cube';
 
-/** Only successful group joins animate here; compact open/close motion belongs to the shell. */
+/** Only successful group joins animate here. Enter and leave slides belong to the wrapper. */
 const GROUP_JOIN_REVEAL_MS = 300;
 /** Easing + start radius for the circular clip-path reveal reserved for a successful group join. */
 const EASING = [0.32, 0.72, 0, 1];
 const START_RADIUS = 40;
-type SlotKey = 'A' | 'B';
+
+export interface ChatPaneSlot {
+  readonly id: number;
+  readonly threadId: number;
+  readonly instance: WorkspacePanel;
+}
 
 /**
- * A/B double-buffered chat pane. Two `MessageThreadComponent` instances stay mounted as stacked absolute
- * layers; one is FOREGROUND (visible) and one is BACKGROUND (rendered but `opacity:0` + `visibility:hidden`,
- * so its kernel keeps measuring layout correctly — `display:none` would zero `offsetHeight`/`scrollHeight`
- * and break the kernel, which measures layout not paint).
- *
- * The host explicitly binds the incoming surface after Angular has applied its inputs.
- * Readiness promotes it, but navigation unbinds outgoing business work immediately.
- * During a compact close only the foreground's inert presentation may survive until
- * the shell reports that its motion has finished. No timer owns binding lifetime.
- * Ordinary pane changes snap; the only pane-owned animation is the group-join reveal.
- * Live metadata cannot bind an unbound surface.
- *
- * The target comes from `ConversationListService.activeThreadId` (driven by NavStateMachineService via the
- * home shell). This component is always-mounted as a direct child of HomeShell (NO router, NO route-reuse
- * strategy) — the kernel never remounts on open/close.
+ * Renders the wrapper's pool. The front slot is the actual active instance; other occupied slots stay
+ * mounted underneath it. The wrapper raises an existing instance by slot id instead of building a second
+ * one. Non-tab exit unbinds the front slot and keeps its inert presentation mounted;
+ * finishing the leave animation does not release it. Reopening binds it again.
  */
 @Component({
   selector: 'app-chat-pane',
-  imports: [MessageThreadComponent, ChatEmptyComponent, TranslocoPipe],
+  imports: [ChatboxComponent, ChatEmptyComponent, TranslocoPipe, WorkspacePanelBinding],
   template: `
     <div class="chat-pane" [class.compact]="isCompact()">
-      <div
-        class="pane-layer"
-        [class.pane-fg]="fgSlot() === 'A'"
-        [inert]="
-          !active() ||
-          activeThreadId() !== itemA()?.threadId ||
-          fgSlot() !== 'A'
-        "
-        #layerA
-      >
-        @if (itemA(); as trd) {
-          <app-message-thread
-            #threadA
-            [threadId]="trd.threadId"
-            [userMsgTrd]="trd"
-            [nativeComposerActive]="
-              activeThreadId() === trd.threadId && fgSlot() === 'A'
-            "
-            (ready)="onReady('A', $event)"
-          />
-        }
-      </div>
-      <div
-        class="pane-layer"
-        [class.pane-fg]="fgSlot() === 'B'"
-        [inert]="
-          !active() ||
-          activeThreadId() !== itemB()?.threadId ||
-          fgSlot() !== 'B'
-        "
-        #layerB
-      >
-        @if (itemB(); as trd) {
-          <app-message-thread
-            #threadB
-            [threadId]="trd.threadId"
-            [userMsgTrd]="trd"
-            [nativeComposerActive]="
-              activeThreadId() === trd.threadId && fgSlot() === 'B'
-            "
-            (ready)="onReady('B', $event)"
-          />
-        }
-      </div>
+      @for (slot of slots(); track slot.id + ':' + slot.threadId) {
+        <div
+          class="pane-layer"
+          [class.pane-fg]="frontSlotId() === slot.id"
+          [inert]="!slot.instance.isActive()"
+          #layer
+          [attr.data-slot]="slot.id"
+          [attr.data-thread]="slot.threadId"
+        >
+          @if (itemFor(slot.threadId); as trd) {
+            <app-chatbox
+              #thread
+              [workspacePanel]="slot.instance" [panelBackHandler]="thread"
+              [threadId]="trd.threadId"
+              [userMsgTrd]="trd"
+              [workspaceActive]="slot.instance.isActive"
+              [nativeComposerActive]="slot.instance.isActive()"
+              [composerMounted]="composerMounted(trd.threadId)"
+              [draftSource]="'host'"
+              [seedDraft]="seedFor(trd.threadId)"
+              (draftChange)="rememberDraft($event)"
+              (ready)="onReady(slot.id, $event)"
+            />
+          }
+        </div>
+      }
+      <div class="composer-cube" #composerCube></div>
       @if (!active() && !retainingClose()) {
         <div class="pane-empty"><app-chat-empty /></div>
       } @else if (showLoading()) {
@@ -154,7 +148,7 @@ type SlotKey = 'A' | 'B';
         visibility: visible;
         z-index: 2;
       }
-      .pane-layer > app-message-thread {
+      .pane-layer > app-chatbox {
         display: block;
         flex: 1 1 auto;
         min-height: 0;
@@ -162,6 +156,23 @@ type SlotKey = 'A' | 'B';
       /* Overlays sit at the foreground's z-index (2) but later in DOM order, so they paint above the
        foreground pane — whether that pane is empty (cold start) or still holds stale outgoing content (a
        compact switch in flight, covered until the incoming pane promotes). */
+      .composer-cube {
+        position: absolute;
+        z-index: 4;
+        inset-inline: 0;
+        bottom: 0;
+        perspective: 1200px;
+        pointer-events: none;
+      }
+      .composer-face {
+        position: absolute;
+        inset-inline: 0;
+        bottom: 0;
+        pointer-events: none;
+      }
+      .composer-face.current {
+        pointer-events: auto;
+      }
       .pane-empty,
       .pane-loading {
         position: absolute;
@@ -232,9 +243,10 @@ export class ChatPaneComponent implements OnDestroy {
   private readonly nav = inject(NavStateMachineService);
   private readonly layout = inject(LayoutService);
   private readonly nativeComposer = inject(NativeComposerService);
+  private readonly composerDrafts = inject(ComposerDraftService);
 
   /** The thread the shell has marked open (URL-driven; sole writer is the home shell). */
-  readonly activeThreadId = this.convList.activeThreadId;
+  readonly activeThreadId = inject(ChatboxActivationService).activeThreadId;
   readonly active = computed(() => this.activeThreadId() !== undefined);
   /** The shell keeps this true until the compact surface is actually offscreen. */
   readonly retainOnClose = input(false);
@@ -245,267 +257,312 @@ export class ChatPaneComponent implements OnDestroy {
    *  boundary — mirrors the `convList`→`activeThreadId` alias pattern below. */
   readonly isCompact = computed(() => this.layout.mode() === 'compact');
 
-  /** Each slot holds the threadId its pane is bound to (undefined → empty, no kernel). The LIVE
-   *  ConversationItem is DERIVED from the conv list by that id, so per-user state (mute/pin/block)
-   *  updated via applyThreadMeta flows into the bound MessageThreadComponent without a re-switch — the
-   *  header's toggle labels + the blocked banner reflect the current state, not a switch-time snapshot. */
-  private readonly slotA = signal<number | undefined>(undefined);
-  private readonly slotB = signal<number | undefined>(undefined);
-  readonly itemA = computed(() => {
-    const tid = this.slotA();
-    return tid === undefined
-      ? undefined
-      : this.convList.items().find((t) => t.threadId === tid);
-  });
-  readonly itemB = computed(() => {
-    const tid = this.slotB();
-    return tid === undefined
-      ? undefined
-      : this.convList.items().find((t) => t.threadId === tid);
-  });
+  /** Occupied pool slots. The wrapper decides which instance is in front. */
+  readonly slots = input<readonly ChatPaneSlot[]>([]);
+  readonly frontSlotId = input<number | undefined>(undefined);
+  /** Leave slide is in progress: stop the front binding and keep its picture. */
+  readonly suspended = input(false);
+  readonly workspaceTabsVisible = input(false);
+  readonly panelReady = output<number>();
+  readonly workspaceDraft = output<AccountComposerDraft>();
 
-  /** Which pane is foreground — the SOLE driver of the `.pane-fg` class (and thus visibility). Flipped
-   *  synchronously in `promote()`; never lags an animation. */
-  readonly fgSlot = signal<SlotKey>('A');
-  /** Foreground pane's item — gates the first-load spinner overlay (medium/expanded). */
-  readonly fgItem = computed(() =>
-    this.fgSlot() === 'A' ? this.itemA() : this.itemB(),
-  );
+  readonly itemFor = (threadId: number): ConversationItem | undefined =>
+    this.convList.items().find((item) => item.threadId === threadId);
 
-  /** Compact navigation covers the outgoing shell until the incoming pane is ready.
-   * Desktop has no slide and keeps a cold-start-only spinner to avoid flashing on switches. */
-  readonly showLoading = computed(() => {
-    if (!this.active()) return false;
-    if (this.isCompact()) {
-      const fgId = this.fgSlot() === 'A' ? this.slotA() : this.slotB();
-      return fgId !== this.activeThreadId();
+  private readonly cubeState = signal<ComposerCube>({});
+  /** Snapshot handed to a face when it is created. Later edits arrive as events and do not rewrite it. */
+  private readonly faceSeeds = new Map<number, AccountComposerDraft | null>();
+  /** Latest host copy, used as the snapshot for the next face. */
+  private readonly remembered = new Map<number, AccountComposerDraft>();
+
+  readonly composerMounted = (threadId: number): boolean =>
+    composerCubeFaces(this.cubeState()).some((face) => face.threadId === threadId);
+
+  readonly seedFor = (threadId: number): AccountComposerDraft | null =>
+    this.faceSeeds.get(threadId) ?? null;
+
+  rememberDraft(draft: AccountComposerDraft): void {
+    this.workspaceDraft.emit(draft);
+    if (!draft.plainText.trim()) {
+      this.remembered.delete(draft.threadId);
+      this.composerDrafts.clear(draft.threadId);
+      return;
     }
-    return !this.fgItem();
+    this.remembered.set(draft.threadId, draft);
+    this.composerDrafts.save(draft);
+  }
+
+  private readonly readySlots = signal<ReadonlySet<number>>(new Set());
+  readonly showLoading = computed(() => {
+    if (!this.active() || this.suspended() || !this.isCompact()) return false;
+    const front = this.frontSlotId();
+    return front !== undefined && !this.readySlots().has(front);
   });
 
-  // No `{ read: MessageThreadComponent }` — for a component element the default read already yields the
-  // component instance (the explicit `read` is redundant), and omitting it lets tests stub `app-message-thread`
+  // No `{ read: ChatboxComponent }` — for a component element the default read already yields the
+  // component instance (the explicit `read` is redundant), and omitting it lets tests stub `app-chatbox`
   // with a lighter stand-in (the strict `read` would return undefined for a non-matching type).
-  private readonly threadA = viewChild<MessageThreadComponent>('threadA');
-  private readonly threadB = viewChild<MessageThreadComponent>('threadB');
-  private readonly layerA = viewChild('layerA', {
+  private readonly threads = viewChildren<ChatboxComponent>('thread');
+  private readonly layers = viewChildren('layer', {
     read: ElementRef<HTMLElement>,
   });
-  private readonly layerB = viewChild('layerB', {
-    read: ElementRef<HTMLElement>,
-  });
+  private readonly composerCubeHost =
+    viewChild<ElementRef<HTMLElement>>('composerCube');
+  private cubeKey = '';
+  private readonly cubeFaces = new Map<number, HTMLElement>();
+  private readonly outgoingMotion = new InterruptibleMotion();
+  private readonly incomingMotion = new InterruptibleMotion();
 
-  /** The in-flight switch: which background pane is being awaited + the target thread it must report. */
-  private pending?: {
-    targetId: number;
-    bgKey: SlotKey;
-    startedAt: number;
-    dispatched?: boolean;
-    animate: boolean;
-  };
-  /** The group-join reveal is canceled on navigation and on every layout-mode change. */
-  private animA?: Animation;
-  private animB?: Animation;
+  private readonly bound = new Set<string>();
+  // TODO: Replace thread-keyed/template-created hosts with fixed-content refs
+  // managed by workspace navigation. Host active signals own z-index/visibility;
+  // this container owns only layout and outer motion. Preserve composer visuals,
+  // but trigger rebinding/flip on active host identity, not repeated open intents.
+  private readonly mountedThreads = new Map<number, ChatboxComponent>();
+  private reveal?: Animation;
   private readonly reducedMotion = prefersReducedMotion();
 
   constructor() {
+    let tabsVisible = false;
     afterRenderEffect(() => {
-      const target = this.activeThreadId();
-      const a = this.threadA();
-      const b = this.threadB();
-      const itemA = this.itemA();
-      const itemB = this.itemB();
+      const visible = this.workspaceTabsVisible();
       untracked(() => {
-        if (target === undefined) return;
-        const pending = this.pending;
-        if (!pending || pending.dispatched || pending.targetId !== target)
-          return;
-        const pane = pending.bgKey === 'A' ? a : b;
-        const item = pending.bgKey === 'A' ? itemA : itemB;
-        if (!pane || item?.threadId !== target) return;
-        pending.dispatched = true;
-        pane.bind();
+        if (visible === tabsVisible) return;
+        tabsVisible = visible;
+        for (const thread of this.threads()) thread.viewportChanged();
       });
     });
-    // Navigation chooses a slot; afterRenderEffect dispatches its explicit binding command.
-    let lastTarget: number | undefined | null = null;
-    let waitingForItem = false;
-    effect(() => {
-      const target = this.activeThreadId();
-      const items = this.convList.items();
+    afterRenderEffect(() => {
+      const slots = this.slots();
+      const front = this.frontSlotId();
+      const host = this.composerCubeHost();
+      const layers = this.layers();
       untracked(() => {
-        if (lastTarget === target && !waitingForItem) return;
-        lastTarget = target;
-        waitingForItem = false;
-        const fgKey = this.fgSlot();
-        const fgTid = fgKey === 'A' ? this.slotA() : this.slotB();
-        if (target === undefined) {
-          this.nativeComposer.hideActive();
-          this.clearPending();
-          this.cancelSlotAnim('A');
-          this.cancelSlotAnim('B');
-          const retain =
-            this.retainOnClose() && this.isCompact() && !!this.fgItem();
-          this.retainingClose.set(retain);
-          this.threadA()?.unbind({
-            retainPresentation: retain && fgKey === 'A',
-          });
-          this.threadB()?.unbind({
-            retainPresentation: retain && fgKey === 'B',
-          });
-          if (!retain) this.releasePresentation();
+        const frontThread = slots.find((slot) => slot.id === front)?.threadId;
+        const next = stepComposerCube(
+          this.cubeState(),
+          frontThread,
+          this.reducedMotion,
+        );
+        if (next !== this.cubeState()) this.cubeState.set(next);
+        this.syncFaceSeeds();
+        this.parkComposers(host?.nativeElement, layers);
+      });
+    });
+    afterRenderEffect(() => {
+      const slots = this.slots();
+      const front = this.frontSlotId();
+      const suspended = this.suspended();
+      const retain = this.retainOnClose() && this.isCompact();
+      const threads = this.threads();
+      untracked(() => {
+        const liveSlots = new Set(slots.map(slot => slot.id));
+        this.readySlots.update(ready => new Set([...ready].filter(id => liveSlots.has(id))));
+        const live = new Set(slots.map((slot) => slot.threadId));
+        const frontThread = slots.find((slot) => slot.id === front)?.threadId;
+        for (const [threadId, thread] of this.mountedThreads) {
+          if (live.has(threadId)) continue;
+          if (!suspended || threadId !== frontThread) thread.unbind();
+          this.mountedThreads.delete(threadId);
+          this.bound.delete(this.bindingKey(front, threadId));
+        }
+        for (const thread of threads) {
+          const threadId = thread.threadId();
+          if (threadId !== undefined) this.mountedThreads.set(threadId, thread);
+        }
+        if (suspended) {
+          this.retainingClose.set(retain && frontThread !== undefined);
+          const leaving = threads.find(
+            (thread) => thread.threadId() === frontThread,
+          );
+          const key =
+            frontThread === undefined
+              ? undefined
+              : this.bindingKey(front, frontThread);
+          const retiring = slots.find(slot => slot.id === front)?.instance.state === 'preDestroy';
+          if (retiring && leaving && key && !this.bound.has(`retain:${key}`)) {
+            this.nativeComposer.hideActive();
+            leaving.unbind();
+            this.readySlots.update(ready => new Set([...ready].filter(id => id !== front)));
+            this.bound.delete(key);
+            this.bound.add(`retain:${key}`);
+          }
+          if (retiring && !retain) this.retainingClose.set(false);
           return;
         }
         this.retainingClose.set(false);
-        if (this.pending?.targetId === target) return;
-        if (fgTid === target && !this.pending) {
-          const fg = fgKey === 'A' ? this.threadA() : this.threadB();
-          if (fg?.isWarm()) return;
-        }
-
+        if (frontThread === undefined || front === undefined) return;
+        const key = this.bindingKey(front, frontThread);
+        if (this.bound.has(key)) return;
+        const incoming = threads.find(
+          (thread) => thread.threadId() === frontThread,
+        );
+        if (!incoming) return;
         this.nativeComposer.hideActive();
-        this.clearPending();
-        this.cancelSlotAnim('A');
-        this.cancelSlotAnim('B');
-        // Stop both the outgoing binding and any superseded hidden loader now,
-        // never at promotion or after a visual delay.
-        this.threadA()?.unbind();
-        this.threadB()?.unbind();
-        this.releasePresentation();
-        if (!items.some((item) => item.threadId === target)) {
-          waitingForItem = true;
-          return;
-        }
-
-        const key: SlotKey =
-          fgTid === target ? fgKey : fgKey === 'A' ? 'B' : 'A';
-        this.armPending(target, key);
-        (key === 'A' ? this.slotA : this.slotB).set(target);
+        this.cancelReveal();
+        incoming.bind();
+        this.bound.delete(`retain:${key}`);
+        this.bound.add(key);
       });
     });
     let previousMode = this.layout.mode();
     effect(() => {
       const mode = this.layout.mode();
-      const retain = this.retainOnClose();
       untracked(() => {
-        if (mode !== previousMode) {
-          previousMode = mode;
-          this.cancelSlotAnim('A');
-          this.cancelSlotAnim('B');
-          // Readiness arriving after a layout snap must not restart an old reveal.
-          if (this.pending) this.pending.animate = false;
-          this.releasePresentation();
-        } else if (!retain) {
-          this.releasePresentation();
-        }
+        if (mode === previousMode) return;
+        previousMode = mode;
+        this.cancelReveal();
       });
     });
   }
 
-  /** Shell readiness does not wait for history. Promote only the matching in-flight switch. */
-  onReady(key: SlotKey, tid: number): void {
-    const p = this.pending;
-    if (
-      !p ||
-      p.bgKey !== key ||
-      p.targetId !== tid ||
-      this.activeThreadId() !== tid
-    )
+  /** Readiness of the front instance may reveal a group join. It does not decide which slot is in front. */
+  onReady(slotId: number, threadId: number): void {
+    this.readySlots.update(slots => new Set([...slots, slotId]));
+    this.panelReady.emit(slotId);
+    if (this.frontSlotId() !== slotId || this.activeThreadId() !== threadId) {
       return;
-    this.perfLog('pane:ready', {
-      threadId: tid,
-      slot: key,
-      elapsedMs: Math.round(performance.now() - p.startedAt),
-    });
-    this.promote(key);
+    }
+    if (
+      !this.isCompact() ||
+      this.reducedMotion ||
+      this.nav.consumeChatTransition(threadId) !== 'group-joined'
+    ) {
+      return;
+    }
+    const incoming = this.layers().find(
+      (layer) => layer.nativeElement.dataset['slot'] === String(slotId),
+    )?.nativeElement;
+    if (!incoming) return;
+    this.cancelReveal();
+    const rect = incoming.getBoundingClientRect();
+    const fullR = Math.hypot(rect.width, rect.height) / 2;
+    this.reveal = incoming.animate(
+      [
+        { clipPath: `circle(${START_RADIUS}px at 50% 50%)` },
+        { clipPath: `circle(${fullR}px at 50% 50%)` },
+      ],
+      {
+        duration: GROUP_JOIN_REVEAL_MS,
+        easing: `cubic-bezier(${EASING.join(',')})`,
+        fill: 'none',
+      },
+    );
   }
 
   ngOnDestroy(): void {
-    this.clearPending();
-    this.cancelSlotAnim('A');
-    this.cancelSlotAnim('B');
+    this.cancelReveal();
+    this.outgoingMotion.destroy();
+    this.incomingMotion.destroy();
   }
 
-  private armPending(targetId: number, bgKey: SlotKey): void {
-    this.clearPending();
-    this.pending = {
-      targetId,
-      bgKey,
-      startedAt: performance.now(),
-      animate: true,
-    };
-    this.perfLog('pane:init', { threadId: targetId, slot: bgKey });
-  }
-
-  private clearPending(): void {
-    this.pending = undefined;
-  }
-
-  private releasePresentation(): void {
-    this.retainingClose.set(false);
-    this.threadA()?.releasePresentation();
-    this.threadB()?.releasePresentation();
-  }
-
-  /** Ordinary switches snap; only an uninterrupted successful group join may reveal. */
-  private promote(key: SlotKey): void {
-    const pending = this.pending;
-    this.clearPending();
-    const oldFg = this.fgSlot();
-    if (key === oldFg) return;
-    this.perfLog('pane:promote', {
-      threadId: pending?.targetId,
-      fromSlot: oldFg,
-      toSlot: key,
-      elapsedMs:
-        pending === undefined
-          ? undefined
-          : Math.round(performance.now() - pending.startedAt),
-    });
-    this.fgSlot.set(key);
-    const incoming = (key === 'A' ? this.layerA() : this.layerB())
-      ?.nativeElement;
-    const transition = pending
-      ? this.nav.consumeChatTransition(pending.targetId)
-      : 'standard';
-    if (
-      pending?.animate &&
-      this.isCompact() &&
-      transition === 'group-joined' &&
-      incoming &&
-      !this.reducedMotion
-    ) {
-      // Cancel any in-flight reveal on either layer first (deterministic, tracked — not getAnimations()).
-      this.cancelSlotAnim('A');
-      this.cancelSlotAnim('B');
-      const rect = incoming.getBoundingClientRect();
-      const fullR = Math.hypot(rect.width, rect.height) / 2;
-      const reveal = incoming.animate(
-        [
-          { clipPath: `circle(${START_RADIUS}px at 50% 50%)` },
-          { clipPath: `circle(${fullR}px at 50% 50%)` },
-        ],
-        {
-          duration: GROUP_JOIN_REVEAL_MS,
-          easing: `cubic-bezier(${EASING.join(',')})`,
-          fill: 'none',
-        },
+  private syncFaceSeeds(): void {
+    const live = new Set(
+      composerCubeFaces(this.cubeState()).map((face) => face.threadId),
+    );
+    for (const threadId of this.faceSeeds.keys()) {
+      if (!live.has(threadId)) this.faceSeeds.delete(threadId);
+    }
+    for (const threadId of live) {
+      if (this.faceSeeds.has(threadId)) continue;
+      this.faceSeeds.set(
+        threadId,
+        this.remembered.get(threadId) ??
+          this.composerDrafts.get(threadId) ??
+          null,
       );
-      if (key === 'A') this.animA = reveal;
-      else this.animB = reveal;
     }
   }
 
-  private perfLog(event: string, detail: Record<string, unknown>): void {
-    if (isDevMode()) console.log(`[chat-perf] ${event}`, detail);
+  private parkComposers(
+    cube: HTMLElement | undefined,
+    layers: readonly ElementRef<HTMLElement>[],
+  ): void {
+    if (!cube) return;
+    const faces = composerCubeFaces(this.cubeState());
+    const live = new Set(faces.map((face) => face.threadId));
+    for (const layer of layers) {
+      const threadId = Number(layer.nativeElement.dataset['thread']);
+      const input = layer.nativeElement.querySelector('app-chat-input');
+      if (!(input instanceof HTMLElement) || !live.has(threadId)) continue;
+      const face = this.faceFor(threadId);
+      input.classList.add('composer-cube-face');
+      if (input.parentElement !== face) face.appendChild(input);
+    }
+    for (const [threadId, face] of this.cubeFaces) {
+      if (!live.has(threadId)) {
+        face.remove();
+        this.cubeFaces.delete(threadId);
+        continue;
+      }
+      if (face.parentElement !== cube) cube.appendChild(face);
+      face.classList.toggle('current', threadId === this.cubeState().front);
+      face.classList.toggle('outgoing', threadId === this.cubeState().outgoing);
+    }
+    const outgoingId = this.cubeState().outgoing;
+    if (
+      outgoingId !== undefined &&
+      !this.cubeFaces.get(outgoingId)?.querySelector('app-chat-input')
+    ) {
+      return;
+    }
+    const key = faces.map((face) => `${face.role}:${face.threadId}`).join('|');
+    if (key === this.cubeKey) return;
+    this.cubeKey = key;
+    this.flipComposers();
   }
 
-  private cancelSlotAnim(slot: SlotKey): void {
-    const a = slot === 'A' ? this.animA : this.animB;
-    if (a) {
-      a.cancel();
-      if (slot === 'A') this.animA = undefined;
-      else this.animB = undefined;
+  private faceFor(threadId: number): HTMLElement {
+    let face = this.cubeFaces.get(threadId);
+    if (!face) {
+      face = document.createElement('div');
+      face.className = 'composer-face';
+      this.cubeFaces.set(threadId, face);
     }
+    return face;
+  }
+
+  private flipComposers(): void {
+    const currentId = this.cubeState().front;
+    const outgoingId = this.cubeState().outgoing;
+    const current =
+      currentId !== undefined ? this.cubeFaces.get(currentId) : undefined;
+    const outgoing =
+      outgoingId !== undefined ? this.cubeFaces.get(outgoingId) : undefined;
+    if (!current || !outgoing || current === outgoing) {
+      if (current) current.style.transform = 'none';
+      return;
+    }
+    const height = Math.max(current.offsetHeight, outgoing.offsetHeight, 1);
+    current.style.transformOrigin = cubeOrigin(90, 'in');
+    outgoing.style.transformOrigin = cubeOrigin(90, 'out');
+    current.style.transform = cubeFace(90, 'in', height);
+    const generation = this.cubeKey;
+    this.incomingMotion.retarget(
+      current,
+      { transform: 'none' },
+      { duration: 0.18 },
+    );
+    this.outgoingMotion.retarget(
+      outgoing,
+      { transform: cubeFace(90, 'out', height) },
+      {
+        duration: 0.18,
+        onComplete: () => {
+          if (this.cubeKey !== generation) return;
+          this.cubeState.set(settleComposerCube(this.cubeState()));
+          this.cubeKey = '';
+        },
+      },
+    );
+  }
+
+  private bindingKey(slotId: number | undefined, threadId: number): string {
+    return `${slotId}:${threadId}`;
+  }
+
+  private cancelReveal(): void {
+    this.reveal?.cancel();
+    this.reveal = undefined;
   }
 }

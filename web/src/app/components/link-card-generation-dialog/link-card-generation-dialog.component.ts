@@ -1,22 +1,23 @@
 import {
-  ChangeDetectionStrategy,
-  Component,
-  computed,
-  effect,
-  inject,
-  input,
-  OnInit,
-  signal,
+ChangeDetectionStrategy,
+Component,
+computed,
+effect,
+inject,
+input,
+OnInit,
+signal,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
+import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
 import {
-  LinkCardGenerationService,
-  type LinkCardContent,
-  type LinkCardGenerationStatus,
+LinkCardGenerationService,
+type LinkCardContent,
+type LinkCardGenerationStatus,
 } from '../../services/link-card-generation.service';
-import { RouteService } from '../../services/route.service';
-import { assetUrl } from '../../services/runtime';
+
 import { linkCardSource } from '../../lib/link-card-display';
+import { assetUrl } from '../../services/runtime';
 import { LinkCardContentComponent } from '../message-cards/link-card-content/link-card-content.component';
 
 export type LinkCardGenerationMode = 'composer' | 'share';
@@ -34,13 +35,16 @@ export type LinkCardGenerationDialogResult =
   styleUrl: './link-card-generation-dialog.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class LinkCardGenerationDialogComponent implements OnInit {
+export class LinkCardGenerationDialogComponent implements OnInit, DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void { this.dialogRef.close(); }
+
   readonly generationId = input.required<string>();
   readonly mode = input<LinkCardGenerationMode>('composer');
   readonly originalText = input('');
 
   private readonly generations = inject(LinkCardGenerationService);
-  private readonly route = inject(RouteService);
   private readonly generation = computed(() =>
     this.generations.state(this.generationId())(),
   );
@@ -81,11 +85,11 @@ export class LinkCardGenerationDialogComponent implements OnInit {
   }
 
   cancel(): void {
-    this.route.closeDlg();
+    this.dialogRef.close();
   }
 
   retry(): void {
-    this.route.closeDlg({
+    this.dialogRef.close({
       kind: 'retry',
     } satisfies LinkCardGenerationDialogResult);
   }
@@ -96,7 +100,7 @@ export class LinkCardGenerationDialogComponent implements OnInit {
       (this.status() === 'succeeded' || this.status() === 'failed') &&
       content
     ) {
-      this.route.closeDlg({
+      this.dialogRef.close({
         kind: 'link',
         generationId: this.generationId(),
         content,
@@ -108,7 +112,7 @@ export class LinkCardGenerationDialogComponent implements OnInit {
       this.mode() === 'share' &&
       this.originalText().trim()
     ) {
-      this.route.closeDlg({
+      this.dialogRef.close({
         kind: 'text',
         text: this.originalText(),
       } satisfies LinkCardGenerationDialogResult);

@@ -102,7 +102,14 @@
   width: 40px;
   height: 40px;
   flex: 0 0 auto;
-  align-self: flex-start; // pinned to the row's top, flush with the group-start message's top edge
+  align-self: flex-start;
+  position: sticky;
+  top: var(--chat-avatar-sticky-top, 0px);
+  // TODO: The Angular Entry layout must give the real avatar its intended sender-
+  // group containing block. A single message row only permits row-local sticking.
+  // Preserve the one-Entry-list contract; do not create overlay clones, geometry
+  // registries or a copied grouping list to extend the sticky range.
+  // Supply an integer-pixel applied top reserve and verify overflow ancestors.
 }
 
 .msg-col {

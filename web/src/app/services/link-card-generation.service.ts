@@ -108,6 +108,12 @@ export class LinkCardGenerationService {
     return firstValueFrom(this.begin$(url, text, generationId));
   }
 
+  // TODO: Context attach restores this service's existing generation by ID.
+  // Do not overwrite a cached succeeded/failed result with a synthetic pending
+  // draft record. Query missing state by ID, resume pending polling, and preserve
+  // failed presentation without automatic attach retries. Context owns in-flight
+  // start identity so switching views cannot accidentally submit another task.
+  // Keep this service as the sole generation-result store; context holds references.
   resume(generation: LinkCardGeneration): void {
     this.setState({ ...generation, polling: generation.status === 'pending' });
     if (generation.status === 'pending') this.poll(generation.generationId);

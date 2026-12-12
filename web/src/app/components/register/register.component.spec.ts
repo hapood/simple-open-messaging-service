@@ -1,10 +1,10 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
-import { UserService } from '../../services/user.service';
-import { RouteService } from '../../services/route.service';
-import { RegisterComponent } from './register.component';
 import { of } from 'rxjs';
+import { AppNavigationService } from '../../services/app-navigation.service';
+import { UserService } from '../../services/user.service';
+import { RegisterComponent } from './register.component';
 
 describe('RegisterComponent', () => {
   const register = vi.fn(() => of({ code: 0 }));
@@ -15,7 +15,7 @@ describe('RegisterComponent', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: { register } },
-        { provide: RouteService, useValue: { jumpTo: vi.fn() } },
+        { provide: AppNavigationService, useValue: { jumpTo: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },

@@ -1,9 +1,10 @@
-import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import { Subject } from 'rxjs';
+import { AppNavigationService } from './app-navigation.service';
 import { AuthService } from './auth.service';
 import { LogoutService } from './logout.service';
-import { RouteService } from './route.service';
+
 import { WebsocketService } from './websocket.service';
 
 describe('LogoutService', () => {
@@ -21,7 +22,7 @@ describe('LogoutService', () => {
         LogoutService,
         { provide: AuthService, useValue: auth },
         { provide: WebsocketService, useValue: ws },
-        { provide: RouteService, useValue: route },
+        { provide: AppNavigationService, useValue: route },
       ],
     });
 
@@ -65,7 +66,7 @@ describe('LogoutService', () => {
         LogoutService,
         { provide: AuthService, useValue: auth },
         { provide: WebsocketService, useValue: ws },
-        { provide: RouteService, useValue: route },
+        { provide: AppNavigationService, useValue: route },
       ],
     });
 
@@ -89,7 +90,7 @@ describe('LogoutService', () => {
         LogoutService,
         { provide: AuthService, useValue: auth },
         { provide: WebsocketService, useValue: ws },
-        { provide: RouteService, useValue: route },
+        { provide: AppNavigationService, useValue: route },
       ],
     });
 

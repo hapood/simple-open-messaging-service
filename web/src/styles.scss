@@ -2,6 +2,7 @@
 @use 'sass:map';
 @use 'photoswipe/dist/photoswipe.css';
 @use './app/assets/tokens';
+@use './app/lib/chat-box/subscription-message';
 @use './app/lib/chat-box/cb'; // virtual-scroll kernel style contract (.cb-pending), co-located with the core library
 
 // Hide native scrollbar chrome without changing overflow or wheel, touch and keyboard scrolling.
@@ -521,6 +522,17 @@ html.in-video-call .cdk-overlay-pane:not(.call-pane) {
   opacity: 0;
 }
 
+/* Minimized video stays a small window. The pane must not cover the chat. */
+.cdk-overlay-pane.call-pane.call-pane-pip {
+  width: 120px;
+  height: 160px;
+  pointer-events: none;
+}
+.cdk-overlay-pane.call-pane.call-pane-pip.call-pane-voice {
+  width: 96px;
+  height: 96px;
+}
+
 html,
 body {
   height: 100%;
@@ -832,14 +844,6 @@ html[data-theme-pending] app-root > :not(.app-splash) {
     transition: none;
   }
 }
-// Selection is a paint-only composer swap: retain identical geometry/tail reservation while the action
-// toolbar overlays it, so entering multi-select cannot resize or re-anchor the message viewport.
-app-chat-input.msg-composer--selection-hidden {
-  opacity: 0;
-  pointer-events: none;
-  user-select: none;
-}
-
 // The reusable composer owns global (ViewEncapsulation.None) `.ci-*` styles, so its production-host
 // override must also live globally. Keep only the controls surfaced: the full-width bar is transparent,
 // allowing the conversation wallpaper/messages to remain visually continuous behind the floating capsule.

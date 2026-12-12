@@ -1,8 +1,9 @@
-import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { ContactPickerDialogComponent } from './contact-picker-dialog.component';
+import { TestBed } from '@angular/core/testing';
 import { ConversationListService } from '../../services/conversation-list.service';
-import { RouteService } from '../../services/route.service';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { ContactPickerDialogComponent } from './contact-picker-dialog.component';
+
 import {
   createGroupConversation,
   createP2PConversation,
@@ -26,7 +27,7 @@ const threads = [
 ];
 
 describe('ContactPickerDialogComponent', () => {
-  const closeDlg = vi.fn();
+  const closeDialog = vi.fn();
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -36,7 +37,7 @@ describe('ContactPickerDialogComponent', () => {
           provide: ConversationListService,
           useValue: { items: signal(threads) },
         },
-        { provide: RouteService, useValue: { closeDlg } },
+        { provide: DIALOG_REF, useValue: { close: closeDialog } },
       ],
     }).overrideComponent(ContactPickerDialogComponent, {
       set: { template: '' },
@@ -50,7 +51,7 @@ describe('ContactPickerDialogComponent', () => {
         ContactPickerDialogComponent,
       ).componentInstance;
       component.choose(thread);
-      expect(closeDlg).toHaveBeenCalledExactlyOnceWith({
+      expect(closeDialog).toHaveBeenCalledExactlyOnceWith({
         target: {
           account: thread.account,
           namespaceId: thread.publisherNamespaceId,

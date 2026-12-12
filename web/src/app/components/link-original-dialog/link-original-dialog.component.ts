@@ -1,11 +1,12 @@
 import {
-  Component,
-  inject,
-  input,
-  ChangeDetectionStrategy,
+ChangeDetectionStrategy,
+Component,
+inject,
+input,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { RouteService } from '../../services/route.service';
+import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+
 import { ExternalLinkService } from '../../services/external-link.service';
 
 @Component({
@@ -86,8 +87,11 @@ import { ExternalLinkService } from '../../services/external-link.service';
     `,
   ],
 })
-export class LinkOriginalDialogComponent {
-  private readonly route = inject(RouteService);
+export class LinkOriginalDialogComponent implements DialogLifecycle {
+  private readonly dialogRef = inject(DIALOG_REF);
+
+  requestBack(): void { this.dialogRef.close(); }
+
   private readonly externalLinks = inject(ExternalLinkService);
   readonly text = input.required<string>();
   readonly url = input.required<string>();
@@ -99,6 +103,6 @@ export class LinkOriginalDialogComponent {
     await this.externalLinks.open(this.url());
   }
   close(): void {
-    this.route.closeDlg();
+    this.dialogRef.close();
   }
 }

@@ -1,16 +1,18 @@
-import { By } from '@angular/platform-browser';
 import { CdkVirtualScrollViewport } from '@angular/cdk/scrolling';
-import { MatProgressBar } from '@angular/material/progress-bar';
 import { TestBed } from '@angular/core/testing';
+import { MatProgressBar } from '@angular/material/progress-bar';
+import { By } from '@angular/platform-browser';
 import { provideTransloco } from '@jsverse/transloco';
 import { Subject } from 'rxjs';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
+import { PopupType } from '../../services/dialog-contracts';
+import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogService } from '../../services/dialog.service';
 import {
   DownloadService,
   type DownloadTask,
   type DownloadTaskEvent,
 } from '../../services/download.service';
-import { RouteService, PopupType } from '../../services/route.service';
 import { ToastService } from '../../services/toast.service';
 import { DownloadDetailDialogComponent } from './download-detail-dialog.component';
 
@@ -25,7 +27,7 @@ describe('account download panel', () => {
       open: vi.fn(async (): Promise<void> => undefined),
       clearHistory: vi.fn(async (): Promise<void> => undefined),
     };
-    const closeDlg = vi.fn();
+    const closeDialog = vi.fn();
     const popupDlg = vi.fn();
     const toast = { info: vi.fn(), warn: vi.fn() };
     TestBed.configureTestingModule({
@@ -36,7 +38,8 @@ describe('account download panel', () => {
           loader: InlineTranslocoLoader,
         }),
         { provide: DownloadService, useValue: service },
-        { provide: RouteService, useValue: { closeDlg, popupDlg } },
+        { provide: DialogService, useValue: { popupDlg } },
+        { provide: DIALOG_REF, useValue: { close: closeDialog } },
         { provide: ToastService, useValue: toast },
       ],
     });
@@ -44,11 +47,13 @@ describe('account download panel', () => {
     (fixture.nativeElement as HTMLElement).style.display = 'block';
     (fixture.nativeElement as HTMLElement).style.height = '480px';
     fixture.detectChanges();
-    return { fixture, events, service, closeDlg, popupDlg, toast };
+    return { fixture, events, service, closeDialog, popupDlg, toast };
   }
 
   async function flushViewport(
-    fixture: ReturnType<typeof TestBed.createComponent<DownloadDetailDialogComponent>>,
+    fixture: ReturnType<
+      typeof TestBed.createComponent<DownloadDetailDialogComponent>
+    >,
   ) {
     fixture.detectChanges();
     await fixture.whenStable();
@@ -144,12 +149,14 @@ describe('account download panel', () => {
       .componentInstance as MatProgressBar;
     expect(progress.mode).toBe('determinate');
     expect(progress.value).toBe(0);
-    expect(fixture.componentInstance.percentage({
-      ...task('empty', 1),
-      loaded: 0,
-      total: 0,
-      phase: 'completed',
-    })).toBe(100);
+    expect(
+      fixture.componentInstance.percentage({
+        ...task('empty', 1),
+        loaded: 0,
+        total: 0,
+        phase: 'completed',
+      }),
+    ).toBe(100);
 
     events.next({
       type: 'upsert',
@@ -197,7 +204,7 @@ describe('account download panel', () => {
   });
 
   it('delegates actions and suppresses duplicate retries', async () => {
-    const { fixture, service, closeDlg } = setup();
+    const { fixture, service, closeDialog } = setup();
     let finish!: () => void;
     service.retry.mockImplementation(
       () =>
@@ -217,6 +224,6 @@ describe('account download panel', () => {
     panel.close();
     expect(service.cancel).toHaveBeenCalledWith('task');
     expect(service.dismiss).toHaveBeenCalledWith('task', false);
-    expect(closeDlg).toHaveBeenCalledWith(PopupType.DOWNLOAD_DETAIL);
+    expect(closeDialog).toHaveBeenCalledWith();
   });
 });

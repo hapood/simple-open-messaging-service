@@ -13,11 +13,10 @@ import {
 import { isTauri } from './services/runtime';
 
 export const routes: Routes = [
-  // App shell. NavStateMachineService drives chat/aside state — there are NO app-nav child routes and NO
-  // router-outlets in the shell (ChatPane is always-mounted; the aside is a @switch on nav.aside()). Both
-  // `/` and `/chat/:threadId` render the same shell so cold-load / refresh / deep-link match a route
-  // (otherwise they'd fall through to `**` → 404); the state machine reads the URL once at boot
-  // during navigation-service construction and mirrors it back via replaceState. The aside panel is session-state, not routed.
+  // Router owns top-level admission only. Home's workspace tabs/panels are not child routes.
+  // `/chat/:threadId` is a guarded cold-load/deep-link entry adapter to the same Home shell.
+  // Workspace navigation reads that entry once and mirrors selections with replaceState;
+  // dialogs and internal tab selection never navigate through Angular Router.
   { path: '', component: HomeComponent, canActivate: [authGuard] },
   {
     path: 'chat/:threadId',
