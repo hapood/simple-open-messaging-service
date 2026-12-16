@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy,Component,inject } from '@angular/core';
 import { FitDialogDirective } from '../../directives/fit-dialog.directive';
-import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
 import { ProfileEditorComponent } from '../profile-editor/profile-editor.component';
 
 import { LogoutService } from '../../services/logout.service';
@@ -20,7 +20,7 @@ import { LogoutService } from '../../services/logout.service';
   styleUrl: './edit-profile.component.scss',
 })
 export class EditProfileComponent implements DialogLifecycle {
-  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void { this.dialogRef.close(); }
 

@@ -7,12 +7,11 @@ import {
   output,
 } from '@angular/core';
 import { MessageEntryDirective } from '../message-entry.directive';
-import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chat-box-scroller';
+import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chatbox-entry.contract';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { PopupType } from '../../../services/dialog-contracts';
 import { DialogService } from '../../../services/dialog.service';
 import type { HistoryAnchor } from '../../../services/history-anchor';
-import { NavStateMachineService } from '../../../services/nav-state.service';
 import type { AvatarView } from '../../user-avatar/avatar-view';
 import { AvatarComponent } from '../../user-avatar/avatar.component';
 import { UserAvatarType } from '../../user-avatar/model';
@@ -69,7 +68,6 @@ export class ContactCardRowComponent {
   }
 
   private readonly route = inject(DialogService);
-  private readonly nav = inject(NavStateMachineService);
   readonly UserAvatarType = UserAvatarType;
   readonly senderView = input<AvatarView>();
   readonly data = input.required<ContactCardMessageItem>();
@@ -129,7 +127,6 @@ export class ContactCardRowComponent {
         },
       },
       undefined,
-      { scopeThreadId: this.nav.chatThreadId() },
     );
   }
 }

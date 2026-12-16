@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy,Component,inject } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { ConversationListService } from '../../services/conversation-list.service';
-import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
 import { displayThreadName,type ConversationItem } from '../../services/model';
 
 import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
@@ -21,7 +21,7 @@ import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ContactPickerDialogComponent implements DialogLifecycle {
-  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void { this.dialogRef.close(); }
 

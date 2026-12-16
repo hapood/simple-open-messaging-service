@@ -561,6 +561,13 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
                       },
                       preferences,
                       copy,
+                      feedId => {
+                        for (const page of pages) page.postMessage({
+                          type: SOMS_NOTIF_MSG.COMMITTED,
+                          userId,
+                          cursor: feedId,
+                        });
+                      },
                     );
               if (!(await current())) return;
               const pages = await scope.clients.matchAll({

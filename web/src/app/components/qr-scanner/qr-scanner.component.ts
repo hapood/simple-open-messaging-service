@@ -86,7 +86,10 @@ export class QrScannerComponent implements OnInit, OnDestroy {
   private pluginPromise: Promise<Plugin> | null = null;
   /** True while a native scan() is in flight, so ngOnDestroy can cancel it (tear down the camera). */
   private scanning = false;
-  /** True once any result has been emitted — makes late plugin callbacks (after destroy) harmless no-ops. */
+  /** Adapter lifetime only. Native task admission/cancellation must move to Rust;
+   * aborting this signal does not cancel a platform permission prompt. */
+  private readonly lifetime = new AbortController();
+  /** Business result delivery only; destruction does not settle a result. */
   private settled = false;
 
   ngOnInit(): void {
@@ -99,6 +102,9 @@ export class QrScannerComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    // Invalidate asynchronous permission/import callbacks before releasing the
+    // camera. Teardown is not a business close or failure result.
+    this.lifetime.abort();
     this.unregisterBack?.();
     if (this.badgeTimer) clearTimeout(this.badgeTimer);
     // If still mid-scan (e.g. the overlay was disposed by navigation), tear down the camera and reject the
@@ -111,17 +117,21 @@ export class QrScannerComponent implements OnInit, OnDestroy {
    *  directly. Either way the overlay closes — important so Cancel always works in the denied state, where
    *  `scanning` is false and there is no scan() promise to reject. */
   async cancelScan(): Promise<void> {
+    if (this.lifetime.signal.aborted || this.settled) return;
     if (this.scanning) {
       await this.cancelNative();
     } else {
+      this.settled = true;
       this.close.emit();
     }
   }
 
   @HostListener('document:keydown', ['$event'])
   onKey(e: KeyboardEvent): void {
+    if (e.defaultPrevented || this.lifetime.signal.aborted || this.settled) return;
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       void this.cancelScan();
     }
   }
@@ -139,18 +149,30 @@ export class QrScannerComponent implements OnInit, OnDestroy {
 
   /** "Open settings" on the denied panel — bounce to the system permission screen so the user can grant. */
   async openSettings(): Promise<void> {
-    const p = await this.plugin();
-    await p.openAppSettings();
+    if (this.lifetime.signal.aborted || this.settled) return;
+    try {
+      const p = await this.plugin();
+      if (this.lifetime.signal.aborted || this.settled) return;
+      await p.openAppSettings();
+    } catch (error) {
+      if (this.lifetime.signal.aborted || this.settled) return;
+      this.settled = true;
+      this.failed.emit(error);
+    }
   }
 
   /** Pre-flight the camera permission, then run the native scan and translate its outcome into an output. */
   private async start(): Promise<void> {
-    const p = await this.plugin();
+    if (this.lifetime.signal.aborted || this.settled) return;
     try {
+      const p = await this.plugin();
+      if (this.lifetime.signal.aborted || this.settled) return;
       // A denial becomes a recoverable "Open settings" state rather than an opaque "No permission" throw
       // from scan() (which would otherwise reject before the windowed preview is even set up).
       let perm = await p.checkPermissions();
+      if (this.lifetime.signal.aborted || this.settled) return;
       if (perm !== 'granted') perm = await p.requestPermissions();
+      if (this.lifetime.signal.aborted || this.settled) return;
       if (perm !== 'granted') {
         this.state.set('denied');
         return;
@@ -166,7 +188,7 @@ export class QrScannerComponent implements OnInit, OnDestroy {
         windowed: true,
       });
       this.scanning = false;
-      if (this.settled || !res.content) return;
+      if (this.lifetime.signal.aborted || this.settled || !res.content) return;
       this.captured.set(true);
       // Tactile confirmation — the universal mobile-scanner convention. navigator.vibrate is a standard Web
       // API supported by the Android WebView (Chromium); best-effort, silently no-ops where unsupported.
@@ -178,7 +200,7 @@ export class QrScannerComponent implements OnInit, OnDestroy {
       );
     } catch (err) {
       this.scanning = false;
-      if (this.settled) return;
+      if (this.lifetime.signal.aborted || this.settled) return;
       // The plugin rejects on a user dismiss with a plain object `{ message: 'cancelled' }` — NOT an Error
       // instance (Tauri `invoke` surfaces the Kotlin rejection as a serialized object). So read `.message`
       // from either shape before matching, otherwise `String({message:'cancelled'})` is "[object Object]"
@@ -187,13 +209,14 @@ export class QrScannerComponent implements OnInit, OnDestroy {
       // "cancelled" is the one benign outcome (back / Cancel / tapping outside) — surfaced as a plain close.
       // Everything else is a real failure (permission, ML Kit model, capability, lazy-load) routed to the
       // caller's toast via `failed`.
+      this.settled = true;
       if (/cancel/i.test(msg)) this.close.emit();
       else this.failed.emit(err);
     }
   }
 
   private emitScanned(content: string): void {
-    if (this.settled) return;
+    if (this.lifetime.signal.aborted || this.settled) return;
     this.settled = true;
     this.scanned.emit(content);
   }

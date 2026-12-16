@@ -349,6 +349,7 @@
     "autoTerminateSaveFailed": "Couldn't save the session setting. Try again.",
     "loadFailed": "Couldn't load session information.",
     "revoke": "Revoke",
+    "revokeFailed": "Couldn't revoke one or more sessions. Try again.",
     "revokeConfirm": "Sign out this session ({{device}})?",
     "terminateOthers": "Sign out everywhere else ({{count}})",
     "terminateOthersConfirm": "Sign out all other {{count}} sessions?",

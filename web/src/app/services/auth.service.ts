@@ -18,7 +18,7 @@ import {
   sessionClient,
   tauriInvoke,
 } from './runtime';
-import { ServerConfigDialogService } from './server-config-dialog.service';
+import { ServerConfigurationWorkService } from './server-configuration-work.service';
 import { ToastService } from './toast.service';
 import { UserService } from './user.service';
 import { CALL_SESSION_ENDING_EVENT } from './web-call.adapter';
@@ -26,6 +26,7 @@ import { WebPushService } from './web-push.service';
 
 import { BROWSER_SESSION } from './browser-session.service';
 import { LogoutDecisionService } from './logout-decision.service';
+import { BusinessHttp } from './business-http';
 import { PreferenceStorage } from './preference-storage';
 import {
   SessionLifecycleService,
@@ -135,12 +136,13 @@ export class AuthService {
    *  {@link restoreSession} flips it after re-establishing the session from secure storage. */
   private readonly sessionState = inject(SessionStateService);
   private readonly logoutDecision = inject(LogoutDecisionService);
+  private readonly businessHttp = inject(BusinessHttp);
   private readonly browserSession = inject(BROWSER_SESSION);
   private readonly lifecycle = inject(SessionLifecycleService);
   private readonly appData = inject(AppDataLifetime);
   private readonly restartDocument = inject(RESTART_APP_DOCUMENT);
   private readonly startup = inject(SessionStartupService);
-  private readonly serverConfigDialog = inject(ServerConfigDialogService);
+  private readonly serverConfigurationWork = inject(ServerConfigurationWorkService);
   readonly loggedIn = this.sessionState.loggedIn;
 
   constructor(
@@ -151,7 +153,7 @@ export class AuthService {
     private transloco: TranslocoService,
     private toast: ToastService,
   ) {
-    this.serverConfigDialog.opened$.subscribe(() => {
+    this.serverConfigurationWork.started$.subscribe(() => {
       if (isTauri() && !this.isLoggedIn()) this.lifecycle.invalidateSession();
     });
   }
@@ -239,7 +241,7 @@ export class AuthService {
     if (isTauri()) {
       return defer(() => {
         this.appData.assertCanAuthenticate();
-        if (this.serverConfigDialog.visible()) return EMPTY;
+        if (this.serverConfigurationWork.active()) return EMPTY;
         return from(this.prepareNativeLogin()).pipe(
           mergeMap(async (context) => {
             await pickLoginOrigin();
@@ -249,7 +251,7 @@ export class AuthService {
           }),
           mergeMap(request),
         );
-      }).pipe(takeUntil(this.serverConfigDialog.opened$));
+      }).pipe(takeUntil(this.serverConfigurationWork.started$));
     }
     const browser = this.requireBrowserSession();
     return defer(() => {
@@ -448,16 +450,16 @@ export class AuthService {
 
   /** QR-login: the phone (already logged in) scans a desktop QR → marks it 'scanned'. Authenticated. */
   qrScan(qrToken: string) {
-    return this.http.post<{ code: number }>(`${apiPrefix()}/auth/qr/scan`, {
+    return this.businessHttp.withWork(http => http.post<{ code: number }>(`${apiPrefix()}/auth/qr/scan`, {
       qrToken,
-    });
+    }));
   }
 
   /** QR-login: the phone confirms a scanned QR → the desktop's next poll receives its session. Authenticated. */
   qrConfirm(qrToken: string) {
-    return this.http.post<{ code: number }>(`${apiPrefix()}/auth/qr/confirm`, {
+    return this.businessHttp.withWork(http => http.post<{ code: number }>(`${apiPrefix()}/auth/qr/confirm`, {
       qrToken,
-    });
+    }));
   }
 
   /** Activate a freshly obtained session token (login/OTP/QR success). Persists it to OS secure storage
@@ -1044,34 +1046,34 @@ export class AuthService {
   /** List the current user's active sessions. Every request carries the session token (Rust-injected
    *  Bearer on native), so the server can flag the requesting row `isCurrent`. */
   getSessions() {
-    return this.http.post<{
+    return this.businessHttp.withWork(http => http.post<{
       code: number;
       message: string;
       data?: SessionInfo[];
-    }>(`${apiPrefix()}/auth/sessions`, {});
+    }>(`${apiPrefix()}/auth/sessions`, {}));
   }
 
   getSessionSettings() {
-    return this.http.get<{
+    return this.businessHttp.withWork(http => http.get<{
       code: number;
       message: string;
       data?: { autoTerminateDays: AutoTerminateDays };
-    }>(`${apiPrefix()}/auth/session-settings`);
+    }>(`${apiPrefix()}/auth/session-settings`));
   }
 
   setSessionAutoTerminateDays(days: AutoTerminateDays) {
-    return this.http.put<{ code: number; message: string }>(
+    return this.businessHttp.withWork(http => http.put<{ code: number; message: string }>(
       `${apiPrefix()}/auth/session-settings`,
       { days },
-    );
+    ));
   }
 
   /** Revoke a single session by its device-list row id. Ownership is verified server-side. */
   revokeSession(id: number) {
-    return this.http.post<{ code: number; message: string }>(
+    return this.businessHttp.withWork(http => http.post<{ code: number; message: string }>(
       `${apiPrefix()}/auth/revoke-session`,
       { id },
-    );
+    ));
   }
 
   /** Client kind for the session-token lifetime policy + the device-list badge: the Android Tauri shell is

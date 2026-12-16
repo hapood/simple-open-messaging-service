@@ -25,7 +25,8 @@ import { SendingTaskPresentation } from '../../services/sending-task-presentatio
 import { AppIconType, IconComponent } from '../icon/icon.component';
 import { MessageSearchComponent } from '../message-search/message-search.component';
 import { TextFaceComponent } from '../text-face/text-face.component';
-import { SendingTaskIndicatorComponent } from './sending-task-indicator.component';
+import { OutboxIndicatorComponent } from './outbox-indicator.component';
+import { TextFaceComponent } from '../text-face/text-face.component';
 
 /**
  * Chat surface header: back (mobile), the centered thread title, and the top-right MORE button.
@@ -41,7 +42,8 @@ import { SendingTaskIndicatorComponent } from './sending-task-indicator.componen
     IconComponent,
     TranslocoModule,
     MessageSearchComponent,
-    SendingTaskIndicatorComponent,
+    OutboxIndicatorComponent,
+    TextFaceComponent,
     TextFaceComponent,
   ],
   templateUrl: './message-header.component.html',
@@ -55,12 +57,21 @@ export class MessageHeaderComponent {
 
   readonly AppIconType = AppIconType;
   readonly userMsgTrd = input<ConversationItem>();
-  readonly composerEditing = input(false);
-  readonly tailCueVisible = input(false);
+  /** Parent presentation policy; Header does not interpret scroll geometry. */
+  readonly allowSendIndicator = input.required<boolean>();
   private readonly sendingTasks = inject(SendingTaskPresentation);
   readonly taskSummary = computed(() =>
     this.sendingTasks.forThread(this.threadId()),
   );
+
+  // Header selects bio/send; TextFace owns only the transition. Thread preview
+  // selects independently and has no Chatbox geometry or activation dependency.
+  readonly showTasks = computed(() => {
+    const tasks = this.taskSummary();
+    return this.allowSendIndicator() &&
+      (tasks.messageCount > 0 || tasks.uploadCount > 0 || tasks.failedCount > 0);
+  });
+  readonly subtitleEmpty = computed(() => !this.subtitle().trim() && !this.showTasks());
 
   readonly sendingTasksRequested = output<void>();
   openSendingTasks(): void {
@@ -105,7 +116,6 @@ export class MessageHeaderComponent {
         originCreatedAt: announcement.originCreatedAt,
       },
       undefined,
-      { scopeThreadId: thread.threadId },
     );
   }
 
@@ -228,8 +238,9 @@ export class MessageHeaderComponent {
   showThreadInfo(): void {
     const thread = this.userMsgTrd();
     if (!thread) return;
-    this.dialogs.popupDlg(
+    this.dialogs.popupLocalDlg(
       thread.type === 'GROUP' ? PopupType.GROUP_INFO : PopupType.PEER_PROFILE,
+      { threadId: thread.threadId },
     );
   }
 }

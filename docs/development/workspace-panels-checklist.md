@@ -44,7 +44,10 @@ Checked items have implementation evidence, not necessarily full acceptance cove
 - Disabling tab mode closes other tabs, retains the selected page as the single page, and leaves the workspace shown.
 - Closing the selected tab selects its right neighbor, falling back to the left. Closing the last tab hides the workspace while retaining the mode preference.
 - Newly opened tabs and activated overflow tabs move to the left. Already visible tabs need not reorder on activation.
-- Changing the own-avatar display preference closes the workspace to reinitialize presentation.
+- Own-avatar preference changes are forwarded by Chatbox into pending change state
+  and consumed by the ordinary 100ms change check with other non-loader updates.
+  Transform owns the resulting presentation; do not close or recreate the workspace
+  or add component-local preference subscriptions.
 
 ## Lifecycle and motion
 

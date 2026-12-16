@@ -1,3 +1,5 @@
+import { RootPopupComponent } from '../../components/root-popup/root-popup.component';
+import { PageDialogScopeDirective } from '../../services/page-dialog-scope.directive';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -26,7 +28,9 @@ import { ServerConfigDialogService } from '../../services/server-config-dialog.s
 
 @Component({
   selector: 'app-login-page',
+  hostDirectives: [PageDialogScopeDirective],
   imports: [
+    RootPopupComponent,
     LoginComponent,
     AuthBrandComponent,
     AuthToolbarComponent,

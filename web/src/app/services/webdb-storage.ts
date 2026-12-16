@@ -1,5 +1,7 @@
 import type { MessagePreviewPresentation } from '../../../../shared/message-preview';
 import { BusinessCode } from './biz-code';
+import type { CommittedThreadFeed } from './committed-feed-contract';
+import type { ConversationFeedPage, ConversationFeedRequest } from './conversation/feed-page';
 import { DatabaseOperationGate } from '../lib/database-operation-gate';
 export { DatabaseOperationLifetimeEndedError } from '../lib/database-operation-gate';
 import {
@@ -338,6 +340,10 @@ function withStoredPreview(
   return {
     threadId,
     threadFeedId,
+    threadOrderId: state.threadOrderId,
+    muted: state.muted,
+    pinned: state.pinned,
+    pinnedAt: state.pinnedAt,
     type,
     publisherNamespaceId,
     selfMentionNamespaceId: state.selfMentionNamespaceId,
@@ -378,7 +384,7 @@ export interface WebdbSchema extends DBSchema {
     value: ProfileTomb;
   };
   /** One record per conversation, keyed by `threadId` (the field is the keyPath). */
-  threads: { key: number; value: LocalThreadState };
+  threads: { key: number; value: LocalThreadState; indexes: { byFeed: number } };
   threadResourceSync: { key: number; value: ThreadResourceTargets };
   groupMeta: { key: number; value: StoredGroupMeta };
   threadPreviews: { key: number; value: LocalThreadStatePreview };
@@ -553,7 +559,7 @@ type StateFeedWorkerEvent =
   | {
       type: 'thread-feed-committed';
       userId: number;
-      states: LocalThreadAttention[];
+      feedId: number;
     }
   | {
       type: 'thread-attention-projection-committed';
@@ -632,13 +638,20 @@ export class WebdbStorage implements AccountStateStorage {
     .pipe(filter(() => !this.appDataEnded));
   /** Emitted after each durable thread-feed page commits. The executor and
    * renderer consume the same committed states without re-reading storage. */
-  protected readonly threadFeedCommitted = new Subject<{
-    userId: number;
-    states: LocalThreadAttention[];
-  }>();
-  readonly threadFeedCommitted$ = this.threadFeedCommitted
-    .asObservable()
-    .pipe(filter(() => !this.appDataEnded));
+  private threadFeedCompletionSink: ((commit: CommittedThreadFeed) => void) | undefined;
+
+  /** Installed by the renderer host, never used by database writes. */
+  bindThreadFeedCompletionSink(sink: (commit: CommittedThreadFeed) => void): void {
+    if (this.threadFeedCompletionSink) throw new Error('Thread feed completion port already bound');
+    this.threadFeedCompletionSink = sink;
+  }
+
+  protected deliverThreadFeedCompletion(commit: CommittedThreadFeed): void {
+    if (this.appDataEnded || this.accountMaintenance ||
+        this.currentUserId === null || commit.userId !== Number(this.currentUserId)) return;
+    if (!this.threadFeedCompletionSink) throw new Error('Thread feed completion port is not bound');
+    this.threadFeedCompletionSink(commit);
+  }
 
   /** Emitted by the database worker after a per-thread Group Meta drain commits.
    *  `patches` carries the committed Group Meta facts so the renderer patches its
@@ -1309,7 +1322,8 @@ export class WebdbStorage implements AccountStateStorage {
           keyPath: ['publisherNamespaceId', 'profileNamespaceId', 'account'],
         });
         db.createObjectStore('profileAvatarBlobs', { keyPath: 'digest' });
-        db.createObjectStore('threads', { keyPath: 'threadId' });
+        db.createObjectStore('threads', { keyPath: 'threadId' })
+          .createIndex('byFeed', 'threadFeedId', { unique: true });
         db.createObjectStore('threadResourceSync', { keyPath: 'threadId' });
         const messages = db.createObjectStore('messages', {
           keyPath: ['threadId', 'seq'],
@@ -1743,50 +1757,41 @@ export class WebdbStorage implements AccountStateStorage {
   }
 
   /** Read the renderer's missing snapshots and durable feed cursor in one consistent transaction. */
-  async readThreadFeedChanges(after: number): Promise<ThreadFeedSyncResult> {
-    if (!Number.isInteger(after) || after < 0 || after > 2147483647)
-      throw new Error('invalid applied thread feed cursor');
+  async readThreadFeedChanges(request: ConversationFeedRequest): Promise<ConversationFeedPage> {
+    const { after, through, take } = request;
+    if (!Number.isInteger(after) || after < 0 ||
+        !Number.isInteger(through) || through < after || through > 2147483647 ||
+        !Number.isInteger(take) || take < 1 || take > 1000)
+      throw new Error('invalid conversation feed page request');
     return this.runAccountOperation(async () => {
       if (isTauri() && this.currentUserId !== null)
-        return tauriInvoke<ThreadFeedSyncResult>('native_thread_feed_changes', {
-          userId: Number(this.currentUserId),
-          after,
+        return tauriInvoke<ConversationFeedPage>('native_thread_feed_changes', {
+          userId: Number(this.currentUserId), after, through, take,
         });
       const tx = (await this.db()).transaction(
-        ['threads', 'threadPreviews', 'accountState', 'threadResourceSync'],
+        ['threads', 'threadPreviews', 'accountState', 'threadResourceSync', 'profiles', 'groupMeta'],
         'readonly',
       );
-      const targets = new Map(
-        (await tx.objectStore('threadResourceSync').getAll()).map((row) => [
-          row.threadId,
-          row,
-        ]),
-      );
-      const [rows, previews, stored] = await Promise.all([
-        tx.objectStore('threads').getAll(),
-        tx.objectStore('threadPreviews').getAll(),
-        tx.objectStore('accountState').get('account'),
-      ]);
+      const stored = await tx.objectStore('accountState').get('account');
+      if (!stored || (stored.threadFeedCursor ?? 0) < through)
+        throw new Error('conversation target exceeds committed cursor');
+      const rows = after === through ? [] : await tx.objectStore('threads')
+        .index('byFeed').getAll(IDBKeyRange.bound(after, through, true, false), take + 1);
+      const hasMore = rows.length > take;
+      const selected = rows.slice(0, take);
+      const items = await Promise.all(selected.map(async row => {
+        const profile = row.profileRev > 0 ? await tx.objectStore('profiles').get([
+          row.publisherNamespaceId, 0, row.profileAccount, row.profileRev,
+        ]) : undefined;
+        const targets = await tx.objectStore('threadResourceSync').get(row.threadId);
+        if (!targets) throw new Error('missing conversation resource coordinates');
+        return restoreThread(row, { profile },
+          await tx.objectStore('threadPreviews').get(row.threadId),
+          row.type === 'GROUP' ? await tx.objectStore('groupMeta').get(row.threadId) : undefined,
+          targets);
+      }));
       await tx.done;
-      if (!stored) throw new Error('missing account sync state');
-      const cursor = stored.threadFeedCursor ?? 0;
-      if (!Number.isInteger(cursor) || cursor < 0 || cursor > 2147483647)
-        throw new Error('invalid local thread feed cursor');
-      const byThread = new Map(previews.map((row) => [row.threadId, row]));
-      return {
-        cursor,
-        states: rows
-          .filter(
-            (row) => row.threadFeedId > after && row.threadFeedId <= cursor,
-          )
-          .map((row) =>
-            withStoredPreview(
-              row,
-              byThread.get(row.threadId),
-              targets.get(row.threadId),
-            ),
-          ),
-      };
+      return { items, hasMore, scannedThrough: hasMore ? selected[selected.length - 1].threadFeedId : through };
     });
   }
 
@@ -1961,12 +1966,7 @@ export class WebdbStorage implements AccountStateStorage {
         return [...merged.values()];
       };
       try {
-        const result = await commit();
-        this.threadFeedCommitted.next({
-          userId: Number(this.currentUserId),
-          states: result,
-        });
-        return result;
+        return await commit();
       } catch (error) {
         try {
           tx.abort();
@@ -2389,9 +2389,9 @@ export class WebdbStorage implements AccountStateStorage {
           return;
         }
         if (data.type === 'thread-feed-committed') {
-          this.threadFeedCommitted.next({
+          this.deliverThreadFeedCompletion({
             userId: data.userId,
-            states: data.states,
+            feedId: data.feedId,
           });
           return;
         }

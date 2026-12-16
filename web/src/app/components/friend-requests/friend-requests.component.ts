@@ -13,11 +13,12 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatCardModule } from '@angular/material/card';
 import { MatTabsModule } from '@angular/material/tabs';
 import { TranslocoPipe,TranslocoService } from '@jsverse/transloco';
-import { Observable,Subject,Subscription,finalize,firstValueFrom } from 'rxjs';
+import { Subject, firstValueFrom, Observable, Subscription, defer, finalize } from 'rxjs';
+import { abortWork } from '../../services/session/abort-work';
 import type { RequestDecisionResult,RequestRecord } from '../../../../../shared/relationship-request';
 import { RequestProjectionStatus,type RequestProjectionStatusValue } from '../../../../../shared/request-projection-status';
 import { parseRequestSnapshot,type RequestSnapshot } from '../../../../../shared/request-snapshot';
-import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
 import { SessionStateService } from '../../services/session-state.service';
 import { ToastService } from '../../services/toast.service';
 
@@ -27,7 +28,7 @@ import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
 import { translateBizResult } from '../../services/biz-code';
 import { type InviteSubject,type StandardResponse } from '../../services/model';
 import { User,UserService } from '../../services/user.service';
-import { FriendRequestService } from '../../services/friend-request.service';
+import { RelationshipService } from '../../services/relationship.service';
 import { PersonalRequestQueryService } from '../../services/personal-request-query.service';
 import { FriendInviteDialogComponent } from '../friend-invite-dialog/friend-invite-dialog.component';
 import { FriendRequestCardComponent } from '../friend-request-card/friend-request-card.component';
@@ -87,7 +88,7 @@ type RelationshipState =
   styleUrl: './friend-requests.component.scss',
 })
 export class FriendRequestsComponent implements OnDestroy, DialogLifecycle {
-  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void { this.dialogRef.close(); }
 
@@ -131,10 +132,7 @@ export class FriendRequestsComponent implements OnDestroy, DialogLifecycle {
   private countRefreshGeneration = 0;
   private inviteListsInitialized = false;
   readonly pendingInviteActionIds = signal<ReadonlySet<string>>(new Set());
-  private readonly inviteActionSubscriptions = new Map<
-    string,
-    { subscription?: Subscription }
-  >();
+  private readonly inviteActions = new Map<string, Subscription>();
 
   subject = input<Subject<any> | undefined>(undefined);
   initialTab = input<'add' | 'pending'>('add');
@@ -175,7 +173,7 @@ export class FriendRequestsComponent implements OnDestroy, DialogLifecycle {
 
   rejectIncoming(req: PendingReq): void {
     if (!req.id) return;
-    this.runInviteAction(
+    void this.runInviteAction(
       req,
       () =>
         this.friendRequests.rejectRelationshipRequest({ requestId: req.requestId }),
@@ -230,7 +228,7 @@ export class FriendRequestsComponent implements OnDestroy, DialogLifecycle {
 
   constructor(
     private userService: UserService,
-    private friendRequests: FriendRequestService,
+    private friendRequests: RelationshipService,
     private requestQueries: PersonalRequestQueryService,
     private transloco: TranslocoService,
     private toastService: ToastService,
@@ -369,7 +367,7 @@ export class FriendRequestsComponent implements OnDestroy, DialogLifecycle {
 
   approve(req: PendingReq) {
     if (!this.pendingReqList().some((item) => item.id === req.id)) return;
-    this.runInviteAction(
+    void this.runInviteAction(
       req,
       () => this.friendRequests.acceptRelationship({ requestId: req.requestId }),
       (res) => {
@@ -401,7 +399,7 @@ export class FriendRequestsComponent implements OnDestroy, DialogLifecycle {
   }
 
   cancelSent(req: PendingReq) {
-    this.runInviteAction(
+    void this.runInviteAction(
       req,
       () => this.friendRequests.withdrawRelationshipRequest({ requestId: req.requestId }),
       (res) => {
@@ -450,38 +448,43 @@ export class FriendRequestsComponent implements OnDestroy, DialogLifecycle {
     return this.pendingInviteActionIds().has(id);
   }
 
-  /** Serialize mutations for one invite. Live list refreshes retain these subscriptions and merge
-   * their pending state by invite id; only dialog teardown cancels the underlying requests. */
+  /** Admit one mutation per request. Invalidating a local operation rejects its
+   * late result; it does not claim to cancel a command already sent to the server. */
   private runInviteAction<T>(
     req: PendingReq,
     createRequest: () => Observable<T>,
     applyResult: (result: T) => void,
   ): void {
-    if (this.inviteActionSubscriptions.has(req.id)) return;
-
-    const entry: { subscription?: Subscription } = {};
-    this.inviteActionSubscriptions.set(req.id, entry);
+    if (this.dialogRef.signal.aborted || this.inviteActions.has(req.id)) return;
+    const operation = new Subscription();
+    this.inviteActions.set(req.id, operation);
     this.pendingInviteActionIds.update((ids) => new Set(ids).add(req.id));
-    entry.subscription = createRequest()
-      .pipe(
-        finalize(() => {
-          if (this.inviteActionSubscriptions.get(req.id) !== entry) return;
-          this.inviteActionSubscriptions.delete(req.id);
-          this.pendingInviteActionIds.update((ids) => {
-            const next = new Set(ids);
-            next.delete(req.id);
-            return next;
-          });
-        }),
-      )
-      .subscribe({ next: applyResult, error: () => undefined });
+    const current = () =>
+      !this.dialogRef.signal.aborted && this.inviteActions.get(req.id) === operation;
+    operation.add(defer(createRequest).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => {
+        if (this.inviteActions.get(req.id) !== operation) return;
+        this.inviteActions.delete(req.id);
+        this.pendingInviteActionIds.update((ids) => {
+          const next = new Set(ids);
+          next.delete(req.id);
+          return next;
+        });
+      }),
+    ).subscribe({
+      next: (result) => { if (current()) applyResult(result); },
+      error: () => {
+        if (current()) this.toastService.warn(this.transloco.translate('errors.networkError'));
+      },
+    }));
   }
 
   private cancelInviteActions(): void {
-    const subscriptions = [...this.inviteActionSubscriptions.values()];
-    this.inviteActionSubscriptions.clear();
+    const operations = [...this.inviteActions.values()];
+    this.inviteActions.clear();
     this.pendingInviteActionIds.set(new Set());
-    for (const entry of subscriptions) entry.subscription?.unsubscribe();
+    for (const operation of operations) operation.unsubscribe();
   }
 
   private projectionToPending(record: RequestRecord): PendingReq {

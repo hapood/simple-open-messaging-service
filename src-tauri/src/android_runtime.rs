@@ -9,17 +9,13 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_notificationPresen
     _receiver: JObject,
     visible: jni::sys::jboolean,
     focused: jni::sys::jboolean,
-    thread_id: jni::sys::jint,
 ) {
-    use crate::native_db::notifications::content::{visible_thread, PresentationFacts};
-    let target = visible_thread(PresentationFacts {
-        visible: visible != 0,
-        focused: focused != 0,
-        active_thread: Some(thread_id),
-    });
-    if target.is_some() {
-        crate::android_notifications::presentation_changed();
-    }
+    // TODO: Publish these app-focus facts to Web with a lifecycle revision. Web
+    // combines them with active Chatbox identity and returns focusedThread. Reject
+    // outdated results after focus loss/session reset before suppressing delivery.
+    // No thread selection is owned by the Kotlin lifecycle adapter.
+    let _app_focused = visible != 0 && focused != 0;
+    crate::android_notifications::presentation_changed();
 }
 
 #[no_mangle]

@@ -40,6 +40,14 @@ export class ComposerDraftService {
     return this.draftsState().get(threadId);
   }
 
+  // TODO: Return an explicit persistence outcome to the composer blur operation.
+  // Capture account/session identity when enqueueing, not when a delayed write runs.
+  // After successful commit, publish affected thread identity for the conversation
+  // preview projection to reread the database; never publish success from draftsState.
+  // Clear follows the same commit-notification path. A failed save must remain
+  // retryable, not silently marked saved. Preserve admission snapshot identity guards.
+  // Preview rereads must reject stale account/results and use the existing preview
+  // refresh/descending cube transition, not a separate draft display event chain.
   save(draft: AccountComposerDraft): void {
     if (isTauri() && !isAndroidNative()) return;
     this.writeRevision++;

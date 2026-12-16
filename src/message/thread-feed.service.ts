@@ -38,6 +38,10 @@ export interface ThreadFeedState {
   alias: string | null;
   threadId: number;
   threadFeedId: number;
+  threadOrderId: number;
+  muted: boolean;
+  pinned: boolean;
+  pinnedAt: number | null;
   messageEndSeq: number;
   /** Required for a nonzero messageEndSeq; omitted only for an empty thread. */
   author?: ThreadAuthor;
@@ -100,7 +104,10 @@ export class ThreadFeedService {
             authorNamespaceId: number | null;
           }
         >(sql`
-        SELECT s."threadId", s."threadFeedId", s.alias, s."messageEndSeq",
+        SELECT s."threadId", s."threadFeedId", s."threadOrderId",
+               s.muted, s.pinned,
+               (extract(epoch FROM s."pinnedAt") * 1000)::double precision AS "pinnedAt",
+               s.alias, s."messageEndSeq",
                head."creatorAccount" AS "authorAccount",
                head."profileNamespaceId" AS "authorNamespaceId",
                s."joinRequestEndFeedId",

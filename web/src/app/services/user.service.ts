@@ -62,21 +62,6 @@ export type FederatedResolveFailure =
   | 'UNREACHABLE'
   | 'UNKNOWN';
 
-type RelationshipIntentApplied = {
-  status: 'OK';
-  threadId?: number;
-};
-
-type RelationshipBusinessRejection = {
-  status: 'REJECTED';
-  reason: string;
-  threadId?: never;
-};
-
-type ThreadReadPositionResult =
-  | { status: 'APPLIED'; lastReadSeq: number }
-  | { status: 'REJECTED'; reason: string };
-
 export class FederatedResolveError extends Error {
   constructor(readonly reason: FederatedResolveFailure) {
     super(reason);
@@ -626,21 +611,6 @@ export class UserService {
     );
   }
 
-  /** End the established relationship by its P2P thread, symmetric to group
-   * leave; never decides a pending request round. */
-  revokeRelationship(params: { threadId: number }) {
-    return this.http.post<
-      StandardResponse<
-        RelationshipIntentApplied | RelationshipBusinessRejection
-      >
-    >(`${apiPrefix()}/relationship/revoke`, params);
-  }
 
-  /** Commit the viewport's local read HWM. SSE wakes the client to pull the compacted attention feed. */
-  markRead(params: { threadId: number; localReadHwm: number }) {
-    return this.http.post<StandardResponse<ThreadReadPositionResult>>(
-      `${apiPrefix()}/thread/mark-read`,
-      params,
-    );
-  }
+
 }

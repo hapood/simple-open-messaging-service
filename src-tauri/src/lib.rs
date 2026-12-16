@@ -36,6 +36,7 @@ mod download_history_commands;
 mod launch;
 mod login_connection;
 mod login_request;
+mod http_request;
 mod login_session_store;
 mod forward_recent_targets;
 mod media_cache;
@@ -511,7 +512,6 @@ pub fn run() {
                     native_db::attention::native_thread_feed_changes,
                     native_db::attention::native_db_advance_thread_read,
                     native_db::attention::native_db_project_thread_attention,
-                    native_db::attention::native_db_set_active_thread,
                     native_db::preferences::native_db_get_preference,
                     native_db::preferences::native_db_put_preference,
                     native_db::preferences::native_db_delete_preference,
@@ -625,7 +625,6 @@ pub fn run() {
                     native_db::attention::native_thread_feed_changes,
                     native_db::attention::native_db_advance_thread_read,
                     native_db::attention::native_db_project_thread_attention,
-                    native_db::attention::native_db_set_active_thread,
                     native_db::preferences::native_db_get_preference,
                     native_db::preferences::native_db_put_preference,
                     native_db::preferences::native_db_delete_preference,

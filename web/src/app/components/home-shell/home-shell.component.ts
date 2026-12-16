@@ -17,7 +17,7 @@ import {
 } from '../../services/nav-state.service';
 import { IconRailComponent } from '../desktop/icon-rail/icon-rail.component';
 import { ChatListPaneComponent } from '../desktop/chat-list-pane/chat-list-pane.component';
-import { ChatboxWrapperComponent } from '../chatbox-wrapper/chatbox-wrapper.component';
+import { WorkspaceComponent } from '../workspace/workspace.component';
 import { HomeHeaderComponent } from '../home-header/home-header.component';
 import { ConversationItem } from '../../services/model';
 import { ConversationListService } from '../../services/conversation-list.service';
@@ -63,14 +63,14 @@ export function crossesExpandedLayout(
  * medium/expanded). The icon rail and resizer exist only in expanded.
  *
  * The chat slot is only a placeholder. Compact enter, leave, and click-shielding belong to
- * {@link ChatboxWrapperComponent}.
+ * {@link WorkspaceComponent}.
  */
 @Component({
   selector: 'app-home-shell',
   imports: [
     IconRailComponent,
     ChatListPaneComponent,
-    ChatboxWrapperComponent,
+    WorkspaceComponent,
     HomeHeaderComponent,
     TranslocoPipe,
   ],

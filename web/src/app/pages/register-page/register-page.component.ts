@@ -1,3 +1,5 @@
+import { RootPopupComponent } from '../../components/root-popup/root-popup.component';
+import { PageDialogScopeDirective } from '../../services/page-dialog-scope.directive';
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { TranslocoPipe } from '@jsverse/transloco';
@@ -19,7 +21,9 @@ import { ServerConfigDialogService } from '../../services/server-config-dialog.s
 
 @Component({
   selector: 'app-register-page',
+  hostDirectives: [PageDialogScopeDirective],
   imports: [
+    RootPopupComponent,
     RegisterComponent,
     AuthBrandComponent,
     AuthToolbarComponent,

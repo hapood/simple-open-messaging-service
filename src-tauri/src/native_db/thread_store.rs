@@ -12,6 +12,7 @@ CREATE TABLE threads (
   self_mention_namespace_id INTEGER CHECK(self_mention_namespace_id >= 0),
   subject_account TEXT NOT NULL CHECK(subject_account <> ''),
   thread_feed_id INTEGER NOT NULL CHECK(thread_feed_id > 0),
+  thread_order_id INTEGER NOT NULL CHECK(thread_order_id > 0),
   conversation_state TEXT NOT NULL CHECK(conversation_state IN ('ACTIVE','READ_ONLY')),
   blocked INTEGER NOT NULL,
   alias TEXT,
@@ -36,6 +37,7 @@ CREATE TABLE threads (
   CHECK((kind='GROUP' AND subject_account LIKE '!%')
      OR kind='P2P')
 );
+CREATE UNIQUE INDEX threads_by_feed ON threads(user_id, thread_feed_id);
 "#;
 
 pub(super) const PREVIEW_SCHEMA: &str = r#"
@@ -71,6 +73,7 @@ pub(super) fn validate_schema(conn: &Connection) -> Result<(), String> {
         "self_mention_namespace_id",
         "subject_account",
         "thread_feed_id",
+        "thread_order_id",
         "conversation_state",
         "blocked",
         "alias",
@@ -138,9 +141,9 @@ pub(super) fn insert(
           join_request_end_feed_id,join_request_read_feed_id,group_invite_end_feed_id,
           server_last_read_seq,announcement_read_feed_id,server_unread_count,
           local_read_seq,
-          role,self_mention_namespace_id,deleted_hwm)
+          role,self_mention_namespace_id,deleted_hwm,thread_order_id,muted,pinned,pinned_at)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,
-           ?17,?18,?19,0)",
+           ?17,?18,?19,0,?20,?21,?22,?23)",
         params![
             user_id,
             snapshot.thread_id,
@@ -161,6 +164,10 @@ pub(super) fn insert(
             local_read_seq,
             snapshot.role,
             snapshot.self_mention_namespace_id,
+            snapshot.thread_order_id,
+            snapshot.muted,
+            snapshot.pinned,
+            snapshot.pinned_at,
         ],
     )
     .map_err(|e| format!("write typed thread: {e}"))?;
@@ -196,7 +203,7 @@ pub(super) fn read(
            preview.sender_account AS last_message_sender_account,
            preview.sender_namespace_id AS last_message_sender_namespace_id,
            server_unread_count AS unread_count,last_read_seq,role,
-           thread_feed_id,conversation_state,blocked,alias,thread_profile_rev,
+           thread_feed_id,thread_order_id,conversation_state,blocked,alias,thread_profile_rev,
            targets.message_end_seq,targets.tombstone_end_seq,
            CASE WHEN kind='GROUP' THEN targets.group_meta_feed_end_id ELSE NULL END AS group_meta_feed_end_id,
            join_request_end_feed_id,join_request_read_feed_id,group_invite_end_feed_id,
@@ -230,6 +237,7 @@ pub(super) fn read(
                 "lastReadSeq": row.get::<_, Option<i64>>("last_read_seq")?,
                 "role": row.get::<_, Option<String>>("role")?,
                 "threadFeedId": row.get::<_, i64>("thread_feed_id")?,
+                "threadOrderId": row.get::<_, i64>("thread_order_id")?,
                 "conversationState": row.get::<_, String>("conversation_state")?,
                 "blocked": row.get::<_, bool>("blocked")?,
                 "alias": row.get::<_, Option<String>>("alias")?,

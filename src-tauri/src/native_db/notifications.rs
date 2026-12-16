@@ -221,7 +221,7 @@ async fn from_result_at(
             work.owner().id(),
             "LOCAL_THREAD_FEED_COMMITTED",
             "local data committed",
-            metadata["commit"].clone(),
+            serde_json::json!({ "userId": user_id, "feedId": cursor }),
         );
         batch.metadata = serde_json::to_string(&metadata).map_err(|e| e.to_string())?;
         batch.login_session_id = String::from(work.owner().id().clone());

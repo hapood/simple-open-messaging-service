@@ -911,7 +911,10 @@ pub(crate) fn presentation_facts(
         focused: window
             .as_ref()
             .is_some_and(|window| window.is_focused().unwrap_or(false)),
-        active_thread: super::attention::active_thread_id().and_then(|id| i32::try_from(id).ok()),
+        // TODO: Consume the session/revision-validated focusedThread published by
+        // Web after combining Rust app-focus facts with active Chatbox identity.
+        // Until that bridge is wired, do not suppress using unvalidated selection.
+        active_thread: None,
     }
 }
 

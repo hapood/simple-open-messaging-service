@@ -5,9 +5,10 @@ inject,
 input,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
 
 import { ExternalLinkService } from '../../services/external-link.service';
+import { DialogService } from '../../services/dialog.service';
 
 @Component({
   selector: 'app-link-original-dialog',
@@ -88,11 +89,12 @@ import { ExternalLinkService } from '../../services/external-link.service';
   ],
 })
 export class LinkOriginalDialogComponent implements DialogLifecycle {
-  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void { this.dialogRef.close(); }
 
   private readonly externalLinks = inject(ExternalLinkService);
+  private readonly dialogs = inject(DialogService);
   readonly text = input.required<string>();
   readonly url = input.required<string>();
 
@@ -100,7 +102,8 @@ export class LinkOriginalDialogComponent implements DialogLifecycle {
     await navigator.clipboard.writeText(this.text());
   }
   async open(): Promise<void> {
-    await this.externalLinks.open(this.url());
+    if (this.dialogRef.signal.aborted) return;
+    await this.externalLinks.open(this.url(), this.dialogs);
   }
   close(): void {
     this.dialogRef.close();

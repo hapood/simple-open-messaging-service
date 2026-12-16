@@ -1,7 +1,11 @@
 import { inject, Injectable } from '@angular/core';
 import { Overlay, OverlayRef } from '@angular/cdk/overlay';
 import { ComponentPortal } from '@angular/cdk/portal';
-import { QrScannerComponent } from '../components/qr-scanner/qr-scanner.component';
+import type { QrScannerComponent } from '../components/qr-scanner/qr-scanner.component';
+
+type ScannerOutcome =
+  | { readonly kind: 'result'; readonly content: string | null }
+  | { readonly kind: 'failure'; readonly error: unknown };
 
 /**
  * Opens the hybrid QR scanner as a fullscreen CDK overlay and resolves with the decoded content.
@@ -13,9 +17,9 @@ import { QrScannerComponent } from '../components/qr-scanner/qr-scanner.componen
  * scan() promise, the permission flow, the hardware-back hook, and the UI.
  *
  * While open, a global `html.qr-scanning` class (web/src/styles.scss) hides the app behind and makes `<body>`
- * transparent so the camera is visible through the overlay's cutout. Mirrors the CDK mechanics of
- * {@link TransientOverlayService} (global position, scroll-block, dispose-on-navigation) but is promise-driven,
- * not nav-pane-stack-driven — the scan returns a value and is not part of chat navigation.
+ * transparent so the camera is visible through the overlay's cutout. The overlay uses global positioning,
+ * scroll blocking and disposal on navigation. Its lifetime is promise-driven rather than controlled by
+ * the dialog stack: the scan returns a value and is not part of chat navigation.
  *
  * Android-only in practice: reached solely from Settings → Devices → Link a device, which is gated by
  * `isAndroidNative()`, and the scanner component (which imports the plugin) is lazy-loaded here so browser /
@@ -27,7 +31,7 @@ export class QrScannerService {
   private ref: OverlayRef | null = null;
   /** Subscriptions to the component's outputs — torn down on dispose so a late plugin callback can't reach a
    *  settled promise. Duck-typed (Angular `output().subscribe()` returns OutputRefSubscription, not an rxjs
-   *  Subscription — cf. transient-overlay.service.ts's closeSub). */
+   *  Subscription). */
   private subs: { unsubscribe(): void }[] = [];
   /** The in-flight promise, also the re-entrancy guard (a second open() while open returns the same one). */
   private inflight: Promise<string | null> | null = null;
@@ -62,46 +66,72 @@ export class QrScannerService {
     this.ref = ref;
     document.documentElement.classList.add('qr-scanning');
 
-    const cmp = ref.attach(new ComponentPortal(QrScannerComponent));
-    const inst = cmp.instance;
+    // Establish settlement before mounting: attach or initial rendering can fail.
+    // Every admitted overlay must release its resources through the same path.
     const done = new Promise<string | null>((resolve, reject) => {
       this.resolveFn = resolve;
       this.rejectFn = reject;
-      this.subs = [
-        inst.scanned.subscribe((content) => this.finish(content)),
-        inst.close.subscribe(() => this.finish(null)),
-        inst.failed.subscribe((err) => this.finish(null, err)),
-      ];
     });
-    cmp.changeDetectorRef.detectChanges(); // zoneless: drive the first render
-    ref.detachments().subscribe(() => this.onDetach()); // navigation while scanning → settle as cancel
+    try {
+      const cmp = ref.attach(new ComponentPortal(QrScannerComponent));
+      const inst = cmp.instance;
+      this.subs.push(inst.scanned.subscribe((content) => this.finish({ kind: 'result', content })));
+      this.subs.push(inst.close.subscribe(() => this.finish({ kind: 'result', content: null })));
+      this.subs.push(inst.failed.subscribe((err) => this.finish({ kind: 'failure', error: err })));
+      this.subs.push(ref.detachments().subscribe(() => this.onDetach()));
+      cmp.changeDetectorRef.detectChanges(); // zoneless: drive the first render
+    } catch (error) {
+      this.finish({ kind: 'failure', error });
+    }
     return done;
   }
 
   /** Settle the promise (content on success, null on cancel) or reject (failure); idempotent. */
-  private finish(result: string | null, err?: unknown): void {
+  private finish(outcome: ScannerOutcome): void {
     const resolve = this.resolveFn;
     const reject = this.rejectFn;
     if (!resolve || !reject) return; // already settled (a late callback after dispose)
     this.resolveFn = null;
     this.rejectFn = null;
-    this.dispose();
-    if (err !== undefined) reject(err);
-    else resolve(result);
+    try {
+      this.dispose();
+    } catch (cleanupError) {
+      reject(outcome.kind === 'failure'
+        ? new AggregateError([outcome.error, cleanupError], 'Scanner failed during cleanup')
+        : cleanupError);
+      return;
+    }
+    if (outcome.kind === 'failure') reject(outcome.error);
+    else resolve(outcome.content);
   }
 
   /** The CDK overlay detached on its own (disposeOnNavigation fired while scanning) — settle as a cancel. */
   private onDetach(): void {
     this.ref = null;
     document.documentElement.classList.remove('qr-scanning');
-    this.finish(null);
+    this.finish({ kind: 'result', content: null });
   }
 
   private dispose(): void {
-    for (const s of this.subs) s.unsubscribe();
+    const subscriptions = this.subs;
+    const ref = this.ref;
     this.subs = [];
-    this.ref?.dispose();
     this.ref = null;
-    document.documentElement.classList.remove('qr-scanning');
+    const errors: unknown[] = [];
+    for (const subscription of subscriptions) {
+      try {
+        subscription.unsubscribe();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    try {
+      ref?.dispose();
+    } catch (error) {
+      errors.push(error);
+    } finally {
+      document.documentElement.classList.remove('qr-scanning');
+    }
+    if (errors.length) throw new AggregateError(errors, 'Scanner overlay cleanup failed');
   }
 }

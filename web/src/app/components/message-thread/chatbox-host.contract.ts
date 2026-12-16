@@ -1,102 +1,94 @@
 import type { Signal } from '@angular/core';
 import type { ChatboxActiveInfo } from '../../services/chatbox-activation.service';
 
-/** Host lifetime is independent of a particular binding's cancellation signal. */
-export interface ChatboxBinding {
-  readonly signal: AbortSignal;
-}
-
-/** Public lifetime commands for a type-specific Angular host owned by the pool.
- * Same-type content can replace a binding/scene; a different type needs a new host.
- * Domain-specific binding inputs belong to typed host capabilities, not this base. */
+/** Common lifetime surface of distinct conversation/search/forward Chatbox types.
+ * This is not a generic shell containing interchangeable scene implementations. */
 export interface ChatboxHostRef {
-  /** Stable computed signal derived from the current binding; null while unbound.
-   * Updating the bound thread/content updates info automatically. Global activation
-   * stores this exact reference; no registration-owned info setter or copied state. */
+  /** Immutable component type, available even while binding info is null. */
+  readonly kind: 'chat' | 'advanced-search' | 'forward';
+  /** Stable computed reference derived from this Chatbox's current binding.
+   * Thread/content changes update the value; unbound means null. */
   readonly info: Signal<ChatboxActiveInfo | null>;
   readonly active: Signal<boolean>;
-  /** Release active only when the global signal reference is this host's info.
-   * Background tabs keep their binding and scene. */
-  deactivate(): void;
-  // TODO: Define type-specific bind(context) commands. Same content navigates
-  // without rebinding; different same-type content aborts the old binding and
-  // replaces its Angular scene. Never reuse source/kernel across bindings.
-  /** End binding work, retain mounted presentation: this is preDestroy. */
-  unbind(): void;
-  /** Claim global ownership; activating the current owner is idempotent. */
+  /** Top dialog first, then local interaction state. True consumes this Back. */
+  handleBack(): boolean;
   activate(): void;
-  /** Terminal cleanup. Workspace then destroys the owning Angular ComponentRef. */
+  /** Clear global active only when its signal reference is this.info. */
+  deactivate(): void;
+  /** Abort binding work and relinquish active, retaining the rendered DOM. */
+  unbind(): void;
+  /** Terminal cleanup, including ownership-safe registration release. */
   destroy(): void;
 }
 
-/** A scene is an Angular child component, not another renderer or display list.
- * Its binding creates/owns source and kernel as separate capabilities. */
-export interface ChatboxSceneBinding extends ChatboxBinding {
-  readonly active: Signal<boolean>;
-}
+// TODO: Implement separate conversation, search and forward Chatbox components.
+// Each owns its typed content input, binding abort, activation registration and
+// applicable source and relative player. Internal child decomposition is an implementation
+// detail, not another mandatory scene lifecycle/configuration interface.
+// Only conversation Chatboxes support cross-content pool reuse: when both the
+// candidate and requested kind are chat, end the old binding and replace content
+// capabilities. Search/forward candidates are destroyed and recreated even when
+// their kind matches the requested kind. Incompatible types also require recreation.
+// Same-content navigation keeps the existing binding/source/player.
+// Active controls visibility, interaction and inert state; deactivation alone does
+// not cancel a background tab's binding. Do not mirror active in frontSlotId.
+// Unbind retains DOM without resetting display state. Angular owns child lifetime;
+// retained views end on content replacement or explicit destruction, not motion end.
+// Source owns queries; the relative player owns motion, not Entries or change dicts.
+// Chatbox owns independent checks, stateful three-node traversal, DOM geometry,
+// synchronous Angular rendering and relative positioning with reentry protection.
+// Do not introduce a kernel installation or a replacement controller facade.
+// Opening a dialog links its lifetime to the captured binding AbortSignal, not the
+// binding object or threadId lookup. The ref exposes one derived signal: parent
+// abort or local close invalidates it, without abort propagating back to the parent.
+// Dialog async consumers check only ref.signal; do not mirror validity in booleans.
+// Rebind aborts old work and clears old dialogs before initializing new content;
+// do not deliver old dialog business results during replacement/destruction.
+// Outbox/native task execution is independent of binding cancellation.
 
-/** TODO: Implement these contracts on the reusable type-specific host.
- * - Host projects its active signal to its own z-index, visibility and inert
- *   state. Active is front/visible/interactive; inactive is behind/hidden/inert.
- *   Losing activation does not abort binding or cancel component subscriptions.
- *   Do not mirror ownership in workspace frontSlotId/pane-fg state.
- * - Keep workspace exit motion separate from sibling deactivation. Non-tab exit
- *   retains the last presentation for the outer wrapper's animation even after
- *   unbind relinquishes activation; this grants no interaction or business work.
- * - Host owns one registration for its lifetime. unbind deactivates it; only
- *   terminal destruction releases it. The pool must not register a second owner.
- * - Construct one scene binding with one AbortController; source/kernel/header
- *   consumers share its signal. The generic binding has no threadId.
- * - Keep scene configuration domain-specific: direct/group conversation identity,
- *   forward snapshot/access parameters, or search scope/query. Do not invent a
- *   fake threadId or a universal source interface containing unsupported methods.
- * - Ordinary chat may share a scene implementation for direct/group variants.
- * - Scene Angular components own header and the synchronous render transaction:
- *   build/applyChanges -> detectChanges -> rendered, with reentry protection.
- * - Kernel owns Entry/geometry/scroll state; source owns queries. Kernel never
- *   subscribes to source. Angular @for tracks Entry renderId and owns children.
- * - unbind aborts once without clearing the exiting DOM or resetting viewport.
- *   Rebinding creates a fresh scene component and capabilities; aborted instances
- *   never revive. Retain the aborted scene view until replacement or host destroy,
- *   then let Angular destroy it. Only the outer host element is reused.
- * - Keep native/outbox execution independent of host binding cancellation.
- */
+// TODO: Workspace owns ordered tab recovery descriptors and tab-to-Chatbox lookup.
+// Pool owns only real refs and recency; no instance counters or state mirrors.
+// Workspace finds its active Chatbox by comparing info references with global active.
+// New-content pool reuse creates a new tab. Ordinary tab switching only activates.
+// Explicit thread-list reopen updates the tab's initial read position, submits its
+// display-boundary change and invokes the same jump method as internal navigation.
+// Mounted seq: apply changes then scroll. Unmounted seq: reloadWindow through the
+// existing source and Chatbox-owned rendering. Validate binding/navigation generations.
+// Binding invokes the initial loadWindow; callbacks belong to that operation, not
+// bind. loadWindow completes after application/render/positioning; scroll reports
+// completed/cancelled. Successful callers may submit a one-shot highlight change.
+// applyChanges has no independent completion callback or secondary scheduler.
+// Initial display read position remains separate from live read acknowledgement.
 
-/** TODO: Replace WorkspacePanel and slot-based wrapper inputs as one migration.
- * Workspace stores ordered tab descriptors and a tab-to-actual-host-ref map only.
- * Do not copy host active/bound/destroyed state or allocate numeric instance IDs.
- * If capacity eviction remains, keep recency in a separate pool policy, not host data.
- * Find this pool's active host by comparing host.info with global active reference;
- * no activePanel cache, selected-tab inference or broadcast deactivation.
- * Tab switch is synchronous: find/create, bind idempotently, activate, then apply
- * scene-local navigation. No readiness callback or initializing/idle phase.
- * Only workspace show/hide animation is interruptible and owns motion state.
- * Close/eviction/account reset explicitly destroy hosts; animation completion never
- * does. Migrate slots/frontSlotId, panelReady/workspaceReady and retained-pane inputs
- * together with the Angular host outlet before deleting the transitional pool.
- */
-
-/** TODO: Workspace owns navigation composition, host lookup and activation.
- * Scenes emit open intents; they never select/open another host themselves.
- * Scene-local positioning commands are separate from bind().
- * Reopening an already bound instance activates and navigates without teardown.
- * Explicit thread-list reopen updates the existing tab's initial read position,
- * submits a scene display read-position change, then shares the scene-local jump
- * method. Ordinary tab switching only activates and does not submit that change.
- * Mounted target: apply admitted changes before scrolling. Unmounted target:
- * reloadWindow on the existing source/kernel, never recreate them just to jump.
- * A new-content same-type host reuse creates a new tab, not a retargeted old tab.
- * For a mounted unread target, update boundary and pending navigation, mark dirty,
- * then animate after the next admitted render with the target at 50% viewport
- * height (clamped to scroll bounds). For an unmounted target, query/build a new
- * window; validate both binding cancellation and navigation request generation.
- * Preserve the entry-time unread boundary separately from live read progress.
- * Do not add a navigation-completion Promise or another rendering scheduler.
- *
- * Composer attaches with current draft/context when active ownership changes;
- * repeated activation does not reattach. Save the previous draft before switching
- * or dismissing. No cube flip or DOM parking. Workspace owns disable/avoidance;
- * dismiss ends the composer session, distinct from host unbind/preDestroy.
- * Disabled/read-only/blocked/selection states gate editing, not context updates.
- * Non-composing scenes dismiss composer and expose no send capability.
- */
+// TODO: Only workspace show/hide has interruptible motion. Tab selection has no
+// readiness or transition phase. Close/eviction/account reset explicitly destroy
+// Chatboxes; host creation ownership must also release Angular ComponentRefs once.
+// Composer visibility follows Workspace's target state immediately, including native
+// surfaces: hidden hides now; shown reveals now when otherwise eligible. Never wait
+// for motion completion or gate on animating/progress. Reversal uses the new target
+// immediately; dialog and other eligibility restrictions still apply independently.
+// Hiding is not resource cleanup: freeze outgoing composer presentation and retain text.
+// File paste is an internal Chatbox dialog, not composer content: dialog destruction
+// and Chatbox rebind release unsubmitted media. Pure text paste stays in composer;
+// no Workspace paste store or paste-specific composer visibility policy.
+// New-chat takeover owns normal old-context cleanup; repeated activation must not
+// overwrite edits or cursor. Workspace final destruction first stops all owners,
+// then performs idempotent leftover cleanup LAST. Old callbacks cannot clear a new
+// owner's resources. Preserve the composer blur/save exit separately. No cube or
+// DOM parking. Composer stays within the workspace region, positioned relative to
+// it above Chatbox content; no app-global top layer, portal or anchor-position bridge.
+// Avoidance combines Chatbox-issued requests with the existing global avoidance
+// subscription. Clear each source independently; either hides the whole composer.
+// Resize and internal dialogs use whole-composer avoidance with placeholder/reserve.
+// Chatbox observes its dialog stack and requests avoidance while nonempty; only the
+// last closure releases its request. Dialogs never command composer directly.
+// This does not end the session or override Workspace target visibility.
+// Avoidance retains session/draft and is distinct from disable or dismiss. Preserve
+// current external event hookups; change only the internal contract/consumption.
+// Dismiss ends composer session through the shared blur/save exit.
+// Search/forward Chatboxes expose no send capability and dismiss composer.
+// Composer remains a whole presentation surface moving with the keyboard; do not
+// split native text input from Web toolbar/recording/upload controls. Keep current
+// behavior contracts, media APIs and external event hookups unchanged. Their future
+// redesign is undecided, not a requirement to introduce a new shared capability API.
+// Preserve permissions, cancellation, picker identity and staged-media cleanup.

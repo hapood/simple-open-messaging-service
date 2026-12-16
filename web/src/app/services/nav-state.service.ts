@@ -4,7 +4,6 @@ import {
   inject,
   Injectable,
   signal,
-  type Type,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { parseNotificationOpening } from '../../../../shared/notification-opening';
@@ -12,7 +11,6 @@ import {
   notificationTargetKey,
   parseNotificationTarget,
 } from '../../../../shared/notification-target';
-import { GlobalDialogController } from './dialog-controller';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import {
   validThreadNavigationId,
@@ -31,54 +29,12 @@ export type TopSection = 'chats' | 'settings' | 'profile';
  *  accidentally replay it on another conversation. */
 export type ChatOpenTransition = 'standard' | 'group-joined';
 
-export type PaneKind = 'dialog' | 'gallery';
-
-/** Rendering policy for a dialog pane. The root popup owns layout, motion, backdrop, focus, and safe-area
- * behavior for each policy, so individual dialog components only render their content. */
-export type DialogPresentation =
-  | 'page'
-  | 'modal'
-  | 'viewer'
-  | 'chatbox'
-  | 'right';
-export type DialogDesktopSize = 'standard' | 'wide';
-export type DialogDesktopHeight = 'content' | 'workspace';
-
-/**
- * One entry on the transient pane stack. `component`/`inputs`/`onResult` are dialog-specific (RootPopup
- * renders dialogs via `*ngComponentOutlet`); attachment viewers carry their payload
- * in `payload` and are rendered by a host `@switch` on `kind`.
- */
-export interface PaneEntry {
-  readonly id: number;
-  readonly kind: PaneKind;
-  readonly component?: Type<unknown>;
-  readonly inputs?: Record<string, unknown>;
-  readonly payload?: Record<string, unknown>;
-  /** Delivered the close result (dialog) or `undefined` (back/cancel). */
-  readonly onResult?: (result: unknown) => void;
-  /** Dialog-only rendering policy. Defaults to `page` at the typed DialogService façade. */
-  readonly presentation?: DialogPresentation;
-  /** Dialog-only desktop card width. Compact layout is controlled solely by `presentation`. */
-  readonly desktopSize?: DialogDesktopSize;
-  /** Dialog-only desktop height policy. Workspaces provide a definite viewport for internal scrolling. */
-  readonly desktopHeight?: DialogDesktopHeight;
-  /** Conversation-local dialogs are rendered inside the matching message thread instead of RootPopup. */
-  readonly scopeThreadId?: number;
-  /** Prevent dismissal by clicking the backdrop or pressing escape. */
-  /** This dialog owns the mobile Settings drill-down stack. While it is topmost, back peels a category
-   * before closing the dialog itself; dialogs pushed above it still close first as usual. */
-  readonly settingsDrilldown?: boolean;
-}
-
-
-
-/** Workspace navigation and global transient entries. Browser history is mirrored one-way;
- * dialog back decisions belong to the mounted dialog, never to navigation. */
+/** Transitional Workspace selection and URL mirror. Page popup stacks are owned
+ * outside this service. TODO: Replace navigation with application-owned admission
+ * and serialized history operations while retaining deep-link validation. */
 @Injectable({ providedIn: 'root' })
 export class NavStateMachineService {
   private readonly userService = inject(UserService);
-  private readonly globalDialogs = inject(GlobalDialogController);
   /** Last-seen {@link UserService.sessionUserId} for the session-end effect — gates the reset to fire only
    *  on a real session → no-session edge (id → null), not on every signal read nor at boot (starts null). */
   private prevSessionId: number | null = null;
@@ -124,27 +80,9 @@ export class NavStateMachineService {
   readonly searchOpen = signal(false);
   /** The active mobile home section (`'chats'` = conversation list; `'settings'` / `'profile'` are opened
    *  from the account menu and swap the section content inline). Desktop never reads this. Switching
-   *  sections clears settings drill-down (clean slate). {@link back} peels a non-chats section
+   *  sections is legacy page chrome only; Settings dialogs own their category state. {@link back} peels a non-chats section
    *  back to `'chats'` before exit. */
   readonly topSection = signal<TopSection>('chats');
-  /** The Settings drill-down stack (mobile settings section). Each entry is an opaque category id; the
-   *  settings component owns the id→category mapping, keeping this service decoupled from the category
-   *  registry. A STACK so drill-in can be multi-level (root → category → sub-category → …) and {@link back}
-   *  pops one level at a time. Mobile-only (desktop Settings is a dialog). */
-  readonly settingsCategoryStack = signal<readonly string[]>([]);
-  /** The active (topmost) Settings category, or `undefined` at the root list. What readers display. */
-  readonly settingsCategoryTop = computed(() => {
-    const s = this.settingsCategoryStack();
-    return s.length ? s[s.length - 1] : undefined;
-  });
-  /** Transient pane stack (dialogs + overlays). Top = last entry. */
-  readonly paneStack = this.globalDialogs.entries;
-
-  /** Dialog entries projected by the dialog manager for RootPopup. */
-  readonly dialogs = computed(() =>
-    this.paneStack().filter((p) => p.kind === 'dialog'),
-  );
-
   constructor() {
     // Capture the cold-load target before any asynchronous session initializer
     // can flush the URL mirror. This service can exist before AppComponent.
@@ -186,8 +124,10 @@ export class NavStateMachineService {
       }
     }
 
-    // URL mirror — one-way (state → URL), `replaceState` only (never `push`), so the history stays a
-    // single entry and browser-back exits on desktop/PWA. `/chat/N`, or `/` at the list. Gated to the app
+    // TODO: Move URL replacement into the shared history scheduler so it cannot
+    // race an in-flight traversal. Preserve cold deep links and notification admission.
+    // This legacy mirror does not initialize the Home stub or business placeholders.
+    // `/chat/N`, or `/` at the list. Gated to the app
     // shell only: page routes (playground, auth, config, forbidden) own their URLs — mirroring here would
     // clobber them (e.g. rewrite `/playground/...` → `/` at boot).
     effect(() => {
@@ -205,11 +145,9 @@ export class NavStateMachineService {
       .ended$.pipe(takeUntilDestroyed())
       .subscribe(() => this.resetForSessionEnd());
 
-    // Session-end reset: when the session ends (sessionUserId → null — owner reset on logout / 401-bounce /
-    // account switch), drop ALL nav layers so the next account logging into the same live SPA cannot inherit
-    // this user's open chat, dialogs or mobile section. Mirrors the session-end effects in the
-    // data-layer services (thread-store / folder / message-repository) that key off the same signal — this
-    // service owns the in-memory VIEW state and resets it the same way they reset their caches.
+    // Session end clears this environment's view state. It does not make the
+    // terminated environment reusable for another login; document recreation is
+    // still required. This observer is not a second login/work lifetime owner.
     effect(() => {
       const id = this.userService.sessionUserId();
       if (id === this.prevSessionId) return;
@@ -262,7 +200,6 @@ export class NavStateMachineService {
       this.searchOpen.set(false);
       this.threadLayers.clear();
     }
-    if (intent !== 'switch') this.cancelPanes();
     this.pendingChatTransition.set({ threadId, kind: transition });
     this.workspacePage.set({ kind: 'chat', threadId });
     this.chatOpening.set({ threadId, latestSeq });
@@ -270,7 +207,6 @@ export class NavStateMachineService {
   }
   /** Dismiss descendants without unbinding a warm same-thread message surface. */
   openExternalChat(threadId: number, latestSeq = 0): boolean {
-    this.settingsCategoryStack.set([]);
     this.topSection.set('chats');
     return this.openChat(threadId, { latestSeq, intent: 'tab' });
   }
@@ -278,7 +214,6 @@ export class NavStateMachineService {
   /** A closed tab drops the layers that belonged to it. */
   discardChatLayers(threadId: number): void {
     if (this.chatThreadId() === threadId) {
-      this.cancelPanes();
       this.searchOpen.set(false);
     }
     this.threadLayers.delete(threadId);
@@ -302,7 +237,6 @@ export class NavStateMachineService {
     this.workspacePage.set(undefined);
     this.chatOpening.set(undefined);
     this.searchOpen.set(false);
-    this.cancelPanes();
     if (this.workspaceTabMode()) return this.navigationRevision() === revision;
     this.threadLayers.clear();
     return this.navigationRevision() === revision;
@@ -312,7 +246,6 @@ export class NavStateMachineService {
    * before replacing the message database so destroying ChatBox instances cancels their subscriptions and
    * prevents a hidden pane from immediately issuing new reads against the replacement cache. */
   returnToThreadList(): boolean {
-    this.settingsCategoryStack.set([]);
     this.topSection.set('chats');
     return this.closeChat();
   }
@@ -327,45 +260,10 @@ export class NavStateMachineService {
     this.searchOpen.set(false);
   }
 
-  // --- settings section drill-down (mobile) ---
-  /** Drill one level deeper into Settings (pushes onto {@link settingsCategoryStack}). Multi-level: root →
-   *  category → sub-category → …; {@link back} pops one level at a time. */
-  openSettingsCategory(categoryId: string): void {
-    this._navigationRevision.update((value) => value + 1);
-    this.settingsCategoryStack.update((s) => [...s, categoryId]);
-  }
-
-  /** Reset the mobile Settings drill-down when its dialog opens/closes. */
-  clearSettingsCategories(): void {
-    this.settingsCategoryStack.set([]);
-  }
-
-  /** Switch the active mobile section. Clears the settings drill-down so each section starts
-   *  clean. */
+  /** Switch legacy mobile page chrome, without changing any dialog's category. */
   setTopSection(section: TopSection): void {
     this._navigationRevision.update((value) => value + 1);
     this.topSection.set(section);
-    this.settingsCategoryStack.set([]);
-  }
-
-  // --- transient pane layer ---
-  /** Push a pane; returns its id (pass to {@link closePane}). */
-  pushPane(entry: Omit<PaneEntry, 'id'>): number {
-    this._navigationRevision.update((value) => value + 1);
-    return this.globalDialogs.openEntry(entry);
-  }
-  /** Close a pane by id, delivering `result` to its `onResult`. Closing a mid-stack pane also removes
-   *  everything above it (nested descendants close with `undefined`). */
-  closePane(id: number, result?: unknown): void {
-    this._navigationRevision.update((value) => value + 1);
-    this.globalDialogs.close(id, result);
-  }
-
-  /** Clear the entire pane stack (each onResult gets `undefined` = cancel). Called by openChat/closeChat
-   *  so a thread switch or going home dismisses any open dialog/overlay. */
-  closeAllPanes(): void {
-    this._navigationRevision.update((value) => value + 1);
-    this.cancelPanes();
   }
 
   /** Park navigation chrome only. Dialogs remain with their owning panel. */
@@ -382,45 +280,31 @@ export class NavStateMachineService {
     this.searchOpen.set(saved?.search ?? false);
   }
 
-  private cancelPanes(): void {
-    this.globalDialogs.clear(true);
-  }
 
   /** Leave the compact/medium-only top section when entering or leaving expanded layout. Dialogs, media
    *  overlays, search, and the open chat all have responsive treatments and therefore
    *  survive the breakpoint. Only the inline Profile/Settings section has no expanded-layout mount point. */
   resetAdaptiveTopSection(): void {
-    this.settingsCategoryStack.set([]);
     this.topSection.set('chats');
   }
 
-  /** Drop ALL nav layers — including the open chat. Called on session end (logout / 401-bounce / account
-   *  switch), where the previous user's chat thread, open dialogs and mobile section must not
-   *  survive into the next account's session. Unlike {@link resetAdaptiveTopSection} (which keeps the chat
-   *  and responsive overlays across an expanded-layout boundary), this clears the chat too — a session boundary is a
-   *  hard reset, and a stale `chatThreadId` would otherwise make the URL-mirror effect above rewrite the
-   *  fresh-login `/` back to the previous user's `/chat/N`. */
+  /** Release navigation state at terminal session end, without dialog results.
+   * TODO: Stop history admission and invalidate queued continuations before this
+   * reset. Reconcile placeholders before the login replacement; do not admit a
+   * new login into this terminated runtime or let a late URL mirror restore a chat. */
   private resetForSessionEnd(): void {
     this.workspaceTabMode.set(false);
     this.threadLayers.clear();
-    this.closeAllPanes();
     this.pendingChatTransition.set(undefined);
     this.workspacePage.set(undefined);
     this.chatOpening.set(undefined);
     this.searchOpen.set(false);
-    this.settingsCategoryStack.set([]);
     this.topSection.set('chats');
   }
 
   /** Top-level fallback only. Dialogs and workspace instances own their preceding back layers. */
   back(): boolean {
     this._navigationRevision.update((value) => value + 1);
-    // A drilled Settings level peels one stack entry (sub-page → its parent; the root entry popping leaves
-    // the root list, then the next back falls through to the topSection check).
-    if (this.settingsCategoryStack().length > 0) {
-      this.settingsCategoryStack.update((s) => s.slice(0, -1));
-      return true;
-    }
     // A non-chats mobile section peels back to Chats before exit.
     if (this.topSection() !== 'chats') {
       this.setTopSection('chats');

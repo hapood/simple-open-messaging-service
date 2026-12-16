@@ -17,10 +17,8 @@ import { ConnectionBannerComponent } from './components/connection-banner/connec
 import { DatabaseInitDialogComponent } from './components/database-init-dialog/database-init-dialog.component';
 import { DebugLogFabComponent } from './components/debug-log/debug-log-fab.component';
 import { IndicatorSlotComponent } from './components/indicator-slot/indicator-slot.component';
-import { MaterialDialogComponent } from './components/material-dialog/material-dialog.component';
 import { UpdateBannerComponent } from './components/update-banner/update-banner.component';
 import { uuid } from './lib/uuid';
-import { ServerConfigPageComponent } from './pages/server-config-page/server-config-page.component';
 import { AppBackDispatcherService } from './services/app-back-dispatcher.service';
 import { AuthService } from './services/auth.service';
 import { BackgroundSyncService } from './services/background-sync.service';
@@ -44,8 +42,6 @@ import { NativeShareService } from './services/native-share.service';
 import { NavStateMachineService } from './services/nav-state.service';
 import { NotificationPermissionService } from './services/notification-permission.service';
 import { PushService } from './services/push.service';
-import { isAndroid, isTauri } from './services/runtime';
-import { ServerConfigDialogService } from './services/server-config-dialog.service';
 import { SessionStartupService } from './services/session-startup.service';
 import { SnackbarGeometryService } from './services/snackbar-geometry.service';
 import { SseLifecycleService } from './services/sse-lifecycle.service';
@@ -62,18 +58,14 @@ import { WebPushService } from './services/web-push.service';
     ConnectionBannerComponent,
     DebugLogFabComponent,
     UpdateBannerComponent,
-    MaterialDialogComponent,
-    ServerConfigPageComponent,
   ],
   templateUrl: './app.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  styleUrl: './app.component.scss',
 })
 export class AppComponent {
   protected readonly startup = inject(SessionStartupService);
   private readonly dialog = inject(MatDialog);
   private databaseDialogOpen = false;
-  protected readonly serverConfigDialog = inject(ServerConfigDialogService);
   // Eagerly instantiate so their effects + listeners are live for the whole session.
   private readonly snackbarGeometry = inject(SnackbarGeometryService);
   // Register the Android ACTION_SEND pull hook before any recipient UI exists. Payloads remain native-owned
@@ -139,7 +131,10 @@ export class AppComponent {
       const kind = this.startup.databaseFailure();
       if (!kind || this.databaseDialogOpen) return;
       this.databaseDialogOpen = true;
-      // Keep Angular's opaque launch surface behind the CDK recovery dialog.
+      // Independent startup recovery dialog, intentionally outside page popup
+      // ownership and history-depth accounting. Startup owns its presentation and
+      // rebuild/exit decisions; no application-global popup stack is needed.
+      // Keep the opaque launch surface behind this CDK dialog.
       this.dialog
         .open(DatabaseInitDialogComponent, {
           data: kind,
@@ -164,10 +159,7 @@ export class AppComponent {
         return true;
       }
       if (this.nav.back()) return true;
-      if (isTauri() && isAndroid()) {
-        window.SomsBack?.exit();
-        return true;
-      }
+      // Root policy belongs to the shared Back ingress, not this UI fallback.
       return false;
     });
     this.push.init();

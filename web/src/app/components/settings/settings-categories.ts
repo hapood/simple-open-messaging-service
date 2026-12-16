@@ -63,9 +63,9 @@ export interface SettingsCategoryDeps {
 }
 
 /**
- * Build the shared Settings category registry. Consumed by BOTH {@link SettingsComponent} (mobile aside,
- * drill-in) and {@link SettingsDialogComponent} (desktop/tablet, two-column flat) — the single source of
- * truth for what categories exist, their order, icons, summaries, and sub-page components.
+ * Build the Settings dialog's category registry: categories, ordering, icons,
+ * summaries and body components. The dialog owns presentation across Shell
+ * layouts; this registry does not select a separate mobile or desktop host.
  */
 export function buildSettingsCategories(
   d: SettingsCategoryDeps,

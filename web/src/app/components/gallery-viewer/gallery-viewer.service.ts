@@ -6,7 +6,9 @@ import type { GalleryOpenRequest } from './gallery-open-request';
 export class GalleryViewerService {
   /**
    * TODO: Query message data by threadId and seqs, then mount the existing viewer
-   * through the global overlay/navigation owner. Preserve existing visuals.
+   * as an ordinary global dialog with its own ref. Preserve existing visuals;
+   * the viewer owns its backdrop, entrance motion, focus choice and recursive Back.
+   * Do not restore kind-based stack lookup or a separate CDK mounting service.
    * The viewer owns tomb subscriptions for every browseable member, not only the
    * selected member. Consume removals against its current filtered list, update
    * selection by identity and close when no browseable member remains.

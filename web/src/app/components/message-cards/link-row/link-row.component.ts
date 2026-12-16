@@ -7,7 +7,7 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { MessageEntryDirective } from '../message-entry.directive';
-import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chat-box-scroller';
+import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chatbox-entry.contract';
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { LinkMessageItem } from '../chat-item';
 import { QuoteBlockComponent } from '../quote-block/quote-block.component';
@@ -17,6 +17,7 @@ import type { AvatarView } from '../../user-avatar/avatar-view';
 import { messageSenderPresentation } from '../message-sender';
 import { assetUrl } from '../../../services/runtime';
 import { ExternalLinkService } from '../../../services/external-link.service';
+import { DialogService } from '../../../services/dialog.service';
 import { linkCardHost, linkCardSource } from '../../../lib/link-card-display';
 import { LinkCardContentComponent } from '../link-card-content/link-card-content.component';
 
@@ -80,6 +81,7 @@ export class LinkRowComponent {
   }
 
   private readonly externalLinks = inject(ExternalLinkService);
+  private readonly dialogs = inject(DialogService);
   readonly senderView = input<AvatarView>();
   readonly data = input.required<LinkMessageItem>();
   readonly quoteJump = output<HistoryAnchor>();
@@ -125,7 +127,7 @@ export class LinkRowComponent {
     const url = this.link().url;
     if (!url) return;
     try {
-      await this.externalLinks.open(url);
+      await this.externalLinks.open(url, this.dialogs);
     } catch (error) {
       console.error('[link-row] Failed to open external URL', error);
     }

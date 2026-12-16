@@ -8,12 +8,24 @@ import { WebdbService } from './webdb.service';
 export class ThreadRepository {
   private readonly database = inject(WebdbService);
 
+  /** Committed database invalidations, not a renderer-owned feed scheduler. */
+  readonly groupMetaCommitted$ = this.database.groupMetaCommitted$;
+  readonly stateFeedCommitted$ = this.database.stateFeedCommitted$;
+  readonly profileWake$ = this.database.profileWake$;
+
   getThreads(): ReturnType<WebdbService['getThreads']> {
     return this.database.getThreads();
   }
 
-  getThreadStates(): ReturnType<WebdbService['getThreadStates']> {
-    return this.database.getThreadStates();
+  /** Existing local feed cursor contract; this reads committed data only and
+   * never starts a network drain or creates a second durable cursor. */
+  readThreadFeedChanges(request: Parameters<WebdbService['readThreadFeedChanges']>[0]): ReturnType<WebdbService['readThreadFeedChanges']> {
+    return this.database.readThreadFeedChanges(request);
+  }
+
+  async readCommittedFeedId(): Promise<number> {
+    const state = await this.database.readAccountState();
+    return state.threadFeedCursor ?? 0;
   }
 
   projectThreadAttention(

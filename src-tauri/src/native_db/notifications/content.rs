@@ -99,6 +99,12 @@ pub(crate) struct PresentationFacts {
     pub(crate) active_thread: Option<i32>,
 }
 
+// TODO: Replace active-thread composition with the focused-thread result supplied
+// by Web, which combines active Chatbox identity with app-focus facts from Rust.
+// Rust publishes app-focus observations and owns session/generation validation,
+// lifecycle invalidation and delivery policy. Reject stale Web updates after app
+// focus loss rather than trusting an old focused-thread result. Platform adapters
+// report facts only. Do not use route selection or viewport pinning as focus.
 pub(crate) fn visible_thread(facts: PresentationFacts) -> Option<i32> {
     facts.active_thread.filter(|id| facts.visible && facts.focused && *id > 0)
 }

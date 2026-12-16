@@ -35,7 +35,7 @@ object RustRuntimeBridge {
 
     // The account cache uses Rust's bundled SQLite. Android's platform SQLite can be too old
     // to parse its schema, so background Kotlin components must never open that file directly.
-    external fun notificationPresentationChanged(visible: Boolean, focused: Boolean, threadId: Int)
+    external fun notificationPresentationChanged(visible: Boolean, focused: Boolean)
     external fun notificationDismissed(target: String, notificationId: String)
     external fun validateNotificationOpening(opening: String): String?
     external fun getNotificationPreference(key: String): String?

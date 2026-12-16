@@ -12,7 +12,7 @@ import {
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { finalize, Subscription } from 'rxjs';
 import { ConversationListService } from '../../services/conversation-list.service';
-import { DIALOG_REF, DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
 import {
   displayThreadName,
   messageCreatorKey,
@@ -97,7 +97,7 @@ export interface ForwardDialogResult {
   styleUrl: './forward-dialog.component.scss',
 })
 export class ForwardDialogComponent implements OnDestroy, DialogLifecycle {
-  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void {
     this.dialogRef.close();

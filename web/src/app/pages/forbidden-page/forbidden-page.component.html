@@ -6,8 +6,7 @@
   [path]="currentPath()"
   [pathLabel]="'forbidden.pathLabel' | transloco"
   [primaryLabel]="'forbidden.back' | transloco"
-  [secondaryLabel]="'forbidden.goBack' | transloco"
-  [showSecondary]="canGoBack()"
   (primaryAction)="goHome()"
-  (secondaryAction)="goBack()"
 />
+
+<app-root-popup />

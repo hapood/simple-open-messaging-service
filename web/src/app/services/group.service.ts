@@ -1,18 +1,15 @@
-import type { RequestSnapshot } from '../../../../shared/request-snapshot';
-import type { RequestProjectionStatusValue } from '../../../../shared/request-projection-status';
+import { parseRequestSnapshot } from '../../../../shared/request-snapshot';
+import { avatarBlobDataUrl } from './profile-avatar-bytes';
+import { assetUrl } from './runtime';
 import type {
   GroupRequestPage,
   RequestDecisionResult,
 } from '../../../../shared/relationship-request';
-import { Injectable } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { Injectable, inject } from '@angular/core';
+import { Observable, defer, forkJoin, map, of, switchMap } from 'rxjs';
+import { BusinessHttp } from './business-http';
 import { apiPrefix } from './constants';
 import { StandardResponse } from './model';
-
-export interface GrpCreateInfo {
-  threadId: number;
-  groupId: number;
-}
 
 type MembershipIntentResult =
   | { status: 'APPLIED' }
@@ -30,27 +27,36 @@ type GroupRosterRoleResult =
   providedIn: 'root',
 })
 export class GroupService {
-  constructor(private http: HttpClient) {}
+  private readonly http = inject(BusinessHttp);
 
-  /** Create a group. Members are invited separately through inviteUsers. */
-  createGroup(params: { name: string; avatar?: string; description?: string }) {
-    return this.http.post<StandardResponse<GrpCreateInfo>>(
-      `${apiPrefix()}/group/create`,
-      params,
-    );
+  /** Group editing owns this upload; the form retains only its preview resource.
+   * Native typed group operations remain pending; this is the HTTP adapter. */
+  uploadAvatar(file: File) {
+    return this.http.withWork((http) => {
+      const body = new FormData();
+      body.append('file', file);
+      return http.post<StandardResponse<{ avatar: string }>>(
+        `${apiPrefix()}/upload/avatar`,
+        body,
+      );
+    });
   }
 
   setAnnouncement(groupId: number, text: string | null) {
-    return this.http.post<StandardResponse<{ feedId: number }>>(
-      `${apiPrefix()}/group/announcement/set`,
-      { groupId, text },
+    return this.http.withWork((http) =>
+      http.post<StandardResponse<{ feedId: number }>>(
+        `${apiPrefix()}/group/announcement/set`,
+        { groupId, text },
+      ),
     );
   }
 
   markAnnouncementRead(groupId: number, announcementFeedId: number) {
-    return this.http.post<StandardResponse<{ announcementReadFeedId: number }>>(
-      `${apiPrefix()}/group/announcement/read`,
-      { groupId, announcementFeedId },
+    return this.http.withWork((http) =>
+      http.post<StandardResponse<{ announcementReadFeedId: number }>>(
+        `${apiPrefix()}/group/announcement/read`,
+        { groupId, announcementFeedId },
+      ),
     );
   }
 
@@ -59,35 +65,68 @@ export class GroupService {
     users: {
       account: string;
       namespaceId: number;
-      snapshot: RequestSnapshot;
+      name: string;
+      avatar?: string | null;
     }[];
     groupId: number;
   }) {
-    return this.http.post<
-      StandardResponse<{
-        invited: { account: string; namespaceId: number }[];
-        skipped: Array<{
-          account: string;
-          namespaceId: number;
-          reason: string;
-          code: number;
-          message: string;
-        }>;
-      }>
-    >(`${apiPrefix()}/group/invite`, params);
+    return this.http.withWork((http) => {
+      const preparation = params.users.map((user) => {
+        const { account, namespaceId, name, avatar } = user;
+        const bytes =
+          !avatar || avatar.startsWith('data:')
+            ? of(avatar || null)
+            : http
+                .blob(assetUrl(avatar))
+                .pipe(
+                  switchMap((blob) => defer(() => avatarBlobDataUrl(blob))),
+                );
+        return bytes.pipe(
+          map((value) => ({
+            account,
+            namespaceId,
+            snapshot: parseRequestSnapshot({
+              displayName: name,
+              avatar: value,
+            }),
+          })),
+        );
+      });
+      return (preparation.length ? forkJoin(preparation) : of([])).pipe(
+        switchMap((users) =>
+          http.post<
+            StandardResponse<{
+              invited: { account: string; namespaceId: number }[];
+              skipped: Array<{
+                account: string;
+                namespaceId: number;
+                reason: string;
+                code: number;
+                message: string;
+              }>;
+            }>
+          >(`${apiPrefix()}/group/invite`, { groupId: params.groupId, users }),
+        ),
+      );
+    });
   }
 
   leaveGroup(params: { groupId: number }) {
-    return this.http.post<StandardResponse<MembershipIntentResult>>(
-      `${apiPrefix()}/group/leave`,
-      params,
+    return this.http.withWork((http) =>
+      http.post<StandardResponse<MembershipIntentResult>>(
+        `${apiPrefix()}/group/leave`,
+        params,
+      ),
     );
   }
 
   dissolveGroup(params: { groupId: number }) {
-    return this.http.post<
-      StandardResponse<{ taskId: string; status: 'PENDING' }>
-    >(`${apiPrefix()}/group/dissolve`, params);
+    return this.http.withWork((http) =>
+      http.post<StandardResponse<{ taskId: string; status: 'PENDING' }>>(
+        `${apiPrefix()}/group/dissolve`,
+        params,
+      ),
+    );
   }
 
   kickMember(params: {
@@ -95,9 +134,11 @@ export class GroupService {
     account: string;
     namespaceId: number;
   }) {
-    return this.http.post<StandardResponse<MembershipIntentResult>>(
-      `${apiPrefix()}/group/kick`,
-      params,
+    return this.http.withWork((http) =>
+      http.post<StandardResponse<MembershipIntentResult>>(
+        `${apiPrefix()}/group/kick`,
+        params,
+      ),
     );
   }
 
@@ -106,9 +147,11 @@ export class GroupService {
     account: string;
     namespaceId: number;
   }) {
-    return this.http.post<StandardResponse<GroupRosterRoleResult>>(
-      `${apiPrefix()}/group/transfer`,
-      params,
+    return this.http.withWork((http) =>
+      http.post<StandardResponse<GroupRosterRoleResult>>(
+        `${apiPrefix()}/group/transfer`,
+        params,
+      ),
     );
   }
 
@@ -119,9 +162,11 @@ export class GroupService {
     namespaceId: number;
     role: 'ADMIN' | 'MEMBER';
   }) {
-    return this.http.post<StandardResponse<GroupRosterRoleResult>>(
-      `${apiPrefix()}/group/set-role`,
-      params,
+    return this.http.withWork((http) =>
+      http.post<StandardResponse<GroupRosterRoleResult>>(
+        `${apiPrefix()}/group/set-role`,
+        params,
+      ),
     );
   }
 
@@ -130,10 +175,9 @@ export class GroupService {
     name?: string;
     description?: string;
     avatar?: string;
-  }) {
-    return this.http.post<StandardResponse>(
-      `${apiPrefix()}/group/update`,
-      params,
+  }): Observable<StandardResponse> {
+    return this.http.withWork((http) =>
+      http.post<StandardResponse>(`${apiPrefix()}/group/update`, params),
     );
   }
 
@@ -142,9 +186,11 @@ export class GroupService {
     before?: string;
     take?: number;
   }) {
-    return this.http.post<StandardResponse<GroupRequestPage>>(
-      `${apiPrefix()}/group/join-requests`,
-      params,
+    return this.http.withWork((http) =>
+      http.post<StandardResponse<GroupRequestPage>>(
+        `${apiPrefix()}/group/join-requests`,
+        params,
+      ),
     );
   }
 
@@ -153,9 +199,11 @@ export class GroupService {
     before?: string;
     take?: number;
   }) {
-    return this.http.post<StandardResponse<GroupRequestPage>>(
-      `${apiPrefix()}/group/invitations`,
-      params,
+    return this.http.withWork((http) =>
+      http.post<StandardResponse<GroupRequestPage>>(
+        `${apiPrefix()}/group/invitations`,
+        params,
+      ),
     );
   }
 
@@ -163,30 +211,38 @@ export class GroupService {
     groupId: number;
     joinRequestReadFeedId: number;
   }) {
-    return this.http.post<StandardResponse>(
-      `${apiPrefix()}/group/join-requests/read`,
-      params,
+    return this.http.withWork((http) =>
+      http.post<StandardResponse>(
+        `${apiPrefix()}/group/join-requests/read`,
+        params,
+      ),
     );
   }
 
   acceptJoinRequest(params: { groupId: number; requestId: string }) {
-    return this.http.post<StandardResponse<RequestDecisionResult>>(
-      `${apiPrefix()}/group/join-request/accept`,
-      params,
+    return this.http.withWork((http) =>
+      http.post<StandardResponse<RequestDecisionResult>>(
+        `${apiPrefix()}/group/join-request/accept`,
+        params,
+      ),
     );
   }
 
   rejectJoinRequest(params: { groupId: number; requestId: string }) {
-    return this.http.post<StandardResponse<RequestDecisionResult>>(
-      `${apiPrefix()}/group/join-request/reject`,
-      params,
+    return this.http.withWork((http) =>
+      http.post<StandardResponse<RequestDecisionResult>>(
+        `${apiPrefix()}/group/join-request/reject`,
+        params,
+      ),
     );
   }
 
   revokeInvitation(params: { groupId: number; requestId: string }) {
-    return this.http.post<StandardResponse<RequestDecisionResult>>(
-      `${apiPrefix()}/group/invitation/revoke`,
-      params,
+    return this.http.withWork((http) =>
+      http.post<StandardResponse<RequestDecisionResult>>(
+        `${apiPrefix()}/group/invitation/revoke`,
+        params,
+      ),
     );
   }
 }

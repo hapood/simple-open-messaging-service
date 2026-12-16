@@ -1,3 +1,5 @@
+import { finalize } from 'rxjs';
+import { abortWork } from '../../services/session/abort-work';
 import { AsyncPipe } from '@angular/common';
 import {
   ChangeDetectionStrategy,
@@ -5,6 +7,7 @@ import {
   computed,
   effect,
   inject,
+  input,
   signal,
   untracked,
 } from '@angular/core';
@@ -12,23 +15,20 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatCardModule } from '@angular/material/card';
 import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { finalize, firstValueFrom } from 'rxjs';
 import { FocusedInputRevealDirective } from '../../directives/focused-input-reveal.directive';
 import { NamespaceDomainPipe } from '../../pipes/namespace-domain.pipe';
 import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
 import { translateBizResult } from '../../services/biz-code';
 import { ContactCardShareService } from '../../services/contact-card-share.service';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { PopupType } from '../../services/dialog-contracts';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
-import { ConversationItem, displayUserName } from '../../services/model';
+import { ConversationItem } from '../../services/model';
 import { NavStateMachineService } from '../../services/nav-state.service';
-import { PanelDialogController } from '../../services/panel-dialog.service';
 import { ToastService } from '../../services/toast.service';
-import { UserService } from '../../services/user.service';
+import { RelationshipService } from '../../services/relationship.service';
 import { AppIconType, IconComponent } from '../icon/icon.component';
-import { MsgService } from '../../services/message.service';
 import { PageHeaderComponent } from '../page-header/page-header.component';
 import { ThreadAliasEditorComponent } from '../thread-alias-editor/thread-alias-editor.component';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
@@ -59,7 +59,7 @@ import { UserAvatarType } from '../user-avatar/model';
   template: `
     <div class="panel">
       <app-page-header [title]="'profile.title' | transloco" (back)="goBack()">
-        @if (!friendshipEnded()) {
+        @if (!nonFriend()) {
           <button
             pageHeaderAction
             class="share-action"
@@ -102,7 +102,7 @@ import { UserAvatarType } from '../user-avatar/model';
           </div>
           <div class="peer-profile-row">
             <span class="profile-copy">
-              <strong>{{ peerDisplayName() }}</strong>
+              <strong>{{ conversation().displayName }}</strong>
               <span class="description">{{
                 peer()?.profile?.bio || ('friend.noBio' | transloco)
               }}</span>
@@ -110,8 +110,8 @@ import { UserAvatarType } from '../user-avatar/model';
           </div>
         </mat-card>
 
-        @if (!friendshipEnded()) {
-          <app-thread-alias-editor [threadId]="threadId()!" />
+        @if (!nonFriend()) {
+          <app-thread-alias-editor [conversation]="conversation()" />
         }
 
         <mat-card appearance="outlined" class="conversation-actions">
@@ -140,7 +140,7 @@ import { UserAvatarType } from '../user-avatar/model';
             </span>
             <span class="action-label">{{ 'chat.menuMute' | transloco }}</span>
             <mat-slide-toggle
-              [checked]="userMsgTrd()?.muted === true"
+              [checked]="conversation().muted === true"
               [disabled]="mutedSaving()"
               [attr.aria-label]="'chat.menuMute' | transloco"
               (change)="setMuted($event.checked)"
@@ -155,7 +155,7 @@ import { UserAvatarType } from '../user-avatar/model';
             </span>
             <span class="action-label">{{ 'chat.menuPin' | transloco }}</span>
             <mat-slide-toggle
-              [checked]="userMsgTrd()?.pinned === true"
+              [checked]="conversation().pinned === true"
               [disabled]="pinnedSaving()"
               [attr.aria-label]="'chat.menuPin' | transloco"
               (change)="setPinned($event.checked)"
@@ -163,7 +163,7 @@ import { UserAvatarType } from '../user-avatar/model';
           </div>
         </mat-card>
 
-        @if (!friendshipEnded()) {
+        @if (!nonFriend()) {
           <mat-card
             appearance="outlined"
             class="permission-card block-card"
@@ -435,15 +435,14 @@ import { UserAvatarType } from '../user-avatar/model';
   ],
 })
 export class PeerProfileComponent {
-  private readonly dialogRef = inject(DIALOG_REF);
-  private readonly dialogOwner = inject(PanelDialogController);
+  private readonly dialogRef = inject(DialogRef);
   requestBack(): void {
     this.dialogRef.close();
   }
 
   readonly UserAvatarType = UserAvatarType;
   readonly AppIconType = AppIconType;
-  readonly blockedControl = computed(() => this.userMsgTrd()?.blocked === true);
+  readonly blockedControl = computed(() => this.conversation().relationshipStatus === 'blocked');
   readonly blockedSaving = signal(false);
   readonly unfriendPending = signal(false);
   readonly mutedSaving = signal(false);
@@ -453,119 +452,106 @@ export class PeerProfileComponent {
   );
 
   private readonly nav = inject(NavStateMachineService);
-  private readonly convList = inject(ConversationListService);
-  private readonly userService = inject(UserService);
-  private readonly messages = inject(MsgService);
+  private readonly conversations = inject(ConversationService);
+  private readonly relationships = inject(RelationshipService);
   private readonly route = inject(DialogService);
   private readonly toast = inject(ToastService);
   private readonly transloco = inject(TranslocoService);
   private readonly contactCardShare = inject(ContactCardShareService);
 
-  /** The panel is open over the currently-viewed chat — read its id + item from the shared list. */
-  readonly threadId = () => this.dialogOwner.threadId;
-  readonly userMsgTrd = computed<ConversationItem | undefined>(() => {
-    const id = this.threadId();
-    return id !== undefined
-      ? this.convList.items().find((t) => t.threadId === id)
-      : undefined;
-  });
-  readonly peerProfileRef = computed(() => {
-    const thread = this.userMsgTrd();
-    return thread ? conversationAvatarProfile(thread) : undefined;
-  });
-  readonly peer = computed(() => this.userMsgTrd());
-  readonly friendshipEnded = computed(
-    () => this.userMsgTrd()?.conversationState === 'READ_ONLY',
+  /** Business identity supplied by the owning Chatbox when opening this dialog. */
+  readonly threadId = input.required<number>();
+  // Lazily establish observation after Angular supplies the required input.
+  // The inner signal owns updates; input identity is fixed for this dialog.
+  private readonly observedPeer = computed(() =>
+    this.conversations.observePeer(this.threadId(), this.dialogRef.signal),
   );
-  /** Display label for the peer — the nickname, with federation indicated on the avatar. */
-  readonly peerDisplayName = computed(() => {
-    const p = this.peer();
-    return p ? displayUserName(p.profile) : '';
+  readonly conversation = computed(() => this.observedPeer()());
+  readonly peerProfileRef = computed(() => {
+    const thread = this.conversation();
+    return conversationAvatarProfile(thread);
   });
+  readonly peer = computed(() => this.conversation());
+  readonly nonFriend = computed(
+    () => this.conversation().relationshipStatus === 'non-friend',
+  );
 
-  /** Close the aside (back to the chat). Clears the aside signal — back won't re-open it. */
+  /** Closing remains available after binding work has ended. */
   goBack() {
     this.dialogRef.close();
   }
 
   shareContact(): void {
-    if (this.friendshipEnded()) return;
-    const trd = this.userMsgTrd();
-    if (trd) this.contactCardShare.open(trd);
+    if (this.dialogRef.signal.aborted || this.nonFriend()) return;
+    const trd = this.conversation();
+    this.contactCardShare.open(trd, this.route).pipe(
+      abortWork(this.dialogRef.signal),
+    ).subscribe({
+      error: () => {
+        if (!this.dialogRef.signal.aborted) this.toast.warn(this.transloco.translate('forward.sendFailed'));
+      },
+    });
   }
 
   openSearch(): void {
+    if (this.dialogRef.signal.aborted) return;
     this.dialogRef.close();
     this.nav.openSearch();
   }
 
   setMuted(muted: boolean): void {
-    const trd = this.userMsgTrd();
-    if (!trd || this.mutedSaving()) return;
-    // TODO: Apply confirmed mute state from conversation feed, never local patch.
+    if (this.dialogRef.signal.aborted || this.mutedSaving()) return;
     this.mutedSaving.set(true);
-    this.messages
-      .setMuted({ threadId: trd.threadId, muted })
-      .pipe(finalize(() => this.mutedSaving.set(false)))
-      .subscribe({
-        next: (res) => {
-          if (res.code === 0) return;
-          this.toast.warn(translateBizResult(res, this.transloco));
-        },
-        error: () => {
-          this.toast.warn(this.transloco.translate('errors.networkError'));
-        },
-      });
+    this.conversations.setMuted({ threadId: this.threadId(), muted }).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.mutedSaving.set(false)),
+    ).subscribe({
+      next: (res) => {
+        if (!this.dialogRef.signal.aborted && res.code !== 0) this.toast.warn(translateBizResult(res, this.transloco));
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted) this.toast.warn(this.transloco.translate('errors.networkError'));
+      },
+    });
   }
 
   setPinned(pinned: boolean): void {
-    const trd = this.userMsgTrd();
-    if (!trd || this.pinnedSaving()) return;
-    // TODO: Render pin state from committed conversation facts, not local timestamps.
+    if (this.dialogRef.signal.aborted || this.pinnedSaving()) return;
     this.pinnedSaving.set(true);
-    this.messages
-      .setPinned({ threadId: trd.threadId, pinned })
-      .pipe(finalize(() => this.pinnedSaving.set(false)))
-      .subscribe({
-        next: (res) => {
-          if (res.code === 0) return;
-          this.toast.warn(translateBizResult(res, this.transloco));
-        },
-        error: () => {
-          this.toast.warn(this.transloco.translate('errors.networkError'));
-        },
-      });
+    this.conversations.setPinned({ threadId: this.threadId(), pinned }).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.pinnedSaving.set(false)),
+    ).subscribe({
+      next: (res) => {
+        if (!this.dialogRef.signal.aborted && res.code !== 0) this.toast.warn(translateBizResult(res, this.transloco));
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted) this.toast.warn(this.transloco.translate('errors.networkError'));
+      },
+    });
   }
 
   setBlocked(blocked: boolean): void {
-    const trd = this.userMsgTrd();
-    if (!trd || this.friendshipEnded() || this.relationshipActionPending())
-      return;
-    // Confirmed conversation state drives the control; request state only gates input.
+    if (this.dialogRef.signal.aborted || this.nonFriend() || this.relationshipActionPending()) return;
     this.blockedSaving.set(true);
-    this.messages
-      .setBlocked({ threadId: trd.threadId, blocked })
-      .pipe(finalize(() => this.blockedSaving.set(false)))
-      .subscribe({
-        next: (res) => {
-          if (res.code !== 0) {
-            return this.toast.warn(translateBizResult(res, this.transloco));
-          }
-          // TODO: Consume the confirmed blocked fact through ConversationService.
-        },
-        error: () => {
-          this.toast.warn(this.transloco.translate('errors.networkError'));
-        },
-      });
+    this.conversations.setBlocked({ threadId: this.threadId(), blocked }).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.blockedSaving.set(false)),
+    ).subscribe({
+      next: (res) => {
+        if (!this.dialogRef.signal.aborted && res.code !== 0) this.toast.warn(translateBizResult(res, this.transloco));
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted) this.toast.warn(this.transloco.translate('errors.networkError'));
+      },
+    });
   }
 
   removeFriend(): void {
-    const trd = this.userMsgTrd();
-    const peer = trd?.type === 'P2P' ? trd : undefined;
+    const trd = this.conversation();
     if (
-      !trd ||
-      !peer ||
-      this.friendshipEnded() ||
+      this.dialogRef.signal.aborted ||
+      this.nonFriend() ||
       this.relationshipActionPending()
     )
       return;
@@ -586,21 +572,22 @@ export class PeerProfileComponent {
     );
   }
 
-  private async finishRemoveFriend(trd: ConversationItem) {
-    if (this.unfriendPending()) return;
+  private finishRemoveFriend(trd: ConversationItem): void {
+    if (this.dialogRef.signal.aborted || this.unfriendPending()) return;
     this.unfriendPending.set(true);
-    try {
-      const res = await firstValueFrom(
-        this.userService.revokeRelationship({ threadId: trd.threadId }),
-      );
-      if (res.code !== 0)
-        return this.toast.warn(translateBizResult(res, this.transloco));
-      // TODO: Apply relationship state only from committed server facts.
-      this.dialogRef.close();
-    } catch {
-      this.toast.warn(this.transloco.translate('errors.networkError'));
-    } finally {
-      this.unfriendPending.set(false);
-    }
+    this.relationships.revokeRelationship({ threadId: trd.threadId }).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.unfriendPending.set(false)),
+    ).subscribe({
+      next: (res) => {
+        if (!this.dialogRef.signal.aborted && res.code !== 0)
+          this.toast.warn(translateBizResult(res, this.transloco));
+        // Keep the dialog mounted; committed facts determine relationship state.
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted)
+          this.toast.warn(this.transloco.translate('errors.networkError'));
+      },
+    });
   }
 }

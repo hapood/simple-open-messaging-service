@@ -126,14 +126,14 @@ export class AccountThreadStateService {
   }
 
   setMuted(userId: number, threadId: number, muted: boolean) {
-    return this.updateParticipant(userId, threadId, { muted });
+    return this.updatePreference(userId, threadId, { kind: 'mute', value: muted });
   }
 
   async setBlocked(userId: number, threadId: number, blocked: boolean) {
     const pending = await this.database.db.transaction(async (tx) => {
       const threadLock = await requireThreadContentLockInTx(tx, threadId);
-      const current = await tx.execute<{ blocked: boolean }>(sql`
-          SELECT blocked FROM "AccountThreadState"
+      const current = await tx.execute<{ blocked: boolean; threadOrderId: number }>(sql`
+          SELECT blocked, "threadOrderId" FROM "AccountThreadState"
           WHERE "accountId" = ${userId} AND "threadId" = ${threadId} FOR NO KEY UPDATE`);
       if (!current.rows[0]) throw new Error('thread participant is missing');
       if (current.rows[0].blocked === blocked) return null;
@@ -183,6 +183,14 @@ export class AccountThreadStateService {
           });
         }
       }
+      // Unblocking may reconcile missed previews and profile heads in separate
+      // writes. They belong to this preference change, not new list activity.
+      await tx.update(accountThreadState).set({
+        threadOrderId: current.rows[0].threadOrderId,
+      }).where(and(
+        eq(accountThreadState.accountId, userId),
+        eq(accountThreadState.threadId, threadId),
+      ));
       const head = await tx.execute<{
         feedId: number;
         threadFeedEndId: number;
@@ -207,13 +215,7 @@ export class AccountThreadStateService {
   }
 
   setPinned(userId: number, threadId: number, pinned: boolean) {
-    return this.updateParticipant(
-      userId,
-      threadId,
-      pinned
-        ? { pinned: true, pinnedAt: new Date() }
-        : { pinned: false, pinnedAt: null },
-    );
+    return this.updatePreference(userId, threadId, { kind: 'pin', value: pinned });
   }
 
   async setAlias(userId: number, threadId: number, alias: string | undefined) {
@@ -392,22 +394,37 @@ export class AccountThreadStateService {
     return result.rows.map((row) => row.userId);
   }
 
-  private async updateParticipant(
+  private async updatePreference(
     userId: number,
     threadId: number,
-    data: Partial<typeof accountThreadState.$inferInsert>,
+    preference: { kind: 'mute' | 'pin'; value: boolean },
   ) {
-    const [row] = await this.database.db
-      .update(accountThreadState)
-      .set({ ...data, updatedAt: new Date() })
-      .where(
-        and(
+    const committed = await this.database.db.transaction(async (tx) => {
+      const current = await tx.execute<{ muted: boolean; pinned: boolean }>(sql`
+        SELECT muted, pinned FROM "AccountThreadState"
+        WHERE "accountId" = ${userId} AND "threadId" = ${threadId}
+        FOR NO KEY UPDATE`);
+      const previous = current.rows[0];
+      if (!previous) throw new Error('thread participant is missing');
+      const currentValue = preference.kind === 'mute' ? previous.muted : previous.pinned;
+      if (currentValue === preference.value) return null;
+      const data = preference.kind === 'mute'
+        ? { muted: preference.value }
+        : { pinned: preference.value, pinnedAt: preference.value ? new Date() : null };
+      const [row] = await tx
+        .update(accountThreadState)
+        .set({ ...data, updatedAt: new Date() })
+        .where(and(
           eq(accountThreadState.accountId, userId),
           eq(accountThreadState.threadId, threadId),
-        ),
-      )
-      .returning();
-    return row;
+        ))
+        .returning();
+      return row;
+    });
+    if (committed) this.sse.onThreadFeedUpdated(userId, {
+      threadFeedEndId: committed.threadFeedId,
+    });
+    return committed;
   }
 }
 

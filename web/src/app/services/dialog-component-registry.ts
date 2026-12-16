@@ -17,7 +17,6 @@ import { LinkOriginalDialogComponent } from '../components/link-original-dialog/
 import { NewGroupComponent } from '../components/new-group/new-group.component';
 import { PeerProfileComponent } from '../components/peer-profile/peer-profile.component';
 import { SettingsDialogComponent } from '../components/settings/settings-dialog.component';
-import { SettingsComponent } from '../components/settings/settings.component';
 import { UploadDetailDialogComponent } from '../components/upload-detail-dialog/upload-detail-dialog.component';
 import { DIALOG_COMPONENTS } from './dialog-components';
 import { PopupType } from './dialog-contracts';
@@ -49,7 +48,6 @@ export const provideDialogComponents = () => ({
   provide: DIALOG_COMPONENTS,
   useValue: {
     popups: componentDict,
-    settings: SettingsComponent,
     settingsDialog: SettingsDialogComponent,
   },
 });

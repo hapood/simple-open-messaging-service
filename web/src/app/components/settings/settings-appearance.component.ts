@@ -10,7 +10,7 @@ import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 /**
  * Settings → Appearance sub-page. The theme picker as an M3 radio list (the scalable "choose one of N"
  * treatment for a dedicated page — supersedes the old 3-way segmented toggle, which doesn't grow past a
- * handful of options). Body-only: {@link SettingsComponent} provides the panel shell + header.
+ * handful of options). Body-only: the Settings dialog provides the panel shell + header.
  */
 @Component({
   selector: 'app-settings-appearance',

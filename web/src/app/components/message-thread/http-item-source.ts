@@ -1,18 +1,14 @@
 import { defer, EMPTY, Observable } from 'rxjs';
-import {
-  CancellationScope,
-  awaitAbortable,
-} from '../../lib/async/cancellation-scope';
+import { awaitAbortable } from '../../lib/async/cancellation-scope';
 import { MessageRepository } from '../../services/message-repository.service';
 import {
   failedMatchingIntentIds,
   ThreadSendOutbox,
 } from '../../services/thread-send-outbox.service';
-import type { ConversationItem } from '../../services/model';
-import type { CbBuildInput } from '../../lib/chat-box/chat-box-scroller';
 import type { MessageInput, ServerGap } from '../message-cards/message-input';
 import type {
   MessagePageResult,
+  SourceWindowResult,
   CbSource,
   CbSourceWindowRequest,
   GapSource,
@@ -29,56 +25,46 @@ interface HistoryResult {
   hasNew: boolean;
 }
 
-export interface HttpItemSourceLiveOpts {
-  /** Called only for successfully committed interval scans. */
-  onHistoryIntervalStarted?: () => (left: number, right: number) => void;
-}
-
 /** One-shot binding source. Repository owns database access; source owns queries.
  * No native history facade, display DTO, shared head mirror or tomb scheduler. */
 export class HttpItemSource implements CbSource, GapSource {
-  private readonly lifetime: CancellationScope;
+  private readonly cancellation = new AbortController();
+  private readonly signal: AbortSignal;
   private readonly onLifetimeAbort = (): void => this.destroy();
 
   constructor(
-    private readonly conv: ConversationItem,
-    private readonly entryReadSeq: number,
+    private readonly threadId: number,
     private readonly repo: MessageRepository,
     private readonly outbox: ThreadSendOutbox,
-    private readonly live: HttpItemSourceLiveOpts,
     signal: AbortSignal,
   ) {
     signal.throwIfAborted();
-    this.lifetime = new CancellationScope(signal);
-    this.lifetime.signal.addEventListener('abort', this.onLifetimeAbort, { once: true });
-    // Conversation latest seq/author notifications belong to the scene, which
+    this.signal = AbortSignal.any([signal, this.cancellation.signal]);
+    this.signal.addEventListener('abort', this.onLifetimeAbort, { once: true });
+    // Conversation latest seq/author notifications belong to Chatbox, which
     // subscribes before creating this source. No source head mirror or relay.
   }
 
   async loadWindow(
     request: CbSourceWindowRequest,
     signal: AbortSignal,
-  ): Promise<CbBuildInput> {
-    const scope = new CancellationScope(this.lifetime.signal, signal);
-    try {
-      scope.signal.throwIfAborted();
-      const result = await this.queryHistory(request, scope.signal);
-      const items = await this.suppressDeleted(result.items, scope.signal);
-      scope.signal.throwIfAborted();
-      await this.confirmSendingTasks(items);
-      scope.signal.throwIfAborted();
-      const { hasOld, hasNew } = result;
-      if (request.kind === 'start') return { older: [], newer: items, hasOld, hasNew };
-      if (request.kind === 'latest') return { older: items, newer: [], hasOld, hasNew };
-      const split = items.findIndex((item) =>
-        ('seq' in item ? item.seq : item.right) >= request.messageId,
-      );
-      return split < 0
-        ? { older: items, newer: [], hasOld, hasNew }
-        : { older: items.slice(0, split), newer: items.slice(split), hasOld, hasNew };
-    } finally {
-      scope.dispose();
-    }
+  ): Promise<SourceWindowResult> {
+    const workSignal = AbortSignal.any([this.signal, signal]);
+    workSignal.throwIfAborted();
+    const result = await this.queryHistory(request, workSignal);
+    const items = await this.suppressDeleted(result.items, workSignal);
+    workSignal.throwIfAborted();
+    await this.confirmSendingTasks(items);
+    workSignal.throwIfAborted();
+    const { hasOld, hasNew } = result;
+    if (request.kind === 'start') return { older: [], newer: items, hasOld, hasNew };
+    if (request.kind === 'latest') return { older: items, newer: [], hasOld, hasNew };
+    const split = items.findIndex((item) =>
+      ('seq' in item ? item.seq : item.right) >= request.messageId,
+    );
+    return split < 0
+      ? { older: items, newer: [], hasOld, hasNew }
+      : { older: items.slice(0, split), newer: items.slice(split), hasOld, hasNew };
   }
 
   /** Retire only failed leftovers; in-flight sends belong to their own response. */
@@ -87,79 +73,61 @@ export class HttpItemSource implements CbSource, GapSource {
       'seq' in item && item.clientMessageId ? [item.clientMessageId] : [],
     );
     const failed = failedMatchingIntentIds(
-      this.outbox.forThread(this.conv.threadId), clientMessageIds,
+      this.outbox.forThread(this.threadId), clientMessageIds,
     );
-    if (failed.length) await this.outbox.confirm(this.conv.threadId, failed);
-  }
-
-  async getOlder(
-    cursorId: number,
-    count: number,
-    signal: AbortSignal = this.lifetime.signal,
-  ): Promise<Extract<MessagePageResult, { kind: 'items' }>> {
-    return this.loadPage({ kind: 'older', before: cursorId, count }, signal);
-  }
-
-  async getNewer(
-    cursorId: number,
-    count: number,
-    signal: AbortSignal = this.lifetime.signal,
-  ): Promise<Extract<MessagePageResult, { kind: 'items' }>> {
-    return this.loadPage({ kind: 'newer', after: cursorId, count }, signal);
+    if (failed.length) await this.outbox.confirm(this.threadId, failed);
   }
 
   private async loadPage(
     query: Extract<HistoryQuery, { kind: 'older' | 'newer' }>,
     signal: AbortSignal,
   ): Promise<Extract<MessagePageResult, { kind: 'items' }>> {
-    const scope = new CancellationScope(this.lifetime.signal, signal);
-    try {
-      scope.signal.throwIfAborted();
-      const result = await this.queryHistory(query, scope.signal);
-      const items = await this.suppressDeleted(result.items, scope.signal);
-      scope.signal.throwIfAborted();
-      if (query.kind === 'newer') await this.confirmSendingTasks(items);
-      scope.signal.throwIfAborted();
-      return {
-        kind: 'items', items,
-        hasMore: query.kind === 'older' ? result.hasOld : result.hasNew,
-      };
-    } finally {
-      scope.dispose();
+    const workSignal = AbortSignal.any([this.signal, signal]);
+    workSignal.throwIfAborted();
+    // The older side ends at before. Non-positive ends are outside message
+    // history: this proves hasOld=false without a repository or network query.
+    if (query.kind === 'older' && query.before <= 0) {
+      return { kind: 'items', items: [], hasMore: false };
     }
+    const result = await this.queryHistory(query, workSignal);
+    const items = await this.suppressDeleted(result.items, workSignal);
+    workSignal.throwIfAborted();
+    if (query.kind === 'newer') await this.confirmSendingTasks(items);
+    workSignal.throwIfAborted();
+    return {
+      kind: 'items', items,
+      hasMore: query.kind === 'older' ? result.hasOld : result.hasNew,
+    };
   }
 
   requestOlder(cursorId: number, count: number): Observable<MessagePageResult> {
-    return messagePageRequest(this.lifetime.signal, (signal) =>
-      this.getOlder(cursorId, count, signal),
+    return messagePageRequest(this.signal, (signal) =>
+      this.loadPage({ kind: 'older', before: cursorId, count }, signal),
     );
   }
 
   requestNewer(cursorId: number, count: number): Observable<MessagePageResult> {
-    return messagePageRequest(this.lifetime.signal, (signal) =>
-      this.getNewer(cursorId, count, signal),
+    return messagePageRequest(this.signal, (signal) =>
+      this.loadPage({ kind: 'newer', after: cursorId, count }, signal),
     );
-  }
-
-  requestMessagesForEmptyWindow(count: number): Observable<MessagePageResult> {
-    return this.requestNewer(this.entryReadSeq, count);
   }
 
   watchInterval(_gap: ServerGap): Observable<MessageInput[]> {
     return defer(() => {
-      if (this.lifetime.signal.aborted) return EMPTY;
+      if (this.signal.aborted) return EMPTY;
       // TODO: Own the interval consumer here: subscribe before requesting, query
       // notified coordinates, commit via repo, then publish complete raw replacements.
-      // Preserve unscanned gap fragments. Report onHistoryIntervalStarted's callback
-      // only after commit. Unsubscribe and binding abort cancel this consumer;
+      // Preserve unscanned gap fragments and publish only after commit. Chatbox
+      // owns pending notification consumption; do not add a source callback relay.
+      // Unsubscribe and binding abort cancel this consumer;
       // do not restore the removed repository pump, timers or global tomb scheduling.
       throw new Error('TODO: implement source-owned interval subscription');
     });
   }
 
   destroy(): void {
-    this.lifetime.signal.removeEventListener('abort', this.onLifetimeAbort);
-    this.lifetime.cancel();
+    this.signal.removeEventListener('abort', this.onLifetimeAbort);
+    this.cancellation.abort();
   }
 
   private async suppressDeleted(
@@ -169,7 +137,7 @@ export class HttpItemSource implements CbSource, GapSource {
     signal.throwIfAborted();
     const seqs = items.flatMap((item) => 'seq' in item ? [item.seq] : []);
     const deletions = seqs.length
-      ? await awaitAbortable(this.repo.getMessageDeletions(this.conv.threadId, seqs), signal)
+      ? await awaitAbortable(this.repo.getMessageDeletions(this.threadId, seqs), signal)
       : [];
     signal.throwIfAborted();
     const deleted = new Set(deletions.map(({ seq }) => seq));
@@ -196,6 +164,9 @@ export class HttpItemSource implements CbSource, GapSource {
     // Mixed cached/network history is required; do not require an all-gap interval.
     // Validate scan progress, commit through repo, return raw committed messages and
     // server gaps with explicit directional evidence. Empty items never prove an edge.
+    // For a window's left-side query, end <= 0 returns items=[] and hasOld=false
+    // without repository/network I/O. Query the right side independently; do not
+    // infer hasNew from the left boundary or from an empty response.
     // Accept targets directly in loadWindow; no prepare/resolve-existence stage.
     // Bind storage/session lifetime before I/O so stale responses cannot commit.
     throw new Error('TODO: implement source-owned history query');
@@ -211,23 +182,24 @@ function messagePageRequest(
       subscriber.complete();
       return;
     }
-    const request = new CancellationScope(parent);
+    const request = new AbortController();
+    const signal = AbortSignal.any([parent, request.signal]);
     const abort = () => subscriber.complete();
-    request.signal.addEventListener('abort', abort, { once: true });
+    signal.addEventListener('abort', abort, { once: true });
     void Promise.resolve()
       .then(() => {
-        request.signal.throwIfAborted();
-        return work(request.signal);
+        signal.throwIfAborted();
+        return work(signal);
       })
       .catch((error): MessagePageResult => ({ kind: 'error', error }))
       .then((result) => {
-        if (subscriber.closed || request.signal.aborted) return;
+        if (subscriber.closed || signal.aborted) return;
         subscriber.next(result);
         subscriber.complete();
       });
     return () => {
-      request.signal.removeEventListener('abort', abort);
-      request.cancel();
+      signal.removeEventListener('abort', abort);
+      request.abort();
     };
   });
 }

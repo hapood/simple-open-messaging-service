@@ -118,9 +118,6 @@ class SomsMessagingService : FirebaseMessagingService() {
         @Volatile
         var windowFocused: Boolean = false
 
-        @Volatile
-        var activeThreadId: Int = -1
-
         @androidx.annotation.Keep
         @JvmStatic
         fun notificationVisible(): Boolean = appInForeground
@@ -128,10 +125,6 @@ class SomsMessagingService : FirebaseMessagingService() {
         @androidx.annotation.Keep
         @JvmStatic
         fun notificationFocused(): Boolean = windowFocused
-
-        @androidx.annotation.Keep
-        @JvmStatic
-        fun notificationOpenThread(): Int = activeThreadId
 
         private val HTTP: OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -324,7 +317,7 @@ class SomsMessagingService : FirebaseMessagingService() {
 
         /** Report facts; Rust owns the resulting command and its execution receipt. */
         fun presentationChanged() {
-            RustRuntimeBridge.notificationPresentationChanged(appInForeground, windowFocused, activeThreadId)
+            RustRuntimeBridge.notificationPresentationChanged(appInForeground, windowFocused)
         }
 
         /** Close message notifications when the foreground UI takes over. */
@@ -340,7 +333,6 @@ class SomsMessagingService : FirebaseMessagingService() {
         }
 
         fun clearSessionMessageNotifs(ctx: Context) {
-            activeThreadId = -1
             SomsBridge.DeepLink.clear()
             clearAllMessageNotifs(ctx)
         }

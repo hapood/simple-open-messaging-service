@@ -1,32 +1,35 @@
-import { Injectable, signal } from '@angular/core';
-import { Subject } from 'rxjs';
+import { Injectable, inject } from '@angular/core';
+import { ServerConfigDialogComponent } from '../pages/server-config-page/server-config-dialog.component';
+import { GlobalDialogController } from './dialog-controller';
+import type { DialogRef } from './dialog-lifecycle';
+import { ServerConfigurationWorkService } from './server-configuration-work.service';
 
-/**
- * Owns the optional server-settings overlay shown from the authentication flow.
- *
- * First-run setup remains route-guarded and non-dismissible; this service is only
- * for an already-configured client temporarily editing its connection settings.
- */
-@Injectable({ providedIn: 'root' })
+/** Page-owned opener. The popup stack is the only window state authority. */
+@Injectable()
 export class ServerConfigDialogService {
-  private readonly visibleState = signal(false);
+  private readonly dialogs = inject(GlobalDialogController);
+  private readonly work = inject(ServerConfigurationWorkService);
 
-  private readonly opened = new Subject<void>();
-  private readonly closed = new Subject<void>();
-  readonly opened$ = this.opened.asObservable();
-  readonly closed$ = this.closed.asObservable();
+  open(): DialogRef {
+    const existing = this.dialogs.entries().find(
+      entry => entry.component === ServerConfigDialogComponent,
+    );
+    if (existing) return existing.ref;
 
-  readonly visible = this.visibleState.asReadonly();
-
-  open(): void {
-    if (this.visibleState()) return;
-    this.visibleState.set(true);
-    this.opened.next();
-  }
-
-  close(): void {
-    if (!this.visibleState()) return;
-    this.visibleState.set(false);
-    this.closed.next();
+    // Authentication invalidation is synchronous. Capture the new dialog's work
+    // only after it has retired the old pre-login work.
+    const releaseEditing = this.work.begin();
+    try {
+      const ref = this.dialogs.openEntry({ component: ServerConfigDialogComponent });
+      ref.closed$.subscribe(reason => {
+        // Owner teardown/clear releases resources without restarting a departing
+        // QR view. No business result callback is needed for this cleanup.
+        releaseEditing(reason === 'close');
+      });
+      return ref;
+    } catch (error) {
+      releaseEditing(false);
+      throw error;
+    }
   }
 }

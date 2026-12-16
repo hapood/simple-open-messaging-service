@@ -92,7 +92,6 @@ declare global {
       getPendingThreadId: () => string | null;
       acknowledgeThreadId: (threadId: string) => void;
       clearMessageNotifications: () => void;
-      setActiveThreadId: (threadId: number) => void;
       requestToken: () => void;
       requestNotificationPermission: () => void;
       /** System notification status as a JSON string `{"enabled":boolean,"canRequest":boolean}`.
@@ -186,10 +185,10 @@ declare global {
       getPending: () => string | null;
       acknowledge: (id: string) => boolean;
     };
-    /** Android hardware-back hook: Kotlin's `OnBackPressedCallback` evals this on the webview. The handler
-     *  peels one navigation layer via NavStateMachineService.back(); if nothing is left to peel it calls
-     *  `SomsBack.exit()` (a Kotlin @JavascriptInterface) so the activity finishes. Absent on browser +
-     *  desktop Tauri (browser-back naturally exits the flat history there). See NavStateMachineService. */
+    /** Android system Back ingress. JS owns business-layer interpretation; Android
+     * does not decide root behavior from WebView.canGoBack or a cached permission.
+     * TODO: Queue commits through the shared history scheduler before dispatch.
+     * An absent hook is not permission to background or finish the Activity. */
     __SOMS_BACK__?: () => void;
     /** Android Predictive Back lifecycle. Optional until the web navigation layer implements gesture-driven
      *  previews; native commit falls back to {@link __SOMS_BACK__} while this hook is absent. Coordinates are
@@ -205,9 +204,6 @@ declare global {
           }
         | { kind: 'cancel' | 'commit' },
     ) => void;
-    /** Kotlin `@JavascriptInterface` exposed by the Android shell: finishes the activity (clean app exit)
-     *  when NavStateMachineService.back() has nothing left to peel. Android-only. */
-    SomsBack?: { exit: () => void };
     /** Kotlin `@JavascriptInterface` (MainActivity.SomsShellInterface): returns the per-device status-bar
      *  / gesture-bar insets as JSON `{"top":int,"bottom":int}` (CSS px). Android WebView is edge-to-edge
      *  but env(safe-area-inset-*) returns 0, so this is the only source of --soms-safe-top. Read once in
@@ -417,15 +413,10 @@ export function sessionClient(): 'app' | 'web' | 'desktop' {
   return 'web';
 }
 
-/** Invoke a Tauri command (only meaningful when `isTauri()`). Resolves the command's return value;
- *  rejects if not in Tauri or the command errors. Every rejection is surfaced to the webview console
- *  (`console.error`, visible via edge://inspect / `adb logcat`) as a side-effect BEFORE the rejection
- *  propagates — so Rust-side failures (capability rejections, command errors, network failures) always
- *  show up even when a caller swallows the rejection. Callers MUST still guard with `isTauri()` and
- *  swallow errors for non-critical handoffs (e.g. token sync to the media proxy). */
-/** Leave the installed app. Browser tabs can only close when the platform allows it. */
+/** Explicit application exit, never a root-Back fallback.
+ * TODO: Migrate this legacy entry to the uniform host capability contract. Browser
+ * window.close may be refused by the browser and is not a guaranteed exit. */
 export async function exitApplication(): Promise<void> {
-  window.SomsBack?.exit();
   if (isTauri()) {
     await tauriInvoke('exit_app');
     return;

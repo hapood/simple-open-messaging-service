@@ -16,6 +16,9 @@ import {
   Injector,
   untracked,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ConversationService } from '../../services/conversation.service';
+import type { ConversationOperationKey } from '../../services/conversation/operation-state';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { ConversationItem } from '../../services/model';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
@@ -33,7 +36,8 @@ import { ProfileNamespaceRepository } from '../../services/profile-namespace-sto
 import { namespaceDisplayDomain } from '../../services/profile-namespace-domain';
 import { IconComponent, AppIconType } from '../icon/icon.component';
 import { UserIdentityLabelComponent } from '../user-identity-label/user-identity-label.component';
-import { SendingTaskIndicatorComponent } from '../message-header/sending-task-indicator.component';
+import { OutboxIndicatorComponent } from '../message-header/outbox-indicator.component';
+import { TextFaceComponent } from '../text-face/text-face.component';
 import { UnreadCountComponent } from '../unread-count/unread-count.component';
 import { MotionRailComponent } from '../motion-rail/motion-rail.component';
 
@@ -45,7 +49,8 @@ import { MotionRailComponent } from '../motion-rail/motion-rail.component';
     DemandAvatarComponent,
     IconComponent,
     UserIdentityLabelComponent,
-    SendingTaskIndicatorComponent,
+    OutboxIndicatorComponent,
+    TextFaceComponent,
     UnreadCountComponent,
     MotionRailComponent,
   ],
@@ -83,6 +88,15 @@ export class ThreadListItemComponent implements OnChanges {
       groupAccount: t.account,
     };
   });
+  // TODO: Preview includes both self and peer messages; notification/unread facts
+  // remain peer-only. Use a dedicated authoritative preview coordinate, not the
+  // notification head. Own messages show a localized [Me] prefix even in P2P.
+  // A non-empty saved draft overrides message preview with localized [Draft] + text;
+  // clearing it restores the latest message preview through the same flip owner.
+  // Draft/Me prefixes need semantic styled spans with distinct theme colors, not
+  // HTML concatenation or user-text parsing. Extend flip faces to retain old/new
+  // structured preview snapshots; preserve escaping, accessibility and integer height.
+  // Define draft-versus-send face priority explicitly before wiring both states.
   readonly senderPreview = computed(() => {
     const ref = this.senderRef();
     const fallback = ref
@@ -139,7 +153,29 @@ export class ThreadListItemComponent implements OnChanges {
     }
   }
 
+  private readonly glowingOperations = signal<ReadonlyMap<symbol, ConversationOperationKey>>(new Map());
+  private renderedFeed?: { threadId: number; feedId: number };
+  readonly glow = computed(() => new Set(this.glowingOperations().values()));
+
   constructor() {
+    inject(ConversationService).operationEvents$.pipe(takeUntilDestroyed()).subscribe(event => {
+      if (event.threadId !== this.thread().threadId) return;
+      if (event.phase === 'success') return;
+      this.glowingOperations.update(current => {
+        const next = new Map(current);
+        if (event.phase === 'pending') next.set(event.id, event.key);
+        else next.delete(event.id);
+        return next;
+      });
+    });
+    afterRenderEffect(() => {
+      const item = this.thread();
+      const previous = this.renderedFeed;
+      if (previous && (previous.threadId !== item.threadId || item.threadFeedId > previous.feedId)) {
+        this.glowingOperations.set(new Map());
+      }
+      this.renderedFeed = { threadId: item.threadId, feedId: item.threadFeedId };
+    });
     effect((onCleanup) => {
       const ref = this.senderRef();
       this.senderName.set('');

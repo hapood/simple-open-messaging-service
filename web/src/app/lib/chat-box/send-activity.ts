@@ -33,42 +33,7 @@ export type SendActivityChange =
       readonly clientMessageId: string;
     };
 
-export interface SendActivityState {
-  readonly self: SendActivitySelfPresentation;
-  readonly activities: readonly Extract<SendActivityChange, { kind: 'sending' | 'confirmed' }>[];
-}
-
-/**
- * Reduce pending display state only; the caller separately requests publication.
- * Consume task facts from the existing outbox-backed composer, never execute or
- * retry tasks here. Do not inspect, insert, remove or transform message Entries.
- * Preserve concurrent task identities and confirmed sequence facts until an
- * explicit settlement. Failure/cancellation settlement belongs to the producer.
- * Publish state only within the kernel's synchronous render transaction.
- */
-export function reduceSendActivity(
-  state: SendActivityState,
-  change: SendActivityChange,
-): SendActivityState {
-  if (change.kind === 'self-presentation') {
-    if (state.self.visible === change.presentation.visible &&
-        state.self.status === change.presentation.status) return state;
-    return { ...state, self: change.presentation };
-  }
-  const index = state.activities.findIndex(
-    (activity) => activity.clientMessageId === change.clientMessageId,
-  );
-  if (change.kind === 'settled') {
-    if (index < 0) return state;
-    return {
-      ...state,
-      activities: state.activities.filter((_, position) => position !== index),
-    };
-  }
-  if (index < 0) return { ...state, activities: [...state.activities, change] };
-  const previous = state.activities[index];
-  if (previous === change) return state;
-  const activities = [...state.activities];
-  activities[index] = change;
-  return { ...state, activities };
-}
+// TODO: Consume these outbox facts within the overall ActivityEntry transform,
+// not a separate presentation reducer. Preserve concurrent task identities and
+// confirmed seq facts until explicit producer settlement; never execute/retry
+// durable tasks here. Task identity prevents stale settlement clearing newer work.

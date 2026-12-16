@@ -14,7 +14,7 @@ viewChild,
 } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { TranslocoPipe,TranslocoService } from '@jsverse/transloco';
-import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
 
 import { FitDialogDirective } from '../../directives/fit-dialog.directive';
 import { PageHeaderComponent } from '../page-header/page-header.component';
@@ -55,7 +55,7 @@ minCoverScale,
   styleUrl: './avatar-editor.component.scss',
 })
 export class AvatarEditorComponent implements OnInit, OnDestroy, DialogLifecycle {
-  private readonly dialogRef = inject(DIALOG_REF, { optional: true });
+  private readonly dialogRef = inject(DialogRef, { optional: true });
 
   requestBack(): void { this.dialogRef?.close(); }
 

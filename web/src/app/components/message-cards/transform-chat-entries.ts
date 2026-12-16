@@ -1,5 +1,3 @@
-import type { CbTransform } from '../../lib/chat-box/chat-box-scroller';
-
 /** Presentation capacity, enforced here while transforming adjacent messages. */
 export const ALBUM_MAX = 6;
 
@@ -43,6 +41,6 @@ export const ALBUM_MAX = 6;
  * - Resolve the positioning uuid during replacement, including remove and empty output.
  * - Insert unread and edge-loader Entries during this walk, not in post-processing passes.
  */
-export const transformChatEntries: CbTransform = () => {
-  throw new Error('TODO: implement the single-pass chat Entry transform');
-};
+// Implement these rules in the owning component's traversal method. It reads
+// registered change dicts and component state directly, keeps processed previous /
+// current / one lookahead, and produces the list once. No injectable placeholder.

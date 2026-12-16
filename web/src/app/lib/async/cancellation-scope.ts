@@ -1,37 +1,5 @@
 import { firstValueFrom, Observable, takeUntil } from 'rxjs';
 
-/** A consumer's cancellable lifetime. Parent cancellation is forwarded without
- * cancelling the parent or other consumers. Always dispose to release listeners. */
-export class CancellationScope {
-  private readonly controller = new AbortController();
-  readonly signal = this.controller.signal;
-  private readonly detach: Array<() => void> = [];
-
-  constructor(...parents: Array<AbortSignal | undefined>) {
-    for (const parent of parents) {
-      if (!parent) continue;
-      const abort = () => this.cancel(parent.reason);
-      if (parent.aborted) {
-        abort();
-        break;
-      }
-      parent.addEventListener('abort', abort, { once: true });
-      this.detach.push(() => parent.removeEventListener('abort', abort));
-    }
-  }
-
-  cancel(
-    reason: unknown = new DOMException('Operation cancelled', 'AbortError'),
-  ): void {
-    this.controller.abort(reason);
-    this.dispose();
-  }
-
-  dispose(): void {
-    for (const detach of this.detach.splice(0)) detach();
-  }
-}
-
 /** Unsubscribe owned observable work (including Angular HTTP) on cancellation.
  * The abort reason is an error, never an empty successful response. */
 export function firstValueFromAbortable<T>(

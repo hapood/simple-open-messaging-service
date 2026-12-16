@@ -19,8 +19,8 @@ import { MsgService } from '../../services/message.service';
  * it replaces the title row in-place (same --msg-header-h height), so it adds no height and never
  * collides with the floating date pill. Debounced input drives a server-side substring search
  * (message text and uploaded filenames); the lightweight {seq} matches are stored newest-first.
- * The prev/next arrows jump the parent kernel to each via `jumpTo`. The parent owns the kernel + calls
- * smoothScrollToMessage(seq, 20, true) — the kernel reveals context and flashes the row.
+ * The prev/next arrows emit the target seq. Chatbox owns window loading or mounted
+ * scrolling and submits an independent highlight change after successful completion.
  *
  * Loads 50 matches at a time. Older matches are fetched by cursor when Previous reaches the
  * loaded boundary; the counter uses the server's total visible match count.

@@ -6,9 +6,6 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { PopupType } from './dialog-contracts';
-import { DialogService } from './dialog.service';
-import { PanelDialogRegistry } from './panel-dialog.service';
 
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ConversationListService } from './conversation-list.service';
@@ -23,9 +20,6 @@ import { UserService } from './user.service';
 
 @Injectable({ providedIn: 'root' })
 export class ThreadNavigationIntentService {
-  private readonly panelRegistry = inject(PanelDialogRegistry);
-  private readonly pendingRequests = signal<number | undefined>(undefined);
-
   private readonly conversations = inject(ConversationListService);
   private readonly nav = inject(NavStateMachineService);
   private readonly user = inject(UserService);
@@ -40,28 +34,6 @@ export class ThreadNavigationIntentService {
   private offeredOrigin = apiOrigin();
 
   constructor() {
-    effect(() => {
-      this.panelRegistry.revision();
-      const id = this.pendingRequests();
-      const selected = this.nav.chatThreadId();
-      if (id === undefined) return;
-      if (selected !== id) {
-        this.pendingRequests.set(undefined);
-        return;
-      }
-      if (!this.panelRegistry.find(id)) return;
-      untracked(() => {
-        this.pendingRequests.set(undefined);
-        this.injector
-          .get(DialogService)
-          .popupDlg(
-            PopupType.GROUP_JOIN_REQUESTS,
-            { threadId: id, initialTab: 'applications' },
-            undefined,
-            { scopeThreadId: id },
-          );
-      });
-    });
     this.lifecycle.invalidated$.pipe(takeUntilDestroyed()).subscribe(() => {
       this.coordinator.invalidate();
       this.revision.update((value) => value + 1);
@@ -109,18 +81,15 @@ export class ThreadNavigationIntentService {
               return false;
             }
             if (target.kind === 'group-join-requests') {
-              // A stale manager notification still opens its chat, but the
-              // normal entry gate may decline the privileged child surface.
-              if (
-                thread.type === 'GROUP' &&
-                (thread.role === 'OWNER' || thread.role === 'ADMIN') &&
-                thread.conversationState !== 'READ_ONLY'
-              )
-                this.pendingRequests.set(thread.threadId);
+              // TODO: Deliver the applications intent through Workspace's actual
+              // mounted Chatbox ref, capturing its binding lifetime. Recheck GROUP,
+              // OWNER/ADMIN and writable conversation before opening the local dialog.
+              // Until that handoff exists, only the chat opens; never resolve a dialog
+              // owner by thread ID or silently open the applications globally.
             }
           }
           // These revisions are our own Home → destination transaction, not
-          // newer manual navigation. Mounting the aside needs no second pass.
+          // newer manual navigation.
           this.offeredNavigationRevision = this.nav.navigationRevision();
           return true;
         });

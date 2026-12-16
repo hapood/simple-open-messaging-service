@@ -1,22 +1,24 @@
+import { RootPopupComponent } from '../../components/root-popup/root-popup.component';
+import { PageDialogScopeDirective } from '../../services/page-dialog-scope.directive';
 import { Component, inject, ChangeDetectionStrategy } from '@angular/core';
 import { UserService } from '../../services/user.service';
 import { AuthService } from '../../services/auth.service';
 import { ThreadRepository } from '../../services/thread-store.service';
 import { HomeShellComponent } from '../../components/home-shell/home-shell.component';
-import { RootPopupComponent } from '../../components/root-popup/root-popup.component';
 
 /**
- * Home route entry (`/`). Renders the unified responsive {@link HomeShellComponent} (which hosts the
- * chat + aside router-outlets), plus the root popup layer for transient editor dialogs.
+ * Home page entry. Renders the responsive HomeShell and this page's global popup
+ * layer. Workspace owns Chatbox instances, not nested Router outlets.
  * The application root owns the connection indicator across route transitions.
  * Session restoration and realtime startup belong to application lifecycle
  * orchestration; this route instantiates the authenticated repository consumers.
  */
 @Component({
   selector: 'app-home',
+  hostDirectives: [PageDialogScopeDirective],
   imports: [
-    HomeShellComponent,
     RootPopupComponent,
+    HomeShellComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `

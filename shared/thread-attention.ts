@@ -5,9 +5,14 @@ import {
 } from './thread-state.js';
 import { assertThreadAuthor, type ThreadAuthor } from './thread-author.js';
 
-/** One complete conversation snapshot. Its account-scoped ID orders visible thread-list items. */
+/** Complete conversation facts with independent synchronization and display coordinates. */
 export interface ThreadFeedSnapshot extends ThreadStateSnapshot {
   threadFeedId: number;
+  threadOrderId: number;
+  muted: boolean;
+  pinned: boolean;
+  /** Server-owned Unix milliseconds, null when not pinned. */
+  pinnedAt: number | null;
   threadId: number;
   /** Private label owned by this account. Null restores the canonical name. */
   alias: string | null;
@@ -70,6 +75,13 @@ export function mergeThreadAttention(
     throw new Error('Invalid thread alias');
   coordinate(incoming.threadId, 'threadId', 1);
   coordinate(incoming.threadFeedId, 'feed ID', 1);
+  coordinate(incoming.threadOrderId, 'order ID', 1);
+  if (incoming.threadOrderId > incoming.threadFeedId ||
+      typeof incoming.muted !== 'boolean' || typeof incoming.pinned !== 'boolean' ||
+      (incoming.pinned
+        ? !Number.isSafeInteger(incoming.pinnedAt) || incoming.pinnedAt! < 0
+        : incoming.pinnedAt !== null))
+    throw new Error('Invalid thread preferences or order');
   coordinate(incoming.profileRev, 'profile revision');
   coordinate(incoming.messageEndSeq, 'message end');
   if (incoming.author !== undefined)

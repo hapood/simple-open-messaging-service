@@ -9,10 +9,10 @@ supersede the earlier dual-branch arrival animation and spinner-animation
 batch architecture. There is no 3dot-appearance balance gate or per-element
 spinner canvas animation.
 
-The scroll implementation is organized around
-[`OffsetScrollMotion`](../../web/src/app/lib/chat-box/offset-scroll-motion.ts),
-[immutable layout calculations](../../web/src/app/lib/chat-box/scroll-layout.ts),
-and the [chat-box integration](../../web/src/app/lib/chat-box/chat-box-scroller.ts).
+The unused absolute-target motion implementation has been removed. The current
+[Chatbox architecture](../development/chatbox-host-architecture.md) supersedes this
+document's motion and rendering ownership assumptions: one relative player and
+DOM-anchor positioning are the target, not yet a functioning implementation.
 
 This document is the current target contract for message-window entry, gap
 loading, head notifications, positioning, animation, and item retirement. In

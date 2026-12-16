@@ -17,7 +17,7 @@ import { TranslocoPipe } from '@jsverse/transloco';
 import { takeUntil, timeout } from 'rxjs';
 import { AuthService } from '../../services/auth.service';
 import { sessionClient } from '../../services/runtime';
-import { ServerConfigDialogService } from '../../services/server-config-dialog.service';
+import { ServerConfigurationWorkService } from '../../services/server-configuration-work.service';
 import { AppIconType, IconComponent } from '../icon/icon.component';
 import { QrCodeComponent } from '../qr-code/qr-code.component';
 
@@ -52,7 +52,7 @@ export class QrStageComponent implements OnInit, OnDestroy {
   private static readonly MAX_CREATE_RETRIES = 3;
 
   private readonly auth = inject(AuthService);
-  private readonly serverConfigDialog = inject(ServerConfigDialogService);
+  private readonly serverConfigurationWork = inject(ServerConfigurationWorkService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly qrToken = signal<string | null>(null);
@@ -73,7 +73,7 @@ export class QrStageComponent implements OnInit, OnDestroy {
   private qrTotalMs = 1;
 
   ngOnInit(): void {
-    this.serverConfigDialog.opened$
+    this.serverConfigurationWork.started$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => {
         this.stopPoll();
@@ -81,9 +81,11 @@ export class QrStageComponent implements OnInit, OnDestroy {
         this.stopRefresh();
         this.qrToken.set(null);
       });
-    this.serverConfigDialog.closed$
+    this.serverConfigurationWork.ended$
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.retry());
+      .subscribe(({ resumeAuthentication }) => {
+        if (resumeAuthentication) this.retry();
+      });
     this.start();
   }
 
@@ -99,6 +101,7 @@ export class QrStageComponent implements OnInit, OnDestroy {
   }
 
   private start(): void {
+    if (this.serverConfigurationWork.active()) return;
     this.stopCountdown();
     this.stopRefresh();
     this.view.set('loading');
@@ -107,7 +110,7 @@ export class QrStageComponent implements OnInit, OnDestroy {
       .pipe(
         timeout(QrStageComponent.REQUEST_TIMEOUT_MS),
         takeUntilDestroyed(this.destroyRef),
-        takeUntil(this.serverConfigDialog.opened$),
+        takeUntil(this.serverConfigurationWork.started$),
       )
       .subscribe({
         next: (res) => {
@@ -178,7 +181,7 @@ export class QrStageComponent implements OnInit, OnDestroy {
         .pipe(
           timeout(QrStageComponent.REQUEST_TIMEOUT_MS),
           takeUntilDestroyed(this.destroyRef),
-          takeUntil(this.serverConfigDialog.opened$),
+          takeUntil(this.serverConfigurationWork.started$),
         )
         .subscribe({
           next: (res) => {

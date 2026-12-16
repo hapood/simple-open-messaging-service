@@ -7,7 +7,7 @@ import {
 } from '@angular/core';
 import { TranslocoService } from '@jsverse/transloco';
 import { LanguageService } from '../../../services/language.service';
-import type { DateEntry } from '../../../lib/chat-box/chat-box-scroller';
+import type { DateEntry } from '../../../lib/chat-box/chatbox-entry.contract';
 import { formatDateSeparator } from '../date-format';
 
 /** Independent content separator. Angular owns the view and its lifetime.

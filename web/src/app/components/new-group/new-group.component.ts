@@ -1,3 +1,4 @@
+import { abortWork } from '../../services/session/abort-work';
 import { HttpClient } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
@@ -19,11 +20,10 @@ import {
 } from '../../lib/unicode-text';
 import { translateBizResult } from '../../services/biz-code';
 import { apiPrefix } from '../../services/constants';
-import { ConversationListService } from '../../services/conversation-list.service';
 import { PopupType } from '../../services/dialog-contracts';
-import { DIALOG_REF, DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
-import { GroupService } from '../../services/group.service';
+import { RelationshipService } from '../../services/relationship.service';
 import { ToastService } from '../../services/toast.service';
 import { PageHeaderComponent } from '../page-header/page-header.component';
 import { UserAvatarType } from '../user-avatar/model';
@@ -50,7 +50,7 @@ import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.componen
   styleUrl: './new-group.component.scss',
 })
 export class NewGroupComponent implements OnDestroy, DialogLifecycle {
-  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void {
     this.dialogRef.close();
@@ -67,7 +67,6 @@ export class NewGroupComponent implements OnDestroy, DialogLifecycle {
   /** Local cropped-file preview for the staged upload; display only, never persisted. */
   readonly avatarPreviewUrl = signal<string | undefined>(undefined);
   private avatarUpload?: Subscription;
-  private destroyed = false;
   /** True while an avatar crop is uploading. */
   readonly avatarUploading = signal(false);
   /** True from the first create attempt until its response settles; guards clicks and Enter. */
@@ -79,10 +78,9 @@ export class NewGroupComponent implements OnDestroy, DialogLifecycle {
   readonly description = signal('');
 
   private readonly routeService = inject(DialogService);
-  private readonly groupService = inject(GroupService);
+  private readonly relationships = inject(RelationshipService);
   private readonly http = inject(HttpClient);
   private readonly transloco = inject(TranslocoService);
-  private readonly convList = inject(ConversationListService);
   private readonly toast = inject(ToastService);
 
   /** User typed into the name field. */
@@ -115,7 +113,7 @@ export class NewGroupComponent implements OnDestroy, DialogLifecycle {
     fileInput.value = '';
     if (!file) return;
     this.routeService.popupDlg(PopupType.AVATAR_EDITOR, { file }, (res) => {
-      if (res?.file && !this.destroyed) this.uploadAvatar(res.file);
+      if (res?.file && !this.dialogRef.signal.aborted) this.uploadAvatar(res.file);
     });
   }
 
@@ -162,36 +160,36 @@ export class NewGroupComponent implements OnDestroy, DialogLifecycle {
   }
 
   ngOnDestroy(): void {
-    this.destroyed = true;
     this.clearStagedAvatar();
   }
 
   /** Create the group, then close the dialog. */
-  confirm() {
-    if (this.submitting() || this.avatarUploading()) return;
+  confirm(): void {
+    if (this.dialogRef.signal.aborted || this.submitting() || this.avatarUploading()) return;
     const name = this.name().trim();
     if (!name) return;
     this.submitting.set(true);
-    const avatar = this.pendingAvatar();
-    this.groupService
-      .createGroup({
-        name,
-        avatar,
-        description: this.description().trim() || undefined,
-      })
-      .pipe(finalize(() => this.submitting.set(false)))
-      .subscribe({
-        next: (res) => {
-          if (res.code === 0 && res.data) {
-            // TODO: Observe the created conversation through committed server feed;
-            // response acceptance must not reconnect the global transport.
-            this.dialogRef.close({ groupId: res.data.groupId });
-          } else {
-            this.toast.warn(translateBizResult(res, this.transloco));
-          }
-        },
-        error: () =>
-          this.toast.warn(this.transloco.translate('errors.networkError')),
-      });
+    this.relationships.createGroup({
+      name,
+      avatar: this.pendingAvatar(),
+      description: this.description().trim() || undefined,
+    }).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.submitting.set(false)),
+    ).subscribe({
+      next: (res) => {
+        if (this.dialogRef.signal.aborted) return;
+        if (res.code === 0 && res.data) {
+          // Conversation visibility comes from committed facts, not this response.
+          this.dialogRef.close({ groupId: res.data.groupId });
+        } else {
+          this.toast.warn(translateBizResult(res, this.transloco));
+        }
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted)
+          this.toast.warn(this.transloco.translate('errors.networkError'));
+      },
+    });
   }
 }

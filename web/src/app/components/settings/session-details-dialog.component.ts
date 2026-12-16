@@ -1,5 +1,7 @@
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
-import { MAT_DIALOG_DATA, MatDialogModule } from '@angular/material/dialog';
+import { A11yModule } from '@angular/cdk/a11y';
+import { ChangeDetectionStrategy, Component, inject, input } from '@angular/core';
+import { DialogRef, type DialogLifecycle } from '../../services/dialog-lifecycle';
+import { LayoutService } from '../../services/layout.service';
 import { MatButtonModule } from '@angular/material/button';
 import { TranslocoPipe } from '@jsverse/transloco';
 
@@ -16,53 +18,66 @@ export interface SessionDetailsDialogData {
 
 @Component({
   selector: 'app-session-details-dialog',
-  imports: [MatDialogModule, MatButtonModule, TranslocoPipe],
+  imports: [A11yModule, MatButtonModule, TranslocoPipe],
   template: `
-    <div class="sheet-handle" aria-hidden="true"></div>
-    <h2 mat-dialog-title>{{ data.device }}</h2>
-    <mat-dialog-content>
+    <div class="backdrop" (click)="close()"></div>
+    <section
+      role="dialog"
+      aria-modal="true"
+      [attr.aria-label]="data().device"
+      class="card"
+      [class.narrow]="layout.mode() === 'compact'"
+      cdkTrapFocus
+      [cdkTrapFocusAutoCapture]="true"
+      (keydown.escape)="onEscape($event)"
+    >
+    <h2>{{ data().device }}</h2>
+    <div class="content">
       <dl>
         <div>
           <dt>{{ 'session.client' | transloco }}</dt>
-          <dd>{{ data.client }}</dd>
+          <dd>{{ data().client }}</dd>
         </div>
-        @if (data.userAgent) {
+        @if (data().userAgent) {
           <div>
             <dt>{{ 'session.userAgent' | transloco }}</dt>
-            <dd class="break">{{ data.userAgent }}</dd>
+            <dd class="break">{{ data().userAgent }}</dd>
           </div>
         }
         <div>
           <dt>{{ 'session.ipLabel' | transloco }}</dt>
-          <dd>{{ data.ip }}</dd>
+          <dd>{{ data().ip }}</dd>
         </div>
         <div>
           <dt>{{ 'session.signedInLabel' | transloco }}</dt>
-          <dd>{{ data.signedIn }}</dd>
+          <dd>{{ data().signedIn }}</dd>
         </div>
         <div>
           <dt>{{ 'session.lastActiveLabel' | transloco }}</dt>
-          <dd>{{ data.lastActive }}</dd>
+          <dd>{{ data().lastActive }}</dd>
         </div>
         <div>
           <dt>{{ 'session.expiresLabel' | transloco }}</dt>
-          <dd>{{ data.expires }}</dd>
+          <dd>{{ data().expires }}</dd>
         </div>
       </dl>
-    </mat-dialog-content>
-    <mat-dialog-actions align="end">
-      <button mat-button mat-dialog-close type="button">
+    </div>
+    <footer>
+      <button mat-button cdkFocusInitial (click)="close()" type="button">
         {{ 'common.close' | transloco }}
       </button>
-    </mat-dialog-actions>
+    </footer>
+    </section>
   `,
   styles: `
-    :host {
-      display: block;
-    }
-    .sheet-handle {
-      display: none;
-    }
+    :host { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+    .backdrop { position: absolute; inset: 0; background: rgb(0 0 0 / 40%); }
+    .card { position: relative; width: 420px; max-width: calc(100% - 32px);
+      max-height: 100%; overflow-y: auto; background: var(--app-surface); border-radius: 12px; }
+    .card.narrow { width: calc(100% - 32px); }
+    h2 { margin: 0; padding: 16px; font-size: 20px; line-height: 28px; }
+    .content { padding: 0 16px; }
+    footer { display: flex; justify-content: flex-end; padding: 12px 16px; }
     dl {
       margin: 0;
     }
@@ -87,19 +102,22 @@ export interface SessionDetailsDialogData {
     .break {
       overflow-wrap: anywhere;
     }
-    @media (max-width: 719px) {
-      .sheet-handle {
-        display: block;
-        width: 32px;
-        height: 4px;
-        margin: 8px auto 0;
-        border-radius: 2px;
-        background: var(--app-border);
-      }
-    }
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class SessionDetailsDialogComponent {
-  readonly data = inject<SessionDetailsDialogData>(MAT_DIALOG_DATA);
+export class SessionDetailsDialogComponent implements DialogLifecycle {
+  readonly data = input.required<SessionDetailsDialogData>();
+  protected readonly layout = inject(LayoutService);
+  private readonly ref = inject(DialogRef);
+  // CDK owns local focus capture/restoration, not window ownership. Escape only
+  // bubbles from this card; lower inert windows must not listen on document.
+  onEscape(event: KeyboardEvent): void {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.close();
+  }
+
+  requestBack(): void { this.close(); }
+  close(): void { this.ref.close(); }
 }

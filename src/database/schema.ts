@@ -621,6 +621,7 @@ export const accountThreadState = pgTable(
     /** Highest group-meta announcement coordinate actually displayed to this local account. */
     announcementReadFeedId: integer().default(0).notNull(),
     threadFeedId: integer().notNull().default(0),
+    threadOrderId: integer().notNull().default(0),
     messageEndSeq: integer().notNull().default(0),
     unreadCount: integer().default(0).notNull(),
     unreadRevision: integer().default(0).notNull(),

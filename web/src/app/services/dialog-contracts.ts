@@ -15,11 +15,6 @@ import type {
   LinkCardGenerationMode,
 } from '../components/link-card-generation-dialog/link-card-generation-dialog.component';
 import type { ContactCardPreview, InviteSubject } from './model';
-import type {
-  DialogDesktopHeight,
-  DialogDesktopSize,
-  DialogPresentation,
-} from './nav-state.service';
 
 export enum PopupType {
   FRIEND_REQUESTS,
@@ -49,9 +44,9 @@ export type ConfirmDialogResult =
   | { action: 'secondary' };
 
 export interface PopupInput {
-  [PopupType.GROUP_INFO]: undefined;
-  [PopupType.GROUP_MEMBERS]: { memberManagerMode: true };
-  [PopupType.PEER_PROFILE]: undefined;
+  [PopupType.GROUP_INFO]: { threadId: number };
+  [PopupType.GROUP_MEMBERS]: { threadId: number; memberManagerMode: true };
+  [PopupType.PEER_PROFILE]: { threadId: number };
   [PopupType.GROUP_JOIN_REQUESTS]: {
     threadId: number;
     initialTab?: 'invitations' | 'applications';
@@ -153,25 +148,6 @@ export interface PopupResult {
 }
 
 export interface DlgInfo {
-  id: number;
   component: Type<unknown>;
   inputs?: Record<string, unknown>;
-  presentation: DialogPresentation;
-  desktopSize: DialogDesktopSize;
-  desktopHeight: DialogDesktopHeight;
-  scopeThreadId?: number;
-}
-
-export interface PopupOptions {
-  scopeThreadId?: number;
-}
-
-/**
- * Opaque handle to an open dialog, returned by {@link DialogService.popupDlg}. Call close to close that dialog (and its nested descendants)
- * from outside the dialog itself — e.g. when an event invalidates the conversation it was opened from.
- */
-export interface DlgRef {
-  readonly close: (result?: unknown) => void;
-  /** Matches the nav state machine pane entry id. */
-  readonly id: number;
 }

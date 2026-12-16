@@ -1,4 +1,6 @@
-import { inject, Injectable, Injector } from '@angular/core';
+import { Injectable } from '@angular/core';
+import type { DialogService } from './dialog.service';
+import { PopupType } from './dialog-contracts';
 import { AppIconType } from '../components/icon/model';
 import { openExternalUrl } from './runtime';
 
@@ -26,19 +28,16 @@ export function externalLinkPolicy(url: string): 'open' | 'confirm' | 'block' {
 
 @Injectable({ providedIn: 'root' })
 export class ExternalLinkService {
-  private readonly injector = inject(Injector);
-
-  async open(url: string): Promise<void> {
+  async open(url: string, dialogs: DialogService): Promise<void> {
     const policy = externalLinkPolicy(url);
     if (policy === 'block') return;
     if (policy === 'open') {
       await openExternalUrl(url);
       return;
     }
-    // Defer loading the dialog registry: it imports message components, which use this service.
-    const { DialogService } = await import('./dialog.service');
-    const { PopupType } = await import('./dialog-contracts');
-    this.injector.get(DialogService).popupDlg(
+    // The caller supplies its page/Chatbox owner; no root injector lookup and no
+    // asynchronous gap before the confirmation is admitted into that owner.
+    dialogs.popupDlg(
       PopupType.CONFIRM,
       {
         icon: AppIconType.OPEN_IN_NEW,

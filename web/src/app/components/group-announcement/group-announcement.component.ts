@@ -12,7 +12,7 @@ import { MatButtonModule } from '@angular/material/button';
 import { TranslocoPipe } from '@jsverse/transloco';
 import dayjs from 'dayjs';
 import { firstValueFrom } from 'rxjs';
-import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
 import { GroupService } from '../../services/group.service';
 
 import { ConversationListService } from '../../services/conversation-list.service';
@@ -123,7 +123,7 @@ import { PageHeaderComponent } from '../page-header/page-header.component';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class GroupAnnouncementComponent implements OnDestroy, DialogLifecycle {
-  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void { /* This notice requires explicit acknowledgement. */ }
 

@@ -9,7 +9,7 @@ import {
 import { fileMedia } from '../file-media';
 import { AlbumMediaCellComponent } from '../media-row/album-media-cell.component';
 import { MessageEntryDirective } from '../message-entry.directive';
-import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chat-box-scroller';
+import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chatbox-entry.contract';
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { FileMessageItem } from '../chat-item';
 import { QuoteBlockComponent } from '../quote-block/quote-block.component';

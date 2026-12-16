@@ -13,7 +13,10 @@ import {
 import { isTauri } from './services/runtime';
 
 export const routes: Routes = [
-  // Router owns top-level admission only. Home's workspace tabs/panels are not child routes.
+  // TODO: Replace this transitional Router table with application-owned URL
+  // parsing and page mounting. Preserve auth, configuration and forced-password
+  // admission; each mounted page supplies its own popup scope and host.
+  // Router currently owns top-level admission only; Workspace tabs are not routes.
   // `/chat/:threadId` is a guarded cold-load/deep-link entry adapter to the same Home shell.
   // Workspace navigation reads that entry once and mirrors selections with replaceState;
   // dialogs and internal tab selection never navigate through Angular Router.
@@ -63,8 +66,8 @@ export const routes: Routes = [
   {
     path: 'config',
     loadComponent: () =>
-      import('./pages/server-config-page/server-config-page.component').then(
-        (m) => m.ServerConfigPageComponent,
+      import('./pages/server-config-page/server-config-route.component').then(
+        (m) => m.ServerConfigRouteComponent,
       ),
     canMatch: [() => isTauri()],
   },

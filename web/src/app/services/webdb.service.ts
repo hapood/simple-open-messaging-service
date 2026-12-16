@@ -4,6 +4,7 @@ import { SessionLifecycleService } from './session-lifecycle.service';
 import { WebdbStorage, type StateFeedWorkerFactory } from './webdb-storage';
 import { TauriWebdbStorage } from './tauri-webdb-storage';
 import { isTauri } from './runtime';
+import { ConversationFeedCompletions } from './conversation/feed-completions.service';
 
 export * from './webdb-storage';
 
@@ -42,11 +43,13 @@ export function webdbServiceFactory(
   factory: StateFeedWorkerFactory,
   lifecycle: SessionLifecycleService,
   appData: AppDataLifetime,
+  completions: ConversationFeedCompletions,
 ): WebdbService {
   const storage = isTauri()
     ? new TauriWebdbStorage(lifecycle)
     : new WebdbStorage(factory, lifecycle);
   storage.bindAppDataLifetime(appData.signal);
+  storage.bindThreadFeedCompletionSink(commit => completions.deliver(commit));
   return storage;
 }
 
@@ -55,6 +58,6 @@ export function provideWebdbService() {
   return {
     provide: WebdbService,
     useFactory: webdbServiceFactory,
-    deps: [STATE_FEED_WORKER_FACTORY, SessionLifecycleService, AppDataLifetime],
+    deps: [STATE_FEED_WORKER_FACTORY, SessionLifecycleService, AppDataLifetime, ConversationFeedCompletions],
   };
 }

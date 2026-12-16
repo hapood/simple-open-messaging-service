@@ -5,21 +5,13 @@ import {
   catchError,
   defer,
   retry,
-  tap,
   throwError,
   timer,
 } from 'rxjs';
 import { TranslocoService } from '@jsverse/transloco';
 import { ToastService } from './services/toast.service';
 import { BusinessCode } from './services/biz-code';
-import {
-  SUPPRESS_HTTP_ERROR_TOAST,
-  REQUEST_SCOPE,
-  RequestScope,
-} from './request-context';
-import { SessionLifecycleService } from './services/session-lifecycle.service';
-import { LOGOUT_REQUEST_AUTHORITY } from './services/session/logout-request-authority';
-import { abortWork } from './services/session/abort-work';
+import { SUPPRESS_HTTP_ERROR_TOAST } from './request-context';
 
 /**
  * Retry + surface policy for transient/server HTTP failures. `retryDelay` is a function (not a number) so
@@ -86,10 +78,9 @@ function localizeHttpError(
 }
 
 /**
- * Functional interceptor — registered INNERMOST (after httpTrace in `app.config.ts`). It validates
- * login ownership before backend admission, retry decisions, result delivery and user-facing errors.
- * This prevents obsolete work from retrying or surfacing errors before the outer auth guard sees it.
- * Server-scoped metadata is independent of login lifetime; its caller owns cancellation and freshness.
+ * Functional interceptor — registered INNERMOST (after httpTrace in `app.config.ts`).
+ * Request owners bind cancellation outside this retry chain. Unsubscription tears
+ * down both active transport and backoff; this interceptor captures no app work.
  *
  *  - Retry the burst rate-limit (429 / code 10005) with backoff. Safe — see {@link isBurstRateLimit}.
  *  - After retries are exhausted OR on a non-retryable failure, surface 5xx / final-429 / network via a
@@ -103,41 +94,21 @@ export const httpResilienceInterceptor: HttpInterceptorFn = (req, next) => {
   const config = inject(HTTP_RETRY_CONFIG);
   const toast = inject(ToastService);
   const transloco = inject(TranslocoService);
-  const lifecycle = inject(SessionLifecycleService);
-  const cleanup = req.context.get(LOGOUT_REQUEST_AUTHORITY);
-  const owner =
-    cleanup || req.context.get(REQUEST_SCOPE) === RequestScope.Server
-      ? null
-      : lifecycle.capture();
-  const assertCurrent = () => {
-    cleanup?.assertRequest(req);
-    if (owner) lifecycle.assertCurrent(owner);
-  };
-  const request = defer(() => {
-    // Recheck on every retry, including after a backoff timer has elapsed.
-    assertCurrent();
-    return next(req);
-  }).pipe(
-    tap(() => assertCurrent()),
+  return defer(() => next(req)).pipe(
     // Non-retryable errors throw from `delay`, which stops retry and falls through to catchError.
     retry({
       count: config.maxRetries,
       delay: (err, retryCount) => {
-        assertCurrent();
         return isBurstRateLimit(err)
           ? config.retryDelay(retryCount)
           : throwError(() => err);
       },
     }),
     catchError((err) => {
-      assertCurrent();
       if (isSurfaceable(err) && !req.context.get(SUPPRESS_HTTP_ERROR_TOAST)) {
         toast.warn(localizeHttpError(err as HttpErrorResponse, transloco));
       }
       return throwError(() => err);
     }),
   );
-  const signal = cleanup?.signal ?? owner?.signal;
-  // Outermost around retry: abort also unsubscribes a pending backoff immediately.
-  return signal ? request.pipe(abortWork(signal)) : request;
 };

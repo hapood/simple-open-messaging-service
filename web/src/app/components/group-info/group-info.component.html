@@ -69,7 +69,6 @@
     <!-- Per-user alias: the caller's private label for this group, separate from the real group
          name above (which only admins can change). -->
     @if (threadId() !== undefined && !readOnly()) {
-      <app-thread-alias-editor [threadId]="threadId()!" />
     }
 
     <mat-card appearance="outlined" class="conversation-actions">

@@ -21,35 +21,6 @@ function contains(range: HistoryScan, left: number, right: number): boolean {
   return range.left <= left && right <= range.right;
 }
 
-/** Initialize or extend a continuous classification from cursor zero. */
-export function extendHistoryRanges(
-  current: readonly HistoryRange[],
-  knownEnd: number,
-): HistoryRange[] {
-  if (!Number.isSafeInteger(knownEnd) || knownEnd < 0)
-    throw new Error('history end must be a nonnegative integer');
-  const result: HistoryRange[] = [];
-  let cursor = 0;
-  for (const range of current) {
-    assertInterval(range);
-    if (range.left !== cursor)
-      throw new Error('history ranges must be continuous from zero');
-    if (!['COVERED', 'PENDING', 'UNAVAILABLE'].includes(range.state))
-      throw new Error('invalid history range state');
-    const previous = result.at(-1);
-    if (previous && previous.state === range.state)
-      throw new Error('history ranges are not canonical');
-    result.push({ ...range });
-    cursor = range.right;
-  }
-  if (knownEnd > cursor) {
-    const last = result.at(-1);
-    if (last?.state === 'PENDING') last.right = knownEnd;
-    else result.push({ left: cursor, right: knownEnd, state: 'PENDING' });
-  }
-  return result;
-}
-
 /**
  * Apply one confirmed scan without deriving coverage from message presence.
  * Full intersecting gap facts are accepted but can only change the actual scan.

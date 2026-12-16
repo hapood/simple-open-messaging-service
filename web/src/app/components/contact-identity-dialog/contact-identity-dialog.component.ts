@@ -10,7 +10,7 @@ import {
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
 import { PopupType } from '../../services/dialog-contracts';
-import { DIALOG_REF, DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
 import { LocalDomainService } from '../../services/local-domain.service';
 import type { ProfileUserRef } from '../../services/model';
@@ -51,7 +51,7 @@ export type RelationshipState =
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ContactIdentityDialogComponent implements DialogLifecycle {
-  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void {
     this.dialogRef.close();

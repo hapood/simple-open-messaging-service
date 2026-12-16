@@ -4,6 +4,9 @@ import { MatButtonModule } from '@angular/material/button';
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { DatabaseInitFailureKind } from '../../services/session/database-init-failure';
 
+/** Independent startup recovery UI, not a page-owned DialogRef window.
+ * Material presentation is intentional here. Startup owns rebuild/exit decisions;
+ * this dialog contributes no page popup or browser-history depth. */
 @Component({
   selector: 'app-database-init-dialog',
   imports: [MatDialogModule, MatButtonModule, TranslocoPipe],

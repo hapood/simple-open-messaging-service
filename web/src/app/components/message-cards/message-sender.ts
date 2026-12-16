@@ -6,6 +6,10 @@ import { UserAvatarType } from '../user-avatar/model';
 
 export type SenderDisplayContext = 'direct' | 'group' | 'forward';
 
+// TODO: Consume transform-owned avatar visibility, including its applied preference.
+// Do not subscribe to settings here: a loader-only transform must not expose a
+// pending ordinary preference change. Retain sender resolution independently of
+// visibility while migrating the legacy head-based inputs.
 /** Content-independent policy: grouping affects visibility, never the selected sender data. */
 export function senderRowLayout(
   context: SenderDisplayContext,

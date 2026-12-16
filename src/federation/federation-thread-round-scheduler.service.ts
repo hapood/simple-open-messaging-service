@@ -79,14 +79,6 @@ export class FederationThreadRoundSchedulerService
     }
   >();
   private shuttingDown = false;
-  async requestSourceRefresh(
-    threadId: number,
-    namespaceId: number,
-  ): Promise<void> {
-    if (!(await this.isNamespaceActive(namespaceId))) return;
-    await this.startThreadPull(threadId, namespaceId);
-    await this.wakeCaptured(threadId, namespaceId, 'meta');
-  }
 
   constructor(
     private readonly database: DatabaseService,
@@ -578,20 +570,5 @@ export class FederationThreadRoundSchedulerService
     // No task-local retry. Durable targets survive removal; namespace recovery
     // or a subsequent committed state change reconstructs the work.
     return;
-  }
-
-  private async isNamespaceActive(namespaceId: number): Promise<boolean> {
-    const [peer] = await this.database.db
-      .select({ id: identityNamespace.id })
-      .from(identityNamespace)
-      .where(
-        and(
-          eq(identityNamespace.id, namespaceId),
-          eq(identityNamespace.active, true),
-          sql`${identityNamespace.retiredAt} IS NULL`,
-        ),
-      )
-      .limit(1);
-    return peer !== undefined;
   }
 }

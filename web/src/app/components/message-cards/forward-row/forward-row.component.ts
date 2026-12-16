@@ -7,7 +7,7 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { MessageEntryDirective } from '../message-entry.directive';
-import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chat-box-scroller';
+import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chatbox-entry.contract';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { AvatarComponent } from '../../user-avatar/avatar.component';
 import type { AvatarView } from '../../user-avatar/avatar-view';

@@ -17,6 +17,16 @@ import { enqueueMessageFanoutsInTx } from './thread-fanout-task.js';
 import { THREAD_PREVIEW_LIMIT } from './thread-preview-limit.js';
 import type { MessageDeleteType } from '../database/enums.js';
 
+// TODO: Separate thread-list preview head from peer-only notification/unread head.
+// Preview must include successful self messages as well as peer messages and expose
+// their exact author. Audit existing references first: a dedicated preview seq may
+// suffice if content/author can be resolved from that same message consistently.
+// Update on authoritative message commit, including self sends; deletion/retraction
+// invalidates the referenced preview and publishes the changed thread projection.
+// Guard invalidation by seq so an old revoke cannot clear a newer preview. Define
+// whether invalidation clears or selects a predecessor; do not silently infer it.
+// Keep notification/read coordinates unchanged. Propagate browser/native feed data
+// atomically; add any needed schema field through a new migration, not old SQL edits.
 /** Database-backed preview references and source message publication. */
 @Injectable()
 export class ThreadPreviewService {

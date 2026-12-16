@@ -1,10 +1,22 @@
-// Settings dialog (desktop/tablet) — two-column flat: category list (master) + detail. Fills the dialog
-// wrapper (full-screen sheet on tablet; bounded workspace card on desktop). The header stays outside the
-// two independently scrollable columns. All vertical metrics are integer px (project rule).
+// Settings owns its responsive presentation; the popup host does not size or
+// replace business surfaces. Shell layout selects a single-column drill-in view.
 
 :host {
   display: block;
-  height: 100%;
+  position: absolute;
+  inset: 0;
+}
+
+[hidden] { display: none !important; }
+
+.single-column .cat-list {
+  width: 100%;
+  flex: 1 1 auto;
+  border-right: 0;
+}
+
+.single-column .cat-detail {
+  padding: 16px;
 }
 
 .settings-dlg {

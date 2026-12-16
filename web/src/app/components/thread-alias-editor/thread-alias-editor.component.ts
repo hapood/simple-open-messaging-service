@@ -12,22 +12,21 @@ import { FormsModule } from '@angular/forms';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { MatCardModule } from '@angular/material/card';
 import { MatInputModule } from '@angular/material/input';
-import { SessionLifecycleService } from '../../services/session-lifecycle.service';
-import { MsgService } from '../../services/message.service';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { abortWork } from '../../services/session/abort-work';
+import { finalize } from 'rxjs';
+import { ConversationService, type PeerConversationFacts } from '../../services/conversation.service';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { AppIconType, IconComponent } from '../icon/icon.component';
 
 /**
- * Inline alias/remark editor for a conversation, embedded in the peer-profile + group-info panels.
- * The draft stays private to this editor until the server confirms it. Successful writes and
- * feed snapshots publish the same versioned alias event. Empty submissions restore the profile name.
+ * Inline peer alias editor. ConversationService owns commands and committed facts;
+ * this component owns only editing, pending and error state. Empty submissions clear the alias.
  *
  * Rendered as a Material-style info card (WhatsApp/Telegram contact-detail rows): a leading tag icon +
  * a label on the left and value/action on the right, contained in a rounded surface card that is centered
  * and width-capped. Edit mode reuses the exact same row height.
  *
- * Per-user only: setting an alias for a peer/group is the CALLER's private label — the peer never sees it
- * and (for groups) other members' view of the group name is unaffected.
+ * The alias is the caller's private label. Group dialogs do not expose this editor.
  */
 @Component({
   selector: 'app-thread-alias-editor',
@@ -226,19 +225,14 @@ import { AppIconType, IconComponent } from '../icon/icon.component';
 })
 export class ThreadAliasEditorComponent {
   readonly AppIconType = AppIconType;
-  readonly threadId = input.required<number>();
+  readonly threadId = computed(() => this.conversation().threadId);
 
-  private readonly lifecycle = inject(SessionLifecycleService);
-  private readonly msgService = inject(MsgService);
-  private readonly convList = inject(ConversationListService);
+  private readonly conversations = inject(ConversationService);
+  private readonly dialogRef = inject(DialogRef);
+  readonly conversation = input.required<PeerConversationFacts>();
 
-  /** The live alias from the conversation list, including changes synced from another device. */
-  readonly currentAlias = computed(() => {
-    const t = this.convList
-      .items()
-      .find((it) => it.threadId === this.threadId());
-    return t?.alias ?? '';
-  });
+  /** Reuse the parent's service projection; do not create a second subscription. */
+  readonly currentAlias = computed(() => this.conversation().alias ?? '');
 
   readonly editing = signal(false);
   readonly draft = signal('');
@@ -248,6 +242,7 @@ export class ThreadAliasEditorComponent {
     viewChild<ElementRef<HTMLInputElement>>('aliasInput');
 
   start(): void {
+    if (this.dialogRef.signal.aborted) return;
     this.failed.set(false);
     this.draft.set(this.currentAlias());
     this.editing.set(true);
@@ -258,33 +253,30 @@ export class ThreadAliasEditorComponent {
     this.draft.set('');
   }
   save(): void {
-    if (!this.editing() || this.saving()) return;
+    if (this.dialogRef.signal.aborted || !this.editing() || this.saving()) return;
     const submitted = this.draft();
     const tid = this.threadId();
-    const scope = this.lifecycle.capture();
     this.saving.set(true);
     this.failed.set(false);
-    this.msgService
-      .setAlias({ threadId: tid, alias: submitted.trim() })
-      .subscribe({
-        next: (response) => {
-          this.saving.set(false);
-          if (!this.lifecycle.isCurrent(scope)) return;
-          if (response.code !== 0 || !response.data) {
-            this.failed.set(true);
-            return;
-          }
-          this.convList.confirmThreadAlias(response.data);
-          // A response confirms the submitted value, not text typed while it was in flight.
-          if (this.threadId() === tid && this.draft() === submitted) {
-            this.editing.set(false);
-            this.draft.set('');
-          }
-        },
-        error: () => {
-          this.saving.set(false);
-          if (this.lifecycle.isCurrent(scope)) this.failed.set(true);
-        },
-      });
+    this.conversations.setAlias({ threadId: tid, alias: submitted }).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.saving.set(false)),
+    ).subscribe({
+      next: (response) => {
+        if (this.dialogRef.signal.aborted) return;
+        if (response.code !== 0 || !response.data) {
+          this.failed.set(true);
+          return;
+        }
+        // Display facts arrive through the committed projection, not this response.
+        if (this.threadId() === tid && this.draft() === submitted) {
+          this.editing.set(false);
+          this.draft.set('');
+        }
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted) this.failed.set(true);
+      },
+    });
   }
 }

@@ -143,7 +143,7 @@ impl FeedIntent {
                     event: "LOCAL_THREAD_FEED_COMMITTED".into(),
                     status: 0,
                     message: "local data committed".into(),
-                    data: serde_json::json!({ "userId": user_id, "states": &merged }),
+                    data: serde_json::json!({ "userId": user_id, "feedId": scanned }),
                 },
             );
             Ok(merged)
@@ -167,16 +167,6 @@ impl FeedIntent {
 // This is not the cache lifetime lock: network waits must not block account cleanup.
 static THREAD_FEED_SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-// The single active selection in the UI, not the set of open threads.
-// Used only for desktop notification suppression while the window is visible and focused.
-static ACTIVE_THREAD_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
-
-#[cfg(desktop)]
-pub(crate) fn active_thread_id() -> Option<i64> {
-    let value = ACTIVE_THREAD_ID.load(std::sync::atomic::Ordering::Acquire);
-    (value > 0).then_some(value)
-}
-
 /// The serialized shape emitted on the `soms-sse-event` channel for local
 /// (non-server) completion notifications. Mirrors `SseEventPayload` in sse.rs.
 #[derive(Clone, serde::Serialize)]
@@ -185,26 +175,6 @@ struct LocalEventPayload {
     status: i64,
     message: String,
     data: serde_json::Value,
-}
-
-/// Update the single active thread selection for desktop notification suppression.
-#[tauri::command]
-pub(crate) async fn native_db_set_active_thread(
-    _app: tauri::AppHandle,
-    thread_id: i64,
-) -> Result<(), String> {
-    if thread_id <= 0 {
-        ACTIVE_THREAD_ID.store(0, std::sync::atomic::Ordering::Release);
-    } else {
-        ACTIVE_THREAD_ID.store(thread_id, std::sync::atomic::Ordering::Release);
-    }
-    #[cfg(desktop)]
-    if let Err(error) =
-        super::desktop_notifications::desktop_notification_presentation_changed(_app).await
-    {
-        log::warn!("notification presentation refresh failed: {error}");
-    }
-    Ok(())
 }
 
 fn feed_request(cursor: i32, through: i32) -> Result<Vec<u8>, String> {
@@ -1209,13 +1179,39 @@ fn read_feed_changes(
 pub(crate) async fn native_thread_feed_changes(
     user_id: i64,
     after: i32,
-) -> Result<ThreadFeedSyncResult, String> {
-    if user_id <= 0 || after < 0 {
+    through: i32,
+    take: i32,
+) -> Result<serde_json::Value, String> {
+    if user_id <= 0 || after < 0 || through < after || !(1..=1000).contains(&take) {
         return Err("invalid thread feed changes request".into());
     }
-    super::spawn_login_database(move |conn| read_feed_changes(conn, user_id, after))
-        .await
-        .map_err(|e| format!("join thread feed changes: {e}"))?
+    super::spawn_login_database(move |conn| {
+        let tx = conn.transaction().map_err(|e| format!("begin conversation page: {e}"))?;
+        if read_cursor(&tx, user_id)? < through {
+            return Err("conversation target exceeds committed cursor".into());
+        }
+        let rows = {
+            let mut stmt = tx.prepare("SELECT thread_id,thread_feed_id FROM threads
+                WHERE user_id=?1 AND thread_feed_id>?2 AND thread_feed_id<=?3
+                ORDER BY thread_feed_id LIMIT ?4").map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![user_id, after, through, take + 1], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i32>(1)?))
+            }).map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        let has_more = rows.len() > take as usize;
+        let selected = &rows[..rows.len().min(take as usize)];
+        let mut items = Vec::with_capacity(selected.len());
+        for &(id, _) in selected {
+            let mut item = super::thread_store::read(&tx, user_id, id)?
+                .ok_or("committed conversation is missing")?;
+            super::thread_store::apply_selected_profile(&tx, user_id, id, &mut item)?;
+            items.push(item);
+        }
+        let scanned = if has_more { selected.last().unwrap().1 } else { through };
+        tx.commit().map_err(|e| format!("finish conversation page: {e}"))?;
+        Ok(serde_json::json!({ "items": items, "scannedThrough": scanned, "hasMore": has_more }))
+    }).await.map_err(|e| format!("join thread feed changes: {e}"))?
 }
 
 /// A wake's structural barrier, thread pages and notification assembly share this exact binding.
@@ -1399,6 +1395,11 @@ pub(crate) struct ThreadFeedSnapshot {
     pub(super) subject_account: String,
     pub(super) thread_id: i32,
     pub(super) thread_feed_id: i32,
+    pub(super) thread_order_id: i32,
+    pub(super) muted: bool,
+    pub(super) pinned: bool,
+    #[serde(deserialize_with = "required_nullable")]
+    pub(super) pinned_at: Option<i64>,
     #[serde(deserialize_with = "required_nullable")]
     pub(super) alias: Option<String>,
     pub(super) message_end_seq: i32,
@@ -1511,6 +1512,9 @@ fn validate_snapshot(state: &ThreadFeedSnapshot) -> Result<(), String> {
     if !valid_author
         || state.thread_id <= 0
         || state.thread_feed_id <= 0
+        || state.thread_order_id <= 0
+        || state.thread_order_id > state.thread_feed_id
+        || (if state.pinned { state.pinned_at.is_none_or(|at| at < 0) } else { state.pinned_at.is_some() })
         || !matches!(state.kind.as_str(), "P2P" | "GROUP")
         || !matches!(state.conversation_state.as_str(), "ACTIVE" | "READ_ONLY")
         || (state.kind == "P2P" && state.role.is_some())
@@ -1545,7 +1549,7 @@ pub(super) fn read_state(
 ) -> Result<LocalThreadAttention, String> {
     let state = conn
         .query_row(
-            "SELECT thread_feed_id, kind, authority_namespace_id, conversation_state,
+            "SELECT thread_feed_id, thread_order_id, muted, pinned, pinned_at, kind, authority_namespace_id, conversation_state,
                 blocked, role, subject_account,
                 alias, thread_profile_rev,
                 message_end_seq,
@@ -1563,6 +1567,10 @@ pub(super) fn read_state(
                     server: Some(ThreadFeedSnapshot {
                         thread_id,
                         thread_feed_id: row.get("thread_feed_id")?,
+                        thread_order_id: row.get("thread_order_id")?,
+                        muted: row.get("muted")?,
+                        pinned: row.get("pinned")?,
+                        pinned_at: row.get("pinned_at")?,
                         kind: row.get("kind")?,
                         authority_namespace_id: row.get("authority_namespace_id")?,
                         self_mention_namespace_id: row.get("self_mention_namespace_id")?,
@@ -1655,7 +1663,8 @@ pub(super) fn write_state(
            join_request_end_feed_id=?12,join_request_read_feed_id=?13,
            group_invite_end_feed_id=?14,server_last_read_seq=?15,
            announcement_read_feed_id=?16,server_unread_count=?17,
-           local_read_seq=?18,self_mention_namespace_id=?19
+           local_read_seq=?18,self_mention_namespace_id=?19,
+           thread_order_id=?20,muted=?21,pinned=?22,pinned_at=?23
          WHERE user_id=?1 AND thread_id=?2 AND kind=?4
            AND authority_namespace_id=?5 AND subject_account=?9",
             params![
@@ -1678,6 +1687,10 @@ pub(super) fn write_state(
                 server.unread_count,
                 local_read_seq,
                 server.self_mention_namespace_id,
+                server.thread_order_id,
+                server.muted,
+                server.pinned,
+                server.pinned_at,
             ],
         )
         .map_err(|e| format!("write attention: {e}"))?;

@@ -60,15 +60,6 @@ const idleWaiters: Array<() => void> = [];
 
 let feedPort: MessagePort | null = null;
 
-storage.threadFeedCommitted$.subscribe(({ userId, states }) => {
-  postMessage({ type: 'thread-feed-committed', userId, states });
-  if (openedUserId === String(userId)) {
-    void withUserStorage(String(userId), () =>
-      schedulePendingThreadResources(),
-    ).catch(() => undefined);
-  }
-});
-
 const resourceScheduler = new ThreadResourceScheduler({
   runTombPage: async (threadId) => {
     const userId = openedUserId;
@@ -233,6 +224,12 @@ async function synchronizeNotifications(
     requestThreadFeed,
     preferences,
     threadNotificationCopy(language),
+    feedId => {
+      postMessage({ type: 'thread-feed-committed', userId: Number(userId), feedId });
+      if (openedUserId === userId) {
+        enqueueConcurrent(() => withUserStorage(userId, () => schedulePendingThreadResources()));
+      }
+    },
   );
   if (openedUserId === userId) {
     const feedIds = new Map(

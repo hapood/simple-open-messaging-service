@@ -1,3 +1,5 @@
+import { RootPopupComponent } from '../../components/root-popup/root-popup.component';
+import { PageDialogScopeDirective } from '../../services/page-dialog-scope.directive';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -37,7 +39,9 @@ import { translateBizResult } from '../../services/biz-code';
  */
 @Component({
   selector: 'app-set-password-page',
+  hostDirectives: [PageDialogScopeDirective],
   imports: [
+    RootPopupComponent,
     AuthBrandComponent,
     AuthToolbarComponent,
     IconComponent,

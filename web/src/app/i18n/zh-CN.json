@@ -349,6 +349,7 @@
     "autoTerminateSaveFailed": "无法保存会话设置，请重试。",
     "loadFailed": "无法加载会话信息。",
     "revoke": "退出登录",
+    "revokeFailed": "无法退出一个或多个会话，请重试。",
     "revokeConfirm": "退出此会话（{{device}}）？",
     "terminateOthers": "退出其他所有设备（{{count}}）",
     "terminateOthersConfirm": "退出其他 {{count}} 个会话？",

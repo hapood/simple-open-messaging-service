@@ -7,7 +7,7 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { MessageEntryDirective } from '../message-entry.directive';
-import type { AlbumEntry } from '../../../lib/chat-box/chat-box-scroller';
+import type { AlbumEntry } from '../../../lib/chat-box/chatbox-entry.contract';
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { AlbumMedia, MediaMessageItem } from '../chat-item';
 import { QuoteBlockComponent } from '../quote-block/quote-block.component';

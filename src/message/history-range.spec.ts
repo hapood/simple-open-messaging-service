@@ -4,7 +4,6 @@ import {
   type MessageRange,
 } from '../../web/src/app/services/message-range.js';
 import {
-  extendHistoryRanges,
   reduceHistoryRanges,
   type HistoryRange,
 } from './history-range.js';
@@ -17,31 +16,17 @@ const client = (ranges: readonly HistoryRange[]): MessageRange[] => ranges.map((
 }));
 
 describe('server and browser history range parity', () => {
-  it('initializes unknown history from zero without claiming coverage', () => {
-    expect(extendHistoryRanges([], 0)).toEqual([]);
-    expect(extendHistoryRanges([], 120)).toEqual([
-      { left: 0, right: 120, state: 'PENDING' },
+  it('covers only the scanned suffix of an unclassified prefix', () => {
+    expect(reduceHistoryRanges(
+      [{ left: 0, right: 120, state: 'PENDING' }],
+      { left: 110, right: 120 },
+      [],
+    )).toEqual([
+      { left: 0, right: 110, state: 'PENDING' },
+      { left: 110, right: 120, state: 'COVERED' },
     ]);
-    expect(reduceHistoryRanges(extendHistoryRanges([], 120),
-      { left: 110, right: 120 }, [])).toEqual([
-        { left: 0, right: 110, state: 'PENDING' },
-        { left: 110, right: 120, state: 'COVERED' },
-      ]);
   });
 
-  it('extends only pending history and rejects missing classified prefixes', () => {
-    const ranges: HistoryRange[] = [
-      { left: 0, right: 80, state: 'COVERED' },
-      { left: 80, right: 100, state: 'PENDING' },
-    ];
-    expect(extendHistoryRanges(ranges, 120)).toEqual([
-      { left: 0, right: 80, state: 'COVERED' },
-      { left: 80, right: 120, state: 'PENDING' },
-    ]);
-    expect(extendHistoryRanges(ranges, 90)).toEqual(ranges);
-    expect(() => extendHistoryRanges([{ left: 80, right: 100, state: 'COVERED' }], 100))
-      .toThrow('continuous from zero');
-  });
   const current: HistoryRange[] = [
     { left: 0, right: 10, state: 'PENDING' },
     { left: 10, right: 15, state: 'COVERED' },

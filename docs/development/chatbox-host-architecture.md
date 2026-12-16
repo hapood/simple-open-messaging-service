@@ -1,56 +1,66 @@
-# Chatbox host and scene architecture
+# Typed Chatbox and workspace architecture
 
 ## Status
 
 This is the agreed target architecture and migration checklist, not a description
-of a functioning implementation. The production Entry/source/kernel chain remains
+of a functioning implementation. The production Chatbox/Entry/source pipeline remains
 incomplete. Existing tests and playground consumers have not been migrated.
 
 ## Ownership
 
 | Owner | Responsibilities |
 | --- | --- |
-| Workspace pool | Compose navigation, consume scene open intents, find instances by content identity, create Angular component refs, activate and position targets, arrange layers and animations, destroy refs on explicit removal |
-| Chatbox host | Fixed content identity, stable global activation registration, active-driven z-index/visibility/inert state, binding cancellation authority, scene mounting |
-| Scene Angular component | Compose header, source and kernel; own synchronous rendering and local content positioning; emit open intents to workspace |
+| Workspace | Own tab recovery descriptors, navigation and Angular component creation; activate targets; own interruptible show/hide motion |
+| Mixed Chatbox pool | Store actual refs in usage order; find refs and oldest candidate; explicit removal/destruction; no activation or panel-state mirrors |
+| Typed Chatbox component | Binding, activation, cancellation, header/content, Entry list, registered change dicts, independent checks, three-node traversal, render/position transactions and local jumps |
 | Source | Raw data queries and network orchestration, consumer cancellation |
-| Kernel | One Entry list, incremental transform, DOM anchors, geometry and one scroll player |
-| Header | Scene-specific information/actions and binding-scoped consumers |
+| Relative scroll player | Signed velocity/displacement, target/recovery motion and operation completion; no Entry list, change dicts or history queries |
+| Header | Chatbox-type-specific information/actions and binding-scoped consumers |
 | Composer | Workspace-relative presentation, platform-neutral binding/input/height contract, disabling and avoidance; no cube flip |
 | Global outbox | Durable sends across all threads, independent of host lifetime |
 
-Single chat, group chat, forward and search are the four scene variants. Direct
-and group chat can share ordinary-conversation implementation. Different content
-uses a different host; a host is not retargeted to another conversation or scene.
-Forward and search must not use fake thread IDs or claim ordinary history coverage.
+Conversation (direct/group), search and forward are distinct Chatbox component
+types in ONE mixed pool, not interchangeable Chatboxes inside a generic shell.
+Existing content uses its assigned Chatbox. When capacity requires a candidate,
+choose the least recently used ref. Rebind only when both candidate and target
+are conversation Chatboxes. Otherwise destroy the candidate and create the required
+type; search/forward do not support cross-content reuse even for matching types.
+A reused component for new content belongs to a new tab identity, not a retargeted
+old tab. Tab order and pool recency are independent.
 
-The pool uses component refs to manage hosts. Inside a scene, Angular `@for`
-continues to render Entries keyed by `renderId`. There is no manual message DOM
-renderer, second display list or kernel height model.
+Forward and search must not use fake thread IDs or claim ordinary history coverage.
+Chatboxes render their Entries through Angular `@for` keyed by `renderId`; internal
+child decomposition does not create an additional mandatory lifecycle layer. There is no manual
+message DOM renderer, second display list or kernel height model.
 
 ## Public commands
 
 The initial contract is in
 [`chatbox-host.contract.ts`](../../web/src/app/components/message-thread/chatbox-host.contract.ts).
 
-- `bind()`: create a fresh binding for the host's fixed content. If already bound,
-  do not implicitly reset or navigate.
+- Type-specific binding operations accept the actual content inputs. Reopening the
+  same bound content navigates without resetting capabilities. Conversation reuse
+  for another thread ends the old binding before creating new capabilities.
 - `unbind()`: abort binding-owned work and retain mounted presentation. This is
   `preDestroy`, not a pending request for actual destruction.
 - `activate()`: claim global active ownership. Repeated activation is idempotent.
 - `destroy()`: terminal resource cleanup; workspace destroys the Angular component
   ref. Normal Angular destruction must also perform terminal cleanup.
 
-Binding contracts have no universal `threadId`. Ordinary-chat scene configuration
-owns its conversation identity. Source, kernel and header consumers share one
-binding abort signal. A later bind creates fresh capabilities, never revives an
-aborted source/kernel, and establishes its own initial state.
+Common lifetime commands have no universal `threadId`. Conversation Chatbox's
+binding input owns its thread identity. Source, player operations, checks and header
+consumers share one binding abort lifetime. A later bind creates fresh capabilities,
+never revives aborted work, and establishes its own initial state.
 
 ## Activation
 
-The global activation service stores a stable registration reference. Each host's
-read-only active signal compares that reference by identity. No second writable
-foreground state belongs in lifecycle, pool or kernel.
+The global activation service stores the Chatbox's stable read-only info signal
+reference. Info derives from bound content; it is not copied into registration.
+Setting active assigns that reference directly. Deactivation clears it only if
+identity still matches. Unbind clears binding info and releases its own activation;
+destruction also unregisters. No second writable foreground state belongs in the
+pool or kernel. Workspace finds its active instance by matching references within
+this pool, not by threadId, selected tab, motion phase or broadcast deactivation.
 
 Activation does not wait for source readiness or animations. Workspace visibility
 is not an additional test for activation. Explicit unbind deactivates the host;
@@ -73,11 +83,11 @@ second active flag. Animation completion does not destroy the retained view.
 Composer presentation follows a change of active host identity, not every
 click or navigation. Its termination command is `dismiss()`, distinct from host
 `unbind()`/preDestroy and temporary avoidance. There is no cube flip. Disabled, blocked, read-only and selection states do not
-suppress binding changes. Non-composing scenes have no send capability.
+suppress binding changes. Non-composing Chatboxes have no send capability.
 
 ## Pool and exit behavior
 
-- Reopen existing bound content: activate and deliver a scene navigation intent.
+- Reopen existing bound content: activate and deliver a Chatbox navigation intent.
 - Reopen a retained preDestroy host: bind fresh capabilities, then activate.
 - Non-tab workspace exit: unbind, retain mounted DOM for the exit animation and
   later reuse. Animation completion does not destroy or clear the host.
@@ -94,55 +104,81 @@ that can destroy a reused host.
 
 Workspace owns navigation composition: consume open intents, resolve content
 identity, select/create the host, bind when needed, activate and deliver a local
-positioning target. Scenes do not select hosts, manipulate navigation stacks or
-compose cross-scene navigation. Forward nested-open and search result-open actions
+positioning target. Content components do not select hosts, manipulate navigation stacks or
+compose cross-Chatbox navigation. Forward nested-open and search result-open actions
 emit intents to workspace.
 
 Local positioning is separate from binding. Reopening the active host must not
 reset its mounted window or recreate the composer session.
 
 For an unread target already mounted, update the unread boundary and pending
-navigation, mark dirty, and let the active scene run the normal render transaction.
+navigation, mark dirty, and let the active Chatbox run the normal render transaction.
 After rendering, use the existing scroll player to place the unread anchor at 50%
 of viewport height, clamped to scroll bounds. For an unmounted target, source
-queries a new window and the scene builds it; do not recreate the whole host.
+queries a new window and the Chatbox builds it; do not recreate the whole host.
 Validate binding lifetime and navigation generation before publishing query results.
 
-The scene owns synchronous `build/applyChanges -> detectChanges -> rendered` with
-reentry protection. Navigation does not add a completion Promise, deferred reanchor
-timer or independent scheduler. Initial unread boundary remains separate from live
-read progress. Read reporting measures now and submits through conversation once.
+The Chatbox owns synchronous traversal, Angular rendering and relative positioning with
+reentry protection. `scrollToMessage(seq, onComplete)` accepts a required callback
+reporting completion or cancellation and only positions mounted content. Chatbox's
+`loadWindow(target, onComplete)` accepts a required window-operation callback for
+success, cancellation or failure. Initial binding and later unmounted jumps use
+that same operation; success follows application, Angular render acknowledgement
+and positioning, not just the source query. `jumpTo(target)` is the shared Chatbox
+navigation entry, not a boolean-returning compatibility wrapper. Highlight remains
+a separate change submitted after successful completion. `applyChanges` has no independent completion
+callback. Do not add a deferred reanchor timer or independent scheduler. Initial
+unread boundary remains separate from live read progress. Read reporting measures
+now and submits through conversation once.
 
-## Scene composition and extraction boundaries
+Each operation settles once. Release its operation ownership before invoking its
+callback so reentrant navigation cannot settle a successor. Validate binding and
+navigation identity; replacement, user interruption and binding abort cancel the
+operation. Geometry compensation does not cancel it or consume travel distance.
+Stopping overscroll recovery is not successful arrival at a navigation target.
 
-The component boundary is specified in
-[`chatbox-scene.contract.ts`](../../web/src/app/components/message-thread/chatbox-scene.contract.ts).
-A scene implements binding and local positioning with its own configuration/target types;
-the generic host does not interpret ordinary-chat, forward or search parameters.
+A successful jump or initialization may submit a separate `highlight` change with
+only the target seq. This is a one-shot paint trigger, admissible during scroll
+animation without trimming, regrouping or loading a window. Resolve mounted Album
+members as well as single messages. The component owns replay and restoration of
+normal styling; there is no host show/clear protocol, expiry timer or clear token.
+Cancelled or superseded operations cannot trigger a highlight. Repeated requests
+for the same seq must still be delivered as triggers, not lost to value equality.
 
-A fresh host binding creates a fresh scene component. Unbinding aborts its work but
-retains its Angular view for presentation. Rebinding replaces that view through
-Angular and installs a new scene. Only the outer host element persists; individual
-Entry children are never manually destroyed or rebound by the pool.
+Explicit reopening from the thread list updates the existing tab's initial read
+position, submits the display-boundary change and uses the same Chatbox jump method.
+If the target is mounted, apply the change before scrolling. Otherwise reload the
+window through the existing source and scroller; neither is recreated. Ordinary
+tab switching only activates and does not rewrite read position or trigger a jump.
+These callbacks report operation outcomes only; they do not activate or destroy
+hosts.
+
+## Typed Chatbox composition boundaries
+
+There is no generic scene contract or shell containing interchangeable content scenes. Each Chatbox
+type owns its binding and content implementation. Conversation rebind creates fresh
+binding-owned source and player operations. Unbinding stops work while retaining DOM; Angular owns
+content replacement and child destruction. Pool never manually destroys Entry children.
 
 Extract responsibilities from the current monolithic Chatbox in these groups:
 
 | Destination | Move together |
 | --- | --- |
-| Generic host | Public ref commands, registration, binding abort authority, retained scene view |
-| Conversation scene | Viewport/content, source/kernel installation, Entry rendering, synchronous commit and local positioning |
+| Each typed Chatbox | Public lifetime commands, registration, binding abort authority and retained DOM |
+| Conversation Chatbox | Viewport/content, source ownership, Entry list, registered change dicts, checks, traversal, synchronous rendering and local positioning |
 | Conversation provider/header | Conversation metadata, permissions, unread/read capabilities, thread-derived send presentation |
 | Conversation interaction capabilities | Selection Map, copy/forward actions, gallery intents and composer send dispatch |
-| Forward scene | Existing authorized bundle fetch, access context and nested-open intents emitted to workspace |
-| Search scene | Scope/query, sparse results and result-open intents emitted to workspace |
+| Forward Chatbox | Authorized bundle fetch, response access context and nested-open intents emitted to workspace |
+| Search Chatbox | Search person/initial content, sparse results and result-open intents emitted to workspace |
 
-The previous Chatbox selection ownership rule follows the conversation presentation
-into the scene, not the new generic outer shell. There is still exactly one Map;
-this extraction must not introduce a host-to-scene selection mirror.
+Conversation Chatbox owns exactly one selection Map. Internal component extraction
+must not introduce another selection store or a generic shell-owned copy.
 
-Header is composed by its scene, not independently swapped by workspace. Source
-and kernel remain separate classes composed by the same Angular scene; combining
-them into a component does not permit moving query orchestration into the kernel.
+Each Chatbox composes its own header, not one independently swapped by workspace.
+Source queries and relative motion remain focused capabilities called by Chatbox.
+There is no kernel installation, abstract scroller owner or replacement controller
+facade. Extract algorithms and geometry helpers as needed without duplicating the
+Entry list, subscriptions, change dicts or scheduling ownership.
 
 ## Migration TODOs
 
@@ -152,50 +188,118 @@ them into a component does not permit moving query orchestration into the kernel
    Preserve current composer and transition visuals. Move sibling z-index,
    visibility and inert projection into the host; remove frontSlotId/pane-fg as
    parallel activation authorities. Keep outer workspace exit motion separate.
-3. Implement generic host commands and binding lifetime without `threadId`.
-   Keep ordinary-chat identity in its scene; migrate existing consumers together.
-4. Extract the current conversation body into a scene component. Move source/kernel
-   installation and synchronous render ownership there; remove host-wide
-   `ScrollerResource` and stale kernel scheduling methods.
-5. Compose conversation header and provider inside the scene. Expose global outbox
-   presentation by thread without copying counts. Keep 3dot outside Entry transform,
-   but include geometry changes in the same render transaction.
-6. Add forward/search scene contracts using their real data semantics. Preserve
+3. Implement distinct conversation/search/forward Chatboxes and their real typed
+   inputs. Keep common lifetime commands small; no generic Chatbox bind/configuration
+   protocol. Only conversation Chatboxes support cross-content pool reuse.
+4. Implement source ownership, independent checks, three-node traversal and
+   synchronous render/position execution directly in conversation Chatbox. Reuse
+   focused capabilities without recreating a kernel or generic controller shell.
+5. Compose the conversation header/provider in its Chatbox. Subscribe directly to
+   outbox count facts; consumers own display state. Store spinner/3dot changes by
+   separate admission keys, then consume them in the shared all-Entry transform.
+6. Implement forward/search Chatboxes using their real data semantics. Preserve
    forward authorization, snapshot navigation and independent gallery lifetime.
 7. Connect open/navigation intents and composer active-owner changes. Preserve
    request cancellation, draft safety, mounted-target navigation and no-op activation.
-8. Guard callbacks by binding identity after rebind. Current pool readiness and
-   tab-state callbacks are panel-identity based and are not yet binding-safe.
+8. Guard asynchronous callbacks by binding/navigation identity after rebind. Remove
+   old panel readiness and tab-state mirrors rather than adding generation fields
+   to them. Tab activation never waits for content loading or animation.
 9. Complete raw Entry/component/source contracts and implementation before migrating
    tests/playground and running full validation. Do not restore deleted compatibility
    DTOs or old renderer machinery merely to make intermediate builds pass.
 
+## Chatbox-owned dialog stack
+
+Chatbox owns its ordered internal dialog stack and mounts dialog components in its
+own view container. This stack is not navigation: opening, reordering or closing an
+internal dialog does not change routes, tabs or the global paneStack. The target
+openDlg API returns the actual ref directly, without scopeThreadId owner lookup or
+routing through global popup navigation. Global navigation retains its independent
+page-removal semantics; internal ref.close closes only that window. New dialogs append at the top; only the top receives interaction,
+focus and Back. Lower dialogs retain their state. An open operation returns an
+owner-bound ref retained by Chatbox, with result/closed callbacks and explicit reuse
+commands. Closing a ref closes that window; closing a range must be a distinct
+operation, not an implicit side effect. Existing controller close semantics still
+need migration. Appending files to an existing paste dialog does not implicitly
+reorder the stack; explicit bring-to-front is separate.
+
+Each dialog child injector provides its own `DialogRef` class via `useValue`.
+Components use `inject(DialogRef)`; no string token or root singleton. Injection
+provides control, while the Chatbox view container determines DOM ownership.
+Window ownership is by Chatbox instance, not threadId lookup. Pass the binding's
+captured AbortSignal to internal dialogs, not the entire binding. Each dialog owns
+its async operations: binding abort or dialog closure invalidates work, whichever
+occurs first. Unsupported cancellation still requires rejecting late results.
+Rebind aborts the old binding, clears its dialogs without business-result callbacks,
+then creates and initializes the new binding. Destruction ends owned dialogs too.
+Never read a newer Chatbox binding to validate an older dialog's asynchronous result.
+
+Native Back routes through Workspace to its active Chatbox, found in its pool by
+stable info-signal reference identity. Chatbox gives the top dialog first refusal,
+then handles its own states such as selection. A consumed Back never falls through;
+otherwise Workspace handles its own return/hide action. No background Chatbox is
+called when no active reference matches.
+
+Chatbox requests composer avoidance whenever its stack is nonempty and releases
+only its own request when empty. Workspace target visibility remains independent.
+File paste is a file-only dialog owning its list and unsubmitted resource cleanup;
+pure text remains in composer. Initial data is consumed once, later files arrive
+through the retained ref. Cover cancellation before mount and explicit send-resource
+handoff; never keep a second paste list in Chatbox or Workspace. Dialog/ref command
+routing and this ownership migration remain unfinished.
+
 ## Independent composer rebuild
 
-Composer is an independent Angular component positioned absolutely relative to
-workspace, not individual Chatbox coordinates. CSS owns horizontal alignment and
-background layout. There is no cube flip, outgoing face or DOM parking. Existing
+The Web composer is positioned absolutely relative to Workspace, not individual
+Chatbox coordinates. CSS owns its horizontal alignment and background layout;
+native hosts retain their whole native composer surface. There is no cube flip, outgoing face or DOM parking. Existing
 hide behavior remains necessary; removing cube animation must not remove hiding.
+Composer is layered above Chatbox within workspace, not at an app-global top layer.
+Preserve existing external keyboard, resize and avoidance event hookups; only their
+internal payload/consumption contract changes. Chatbox-issued avoidance and the
+global avoidance subscription are independent sources: either can keep the whole composer hidden,
+and releasing one must not release the other. Keyboard height changes directly
+submit signed bottom-padding deltas to the independent padding list. Do not detect
+viewport shrinkage, add alternate platform branches or a keyboard-specific scroller.
 
-The active conversation Chatbox calls one platform-neutral synchronous bind command,
-receives the initial layout height and subscribes to binding-owned input. Browser
-and Android use the same caller contract. Later height changes notify only the
-current bound Chatbox. Old callbacks and dismiss commands cannot affect a newer
-owner. Initial height must be synchronously available from the layout contract;
-platform measurements may correct it later without delaying binding.
+Composer remains a whole platform presentation surface so input and controls move
+together with the keyboard. Do not split native input from Web recording/upload
+controls. Keep existing behavior contracts, recording/file APIs and external event
+hookups unchanged; their redesign is deferred. This supersedes the input-only-native
+and unified-media-API proposal. Preserve permission handling, cancellation, picker
+binding checks and staged-file cleanup. Native runtime ownership remains in Rust.
 
-- Composer sessions follow active ownership. A scene without composer capability
-  issues `dismiss()`; no real composer component remains. Workspace disappearance
-  clears global active ownership and dismisses composer. Dismiss ends input/session
-  work and removes the actual component and reserve, not merely its visibility.
-  Composer does not drive Chatbox lifecycle.
+Keep current composer attachment and platform behavior contracts until their
+redesign is decided; do not introduce a new universal bind API as part of cleanup.
+Height changes target only the current bound Chatbox through the new padding
+consumption contract. Old callbacks and dismiss commands must not affect a newer
+owner. Preserve initial height and resource-safety behavior during later migration.
+
+- Composer visibility follows Workspace's target state immediately on Web and native
+  hosts: hidden hides now; shown reveals now if the active content and independent
+  dialog/avoidance rules permit it. Never wait for animation completion or gate on
+  animating/progress. Interrupted motion uses the new target immediately.
+- Workspace hiding freezes outgoing composer/paste presentation; it does not itself
+  dismiss the session, clear content or release staged resources. A Chatbox without
+  composer capability cannot display a composer. Composer does not drive Chatbox
+  lifecycle, and visibility must not be used as a substitute for focus/session facts.
+- New-chat takeover owns normal cleanup of the previous composer content/resources.
+  Chatbox unbind/destruction does not cancel the retained paste queue. On final
+  Workspace destruction, stop all owners and invalidate pending callbacks first;
+  release remaining resources LAST as an idempotent fallback. Cleanup must never
+  affect resources already transferred to a newer context. Preserve the blur/save
+  exit independently of visibility and resource cleanup.
 - Workspace owns disabling during switches; disabled visuals are gray. Disabled
   state never prevents binding updates and repeated activation does not rebind.
-- Avoidance is separate from disabling and dismissal. Resize or dialogs hide the
-  real input surface and show a final-state placeholder above Chatbox content but
-  below its dialog. Placeholder is presentation only, not another editor/context.
-- Resize restores eligibility after 200ms stability, but cannot clear an unrelated
-  dialog avoidance reason. No intermediate cube animation state is preserved.
+- Avoidance affects the entire composer, not only its input. Resize uses avoidance:
+  hide the real composer and retain its placeholder/reserve and session. Placeholder
+  is presentation only, not another editor/context.
+- Chatbox-internal dialogs request whole-composer avoidance, including its normal
+  placeholder/reserve. Chatbox observes stack nonemptiness and notifies composer;
+  dialog components never control it directly. Only the last closure releases this
+  owner's request, without clearing resize/global avoidance or Workspace hiding.
+- Resize restores eligibility after 200ms stability, but cannot clear another
+  avoidance source or dialog hiding. No composer cube animation state is preserved.
 - Entry/exit positioning is immediate, without a second composer slide animation.
   Native bounds publication, if needed, occurs at entry rather than continuous
   tracking. Exit uses the captured current position.
@@ -244,23 +348,121 @@ acceleration, braking, boundary safety, reduced-motion policy and stale/reentran
 callback protection. Genuine boundary arrival and skipped invisible travel require
 explicit progress handling, unlike geometry compensation.
 
-`OffsetScrollMotion` is still the legacy absolute-target implementation. Its TODO
-marks the replacement boundary; no relative player is implemented yet.
+The unused absolute-target `OffsetScrollMotion` implementation has been removed;
+no relative player is implemented yet. Old motion tests still require migration.
+The replacement must validate finite geometry and guard both geometry reads and
+position writes against reentrant cancellation or replacement. Invalid geometry
+cancels the operation. Reduced-motion positioning settles the same operation only
+after applying position; never publish success for a superseded operation.
 
-Keep the name `requestChange`, but submit the payload in the same call. The host
-merges pending state, marks dirty and invokes one `check()` admission entry point.
-Activation, mount completion and animation opportunities invoke `check()` without
-manufacturing a change. Remove the separate mutation-plus-empty-request protocol.
-Maintain separate pending groups for ordinary changes, 3dot and spinners;
-UUID-bearing changes use identity-keyed maps, with spinner direction available to
-its update strategy. New-message seq/author facts use an ordered array, while
-composer height is one latest-value variable. Do not combine all groups into a
-single queue or expose an allowScroll flag: admission follows change type/state. Ordinary changes wait during scroll animation;
+Expose three producer methods: `enqueueChange`, `requestPadding` and
+`markTrimNeeded`. Keep admission checks and timer scheduling internal to the render
+owner; callers do not pair these methods with separate throttle/check calls.
+`enqueueChange` stores payloads without immediate execution. Loader changes mean
+older/newer spinner results, not ActivityEntry; only scroll-specific checks consume
+them. All other changes share the change-owned 100ms coalescing check. Stop and
+activation retry deferred ordinary work without bypassing that throttle.
+
+Every change category uses the same current/next consumption model. Current is the
+applied state; enqueue stores next. Each check selects the eligible next records and
+transform derives the result from current plus that selection. Only after successful
+application does current advance and the consumed next become empty. Preserve
+unselected/failed work and records arriving during application; clear captured
+versions or list prefixes, never the whole store. No next means unchanged, not a
+reset. Maps, ordered queues and latest-value slots retain their distinct storage
+semantics without introducing separate consumption protocols. Initial construction
+seeds current explicitly. Current is the Entry/presentation data bound to components;
+transform reads those existing values and admitted next, then a single commit updates
+the bindings. Do not copy that presentation into a host or TransformContext current
+container. Display-level unread/history evidence and inputs for initial/new Entries
+remain necessary and must have explicit ownership, not DOM-derived fallbacks.
+Change sources register their respective next dicts with the transform owner;
+there is no unified next parameter object. Traversal consults only records admitted
+for this round. Capture record identities/versions to preserve arrivals during
+application without copying all changes into another aggregate. Registered processors
+must not initiate independent scans or renders. Registration remains to be implemented
+with producers and consumers; never preapply changes into component-bound data.
+The speculative `splitRenderId` and its context wrapper are removed. Compute each
+round's trim boundaries and positioning anchor separately; do not assume either
+implies a left/right traversal split.
+
+Chatbox forwards own-avatar preference changes into a latest-value pending variable
+through `enqueueChange`. Capture and consume its version with ordinary changes in
+one transform/render, preserving newer arrivals. Seed the initial preference during
+construction. Components render transform results rather than independently observing
+this preference; never close or recreate Workspace to apply it.
+
+Before transforming, applied `noNewer` plus actual geometric bottom selects the
+last Entry as the relative anchor. Capture its bottom relative to the viewport bottom
+and restore that offset after render, resolving replacements during transform. Any
+Entry kind qualifies. Queued seq facts and follow policy do not replace these two
+conditions. Otherwise retain the normal relative-anchor rule.
+Keep ordinary changes separate from the auxiliary map. Top spinner, bottom spinner
+and ActivityEntry changes share one map with distinct admission keys and Entry UUID
+matching; spinner direction selects the corresponding key. New-message seq/author facts use an ordered array, while
+padding uses an independent ordered list of signed top/bottom pixel deltas. Do not
+combine all groups into a single queue or expose an allowScroll flag: admission
+follows change type/state. Ordinary changes wait during scroll animation;
 eligible edge and composer geometry changes can be consumed without restarting it.
-Directional edge changes trim only the opposite side before applying their changes,
-protecting visible content and the anchor. Composer reserve is not a message Entry;
-render it only with mounted messages, using the latest height even when its change
-arrived while initial loading was pending.
+Top/bottom scroll events check the auxiliary map for the corresponding spinner
+change. The dedicated directional transform consumes only that key, not ActivityEntry
+or the other spinner. Before transforming, compute the opposite-side trim boundary
+from mounted DOM without mutating Entries or DOM. Apply the retained range, repair
+the opposite edge spinner and apply the selected change in one transform and one render.
+
+`enqueueChange` never executes changes immediately. Spinner arrivals only update
+the auxiliary map and do not schedule the ordinary delayed check.
+Only scroll's special directional check triggers the spinner transform, independently
+of padding/trim timers. The ordinary change check does not consume spinner changes.
+
+Entry height-changing operations call `markTrimNeeded()`, including gap updates,
+revoke, merge and ActivityEntry changes. Padding, composer/keyboard/top-bar changes
+and viewport resize are excluded. `markTrimNeeded` internally marks pending
+inspection and coalesces its own 100ms trim check, not a resetting debounce; callers
+never invoke a separate scheduling method. `requestPadding` synchronously accumulates
+and validates pending padding, then internally coalesces its own 100ms padding check.
+Neither method immediately changes the DOM.
+
+Change, padding and trim own separate checks, pending state and timer/microtask
+handles. Do not merge them into a total dirty flag or scheduler. Share the padding
+consumer and render-transaction guard, not scheduling ownership. Same-frame sequential
+checks are valid; no forced frame separation is required. Checks validate lifecycle,
+render readiness, reentry and applicable scrolling conditions. Empty checks return;
+blocked checks retain work for an eligible lifecycle event rather than polling.
+Abort cancels every scheduling handle, and queued callbacks validate binding lifetime.
+No content transaction starts before the preceding render and positioning complete. Ordinary two-sided trim waits while scrolling; retain the request
+and check again on stability. Never append an immediate second trim/render from the
+mount-completion callback or calculate new boundaries from stale geometry.
+Both the scroll-specific check and ordinary `check` consume pending padding,
+independently of whether a spinner or ordinary Entry change is eligible. Apply the
+captured deltas and positioning compensation, then clear only that prefix. Scroll
+may drain padding before the scheduled 100ms check; the later check must not replay
+it or discard unrelated pending trim/change work. Preserve newly arriving deltas.
+Padding-only consumption updates the padding divs and positioning without Entry
+rendering, transform or trim. Preserve pending padding when it cannot yet be applied,
+including during loading.
+Producers reveal overlays first and then report height differences, not absolute
+latest heights or source-specific slots.
+
+The outer content adds only top/bottom avoidance padding around inner content.
+Inner content contains all Entries, including spinner and 3dot. Every Entry has a
+UUID (`renderId`) and may anchor positioning; never replace an auxiliary anchor
+with a real-message anchor. Data updates retain UUIDs; replacement creates new ones.
+Spinner/3dot changes are stored separately by admission key, but consumed by the
+same transform, including 3dot seq/author and avatar decisions. After a completed
+round, unmatched captured records of processed keys are stale. Preserve deferred
+keys and newer reentrant records. Tail spinner and 3dot are mutually exclusive,
+with both absent also valid; the top spinner is independent and spinners occur
+only at window edges. The current Entry union/render consumers still need migration.
+
+Trim measures inner all-Entry content, not outer padding. For each direction, use
+the actual Chatbox viewport height H: trigger beyond 3H and retain complete Entries
+through the first boundary reaching or exceeding 2H. Keep the boundary-crossing
+Entry rather than forcing a strict 2H maximum. In the same traversal repair the
+first/last Entry's padding, spinner and avatar context. Item layout counts upper
+padding; only the final item counts bottom padding. Record whether repositioning
+is needed according to change and element types; do not reposition unconditionally
+or add a second full-list geometry comparison.
 
 Subscribe to conversation latest-seq notifications before initializing the source.
 Chatbox owns the processed boundary and an arrival-ordered buffer of every
@@ -274,20 +476,32 @@ presentation remains independent of history catch-up completion.
 
 ### Go to bottom
 
-If the real latest-end message is mounted, resolve its Entry and use the single
-scroll player. A window's final Entry, spinner or gap alone does not prove that the
-current latest end is mounted. Otherwise the scene queries the latest window using
-its existing source, then builds/positions the result. Do not recreate source or
+Latest navigation first checks unconsumed seq notifications: any pending seqs
+require a direct latest-window reload. Only when none remain does it inspect applied
+latest-end coverage: scroll if mounted, otherwise reload. Entry type alone is not
+coverage evidence. Any Entry UUID, including spinner or ActivityEntry, can anchor
+the single scroll player. Reload consumes only covered facts; preserve notifications
+arriving during the request and reject stale binding/navigation results.
+Otherwise Chatbox queries the latest window using its existing source, then
+builds/positions the result. UI bottom state combines actual bottom geometry with
+applied noNewer evidence; follow-bottom policy is separate. Do not recreate source or
 binding to go to bottom. Query publication still checks binding and request identity.
 
-### Remaining legacy kernel application APIs
+### Direct Chatbox execution
 
-The kernel's no-argument applyChanges/canApplyChanges are still legacy scaffolding.
-Its duplicate pending activity store, sendActivityChange and latest-seq notification
-entry point have been removed; producers use the host change contract. Migrate them together with host check and
-admitted transaction work; do not implement a second pending store or dirty flag
-inside the kernel. Ordinary trim waits for admission, but eligible directional
-spinner/3dot transactions may trim their opposite side during scroll motion.
+`ChatBoxScroller`, `ScrollerResource`, their installation options and abstract
+application APIs have been removed. Entry types remain in
+[`chatbox-entry.contract.ts`](../../web/src/app/lib/chat-box/chatbox-entry.contract.ts);
+raw window results belong to the source contract. There is no `RenderCommit`
+transport between separate layout owners: Chatbox retains per-round geometry,
+traverses, renders and positions directly. These runtime operations remain unfinished.
+
+Change, padding and trim checks own their respective admission rules and consult
+shared transaction state for render readiness and reentry safety. Do not restore
+a total boolean gate, second pending store or duplicate activity reducer.
+Requested ordinary trim checks both ends after scrolling stabilizes.
+The spinner-only directional path precomputes an opposite-side boundary and applies
+it with its content update in one render; ActivityEntry is not part of that path.
 
 ## Clean conversation service migration
 
@@ -308,7 +522,7 @@ are migrated; it is not intended as a permanent compatibility layer.
 
 ## Conversation subscription and blocked state
 
-Seed the scene from an initial conversation snapshot, then consume binding-owned
+Seed the Chatbox from an initial conversation snapshot, then consume binding-owned
 conversation updates, including blocked state, teardown facts and latest-message
 notifications. Establish observation before source initialization so loading cannot
 lose notifications. Each latest seq must be paired with the author of that exact
@@ -323,11 +537,11 @@ when implementing this flow. Do not change history-access semantics incidentally
 Conversation-driven teardown is delivered through the subscription and uses the
 same idempotent host unbind/preDestroy operation as explicit workspace teardown.
 Do not add a second cancellation authority. Binding abort ends the subscription;
-late events from an old subscription cannot affect a rebound scene.
+late events from an old subscription cannot affect a rebound Chatbox.
 
 ## Unread display state
 
-The scene render controller owns one applied `unreadSeq: number | null`, specified
+The Chatbox render controller owns one applied `unreadSeq: number | null`, specified
 by ChatboxDisplayState. This is a state contract only; the legacy Chatbox has not
 instantiated it. Pending unread changes are separate unconsumed commands, not a
 second applied position: undefined means no update, while a change with seq null
@@ -338,7 +552,17 @@ Do not restore unreadDividerReady, applyUnreadDivider or a cached divider Entry.
 Conversation supplies initial/read facts; live read progress does not implicitly
 move this display position. Explicit unread changes can replace it on reopening.
 
-## Local transform context and consumption
+## Component-owned transform and consumption
+
+Transform is a stateful method of the owning component, not an injected pure function.
+It reads registered change dicts and component variables directly. Existing Entries
+are ordinary bound data, not a current wrapper; pending changes are not aggregated
+into a generic next parameter object. Keep traversal-local anchor resolution,
+consumed-record identities and height-change flags in the owning transaction.
+The complete traversal produces an Entry list; an empty list is simply empty, not
+an empty/positioned result union. Publish once after traversal, never render from
+individual three-node steps. Component access does not permit in-place mutation of
+bound presentation before commit or consumption of unadmitted change categories.
 
 Update the middle item using previous/current/next, with nullable neighbours at
 both edges. Preserve one processed predecessor and one-item lookahead during the
@@ -367,7 +591,8 @@ successful application, delete only consumed records and their corresponding
 markers. Preserve newer same-UUID changes arriving during rendering; do not clear
 entire maps. Consume only the processed notification-array prefix. Composer height
 also needs consumption identity so a later update is not cleared accidentally.
-Remaining deferred work keeps dirty and waits for the next normal check opportunity.
+Remaining deferred work retains its category's pending state and waits for the next
+eligible check; do not restore a single total dirty flag or a polling loop.
 
 ## Draft and link-card context restoration
 
@@ -389,8 +614,9 @@ so a missing response ID does not cause duplicate generation submission.
 
 The concrete host change input is recorded in
 [`chatbox-change.contract.ts`](../../web/src/app/components/message-thread/chatbox-change.contract.ts).
-The send-activity helper now targets that payload-bearing host interface; the
-runtime host implementation and old kernel contract still require migration.
+The unused send-activity forwarding helper has been removed. Producers enqueue
+facts directly through that interface; runtime producer wiring and the host's
+stateful traversal still require implementation.
 
 ## Binding identity and callback safety
 
@@ -401,7 +627,7 @@ Before publishing, verify that it is still current and its signal is not aborted
 Checking only panel identity, content identity or threadId is insufficient.
 
 Binding abort is synchronous. Cleanup must release only resources belonging to
-that binding; an old callback must never clear a new scene, activation registration
+that binding; an old callback must never clear a new Chatbox, activation registration
 or composer context. Navigation requests additionally need request identity within
 the current binding. Do not solve this by resetting the global outbox or recreating
 the host on every open.
@@ -413,9 +639,9 @@ the host on every open.
 - `ChatPaneComponent`: replace thread-keyed template host allocation; move sibling
   layering into hosts while retaining workspace outer motion.
 - `ChatboxComponent`: extract viewport/content, source/kernel and synchronous
-  rendering as one conversation-scene boundary, not separate partial adapters.
+  rendering as one conversation-Chatbox boundary, not separate partial adapters.
 - `ChatSurfaceLifecycle`: migrate the legacy thread-specific binding consumers
-  together. Never make threadId optional or invent sentinel values for other scenes.
+  together. Never make threadId optional or invent sentinel values for other Chatboxes.
 - `ChatInputComponent`: consume conversation composer capabilities and active owner;
   do not use enabled state to bind/unbind or duplicate global active state.
 

@@ -1,3 +1,4 @@
+import type { DialogRef } from '../../services/dialog-lifecycle';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -32,7 +33,7 @@ import type {
 } from '../../components/message-thread/chat-surface-lifecycle';
 import { PreventFocusStealDirective } from '../../directives/prevent-focus-steal.directive';
 import { ComposerDraftService } from '../../services/composer-draft.service';
-import { PopupType, type DlgRef } from '../../services/dialog-contracts';
+import { PopupType } from '../../services/dialog-contracts';
 import { DialogService } from '../../services/dialog.service';
 import { KeyboardInsetService } from '../../services/keyboard-inset.service';
 import {
@@ -160,13 +161,17 @@ export class ChatInputComponent implements OnDestroy {
   readonly placeholder = input('');
   /** Browser composer drafts are partitioned by conversation. Omit in the playground. */
   readonly threadId = input<number>();
-  /**
-   * `host` means the chatbox owns the draft. This composer applies `seedDraft` once, then reports
-   * edits through `draftChange` and does not read the draft store again.
-   */
-  readonly draftSource = input<'internal' | 'host'>('internal');
-  readonly seedDraft = input<AccountComposerDraft | null>(null);
-  readonly draftChange = output<AccountComposerDraft>();
+  // TODO: Move this editor's draft lifetime into the independent composer session.
+  // Keep one durable draft owner; do not reintroduce host seed/event mirrors.
+  // TODO: Save through the single composer-session focus-to-blur exit. Switching,
+  // disable and destruction must blur before releasing the old editor/context.
+  // Do not add independent edit/active/destroy save schedulers. A process killed
+  // without a delivered blur cannot be guaranteed to persist its latest edits;
+  // asynchronous unload work is not a durability guarantee.
+  // Serialize writes per account/thread so delayed saves cannot restore a draft after
+  // successful send/clear or overwrite a newer edit. Preserve mention/link-generation
+  // metadata. Native lifecycle adapters report facts; Rust owns persistence policy.
+  // Draft-store observation drives thread preview without workspace draft copies.
   readonly enabled = input(true);
   readonly lifecycle = input<ChatSurfaceLifecycle>();
   /** Read the owning registration directly; binding lifetime never mirrors active. */
@@ -319,10 +324,7 @@ export class ChatInputComponent implements OnDestroy {
     }
     if (!threadId || !editor || this.restoredThreadId === threadId) return;
     this.restoredThreadId = threadId;
-    const draft =
-      this.draftSource() === 'host'
-        ? (this.seedDraft() ?? undefined)
-        : this.composerDrafts.get(threadId);
+    const draft = this.composerDrafts.get(threadId);
     if (!draft) return;
     this.generationTriggered = Boolean(draft.generationTriggered);
     editor.setHtml(draft.html);
@@ -359,7 +361,6 @@ export class ChatInputComponent implements OnDestroy {
   onHtml(h: string): void {
     this.draftRevision++;
     this.draftHtml.set(h);
-    if (this.draftSource() === 'host') this.saveDraft();
   }
 
   /** The editor recognizes native-compatible URL candidates; debounce their presentation here. */
@@ -467,7 +468,7 @@ export class ChatInputComponent implements OnDestroy {
     if (target?.closest('.ci-input')) this.closeGenerationDialog();
   }
 
-  private generationDialog?: DlgRef;
+  private generationDialog?: DialogRef;
 
   private closeGenerationDialog(): void {
     const dialog = this.generationDialog;
@@ -480,7 +481,7 @@ export class ChatInputComponent implements OnDestroy {
     if (!generationId || this.generationDialog || this.pendingAdmission) return;
     const binding = this.boundContext;
     const revision = this.draftRevision;
-    this.generationDialog = this.route.popupDlg(
+    this.generationDialog = this.route.popupLocalDlg(
       PopupType.LINK_CARD_GENERATION,
       {
         generationId,
@@ -515,12 +516,11 @@ export class ChatInputComponent implements OnDestroy {
           content: result.content,
         });
       },
-      { scopeThreadId: this.threadId() },
     );
   }
 
-  /** Commit the open composer's local state when its chat is being left. Keeping this explicit is
-   *  important on desktop, where the A/B chat panes remain mounted after a switch. */
+  /** Save before unbinding or destruction while the editor/context is still available.
+   * Initialization restores once; repeated activation must not overwrite edits. */
   saveDraft(): void {
     const threadId = this.boundContext?.threadId;
     const editor = this.editor();
@@ -537,8 +537,7 @@ export class ChatInputComponent implements OnDestroy {
         this.generationTriggered || Boolean(this.generationId()),
       updatedAt: Date.now(),
     };
-    if (this.draftSource() === 'host') this.draftChange.emit(draft);
-    else this.composerDrafts.save(draft);
+    this.composerDrafts.save(draft);
     const pending = this.pendingAdmission;
     if (
       pending &&
@@ -571,14 +570,7 @@ export class ChatInputComponent implements OnDestroy {
     this.detectedLink.set(null);
     this.generationTriggered = false;
     this.resetGeneration();
-    if (threadId && this.draftSource() === 'host') {
-      this.draftChange.emit({
-        threadId,
-        html: '',
-        plainText: '',
-        updatedAt: Date.now(),
-      });
-    } else if (threadId) this.composerDrafts.clear(threadId);
+    if (threadId) this.composerDrafts.clear(threadId);
   }
 
   /** Open/close the emoji panel. Opening to the Recents tab when there are recents (WhatsApp-style). */
@@ -726,6 +718,9 @@ export class ChatInputComponent implements OnDestroy {
     }
   }
 
+  // Media API redesign is deferred; preserve the existing picker/send contract.
+  // TODO: Audit late/cancelled native selections for staged-resource release while
+  // retaining user-gesture admission and opening binding/session identity checks.
   onAttachClick(): void {
     const binding = this.boundContext;
     if (!binding || binding.signal.aborted) return;
@@ -873,6 +868,8 @@ export class ChatInputComponent implements OnDestroy {
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   });
 
+  // Keep the current recording API and platform presentation intact. Any future
+  // redesign must preserve permission-result cancellation and track/context cleanup.
   private recorder: MediaRecorder | null = null;
   private chunks: Blob[] = [];
   private microphone?: Subscription;
@@ -1181,6 +1178,13 @@ export class ChatInputComponent implements OnDestroy {
 
   /** Release conversation work without destroying the editor infrastructure. */
   unbind(): void {
+    // TODO: Route through composer-session blur before releasing editor/context.
+    // Effective focus combines active thread, host foreground/focus and composer
+    // availability. Never substitute active alone or editor DOM blur. One focus-to-
+    // blur transition saves once; switching/disable/destruction use that same exit.
+    // Remove this transitional save only when that synchronous exit is wired.
+    // Regaining focus must not restore over retained edits. Publish preview refresh
+    // only after durable draft commit, including clear, scoped to account/thread.
     this.saveDraft();
     this.draftRevision++;
     this.pendingAdmission = undefined;

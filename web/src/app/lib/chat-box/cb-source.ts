@@ -1,6 +1,14 @@
 import type { Observable } from 'rxjs';
 import type { MessageInput, ServerGap } from '../../components/message-cards/message-input';
-import type { CbBuildInput } from './chat-box-scroller';
+/** Raw queried window, not an Entry build/render contract.
+ * Source determines the split; newer includes the positioning target.
+ * Empty halves do not prove history ends: directional evidence is explicit. */
+export interface SourceWindowResult {
+  readonly older: readonly MessageInput[];
+  readonly newer: readonly MessageInput[];
+  readonly hasOld: boolean;
+  readonly hasNew: boolean;
+}
 
 export type CbSourceWindowRequest =
   | { kind: 'latest'; count: number }
@@ -42,17 +50,20 @@ export abstract class GapSource {
  * The host provides its one-shot binding instance using this class as the DI key.
  * Binding replacement replaces all child components and aborts the old source.
  * No root provider: binding abort owns cancellation. Latest seq/author notifications
- * belong to the scene, subscribed before source initialization. Source returns raw
+ * belong to Chatbox, subscribed before source initialization. Source returns raw
  * queried bodies/gaps; it is not a live-push cache or notification relay.
  */
 export abstract class CbSource {
-  /** Source returns the actual split; newer includes the positioning target. */
+  /** Source returns the actual split; newer includes the positioning target.
+   * Chatbox supplies the target on every call, including initial/empty windows.
+   * Source does not retain a read-position fallback or infer a target from emptiness. */
   abstract loadWindow(
     request: CbSourceWindowRequest,
     signal: AbortSignal,
-  ): Promise<CbBuildInput>;
+  ): Promise<SourceWindowResult>;
+  /** Older-side end <= 0 returns an empty page with hasMore=false without I/O.
+   * This is explicit hasOld=false boundary evidence, not an empty-page inference. */
   abstract requestOlder(cursorSeq: number, count: number): Observable<MessagePageResult>;
   abstract requestNewer(cursorSeq: number, count: number): Observable<MessagePageResult>;
-  abstract requestMessagesForEmptyWindow(count: number): Observable<MessagePageResult>;
   abstract destroy(): void;
 }

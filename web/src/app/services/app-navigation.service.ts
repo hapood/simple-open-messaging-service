@@ -9,7 +9,13 @@ export enum RoutePage {
   CONFIG,
 }
 
-/** Top-level application routes only. Workspace selections and dialogs never enter Router. */
+/** Transitional Router adapter, not the target application navigation owner.
+ * TODO: Replace with application-owned URL parsing/admission and page mounting.
+ * Initialize the stub at app startup; register/config need a login predecessor,
+ * so the current replace-only implementation does not satisfy the target model.
+ * Page destruction releases its popup contribution automatically; navigation
+ * must coordinate history without separately clearing or decrementing that stack.
+ * Preserve forced-password gates, notifications and terminal environment recreation. */
 @Injectable({ providedIn: 'root' })
 export class AppNavigationService {
   private readonly router = inject(Router);

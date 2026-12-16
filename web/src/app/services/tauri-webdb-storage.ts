@@ -2,8 +2,6 @@ import { DestroyRef, inject } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import type { SessionLifecycleService } from './session-lifecycle.service';
 import { WebdbStorage } from './webdb-storage';
-import type { LocalThreadAttention } from '../../../../shared/thread-attention';
-import type { GroupMetaCommitPatch } from './group-meta-model';
 import { NativeCommitEventsService } from './native-commit-events.service';
 
 /**
@@ -40,74 +38,27 @@ export class TauriWebdbStorage extends WebdbStorage {
       .subscribe((m) => {
         if (this.accountMaintenance || this.currentUserId === null) return;
         if (m.event === 'LOCAL_MESSAGE_DB_COMMITTED') {
-          const data = m.data as
-            | { userId?: number; threadId?: number }
-            | undefined;
-          if (
-            data?.userId === this.currentUserIdAsNumber() &&
-            typeof data?.threadId === 'number'
-          )
-            this.messageDbCommitted.next({
-              userId: data.userId!,
-              threadId: data.threadId,
-            });
+          const data = m.data;
+          if (data.userId === this.currentUserIdAsNumber())
+            this.messageDbCommitted.next(data);
         } else if (m.event === 'LOCAL_THREAD_FEED_COMMITTED') {
-          const data = m.data as
-            | { userId?: number; states?: LocalThreadAttention[] }
-            | undefined;
-          if (
-            data?.userId !== undefined &&
-            Array.isArray(data.states) &&
-            data.userId === this.currentUserIdAsNumber()
-          )
-            this.threadFeedCommitted.next({
-              userId: data.userId,
-              states: data.states,
-            });
+          const data = m.data;
+          if (data.userId === this.currentUserIdAsNumber())
+            this.deliverThreadFeedCompletion(data);
         } else if (m.event === 'LOCAL_STATE_FEED_COMMITTED') {
-          const data = m.data as { userId?: number } | undefined;
-          if (
-            data?.userId !== undefined &&
-            data.userId === this.currentUserIdAsNumber()
-          )
+          const data = m.data;
+          if (data.userId === this.currentUserIdAsNumber())
             this.stateFeedCommitted.next({ userId: data.userId });
         } else if (m.event === 'LOCAL_GROUP_META_COMMITTED') {
-          const data = m.data as
-            | {
-                userId?: number;
-                threadIds?: number[];
-                patches?: GroupMetaCommitPatch[];
-              }
-            | undefined;
-          if (
-            data?.userId !== undefined &&
-            Array.isArray(data.threadIds) &&
-            data.userId === this.currentUserIdAsNumber()
-          )
-            this.groupMetaCommitted.next({
-              userId: data.userId,
-              threadIds: data.threadIds,
-              patches: Array.isArray(data.patches) ? data.patches : [],
-            });
+          const data = m.data;
+          if (data.userId === this.currentUserIdAsNumber())
+            this.groupMetaCommitted.next(data);
         } else if (m.event === 'LOCAL_TOMBSTONE_COMMITTED') {
-          const data = m.data as
-            | {
-                userId?: number;
-                threadId?: number;
-                tombstones?: Array<{
-                  seq: number;
-                  type: 'USER_RETRACTION' | 'MODERATION_REMOVAL';
-                }>;
-              }
-            | undefined;
-          if (
-            data?.userId !== undefined &&
-            data.userId === this.currentUserIdAsNumber() &&
-            typeof data.threadId === 'number'
-          )
+          const data = m.data;
+          if (data.userId === this.currentUserIdAsNumber())
             this.tombstoneCommitted.next({
               threadId: data.threadId,
-              deletions: data.tombstones ?? [],
+              deletions: data.tombstones,
             });
         }
       });

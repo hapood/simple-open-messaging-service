@@ -1,3 +1,4 @@
+import type { DialogRef } from '../../services/dialog-lifecycle';
 import { share } from 'rxjs';
 import type { MessageTombs } from '../message-cards/message-entry.directive';
 import {
@@ -9,13 +10,11 @@ import {
   DestroyRef,
   effect,
   ElementRef,
-  EnvironmentInjector,
   HostListener,
   inject,
   input,
   isDevMode,
   OnDestroy,
-  output,
   signal,
   untracked,
   viewChild,
@@ -39,15 +38,7 @@ import {
   tap,
   type Observable,
 } from 'rxjs';
-import type { AccountComposerDraft } from '../../../../../shared/account-state';
-import type { ThreadAuthor } from '../../../../../shared/thread-author';
 import { KbdOffsetDirective } from '../../directives/kbd-offset.directive';
-import {
-  ChatBoxScroller,
-  type CbScrollInfo,
-  type CbWindowNavigation,
-} from '../../lib/chat-box/chat-box-scroller';
-import { ScrollerResource } from '../../lib/chat-box/scroller-resource';
 import {
   ChatInputComponent,
   type ChatSendIntent,
@@ -63,10 +54,8 @@ import {
   type AvatarProfileRef,
 } from '../../services/avatar-profile-ref';
 import { BrowserSendFiles } from '../../services/browser-send-files.service';
-import { ChatAppearanceService } from '../../services/chat-appearance.service';
 import { ComposerDraftService } from '../../services/composer-draft.service';
 import { ConversationListService } from '../../services/conversation-list.service';
-import { DebugToolsService } from '../../services/debug-tools.service';
 import { LayoutService } from '../../services/layout.service';
 import { LinkCardGenerationService } from '../../services/link-card-generation.service';
 import { MediaTransferService } from '../../services/media-transfer.service';
@@ -87,7 +76,6 @@ import {
 } from '../../services/native-upload.service';
 import { NavStateMachineService } from '../../services/nav-state.service';
 import { assetUrl, isAndroidNative } from '../../services/runtime';
-import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { SessionStateService } from '../../services/session-state.service';
 import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
@@ -104,21 +92,13 @@ import {
   conversationAvatarType,
 } from '../user-avatar/conversation-avatar.util';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
-import type { AvatarDomainSource } from '../user-avatar/model';
 import { UserAvatarType } from '../user-avatar/model';
 import {
   ChatSurfaceLifecycle,
   type ChatSurfaceBinding,
-  type ChatSurfaceState,
+  type ConversationBindingInput,
 } from './chat-surface-lifecycle';
-import type { MessageWindowScenario } from './message-entry';
-import { HttpItemSource } from './http-item-source';
 import { MsgService } from '../../services/message.service';
-import {
-  TailActivityRowComponent,
-  type TailOverlapPeerAvatar,
-} from './tail-activity-row.component';
-import { isTailCueVisible } from './tail-cue-visibility';
 
 import { BusinessCode, translateBizResult } from '../../services/biz-code';
 import { CallEventService } from '../../services/call-event.service';
@@ -132,16 +112,17 @@ import {
 import { AppIconType } from '../icon/model';
 
 import { ALL_MENTION_ID, selfMentionIdentity } from '../../lib/message-entity';
-import { PopupType, type DlgRef } from '../../services/dialog-contracts';
+import { PopupType } from '../../services/dialog-contracts';
 import { DialogService } from '../../services/dialog.service';
 import { currentGroupAnnouncement } from '../../services/group-announcement';
 import type { HistoryAnchor } from '../../services/history-anchor';
+import type { ChatboxWindowTarget } from './chatbox-window-target';
+import type { WindowCompletionCallback } from '../../lib/chat-box/operation-completion';
 import { MemberProfileRepository } from '../../services/member-profile-store.service';
 import { PanelDialogController } from '../../services/panel-dialog.service';
 import type { ChatMember } from '../chat-editor/chat-editor.component';
 import { ChatboxPopupComponent } from '../chatbox-popup/chatbox-popup.component';
 import { GroupAnnouncementComponent } from '../group-announcement/group-announcement.component';
-import { jumpToMessage } from './message-jump';
 import { MessageWindowStatusComponent } from './message-window-status.component';
 import { NativeComposerDraftController } from './native-composer-draft.controller';
 import { ThreadComposerController } from './thread-composer.controller';
@@ -150,27 +131,15 @@ import {
   ThreadPasteQueueController,
   type ThreadPasteItem,
 } from './thread-paste-queue.controller';
-import { isMessageViewportAtBottom } from './message-scroll-state';
 import { ThreadSendRetryController } from './thread-send-retry.controller';
 
 
-/**
- * Message thread container (shared by the desktop chat-pane inline view and the mobile root-popup dialog).
- *
- * Render core: virtual-scroll kernel B (ChatBoxScroller, manual compensation, array index) + HttpItemSource
- * (msgId cursor + HTTP pagination + SSE). Rendering + grouping logic is identical to the playground —
- * createItem calls createMsgCbElement (the real message-cards components); date separators are derived at the
- * render layer; album merging is the kernel's mergeItems hook.
- *
- * Optimistic send (ported from the playground, adapted to HTTP): the ChatInputComponent emits a structured
- * ChatSendIntent; this component builds an optimistic bubble (insertAfter, transient), registers it with the
- * source's pending area, and fires the HTTP send. The SSE echo updates the repository-backed source; its active newer
- * demand then delivers the confirmed real through the same range-loading path as history. On HTTP failure the
- * optimistic is morphed to a failed bubble (reconcilePending) with a retry affordance.
- *
- * zoneless: viewChild is initialized in an effect (ngAfterViewInit is unreliable zoneless — see the
- * zoneless-viewchild-init-effect memory). Switching conversations (same component, input change): tear down
- * the old scroller + source and rebuild.
+/** Conversation Chatbox owned by Workspace.
+ * TODO: Complete direct ownership of the Entry list, registered changes, independent
+ * checks, three-node traversal and one render/position transaction. History source
+ * and relative scroll player are focused capabilities, not a second layout owner.
+ * Durable send execution is independent of this binding; no optimistic message
+ * insertion or source pending area. Abort binding-owned work before chat rebind.
  */
 @Component({
   selector: 'app-chatbox',
@@ -207,21 +176,12 @@ export class ChatboxComponent implements OnDestroy {
       (thread.role === 'OWNER' || thread.role === 'ADMIN')
     );
   });
-  /** The A/B host keeps two threads mounted; only the foreground layer may own the one native composer. */
-  readonly nativeComposerActive = input(false);
   readonly workspaceActive = input.required<() => boolean>();
-  /** The switch cube mounts the front composer and, while a flip is running, the outgoing one. */
-  readonly composerMounted = input(true);
-  readonly draftSource = input<'internal' | 'host'>('internal');
-  readonly seedDraft = input<AccountComposerDraft | null>(null);
-  readonly draftChange = output<AccountComposerDraft>();
+  // TODO: Move embedded composer ownership to workspace without changing existing
+  // platform behavior contracts; no outgoing/incoming cube-face mounting switch.
+  // Composer retains its internal durable draft path until independent session
+  // ownership is wired. No host seed/copy/forwarding protocol remains here.
   private readonly chatInput = viewChild(ChatInputComponent);
-
-  /** Emits the threadId once messages or the retry surface can be presented after `init()` — the A/B buffer host
-   *  awaits this before cross-fading a pane in, so the reveal never races a half-initialized kernel. Carries
-   *  `threadId` (NOT `trd.id` — that's the AccountThreadState row id, a different value) so the host can
-   *  discard stale emits from a superseded reset. Not emitted on teardown. */
-  readonly ready = output<number>();
 
   private readonly viewportRef =
     viewChild<ElementRef<HTMLDivElement>>('viewport');
@@ -229,7 +189,6 @@ export class ChatboxComponent implements OnDestroy {
     viewChild<ElementRef<HTMLDivElement>>('container');
   private readonly contentRef =
     viewChild<ElementRef<HTMLDivElement>>('content');
-  private readonly envInjector = inject(EnvironmentInjector);
   private readonly userService = inject(UserService);
   private readonly sessionState = inject(SessionStateService);
   readonly selfUserId = computed(() => this.sessionState.account()?.userId);
@@ -253,6 +212,10 @@ export class ChatboxComponent implements OnDestroy {
 
   handleBack(): boolean {
     if (this.panelDialogs.handleBack()) return true;
+    if (this.selectionMode()) {
+      this.exitSelectionMode();
+      return true;
+    }
     if (this.nav.searchOpen()) {
       this.nav.closeSearch();
       return true;
@@ -262,13 +225,9 @@ export class ChatboxComponent implements OnDestroy {
   readonly chatboxDialogOpen = computed(
     () => this.panelDialogs.dialogs().length > 0,
   );
-  /** Every routed dialog visually covers the composer. Keep the browser composer mounted and hide only
-   *  its paint so the scroller's measured tail geometry cannot change while a global modal opens. */
-  readonly dialogOpen = computed(() =>
-    this.nav.paneStack().some((pane) => pane.kind === 'dialog'),
-  );
+  /** Global dialogs request avoidance regardless of their content or presentation. */
+  readonly dialogOpen = computed(() => this.nav.paneStack().length > 0);
   private readonly transloco = inject(TranslocoService);
-  private readonly debugTools = inject(DebugToolsService);
   private readonly toast = inject(ToastService);
   private readonly sendOutbox = inject(ThreadSendOutbox);
   private readonly browserSendFiles = inject(BrowserSendFiles);
@@ -364,15 +323,6 @@ export class ChatboxComponent implements OnDestroy {
   // workspace stability. No bounds observers, RAF following or freeze/flush bridge.
   // Exit uses its captured position; native publication belongs to composer entry.
 
-  // TODO: Move viewport/content, source/kernel ownership and render transactions
-  // together into the conversation scene. The fixed-content outer host owns only
-  // activation, binding cancellation and the mounted scene ref. Do not migrate
-  // this host-wide resource container as a reusable kernel/source cache.
-  private readonly scrollerResource = new ScrollerResource();
-  readonly kernel = computed(() => {
-    const resource = this.scrollerResource.context;
-    return resource.phase === 'initialized' ? resource.kernel : null;
-  });
   readonly lifecycle = new ChatSurfaceLifecycle();
   // TODO: Apply explicit query/conversation empty evidence in the scene transaction.
   // Missing initialization or a trimmed window is not an empty conversation.
@@ -397,25 +347,16 @@ export class ChatboxComponent implements OnDestroy {
   private get currentTrdId(): number | null {
     return this.lifecycle.binding?.threadId ?? null;
   }
-  private get kernelReady(): boolean {
-    return this.presentation() === 'history';
-  }
-  // TODO: Pin is active-only. Clear synchronously on deactivation; activation
-  // measures current bottom geometry, never restores the prior binding's pin.
-  // A pinned transform anchors to the last rendered element's position.
-  private readonly pinnedToBottom = signal(false);
+  // Follow-bottom policy belongs to the scroller, not a copied Chatbox signal.
+  // Clear it on focus loss; focus gain evaluates geometry instead of restoring pin.
   // TODO: Conversation binding supplies the frozen unread boundary to transform.
   // No divider-ready flag or imperative divider application path.
   readonly atBottom = signal(true);
-  /** Incoming message signals received while the user is reading history. Cleared only after the viewport
-   *  reaches the visible newest zone, not merely the kernel's much wider newer-prefetch threshold. */
-  /** The frozen unread boundary is above the visible viewport; shown as the upward counterpart to latest. */
-  /** True while the kernel fetches the initial batch on a thread open (or re-init on switch). Used only to
-   *  keep the empty-thread state hidden until init settles; ChatPane owns the switch-loading spinner. */
+  /** Initial window operation state, independent of workspace activation/motion.
+   * Chatbox owns loading presentation; the kernel never fetches history. */
   readonly windowJumpState = signal<'idle' | 'loading' | 'missing' | 'failed'>(
     'idle',
   );
-  private windowJumpOptions?: CbWindowNavigation;
 
   readonly initialLoading = signal(true);
   readonly initialLoadFailed = signal(false);
@@ -456,34 +397,25 @@ export class ChatboxComponent implements OnDestroy {
    *  send returns QUOTA_EXCEEDED; cleared on the next successful send (which implies the breaker was lifted,
    *  e.g. an admin added quota or UTC midnight reset it). */
   readonly sendPaused = signal(false);
-  /** The media viewer must also suppress the native sibling composer, which otherwise sits outside the
-   *  WebView DOM and can remain visible above a CDK overlay. The browser composer uses the same flag. */
-  readonly mediaViewerOpen = computed(() =>
-    this.nav.paneStack().some((pane) => pane.kind === 'gallery'),
-  );
-  /** Native composer is a sibling of the WebView, so CSS stacking cannot place a web overlay above it.
-   *  Treat every chat aside/transient pane as a higher semantic layer and unmount the native surface
-   *  while that layer is active. This covers peer profile/group info as well as dialogs and viewers.
-   *  A FULLSCREEN call overlay (CallOverlayService, body-level) is likewise above the native surface —
-   *  but it is not part of the chat pane stack, so it must be named here explicitly. A minimized call
-   *  (banner) does NOT occlude: the composer stays usable mid-call. */
+  /** Fullscreen calls and the embedded paste surface also request composer avoidance.
+   * A minimized call does not occlude. Avoidance must not unmount or reset the composer.
+   * TODO: Remove the paste flag when file confirmation moves into the internal dialog stack. */
   readonly nativeComposerOccluded = computed(
     () =>
       (this.callEvents.callState().phase !== 'idle' &&
         !this.callPresentation.minimized()) ||
-      this.nav
-        .paneStack()
-        .some(
-          (pane) => pane.kind !== 'dialog' || pane.presentation !== 'chatbox',
-        ) ||
       this.pasteOpen(),
   );
-  /** A higher layer requires the composer to step aside. The browser composer stays mounted under every
-   *  routed dialog; the native composer stays under non-chatbox dialogs via `nativeComposerOccluded`. */
-  readonly composerAvoided = computed(() =>
-    this.nativeComposer.supported
-      ? this.chatboxDialogOpen() || this.nativeComposerOccluded()
-      : this.dialogOpen() || this.nativeComposerOccluded(),
+  /** Transitional aggregate; migrate internal dialogs to Chatbox-owned avoidance.
+   * Chatbox observes its nonempty dialog stack and notifies composer; closing one
+   * of several dialogs does not release avoidance. Release only this owner's request,
+   * never resize/global requests. Avoidance does not dismiss or clear the session.
+   * Workspace target visibility remains independent. Preserve external event hookups. */
+  readonly composerAvoided = computed(
+    () =>
+      this.chatboxDialogOpen() ||
+      this.dialogOpen() ||
+      this.nativeComposerOccluded(),
   );
   /** Hero-card content for the empty-thread placeholder. P2P shows the peer; GROUP shows the group. The name
    *  reuses displayThreadName (alias-aware) and the avatar reuses the same IDB-backed identity the conversation
@@ -525,33 +457,25 @@ export class ChatboxComponent implements OnDestroy {
   constructor() {
     // TODO: Render Entries directly and synchronously acknowledge the host commit.
     // Angular owns child reuse/destruction; no row registry or album deletion callback.
-    // TODO: Retain the actual outgoing Angular scene DOM at the host boundary.
-    // Unbind producers without copying header/composer state; only explicit host
-    // destruction or Angular scene replacement destroys that retained view.
-    // TODO: Route unread display changes through requestChange({ kind: 'unread',
+    // TODO: Retain actual Chatbox DOM when unbound without copying display state.
+    // Explicit destruction or same-type content replacement releases the old view.
+    // TODO: Route unread display changes through enqueueChange({ kind: 'unread',
     // seq }). Retain only this display's position and derive the divider in transform.
-    // Reconnect any conversation-list attention suppression from active/pinned
-    // facts separately; it must not gate divider rendering or use page visibility.
-    // TODO: Feed outbox-backed presentation into requestSendActivityChange.
-    // Three-dot state is independent of Entries and the viewed history position;
-    // do not restore tail caches or refresh the message presentation to update it.
-    const appearance = inject(ChatAppearanceService);
-    effect(() => {
-      appearance.showSelfAvatar();
-      untracked(() => this.scrollerResource.viewportChanged());
-    });
-    this.lifecycle.state$
-      .pipe(takeUntilDestroyed())
-      .subscribe((state) => untracked(() => this.applyLifecycle(state)));
-    effect(() => {
-      this.panelDialogs.threadId = this.threadId();
-    });
-    effect(() => this.synchronizeForeground());
+    // Notification suppression consumes unified focusedThread, not active/pinned
+    // mirrors; it neither controls divider rendering nor acknowledges server reads.
+    // TODO: Feed outbox facts through admitted change keys into the all-Entry
+    // transform. ActivityEntry seq/author/avatar decisions belong in that traversal;
+    // no independent tail cache, auxiliary renderer or requestSendActivityChange API.
+    // TODO: Observe showSelfAvatar in the binding and enqueue avatar-preference.
+    // Store the latest pending value and consume it with other non-loader changes
+    // through the change-owned 100ms check. Transform owns the resulting avatar
+    // presentation; components do not independently subscribe to the preference.
+    // Seed initial presentation without closing/rebinding the workspace.
     effect(() => {
       const thread = this.userMsgTrd();
-      const active = this.nativeComposerActive();
+      const active = this.workspaceActive()();
       const dialogOpen = this.chatboxDialogOpen();
-      if (!active || !thread || !this.workspaceActive()()) {
+      if (!active || !thread) {
         this.openedAnnouncementKey = null;
         return;
       }
@@ -561,7 +485,6 @@ export class ChatboxComponent implements OnDestroy {
           .dialogs()
           .find(
             (dialog) =>
-              dialog.scopeThreadId === thread.threadId &&
               dialog.component === GroupAnnouncementComponent,
           );
         const feedId = displayed?.inputs?.['feedId'];
@@ -589,19 +512,17 @@ export class ChatboxComponent implements OnDestroy {
           originCreatedAt: announcement.originCreatedAt,
         },
         undefined,
-        { scopeThreadId: thread.threadId },
       );
     });
     effect(() => {
       const request = this.transfers.latestRequest();
       if (!request || request.threadId !== this.threadId()) return;
-      // Reading the nonce makes repeated clicks for the same thread distinct. The kernel may still be
-      // initializing after navigation; init's normal bottom positioning handles that cold case.
+      // Repeated clicks are distinct. Wait for Chatbox's applied history state,
+      // not installation of a separate layout owner.
       request.nonce;
-      const resource = this.scrollerResource.context;
-      if (resource.phase === 'initialized' && this.interactionActive()) void resource.kernel.goToLatest();
+      if (this.presentation() === 'history' && this.interactionActive())
+        this.returnToLatest();
     });
-    effect(() => this.synchronizeKernel());
     // TODO: On activation/render/scroll, measure visible seqs immediately and report
     // once through the conversation provider. No read timer or pending cursor cache.
     // TODO: Consume explicit workspace layout/stability events in the scene.
@@ -769,7 +690,7 @@ export class ChatboxComponent implements OnDestroy {
   }
 
   /** Existing Web dialog opened by the native composer's link action. */
-  private composerLinkWebDialog?: DlgRef;
+  private composerLinkWebDialog?: DialogRef;
 
   private openComposerLinkWebDialog(url: string, text: string): void {
     const binding = this.lifecycle.binding;
@@ -810,7 +731,6 @@ export class ChatboxComponent implements OnDestroy {
               void this.admitNativeDraft(result, contextId);
             }
           },
-          { scopeThreadId: binding.threadId },
         );
       },
       () => {
@@ -839,91 +759,32 @@ export class ChatboxComponent implements OnDestroy {
     }
   }
 
-  /** Synchronize input changes without reviving a resident explicitly idled by the host. */
-  private synchronizeKernel(): void {
-    if (this.lifecycle.state().phase === 'destroyed') return;
-    const vp = this.viewportRef();
-    const ct = this.contentRef();
-    const trd = this.userMsgTrd();
-    if (!vp || !ct) return;
-    if (!this.scrollerResource.context.kernel)
-      this.prepareScroller(vp.nativeElement, ct.nativeElement);
-    const binding = this.lifecycle.binding;
-    if (!binding || !trd || binding.threadId !== trd.threadId) return;
-    // TODO: Handle blocked updates through the binding-owned conversation
-    // subscription. Seed blocked from the initial snapshot and treat it as a
-    // high-priority state; preserve the existing blocked presentation and disable
-    // composer without suppressing context attachment or active ownership.
-    // The same subscription delivers teardown facts and exact latest seq/author
-    // pairs. Do not infer the latest author from an independent preview record.
-    // TODO: Subscribe to conversation seq/author facts before source creation.
-    // Submit each notification to scene requestChange and retain its sender;
-    // do not bounce head notifications through source or collapse them to max(seq).
-  }
+  // TODO: Wire binding-owned conversation subscriptions before source creation.
+  // Seed blocked state; updates disable composer without suppressing context or
+  // activation. Preserve teardown facts and exact seq/author associations; enqueue
+  // notifications without routing them through source or collapsing to max(seq).
+  // TODO: On active-owner changes attach composer context/draft without restoring
+  // over edits. Workspace owns hiding; preserve native context identity and geometry
+  // registration. Background pool instances remain bound; no cube transition.
+  // TODO: Stop follow on deactivation or unified focusedThread loss. Focus gain
+  // evaluates applied bottom geometry and policy, never forces a jump. No player/
+  // follow implementation is connected yet; do not add another active-state mirror.
+  // Activation retries eligible work through independent change/padding/trim checks,
+  // preserving their scheduling and admission rules.
 
-  /** Foreground ownership belongs to the shell, not network history readiness. */
-  private synchronizeForeground(): void {
-    const binding = this.lifecycle.binding;
-    const foreground = this.workspaceActive()();
-    if (binding)
-      untracked(() => {
-        // TODO: On active-owner change, attach current context/draft to the
-        // independent composer and capture synchronous initial height. No cube
-        // flip; conversation permissions must not prevent context updates.
-        // Workspace owns hiding; composer owns theme, draft restoration, native
-        // context identity and geometry registration. Do not restore show/update here.
-        // Background pool instances stay bound. Only the active one follows the live tail.
-        const resource = this.scrollerResource.context;
-    if (resource.phase !== 'initialized') return;
-    const scroller = resource.kernel;
-        scroller.setFollowBottom(foreground);
-        scroller.activeChanged();
-      });
-  }
-
-  /** Lifecycle notifications are synchronous; Angular effects only project metadata. */
-  private applyLifecycle(state: ChatSurfaceState): void {
-    if (state.phase === 'bound') {
-      if (this.presentation() !== 'unbound') return;
-      const thread = this.userMsgTrd();
-      if (!thread || thread.threadId !== state.binding.threadId) return;
-      this.presentation.set('loading');
-      if (thread.blocked) this.presentBlockedThread(thread.threadId);
-      else {
-        this.initialLoading.set(true);
-        this.initialLoadFailed.set(false);
-        // The bound shell/composer is ready independently of history setup.
-        // A host may synchronously revoke this binding while promoting it.
-        this.ready.emit(thread.threadId);
-        if (this.lifecycle.binding === state.binding) this.initScroller(thread);
-      }
-      return;
-    }
-    // TODO: Move this resource release to independent composer session disposal.
-    // Until then, release unsent paste previews/native files on binding exit.
-    this.pasteQueue.cancel();
-  }
-
-  private prepareScroller(
-    _viewport: HTMLDivElement,
-    _content: HTMLDivElement,
-  ): void {
-    // TODO: Create one kernel per binding and own the synchronous render commit.
-    // Navigation/query work belongs to the host/source, not a kernel callback.
-    // Preserve geometry notifications for sticky overlays and bottom presentation.
-    // Report fully visible seqs through the conversation provider's read capability;
-    // mention effects belong to mounted message components, not CbItem callbacks.
-    // Reconnect composer geometry and follow-bottom behavior using the new contract.
-    throw new Error('TODO: initialize binding-owned Entry kernel');
-  }
+  // TODO: Initialize binding-owned Entries, registered change dicts and independent
+  // check schedules directly in Chatbox, not through kernel installation. Chatbox
+  // performs traversal, render acknowledgement and positioning; source and relative
+  // player remain focused capabilities. Binding abort cancels schedules/operations.
+  // Report visible seqs through the conversation provider and publish applied bottom
+  // geometry; sticky content uses CSS. Reconnect padding and follow policy here.
 
   /** Binding-scoped input for message/gap/spinner components, never the kernel. */
   readonly messageTombs = signal<Observable<MessageTombs>>(EMPTY);
 
-  private initScroller(trd: ConversationItem): void {
+  private initializeBinding(): void {
     const binding = this.lifecycle.binding;
-    const kernel = this.scrollerResource.context.kernel;
-    if (!binding || !kernel) return;
+    if (!binding || binding.signal.aborted) return;
     const deletions = defer(() => binding.signal.aborted
       ? EMPTY
       : this.database.tombstoneCommitted$.pipe(
@@ -947,105 +808,29 @@ export class ChatboxComponent implements OnDestroy {
     this.messageTombs.set(tombs);
     // TODO: Interaction surfaces consume tombs in their owning components; the
     // host only supplies binding-filtered facts and never centrally clears them.
-    // TODO: Read the frozen entry boundary from the binding conversation provider.
-    // Conversation owns unread state and read reporting; do not query it here.
-    this.openMessageWindow(trd, { kind: 'openConversation' });
+    // TODO: Convert binding.initialReadSeq, captured from tab open/restore input,
+    // to an explicit window target and invoke loadWindow(target, onComplete).
+    // Do not substitute current live read progress.
+    // The callback updates initial loading/failure state only for this binding.
+    throw new Error('TODO: connect explicit initial window target');
   }
 
-  private openMessageWindow(
-    _thread: ConversationItem,
-    _scenario: MessageWindowScenario,
+  private loadWindow(
+    target: ChatboxWindowTarget,
+    onComplete: WindowCompletionCallback,
   ): void {
-    // TODO: Immediately replace the binding-owned window. Obtain conversation
-    // facts through its provider, query source if needed, and synchronously commit.
-    // Actual I/O uses binding cancellation; no navigation-completion Promise or
-    // initialization subscription. Measure/read once after render without caching.
-    throw new Error('TODO: connect immediate binding window replacement');
-  }
-
-  private createBindingSource(
-    _thread: ConversationItem,
-    _binding: ChatSurfaceBinding,
-  ): HttpItemSource {
-    // TODO: Construct the one-shot source with message database capabilities,
-    // outbox and binding signal. Entry-read facts come from conversation provider.
-    // Live notifications update conversation/presentation, not kernel demand.
-    throw new Error('TODO: create binding source without thread adapter');
+    // TODO: Implement this operation with explicit target and required callback.
+    // Binding initialization and unmounted jumps share this operation
+    // on the existing source. Source returns data; Chatbox applies the window,
+    // renders and positions it before settling the required callback exactly once.
+    // Binding abort or supersession cancels; query/application errors report failure.
+    // Validate binding/navigation ownership before publication. Detach operation
+    // ownership before callbacks so reentrant navigation cannot be overwritten.
+    // Measure/report read after render; display-boundary changes are not read acks.
+    throw new Error('TODO: implement Chatbox window loading operation');
   }
 
   private readonly database = inject(WebdbService);
-  private readonly sendingPresentation = inject(SendingTaskPresentation);
-  readonly tailCueVisible = signal(false);
-  private readonly tailCues = new Map<
-    HTMLElement,
-    {
-      sync: (enabled: boolean) => boolean;
-      cue: HTMLElement;
-      contains: (seq: number) => boolean;
-    }
-  >();
-
-
-  private tailPeerAvatar(peer: ThreadAuthor): TailOverlapPeerAvatar {
-    const trd = this.userMsgTrd();
-    const domainSource: AvatarDomainSource =
-      trd?.type === 'GROUP'
-        ? {
-            type: 'profile-namespace',
-            publisherNamespaceId: trd.publisherNamespaceId,
-            profileNamespaceId: peer.namespaceId,
-          }
-        : { type: 'namespace', namespaceId: peer.namespaceId };
-    let profile: AvatarProfileRef | undefined;
-    if (
-      trd?.type === 'P2P' &&
-      trd.account === peer.account &&
-      trd.publisherNamespaceId === peer.namespaceId
-    ) {
-      profile = conversationAvatarProfile(trd);
-    } else if (trd?.type === 'GROUP' && trd.publisherNamespaceId === 0) {
-      const p2p = this.convList
-        .items()
-        .find(
-          (item) =>
-            item.type === 'P2P' &&
-            item.account === peer.account &&
-            item.publisherNamespaceId === peer.namespaceId,
-        );
-      if (p2p) profile = conversationAvatarProfile(p2p);
-    }
-    return {
-      key: `${peer.namespaceId}\0${peer.account}`,
-      account: peer.account,
-      namespaceId: peer.namespaceId,
-      domainSource,
-      profile,
-    };
-  }
-
-  private updateTailCueVisibility(): void {
-    let visible = false;
-    for (const { cue } of this.tailCues.values()) {
-      if (!cue.offsetHeight) continue;
-      const viewport = this.viewportRef()?.nativeElement;
-      if (!viewport) continue;
-      const bounds = viewport.getBoundingClientRect();
-      const rect = cue.getBoundingClientRect();
-      if (
-        isTailCueVisible(
-          rect.top,
-          rect.bottom,
-          bounds.top,
-          bounds.bottom,
-          this.tailCueVisible(),
-        )
-      )
-        visible = true;
-    }
-    this.tailCueVisible.set(
-      visible || Boolean(this.scrollerResource.context.kernel?.isPinnedToBottom()),
-    );
-  }
 
   // TODO: Message components own menu actions, placement and tomb cleanup.
   // Register menu activation with the global exclusive-menu service; root bubbling
@@ -1068,7 +853,9 @@ export class ChatboxComponent implements OnDestroy {
     const conversation = this.userMsgTrd();
     if (conversation?.type === 'P2P') {
       if (!profileRef || conversation.account !== profileRef.account) return;
-      this.route.popupDlg(PopupType.PEER_PROFILE);
+      this.route.popupLocalDlg(PopupType.PEER_PROFILE, {
+        threadId: conversation.threadId,
+      });
       return;
     }
     const session = this.profileSession.capture();
@@ -1126,7 +913,6 @@ export class ChatboxComponent implements OnDestroy {
         },
       },
       undefined,
-      { scopeThreadId: threadId },
     );
   }
 
@@ -1146,28 +932,17 @@ export class ChatboxComponent implements OnDestroy {
 
   // TODO: Pass selection seqs as Angular inputs; never patch mounted row DOM.
 
-  private onScroll(info: CbScrollInfo): void {
-    this.updateTailCueVisibility();
-    this.pinnedToBottom.set(
-      Boolean(this.scrollerResource.context.kernel?.isPinnedToBottom()),
-    );
-    this.atBottom.set(isMessageViewportAtBottom(info));
-    // TODO: Immediately measure/report read through the conversation provider.
-    // TODO: Derive unread-jump visibility from the provider boundary and DOM geometry.
-    // Position changes participate in the host render transaction, never a timer.
-  }
+  // TODO: Publish atBottom directly after scroll, render positioning and padding
+  // application: actual bottom geometry AND applied noNewer. Queued notifications
+  // do not participate. Do not restore a kernel scroll-info callback/snapshot.
+  // Measure/report visible seqs immediately through the conversation provider and
+  // derive unread-jump visibility from its boundary and current DOM geometry.
+  // Account for overscroll and tolerate only numeric rounding, not a proximity zone.
 
   // TODO: Native Entry avatars use CSS sticky within their intended group extent.
   // Preserve self-avatar preference and group head/tail presentation without copied
   // overlay avatars, mounted-geometry scans or source-avatar hiding. Verify sticky
   // containing blocks and integer-pixel top reserve in the shared positioning div.
-
-  scrollToLatest(): void {
-    if (!this.lifecycle.binding) return;
-    const resource = this.scrollerResource.context;
-    if (resource.phase !== 'initialized') return;
-    void resource.kernel.goToLatest();
-  }
 
   scrollToUnread(): void {
     // TODO: Pass the conversation provider's entry target to the window-load path.
@@ -1192,7 +967,6 @@ export class ChatboxComponent implements OnDestroy {
         },
       },
       undefined,
-      { scopeThreadId: threadId },
     );
   }
 
@@ -1529,42 +1303,40 @@ export class ChatboxComponent implements OnDestroy {
     return uuid();
   }
 
-  /** Present the non-kernel blocked state and satisfy ChatPane's ready handshake.
-   *  Keep the pane cold so unblocking the same thread starts a fresh message kernel. */
+  /** Present blocked content independently of workspace activation. */
   private presentBlockedThread(threadId: number): void {
     const binding = this.lifecycle.binding;
     if (!binding || binding.threadId !== threadId) return;
     this.initialLoading.set(false);
     this.initialLoadFailed.set(false);
     this.presentation.set('blocked');
-    this.ready.emit(threadId);
-  }
-
-  private replaceMessageWindow(options: CbWindowNavigation): void {
-    const thread = this.userMsgTrd();
-    if (!thread || !this.lifecycle.binding) return;
-    this.windowJumpOptions = options;
-    if (options.kind === 'message') {
-      this.openMessageWindow(thread, {
-        kind: 'jumpToMessage', messageSeq: options.messageId,
-        anchor: options.anchor, highlight: options.highlight,
-      });
-    } else {
-      this.openMessageWindow(thread, { kind: 'goToLatest' });
-    }
   }
 
   retryWindowJump(): void {
-    if (this.windowJumpOptions)
-      void this.replaceMessageWindow(this.windowJumpOptions);
+    // TODO: Retry only the failed target belonging to the current binding/navigation.
+    // Reuse jumpTo with a new operation, not a cached scroller options object or
+    // the failed operation's callback. Supersession/unbind clears retry ownership.
+    throw new Error('TODO: connect binding-owned navigation retry');
   }
 
   returnToLatest(): void {
-    void this.replaceMessageWindow({ kind: 'latest' });
+    // TODO: First inspect pending unconsumed seq facts. If any exist, reload the
+    // latest window directly. Only with no pending seqs inspect applied latest-end
+    // coverage: mounted means scroll via the single player, otherwise reload.
+    // Reuse the existing source/player; latest is an explicit target, not a fake seq.
+    // Unlike this navigation decision, UI atBottom excludes pending seq facts.
+    // A reload may consume only facts covered by its request/result; retain newer
+    // arrivals and validate binding/navigation identity before applying the window.
+    throw new Error('TODO: connect latest-window navigation');
   }
 
   /** End binding-owned work. Workspace owns exit animation and composer hiding. */
   unbind(): void {
+    // TODO: Freeze outgoing composer presentation without clearing its text.
+    // File-paste resources belong to the internal dialog, not the composer;
+    // rebind/destruction cleans that dialog. Reject late writes by binding identity.
+    // Keep the dialog stack and its presentation. Dialogs use their captured
+    // binding lifetime to stop asynchronous work; unbind does not close windows.
     this.lifecycle.unbind();
   }
 
@@ -1584,21 +1356,38 @@ export class ChatboxComponent implements OnDestroy {
       pending.savedDraft = this.composerDrafts.get(threadId);
   }
 
-  /** Only the host may create a binding; input updates never do so. */
-  bind(): void {
-    if (this.lifecycle.state().phase === 'destroyed') return;
+  /** Workspace supplies the assigned tab input after the Angular view is mounted.
+   * Reopening bound content navigates separately; it does not reset the binding. */
+  bind(input: ConversationBindingInput): void {
+    if (this.lifecycle.state().phase === 'destroyed')
+      throw new Error('Cannot bind a destroyed Chatbox');
     const vp = this.viewportRef()?.nativeElement;
     const ct = this.contentRef()?.nativeElement;
     const trd = this.userMsgTrd();
-    if (!vp || !ct || !trd) return;
+    if (!vp || !ct || !trd)
+      throw new Error('Chatbox binding requires mounted content and conversation data');
+    if (trd.threadId !== input.threadId)
+      throw new Error('Chatbox content does not match binding input');
     const existing = this.lifecycle.binding;
-    if (existing?.threadId === trd.threadId) {
-      this.ready.emit(existing.threadId);
-      return;
-    }
+    if (existing?.threadId === trd.threadId) return;
     this.unbind();
-    if (!this.scrollerResource.context.kernel) this.prepareScroller(vp, ct);
-    this.lifecycle.bind(trd.threadId);
+    // Rebinding replaces the content owner, unlike unbind alone. Close old windows
+    // without business results before admitting the new binding.
+    this.panelDialogs.closeAllDialogs();
+    // Transitional embedded paste ownership; move this release into PasteDlg.
+    this.pasteQueue.cancel();
+    const binding = this.lifecycle.bind(input);
+    if (binding.signal.aborted || this.lifecycle.binding !== binding) return;
+    this.panelDialogs.bind(binding.signal);
+    this.presentation.set('loading');
+    this.initialLoadFailed.set(false);
+    if (trd.blocked) {
+      this.initialLoading.set(false);
+      this.presentBlockedThread(trd.threadId);
+    } else {
+      this.initialLoading.set(true);
+      this.initializeBinding();
+    }
   }
 
   retryInitialLoad(): void {
@@ -1614,74 +1403,46 @@ export class ChatboxComponent implements OnDestroy {
     this.initialLoadFailed.set(false);
     this.initialLoading.set(true);
     this.presentation.set('loading');
-    this.openMessageWindow(thread, { kind: 'openConversation' });
-  }
-
-  /** Whether this pane has a reusable loading, message, retry, or blocked shell for the bound thread. The A/B
-   *  host's fg-resident branch reads this so it only re-inits a genuinely COLD pane (re-open after a close)
-   *  and skips a spurious reset on an already-warm one — which matters because every `promote()` flips
-   *  `fgSlot` and re-triggers the coordinator, so without this guard a warm pane would be reset on every
-   *  switch. A plain method (not a signal): a synchronous snapshot read, intentionally untracked. */
-  isWarm(): boolean {
-    return (
-      this.presentation() !== 'unbound' &&
-      this.lifecycle.binding?.threadId === this.userMsgTrd()?.threadId
-    );
+    // TODO: Retry the captured initial target through loadWindow(target, onComplete).
+    // Do not recompute it from live read progress or reuse a settled callback.
+    throw new Error('TODO: connect explicit initial-window retry target');
   }
 
   // ---------- chat header MORE-menu integration ----------
 
-  /** Window navigation owns loading/missing/error presentation. A false result
-   * can also mean superseded navigation; never turn it into a second toast. */
-  async onSearchJump(id: number): Promise<void> {
-    await this.jumpToMessage(id);
+  /** Chatbox navigation owns loading/missing/error presentation. */
+  onSearchJump(id: number): void {
+    this.jumpTo({ kind: 'local', seq: id });
   }
 
-  /** Host-level navigation controls. These preserve the chatbox abstraction without exposing its scroller. */
-  scrollToTop(): void {
-    if (!this.lifecycle.binding) return;
-    const resource = this.scrollerResource.context;
-    if (resource.phase !== 'initialized') return;
-    resource.kernel.scrollToTop();
-  }
-
-  /** Search, composer and workspace geometry share the kernel viewport path. */
-  viewportChanged(): void {
-    this.scrollerResource.viewportChanged();
-  }
-
-  scrollInfo(): CbScrollInfo | undefined {
-    return this.scrollerResource.context.kernel?.getInfo();
-  }
-
-  async jumpToMessage(id: number): Promise<boolean> {
-    return this.jumpToHistoryAnchor({ kind: 'local', seq: id });
-  }
-
-  // TODO: Make this the scene's shared navigation path. Explicit thread-list reopen
+  // TODO: Make this Chatbox's shared navigation path. Explicit thread-list reopen
   // first submits its display read-position change; ordinary local jumps do not.
   // Check mounted seq against the applied Entry list: admit/render pending changes
   // before scrolling. Otherwise reloadWindow via the existing source/kernel and
   // validate binding + navigation generation before applying the result. Do not use
   // unbind/bind as window navigation or create a separate reopen scheduler.
-  // The legacy local smooth-scroll branch below does not yet implement that flow.
-  jumpToHistoryAnchor(anchor: HistoryAnchor): Promise<boolean> {
-    const binding = this.lifecycle.binding;
-    const scroller = this.scrollerResource.context.kernel;
-    if (!binding || binding.signal.aborted || !scroller) return Promise.resolve(false);
-    if (anchor.kind === 'local')
-      return jumpToMessage(scroller, anchor.seq).then((found) => found !== false);
-    // TODO: Pass the origin target directly to source.loadWindow and use the same
-    // synchronous build/rendered transaction. Never resolve existence/seq first.
-    throw new Error('TODO: wire direct origin-target window loading');
+  // Submit highlighting separately after successful load/scroll completion.
+  // Navigation is not implemented; do not restore the removed smooth-scroll facade.
+  jumpTo(target: HistoryAnchor): void {
+    // TODO: Resolve mounted targets from applied Entries, then scrollToMessage with
+    // a required completion callback. Otherwise call Chatbox loadWindow(target,
+    // onComplete), which owns query/application/render/positioning. Pass origin
+    // targets directly to the source; never query existence/seq as a preflight.
+    throw new Error('TODO: implement Chatbox jumpTo');
   }
 
-  private async jumpToQuoteAnchor(anchor: HistoryAnchor): Promise<void> {
-    await this.jumpToHistoryAnchor(anchor);
+  private jumpToQuoteAnchor(anchor: HistoryAnchor): void {
+    this.jumpTo(anchor);
   }
 
   ngOnDestroy(): void {
-    this.lifecycle.destroy();
+    try {
+      this.lifecycle.destroy();
+    } finally {
+      this.panelDialogs.closeAllDialogs();
+      // Until the file-paste panel is dialog-owned, release its unsubmitted media.
+      this.pasteQueue.cancel();
+    }
   }
 }
 

@@ -161,9 +161,10 @@ export function parseUserIdentityKey(key: string): {
 type ConversationItemBase = {
   /** Avatar profile revision for the peer in P2P or the group itself. */
   profileRev: number;
-  visible?: boolean;
-  /** Account-scoped thread-feed coordinate. Present on every visible list item and authoritative for ordering. */
-  threadFeedId?: number;
+  visible: boolean;
+  /** Account-scoped committed synchronization coordinate, independent of display order. */
+  threadFeedId: number;
+  threadOrderId: number;
   threadId: number;
   /** Immutable namespace owning this thread's publisher coordinate space. */
   publisherNamespaceId: number;

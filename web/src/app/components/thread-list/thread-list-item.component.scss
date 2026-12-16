@@ -2,6 +2,19 @@
   display: block;
   height: 72px;
 }
+.operation-glow {
+  animation: operation-breathe 1200ms ease-in-out infinite alternate;
+}
+@keyframes operation-breathe {
+  from { filter: drop-shadow(0 0 1px currentColor); }
+  to { filter: drop-shadow(0 0 5px currentColor); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .operation-glow {
+    animation: none;
+    filter: drop-shadow(0 0 3px currentColor);
+  }
+}
 .thread-item {
   position: relative;
   width: 100%;

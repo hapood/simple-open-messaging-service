@@ -133,21 +133,10 @@ app-chat-input {
   inset-inline: 0;
   bottom: 0;
   z-index: 4;
-  transform-origin: center bottom;
-  backface-visibility: hidden;
-  // Upward cube. The same property covers hide and a return to the front, so a new target
-  // continues from the current angle.
-  transition: transform var(--im-composer-fade-duration) var(--app-ease-standard);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  app-chat-input {
-    transition: none;
-  }
 }
 
 // Static gray composer silhouette that always sits beneath the real composer (browser or Android native)
-// and has no show/hide animation: the composer flips up to reveal it and flips back down over it. It is
+// and has no show/hide animation. Hiding the real input exposes this placeholder. It is
 // absolutely positioned and never measured, so it cannot affect the composer height contract or the
 // virtual-scroll tail. Its height is the real composer height plus the safe area: the browser composer keeps
 // its measured value while hidden, and native hides keep the last measurement.
@@ -208,19 +197,12 @@ app-chat-input.msg-composer--unbound {
   display: none;
 }
 
-// A stepped-aside or background composer stays mounted at its measured height. Collapsing it would publish
-// a transient zero height and move the virtual-scroll tail. The face turns up around the bottom edge.
+// Hide the real input immediately while preserving its layout measurement.
+// Composer session ownership must govern restoration after avoidance ends.
 app-chat-input.msg-composer--away {
-  transform: rotateX(90deg);
+  visibility: hidden;
   pointer-events: none;
   user-select: none;
-}
-
-/* The switch cube positions the face. The composer fills that face instead of pinning to the thread. */
-app-chat-input.composer-cube-face {
-  position: relative;
-  inset: auto;
-  bottom: auto;
 }
 
 .msg-latest-layer {

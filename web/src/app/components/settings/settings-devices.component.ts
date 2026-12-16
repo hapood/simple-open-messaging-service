@@ -10,12 +10,14 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCardModule } from '@angular/material/card';
-import { MatDialog } from '@angular/material/dialog';
+import { GlobalDialogController } from '../../services/dialog-controller';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatSelectModule } from '@angular/material/select';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import dayjs from 'dayjs';
-import { firstValueFrom, forkJoin } from 'rxjs';
+import { EMPTY, Subject, catchError, defer, firstValueFrom, forkJoin, switchMap } from 'rxjs';
+import { DialogRef } from '../../services/dialog-lifecycle';
+import { abortWork } from '../../services/session/abort-work';
 import {
   AuthService,
   type AutoTerminateDays,
@@ -66,7 +68,7 @@ export class SettingsDevicesComponent implements OnInit {
   private readonly transloco = inject(TranslocoService);
   private readonly language = inject(LanguageService);
   private readonly toastService = inject(ToastService);
-  private readonly dialog = inject(MatDialog);
+  private readonly dialogs = inject(GlobalDialogController);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly AppIconType = AppIconType;
@@ -79,7 +81,42 @@ export class SettingsDevicesComponent implements OnInit {
   readonly autoTerminateOptions: readonly AutoTerminateDays[] = [
     7, 30, 90, 180, 365,
   ];
-  private loadVersion = 0;
+  private readonly dialogRef = inject(DialogRef);
+  private readonly reloads = new Subject<void>();
+
+  constructor() {
+    this.reloads.pipe(
+      switchMap(() => defer(() => {
+        this.loading.set(true);
+        this.loadError.set(false);
+        return forkJoin({
+          sessions: this.auth.getSessions(),
+          settings: this.auth.getSessionSettings(),
+        });
+      }).pipe(
+        catchError(() => {
+          this.loading.set(false);
+          this.loadError.set(true);
+          return EMPTY;
+        }),
+      )),
+      abortWork(this.dialogRef.signal),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
+      next: ({ sessions, settings }) => {
+        this.loading.set(false);
+        if (sessions.code === 0 && settings.code === 0 && settings.data) {
+          this.list.set(sessions.data ?? []);
+          this.autoTerminateDays.set(settings.data.autoTerminateDays);
+        } else {
+          this.loadError.set(true);
+        }
+      },
+      // Parent work invalidation terminates this consumer without displaying a
+      // request failure in a window that remains open with invalidated work.
+      error: () => this.loading.set(false),
+    });
+  }
 
   /** Count of sessions other than the current one — drives the "sign out everywhere else" affordance. */
   readonly othersCount = computed(
@@ -97,40 +134,16 @@ export class SettingsDevicesComponent implements OnInit {
   }
 
   load(): void {
-    const version = ++this.loadVersion;
-    this.loading.set(true);
-    this.loadError.set(false);
-    forkJoin({
-      sessions: this.auth.getSessions(),
-      settings: this.auth.getSessionSettings(),
-    })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: ({ sessions, settings }) => {
-          if (version !== this.loadVersion) return;
-          if (sessions.code === 0 && settings.code === 0 && settings.data) {
-            this.list.set(sessions.data ?? []);
-            this.autoTerminateDays.set(settings.data.autoTerminateDays);
-            this.loading.set(false);
-          } else {
-            this.loading.set(false);
-            this.loadError.set(true);
-          }
-        },
-        error: () => {
-          if (version !== this.loadVersion) return;
-          this.loading.set(false);
-          this.loadError.set(true);
-        },
-      });
+    this.reloads.next();
   }
 
   setAutoTerminateDays(days: AutoTerminateDays): void {
+    if (this.destroyRef.destroyed || this.dialogRef.signal.aborted) return;
     if (this.savingDays() !== null || days === this.autoTerminateDays()) return;
     this.savingDays.set(days);
     this.auth
       .setSessionAutoTerminateDays(days)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(abortWork(this.dialogRef.signal), takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
           this.savingDays.set(null);
@@ -139,7 +152,7 @@ export class SettingsDevicesComponent implements OnInit {
         },
         error: () => {
           this.savingDays.set(null);
-          this.toast('session.autoTerminateSaveFailed');
+          if (!this.dialogRef.signal.aborted) this.toast('session.autoTerminateSaveFailed');
         },
       });
   }
@@ -187,8 +200,9 @@ export class SettingsDevicesComponent implements OnInit {
   }
 
   showDetails(s: SessionInfo): void {
-    this.dialog.open(SessionDetailsDialogComponent, {
-      data: {
+    this.dialogs.openEntry({
+      component: SessionDetailsDialogComponent,
+      inputs: { data: {
         device: this.deviceLabel(s),
         client: this.clientLabel(s.client),
         userAgent: s.userAgent,
@@ -197,11 +211,7 @@ export class SettingsDevicesComponent implements OnInit {
         lastActive: this.fmt(s.lastSeenAt),
         expires: this.expiresLabel(s),
         isCurrent: s.isCurrent,
-      },
-      panelClass: 'session-details-dialog',
-      width: '420px',
-      maxWidth: 'calc(100vw - 32px)',
-      autoFocus: false,
+      } },
     });
   }
 
@@ -218,8 +228,20 @@ export class SettingsDevicesComponent implements OnInit {
         danger: true,
       },
       (result) => {
-        if (result?.action === 'confirm')
-          this.auth.revokeSession(s.id).subscribe({ next: () => this.load() });
+        if (result?.action !== 'confirm') return;
+        if (this.destroyRef.destroyed || this.dialogRef.signal.aborted) return;
+        this.auth.revokeSession(s.id).pipe(
+          abortWork(this.dialogRef.signal),
+          takeUntilDestroyed(this.destroyRef),
+        ).subscribe({
+          next: (response) => {
+            if (response.code === 0) this.load();
+            else this.toast('session.revokeFailed');
+          },
+          error: () => {
+            if (!this.dialogRef.signal.aborted) this.toast('session.revokeFailed');
+          },
+        });
       },
     );
   }
@@ -240,8 +262,18 @@ export class SettingsDevicesComponent implements OnInit {
       },
       (result) => {
         if (result?.action !== 'confirm') return;
-        forkJoin(others.map((o) => this.auth.revokeSession(o.id))).subscribe({
-          next: () => this.load(),
+        if (this.destroyRef.destroyed || this.dialogRef.signal.aborted) return;
+        forkJoin(others.map((o) => this.auth.revokeSession(o.id))).pipe(
+          abortWork(this.dialogRef.signal),
+          takeUntilDestroyed(this.destroyRef),
+        ).subscribe({
+          next: (responses) => {
+            if (responses.some(response => response.code !== 0)) this.toast('session.revokeFailed');
+            this.load();
+          },
+          error: () => {
+            if (!this.dialogRef.signal.aborted) this.toast('session.revokeFailed');
+          },
         });
       },
     );
@@ -253,7 +285,9 @@ export class SettingsDevicesComponent implements OnInit {
    *  session. isAndroidNative() gates the whole flow; the scanner (plugin + Angular overlay UI) is
    *  lazy-loaded by QrScannerService so the browser/desktop bundle never loads it. */
   async linkDevice(): Promise<void> {
-    if (!isAndroidNative()) return;
+    if (!isAndroidNative() || this.destroyRef.destroyed || this.dialogRef.signal.aborted) return;
+    // TODO: Replace the shared scanner Promise with the native scanner capability's
+    // consumer lifetime. Dropping this result does not release its camera resources.
     // The scanner overlay resolves with the decoded QR content, or `null` on a benign cancel (Cancel /
     // hardware back / Esc — kept silent). It rejects only on a real failure: camera permission denied, the
     // ML Kit recognition model failing to load (no Google Play Services), a capability rejection, or the
@@ -263,14 +297,26 @@ export class SettingsDevicesComponent implements OnInit {
     try {
       content = await this.qrScanner.open();
     } catch (err) {
+      if (this.destroyRef.destroyed || this.dialogRef.signal.aborted) return;
       console.error('[linkDevice] barcode scan failed:', err);
       this.toast('session.linkDeviceFailed');
       return;
     }
-    if (!content) return; // cancelled — silent
+    if (!content || this.destroyRef.destroyed || this.dialogRef.signal.aborted) return;
     // Step 1 — mark scanned so the desktop flips to "confirm on your phone".
-    const scanRes = await firstValueFrom(this.auth.qrScan(content));
-    if (scanRes.code !== 0) {
+    let scanCode: number;
+    try {
+      const scanRes = await firstValueFrom(this.auth.qrScan(content).pipe(
+        abortWork(this.dialogRef.signal),
+        takeUntilDestroyed(this.destroyRef),
+      ));
+      scanCode = scanRes.code;
+    } catch {
+      if (!this.destroyRef.destroyed && !this.dialogRef.signal.aborted) this.toast('session.linkDeviceFailed');
+      return;
+    }
+    if (this.destroyRef.destroyed || this.dialogRef.signal.aborted) return;
+    if (scanCode !== 0) {
       this.toast('session.linkDeviceFailed');
       return;
     }
@@ -285,14 +331,20 @@ export class SettingsDevicesComponent implements OnInit {
       },
       (result) => {
         if (result?.action !== 'confirm') return;
-        this.auth.qrConfirm(content).subscribe({
+        if (this.destroyRef.destroyed || this.dialogRef.signal.aborted) return;
+        this.auth.qrConfirm(content).pipe(
+          abortWork(this.dialogRef.signal),
+          takeUntilDestroyed(this.destroyRef),
+        ).subscribe({
           next: (res) =>
             this.toast(
               res.code === 0
                 ? 'session.linkDeviceSuccess'
                 : 'session.linkDeviceFailed',
             ),
-          error: () => this.toast('session.linkDeviceFailed'),
+          error: () => {
+            if (!this.dialogRef.signal.aborted) this.toast('session.linkDeviceFailed');
+          },
         });
       },
     );

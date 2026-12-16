@@ -14,6 +14,9 @@ import {
   signal,
   ViewChild,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { DialogRef } from '../../services/dialog-lifecycle';
+import { abortWork } from '../../services/session/abort-work';
 import { FormControl, ReactiveFormsModule, Validators } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
@@ -22,6 +25,7 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { TranslocoModule } from '@jsverse/transloco';
 import {
   catchError,
+  defer,
   EMPTY,
   exhaustMap,
   finalize,
@@ -114,7 +118,7 @@ export function isExplicitHttp(origin: string): boolean {
 /**
  * Shared backend-config surface. First run is mounted by the guarded `/config` startup state as a required,
  * non-dismissible modal over an empty background; an existing configuration opens the same component in
- * the global auth-flow dialog without changing routes. On save it fetches public client config,
+ * a page-owned auth-flow dialog without changing routes. On save it fetches public client config,
  * validates HTTPS certificates, persists the origin, and redirects to login. The SPA is embedded
  * in the installed app package and never downloaded from the server.
  * No `handoff_to_spa` / window swap (one window, one origin).
@@ -123,8 +127,10 @@ export function isExplicitHttp(origin: string): boolean {
  * optional pair confirmation → commit (never cancelled). Rust rejects overlapping
  * login/configuration operations with an error; nothing is queued here.
  *
- * Owns Android Back while active: reconfigure closes the surface; required first-run setup exits the
- * Activity at its root instead of exposing an unusable background.
+ * Interprets configuration-local Back while active. Embedded dismissal belongs
+ * to its opening page; page-root Back delegates to application navigation policy.
+ * TODO: Migrate embedded confirmations and this temporary Back registration to
+ * actual page-owned DialogRefs without replacing the opening page's stack.
  */
 @Component({
   selector: 'app-server-config-page',
@@ -164,7 +170,7 @@ export class ServerConfigPageComponent implements OnInit {
   private readonly dismissVerify = new Subject<void>();
   /** Resolves the advertised-pair confirmation with the user's decision. */
   private readonly pairDecision = new Subject<boolean>();
-  private readonly destroyed = new Subject<void>();
+  private readonly dialogRef = inject(DialogRef, { optional: true });
   readonly saving = signal(false);
   @ViewChild('serverInput') private serverInput?: ElementRef<HTMLInputElement>;
 
@@ -236,13 +242,13 @@ export class ServerConfigPageComponent implements OnInit {
   });
 
   constructor() {
-    this.url.valueChanges.subscribe((v) => {
+    this.url.valueChanges.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((v) => {
       this.origin.set(v);
       this.errorKey.set(null);
       this.errorDetail.set('');
     });
-    // Serialized: a new submit never queues behind an active flow.
-    this.submits
+    // Ignore duplicate submits while a flow is active; do not queue them.
+    const submissions = this.submits
       .pipe(
         exhaustMap((origin) =>
           this.flow(origin).pipe(
@@ -252,11 +258,18 @@ export class ServerConfigPageComponent implements OnInit {
             }),
           ),
         ),
-        takeUntil(this.destroyed),
-      )
-      .subscribe();
+      );
+    // Embedded dialog business cancellation and Angular resource teardown are
+    // distinct. Never maintain a second destroyed flag or completion Subject.
+    const admitted = this.dialogRef
+      ? submissions.pipe(abortWork(this.dialogRef.signal))
+      : submissions;
+    admitted.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+        error: (error) => {
+          if (!this.dialogRef?.signal.aborted) this.fail(error);
+        },
+      });
     this.destroyRef.onDestroy(() => {
-      this.destroyed.next();
       this.unregisterBack?.();
       this.cancelPendingVerification();
     });
@@ -268,9 +281,14 @@ export class ServerConfigPageComponent implements OnInit {
     if (this.dialog()) {
       this.isReconfigure.set(true);
     } else {
-      void tauriInvoke<boolean>('is_origin_configured')
-        .then((configured) => this.isReconfigure.set(configured))
-        .catch(() => {});
+      // Teardown releases this consumer; the current Promise IPC adapter cannot
+      // cancel native execution. TODO: Use the typed configuration query capability.
+      defer(() => tauriInvoke<boolean>('is_origin_configured')).pipe(
+        takeUntilDestroyed(this.destroyRef),
+      ).subscribe({
+        next: configured => this.isReconfigure.set(configured),
+        error: error => this.fail(error),
+      });
     }
     this.installBackHandler();
   }
@@ -282,6 +300,7 @@ export class ServerConfigPageComponent implements OnInit {
    *  the form stays mounted for an edit-and-retry (no reflow). */
   save(event?: Event): void {
     event?.preventDefault();
+    if (this.dialogRef?.signal.aborted) return;
     // A connect flow is in flight OR a modal is up — ignore re-submits (Enter) that would race it.
     if (this.busy() || this.autoFill() || this.confirmHttp()) return;
     if (!this.canSubmit()) {
@@ -321,6 +340,7 @@ export class ServerConfigPageComponent implements OnInit {
   }
 
   private commitSubmit(target: string): void {
+    if (this.dialogRef?.signal.aborted) return;
     this.url.setValue(target);
     this.errorKey.set(null);
     this.errorDetail.set('');
@@ -405,11 +425,13 @@ export class ServerConfigPageComponent implements OnInit {
     if (!this.saving()) this.dismissVerify.next();
   }
 
-  /** Match the shared modal dismissal contract on browser/desktop; Android Back is handled through the
-   *  lifecycle-scoped AppBackDispatcher registration below. */
-  @HostListener('document:keydown.escape', ['$event'])
+  /** Handle only keys bubbling from this surface. A document listener also runs
+   * for inert lower windows and can dismiss configuration beneath another dlg.
+   * System Back is separately dispatched through the owning window/page. */
+  @HostListener('keydown.escape', ['$event'])
   onEscape(event: Event): void {
     if (
+      event.defaultPrevented ||
       this.saving() ||
       (!this.confirmHttp() && !this.autoFill() && !this.dialog())
     )
@@ -463,25 +485,31 @@ export class ServerConfigPageComponent implements OnInit {
     else this.route.redirect(RoutePage.AUTH_LOGIN);
   }
 
-  /** Confirmation closes first; reconfigure returns to login; the required first-run root exits. */
+  /** Confirmation closes first; reconfigure replaces with login; first-run root
+   * delegates to shared platform policy without issuing an application exit. */
   private installBackHandler(): void {
-    this.unregisterBack = this.appBack.register(() => {
-      if (this.saving()) return true;
-      if (this.confirmHttp()) {
-        this.declineHttp();
-        return true;
-      }
-      if (this.autoFill()) {
-        this.declineAutoFill();
-        return true;
-      }
-      if (this.canGoBack()) {
-        this.goBack();
-        return true;
-      }
-      this.cancelPendingVerification();
-      window.SomsBack?.exit();
+    // Embedded forms delegate through their owning DialogRef, not a second
+    // application-global registration behind the page popup stack.
+    if (this.dialog()) return;
+    this.unregisterBack = this.appBack.register(() => this.handleBack());
+  }
+
+  handleBack(): boolean {
+    if (this.saving()) return true;
+    if (this.confirmHttp()) {
+      this.declineHttp();
       return true;
-    });
+    }
+    if (this.autoFill()) {
+      this.declineAutoFill();
+      return true;
+    }
+    if (this.canGoBack()) {
+      this.goBack();
+      return true;
+    }
+    this.cancelPendingVerification();
+    // No local layer consumed Back. Let the shared ingress apply root policy.
+    return false;
   }
 }

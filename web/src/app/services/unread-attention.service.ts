@@ -45,6 +45,9 @@ export class UnreadAttentionService {
   private readonly baseTitle =
     typeof document !== 'undefined' ? document.title : 'SOMS';
   private readonly focused = inject(ForegroundPresentation).focused;
+  // TODO: Consume the shared focused-thread projection once host foreground/focus
+  // facts are unified across web and native. Do not derive a platform-specific
+  // focused thread inside notification consumers.
   private readonly unreadTotal = computed(() =>
     this.convList.items().reduce((sum, item) => sum + Math.max(0, item.unreadCount), 0),
   );
@@ -55,17 +58,13 @@ export class UnreadAttentionService {
   constructor() {
     if (typeof document === 'undefined') return;
     if (isAndroidNative()) {
-      effect(() => {
-        const threadId =
-          this.nav.topSection() === 'chats'
-            ? (this.nav.chatThreadId() ?? -1)
-            : -1;
-        window.SomsFcm!.setActiveThreadId(threadId);
-      });
-      this.lifecycle.invalidated$
-        .pipe(takeUntilDestroyed())
-        .subscribe(() => window.SomsFcm!.setActiveThreadId(-1));
-      this.destroyRef.onDestroy(() => window.SomsFcm?.setActiveThreadId(-1));
+      // TODO: Replace route-selected active-thread publication with the unified
+      // Web focusedThread projection: Rust app-focus facts + active Chatbox identity.
+      // Publish explicit focus loss as well as thread changes through a Rust command.
+      // Rust validates session/generation and cancels stale work before delivery.
+      // Kotlin no longer accepts a separate active-thread setter.
+      // Session notification clearing remains in the native session lifecycle.
+      // New focusedThread publication must own explicit blur/teardown invalidation.
       return;
     }
     if (isTauri()) {
@@ -82,16 +81,16 @@ export class UnreadAttentionService {
       // Closing the app is not logout; retain system notifications and activation receipts.
       this.nativeAdapter?.dispose();
     });
-    effect(() => {
-      const threadId =
-        this.nav.topSection() === 'chats' ? this.nav.chatThreadId() : undefined;
-      const focused = this.focused();
-      if (this.nativeAdapter) {
-        void this.nativeAdapter.presentationChanged();
-      } else if (focused && threadId !== undefined) {
-        void this.browserAdapter?.presentationChanged();
-      }
-    });
+    // TODO: Replace route-derived presentation identity with effective focused
+    // Chatbox thread identity. Active selection alone does not suppress attention;
+    // foreground focus is required, but viewport pinning/atBottom is not. Migrate
+    // adapter presentation context and notification decisions together, including
+    // focus loss. Keep peer-only notification eligibility separate from self-inclusive
+    // thread preview and do not treat suppression as a server read acknowledgement.
+    // TODO: Subscribe to unified focusedThread changes, including loss, and notify
+    // the matching adapter. No route-derived presentation effect remains here.
+    // Native app-focus facts originate in Rust; Web publishes the composed thread
+    // back with session/generation protection. Do not infer it from tab readiness.
     effect(() => {
       const count = this.unreadTotal();
       document.title =
@@ -190,10 +189,9 @@ export class UnreadAttentionService {
   private onSwMessage(event: MessageEvent): void {
     if (event.data?.type === SOMS_NOTIF_MSG.ACTIVE_CHAT_REQUEST) {
       event.ports[0]?.postMessage({
-        threadId:
-          this.focused() && this.nav.topSection() === 'chats'
-            ? this.nav.chatThreadId()
-            : undefined,
+        // TODO: Reply with unified focusedThread once its producer is wired.
+        // No confirmed focus is safer than suppressing from stale route selection.
+        threadId: undefined,
       });
       return;
     }

@@ -1,4 +1,4 @@
-import { HttpClient } from '@angular/common/http';
+import { abortWork } from '../../services/session/abort-work';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -24,7 +24,6 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import {
   catchError,
   finalize,
-  firstValueFrom,
   map,
   of,
   startWith,
@@ -41,11 +40,10 @@ import {
   type AvatarProfileRef,
 } from '../../services/avatar-profile-ref';
 import { translateBizResult } from '../../services/biz-code';
-import { apiPrefix } from '../../services/constants';
 import { ContactCardShareService } from '../../services/contact-card-share.service';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { PopupType } from '../../services/dialog-contracts';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
 import {
   currentGroupAnnouncement,
@@ -59,15 +57,12 @@ import {
 } from '../../services/member-profile-store.service';
 import { ConversationItem } from '../../services/model';
 import { NavStateMachineService } from '../../services/nav-state.service';
-import { PanelDialogController } from '../../services/panel-dialog.service';
 import { namespaceDisplayDomain } from '../../services/profile-namespace-domain';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import { SessionStateService } from '../../services/session-state.service';
 import { ToastService } from '../../services/toast.service';
 import { AppIconType, IconComponent } from '../icon/icon.component';
-import { MsgService } from '../../services/message.service';
 import { PageHeaderComponent } from '../page-header/page-header.component';
-import { ThreadAliasEditorComponent } from '../thread-alias-editor/thread-alias-editor.component';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType } from '../user-avatar/model';
 import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.component';
@@ -100,7 +95,6 @@ type Role = 'OWNER' | 'ADMIN' | 'MEMBER';
     DemandAvatarComponent,
     SnapshotAvatarComponent,
     TranslocoPipe,
-    ThreadAliasEditorComponent,
     PageHeaderComponent,
     VirtualInfiniteListComponent,
   ],
@@ -109,8 +103,7 @@ type Role = 'OWNER' | 'ADMIN' | 'MEMBER';
   styleUrl: './group-info.component.scss',
 })
 export class GroupInfoComponent implements OnInit, OnDestroy {
-  private readonly dialogRef = inject(DIALOG_REF);
-  private readonly dialogOwner = inject(PanelDialogController);
+  private readonly dialogRef = inject(DialogRef);
   requestBack(): void {
     this.dialogRef.close();
   }
@@ -122,16 +115,14 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
   private readonly groupService = inject(GroupService);
   private readonly memberProfiles = inject(MemberProfileRepository);
   private readonly sessionState = inject(SessionStateService);
-  private readonly convList = inject(ConversationListService);
+  private readonly conversations = inject(ConversationService);
   private readonly routeService = inject(DialogService);
-  private readonly http = inject(HttpClient);
   private readonly transloco = inject(TranslocoService);
   private readonly toast = inject(ToastService);
-  private readonly messages = inject(MsgService);
   private readonly contactCardShare = inject(ContactCardShareService);
 
-  /** The open thread id (template-bound for the alias editor). */
-  readonly threadId = () => this.dialogOwner.threadId;
+  /** Business identity captured by the opener, independent of stack ownership. */
+  readonly threadId = input.required<number>();
 
   groupProfileRef(): AvatarProfileRef | undefined {
     const thread = this.userMsgTrd();
@@ -152,7 +143,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
   readonly userMsgTrd = computed<ConversationItem | undefined>(() => {
     const id = this.threadId();
     return id !== undefined
-      ? this.convList.items().find((t) => t.threadId === id)
+      ? this.conversations.items().find((t) => t.threadId === id)
       : undefined;
   });
 
@@ -189,7 +180,6 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
   /** Local cropped-file preview of the staged upload; display only, never persisted. */
   readonly avatarPreviewUrl = signal<string | undefined>(undefined);
   private avatarUpload?: Subscription;
-  private destroyed = false;
 
   nameEditLength(): number {
     return unicodeCodePointLength(this.nameEdit());
@@ -261,7 +251,6 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         originCreatedAt: announcement.originCreatedAt,
       },
       undefined,
-      { scopeThreadId: thread.threadId },
     );
   }
 
@@ -289,7 +278,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     );
   }
 
-  async saveAnnouncement(clear = false): Promise<void> {
+  saveAnnouncement(clear = false): void {
     const threadId = this.threadId();
     const text = clear ? null : this.announcementDraft();
     if (
@@ -302,17 +291,23 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     )
       return;
     this.busy.set(true);
-    try {
-      const response = await firstValueFrom(
-        this.groupService.setAnnouncement(threadId, text),
-      );
-      if (response.code !== 0) throw new Error(response.message);
-      this.announcementEditing.set(false);
-    } catch {
-      this.toast.warn(this.transloco.translate('group.announcementSaveFailed'));
-    } finally {
-      this.busy.set(false);
-    }
+    this.groupService.setAnnouncement(threadId, text).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.busy.set(false)),
+    ).subscribe({
+      next: response => {
+        if (response.code !== 0) {
+          this.toast.warn(this.transloco.translate('group.announcementSaveFailed'));
+          return;
+        }
+        this.announcementEditing.set(false);
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted) {
+          this.toast.warn(this.transloco.translate('group.announcementSaveFailed'));
+        }
+      },
+    });
   }
 
   readonly groupMeta = computed(() => {
@@ -371,7 +366,6 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy() {
-    this.destroyed = true;
     this.rosterRequest++;
     this.rosterSub?.unsubscribe();
     this.clearStagedAvatar();
@@ -380,10 +374,10 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
   private rosterRequest = 0;
   private rosterCursor: string | null = null;
 
-  async loadMembers() {
+  async loadMembers(): Promise<void> {
+    if (this.dialogRef.signal.aborted || this.readOnly()) return;
     const request = ++this.rosterRequest;
     const threadId = this.threadId();
-    if (threadId === undefined || this.readOnly()) return;
     this.roster.set([]);
     this.rosterCursor = null;
     this.rosterHasMore.set(false);
@@ -396,12 +390,12 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         take: 50,
         search: this.memberQuery(),
       });
-      if (request !== this.rosterRequest) return;
+      if (this.dialogRef.signal.aborted || request !== this.rosterRequest) return;
       this.roster.set(page.items);
       this.rosterCursor = page.nextCursor;
       this.rosterHasMore.set(page.nextCursor !== null);
     } catch {
-      if (request === this.rosterRequest) {
+      if (!this.dialogRef.signal.aborted && request === this.rosterRequest) {
         this.rosterError.set(true);
         this.showNetworkError();
       }
@@ -414,7 +408,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     const threadId = this.threadId();
     const current = this.roster();
     if (
-      threadId === undefined ||
+      this.dialogRef.signal.aborted ||
       this.readOnly() ||
       this.loading() ||
       !this.rosterHasMore() ||
@@ -431,12 +425,12 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         take: 50,
         search: this.memberQuery(),
       });
-      if (request !== this.rosterRequest) return;
+      if (this.dialogRef.signal.aborted || request !== this.rosterRequest) return;
       this.roster.update((members) => [...members, ...page.items]);
       this.rosterCursor = page.nextCursor;
       this.rosterHasMore.set(page.nextCursor !== null);
     } catch {
-      if (request === this.rosterRequest) {
+      if (!this.dialogRef.signal.aborted && request === this.rosterRequest) {
         this.rosterError.set(true);
         this.showNetworkError();
       }
@@ -514,13 +508,15 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         namespaceId: m.namespaceId,
         role,
       })
-      .pipe(finalize(() => this.busy.set(false)))
+      .pipe(abortWork(this.dialogRef.signal), finalize(() => this.busy.set(false)))
       .subscribe({
         next: (res) => {
           if (res.code !== 0) return this.showBusinessError(res);
           this.loadMembers();
         },
-        error: () => this.showNetworkError(),
+        error: () => {
+          if (!this.dialogRef.signal.aborted) this.showNetworkError();
+        },
       });
   }
 
@@ -568,13 +564,15 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         account: m.account,
         namespaceId: m.namespaceId,
       })
-      .pipe(finalize(() => this.busy.set(false)))
+      .pipe(abortWork(this.dialogRef.signal), finalize(() => this.busy.set(false)))
       .subscribe({
         next: (res) => {
           if (res.code !== 0) return this.showBusinessError(res);
           this.loadMembers();
         },
-        error: () => this.showNetworkError(),
+        error: () => {
+          if (!this.dialogRef.signal.aborted) this.showNetworkError();
+        },
       });
   }
 
@@ -588,13 +586,15 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         account: m.account,
         namespaceId: m.namespaceId,
       })
-      .pipe(finalize(() => this.busy.set(false)))
+      .pipe(abortWork(this.dialogRef.signal), finalize(() => this.busy.set(false)))
       .subscribe({
         next: (res) => {
           if (res.code !== 0) return this.showBusinessError(res);
           this.loadMembers();
         },
-        error: () => this.showNetworkError(),
+        error: () => {
+          if (!this.dialogRef.signal.aborted) this.showNetworkError();
+        },
       });
   }
 
@@ -633,22 +633,23 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     );
   }
 
-  private async leave() {
+  private leave(): void {
     const id = this.groupId();
     if (id === undefined || !this.canLeave() || this.busy()) return;
     this.busy.set(true);
-    try {
-      const res = await firstValueFrom(
-        this.groupService.leaveGroup({ groupId: id }),
-      );
-      if (res.code !== 0) return this.showBusinessError(res);
-      // TODO: Apply relationship state only from committed server facts.
-      this.dialogRef.close();
-    } catch {
-      this.showNetworkError();
-    } finally {
-      this.busy.set(false);
-    }
+    this.groupService.leaveGroup({ groupId: id }).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.busy.set(false)),
+    ).subscribe({
+      next: res => {
+        if (res.code !== 0) return this.showBusinessError(res);
+        // Relationship state comes only from committed server facts.
+        this.dialogRef.close();
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted) this.showNetworkError();
+      },
+    });
   }
 
   confirmDissolveAction() {
@@ -669,49 +670,53 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     );
   }
 
-  private async dissolve() {
+  private dissolve(): void {
     const id = this.groupId();
     if (id === undefined || !this.isOwner() || this.readOnly() || this.busy())
       return;
     this.busy.set(true);
-    try {
-      const res = await firstValueFrom(
-        this.groupService.dissolveGroup({ groupId: id }),
-      );
-      if (res.code !== 0) return this.showBusinessError(res);
-      this.dialogRef.close();
-      // TODO: Await conversation facts from task completion through the normal
-      // feed. PENDING acknowledges admission, not completed dissolution.
-    } catch {
-      this.showNetworkError();
-    } finally {
-      this.busy.set(false);
-    }
+    this.groupService.dissolveGroup({ groupId: id }).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.busy.set(false)),
+    ).subscribe({
+      next: res => {
+        if (res.code !== 0) return this.showBusinessError(res);
+        this.dialogRef.close();
+        // PENDING acknowledges admission, not completed dissolution. Committed
+        // conversation facts arrive through the normal feed.
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted) this.showNetworkError();
+      },
+    });
   }
 
   setBlocked(blocked: boolean): void {
-    const trd = this.userMsgTrd();
-    if (!trd || this.blockedSaving()) return;
+    if (this.dialogRef.signal.aborted || this.blockedSaving()) return;
     this.blockedSaving.set(true);
-    this.messages
-      .setBlocked({ threadId: trd.threadId, blocked })
-      .pipe(finalize(() => this.blockedSaving.set(false)))
-      .subscribe({
-        next: (res) => {
-          if (res.code !== 0) {
-            return this.showBusinessError(res);
-          }
-          // TODO: Consume the confirmed blocked fact through ConversationService.
-        },
-        error: () => {
-          this.showNetworkError();
-        },
-      });
+    this.conversations.setBlocked({ threadId: this.threadId(), blocked }).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.blockedSaving.set(false)),
+    ).subscribe({
+      next: (res) => {
+        if (!this.dialogRef.signal.aborted && res.code !== 0) this.showBusinessError(res);
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted) this.showNetworkError();
+      },
+    });
   }
 
   shareGroup(): void {
     const trd = this.userMsgTrd();
-    if (trd) this.contactCardShare.open(trd);
+    if (!trd) return;
+    this.contactCardShare.open(trd, this.routeService).pipe(
+      abortWork(this.dialogRef.signal),
+    ).subscribe({
+      error: () => {
+        if (!this.dialogRef.signal.aborted) this.toast.warn(this.transloco.translate('forward.sendFailed'));
+      },
+    });
   }
 
   openSearch(): void {
@@ -720,41 +725,35 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
   }
 
   setMuted(muted: boolean): void {
-    const trd = this.userMsgTrd();
-    if (!trd || this.mutedSaving()) return;
-    // TODO: Apply confirmed mute state from conversation feed, never local patch.
+    if (this.dialogRef.signal.aborted || this.mutedSaving()) return;
     this.mutedSaving.set(true);
-    this.messages
-      .setMuted({ threadId: trd.threadId, muted })
-      .pipe(finalize(() => this.mutedSaving.set(false)))
-      .subscribe({
-        next: (res) => {
-          if (res.code === 0) return;
-          this.showBusinessError(res);
-        },
-        error: () => {
-          this.showNetworkError();
-        },
-      });
+    this.conversations.setMuted({ threadId: this.threadId(), muted }).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.mutedSaving.set(false)),
+    ).subscribe({
+      next: (res) => {
+        if (!this.dialogRef.signal.aborted && res.code !== 0) this.showBusinessError(res);
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted) this.showNetworkError();
+      },
+    });
   }
 
   setPinned(pinned: boolean): void {
-    const trd = this.userMsgTrd();
-    if (!trd || this.pinnedSaving()) return;
-    // TODO: Render pin state from committed conversation facts, not local timestamps.
+    if (this.dialogRef.signal.aborted || this.pinnedSaving()) return;
     this.pinnedSaving.set(true);
-    this.messages
-      .setPinned({ threadId: trd.threadId, pinned })
-      .pipe(finalize(() => this.pinnedSaving.set(false)))
-      .subscribe({
-        next: (res) => {
-          if (res.code === 0) return;
-          this.showBusinessError(res);
-        },
-        error: () => {
-          this.showNetworkError();
-        },
-      });
+    this.conversations.setPinned({ threadId: this.threadId(), pinned }).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.pinnedSaving.set(false)),
+    ).subscribe({
+      next: (res) => {
+        if (!this.dialogRef.signal.aborted && res.code !== 0) this.showBusinessError(res);
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted) this.showNetworkError();
+      },
+    });
   }
 
   // ── identity editing (admin+) ──
@@ -778,7 +777,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     fileInput.value = '';
     if (!file) return;
     this.routeService.popupDlg(PopupType.AVATAR_EDITOR, { file }, (res) => {
-      if (res?.file && !this.destroyed && this.editing())
+      if (res?.file && !this.dialogRef.signal.aborted && this.editing())
         this.uploadAvatar(res.file);
     });
   }
@@ -788,16 +787,8 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     this.clearStagedAvatar();
     this.busy.set(true);
     this.avatarPreviewUrl.set(URL.createObjectURL(file));
-    // /upload/avatar runs the server-side sharp cover-crop, so it needs only the file (no w/h —
-    // avatars are square). Returns { avatar } (a /uploads/avatars/ url) which we stage on the group.
-    const fd = new FormData();
-    fd.append('file', file);
-    this.avatarUpload = this.http
-      .post<{
-        code: number;
-        data?: { avatar: string };
-      }>(`${apiPrefix()}/upload/avatar`, fd)
-      .pipe(finalize(() => this.busy.set(false)))
+    this.avatarUpload = this.groupService.uploadAvatar(file)
+      .pipe(abortWork(this.dialogRef.signal), finalize(() => this.busy.set(false)))
       .subscribe({
         next: (res) => {
           this.busy.set(false);
@@ -822,44 +813,47 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
     this.pendingAvatar.set(undefined);
   }
 
-  saveEdit() {
-    const id = this.groupId();
-    // Entry-visibility already gates the editor to admins; the server remains
-    // the authority, so a mid-edit demotion surfaces through its business
-    // error instead of a silent client-side refusal.
-    if (id === undefined || this.busy() || !this.editing()) return;
+  saveEdit(): void {
+    // The server remains authoritative if permissions change during editing.
+    if (this.dialogRef.signal.aborted || this.busy() || !this.editing()) return;
     const name = this.nameEdit().trim();
     if (!name) return;
+    const description = this.descEdit();
     const avatar = this.pendingAvatar();
     this.busy.set(true);
-    this.groupService
-      .updateGroup({ groupId: id, name, description: this.descEdit(), avatar })
-      .pipe(finalize(() => this.busy.set(false)))
-      .subscribe({
-        next: (res) => {
-          if (res.code !== 0) return this.showBusinessError(res);
+    this.groupService.updateGroup({
+      groupId: this.threadId(), name, description, avatar,
+    }).pipe(
+      abortWork(this.dialogRef.signal),
+      finalize(() => this.busy.set(false)),
+    ).subscribe({
+      next: res => {
+        if (res.code !== 0) return this.showBusinessError(res);
+        // Do not discard newer edits while this command was in flight.
+        if (this.nameEdit().trim() === name && this.descEdit() === description &&
+            this.pendingAvatar() === avatar) {
           this.editing.set(false);
           this.clearStagedAvatar();
-          // The persisted group name/avatar changed; refresh the shared conversation list so the chat
-          // list + the open chat header re-render with the new identity.
-          this.convList.load();
-          // Update the input's group object in place so this panel flips to the new identity instantly
-          // (inputs are readonly; reflect via the roster reload + the conversation-list refresh above).
-          this.loadMembers();
-        },
-        error: () => this.showNetworkError(),
-      });
+        }
+        // TODO: Consume committed group profile/meta projection rather than
+        // synthesizing facts or refreshing lists after command success.
+      },
+      error: () => {
+        if (!this.dialogRef.signal.aborted) this.showNetworkError();
+      },
+    });
   }
 
   openInvitesAndRequests(): void {
-    this.routeService.popupDlg(PopupType.GROUP_JOIN_REQUESTS, {
-      threadId: this.threadId()!,
+    this.routeService.popupLocalDlg(PopupType.GROUP_JOIN_REQUESTS, {
+      threadId: this.threadId(),
     });
   }
 
   openMemberManager(): void {
     if (this.readOnly()) return;
-    this.routeService.popupDlg(PopupType.GROUP_MEMBERS, {
+    this.routeService.popupLocalDlg(PopupType.GROUP_MEMBERS, {
+      threadId: this.threadId(),
       memberManagerMode: true,
     });
   }

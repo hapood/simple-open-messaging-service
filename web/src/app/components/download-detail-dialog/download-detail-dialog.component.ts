@@ -22,7 +22,7 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { scan } from 'rxjs';
 import { PopupType } from '../../services/dialog-contracts';
-import { DIALOG_REF, DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
 import {
   DownloadService,
@@ -75,7 +75,7 @@ interface ExitingDownloadHold {
   styleUrl: './download-detail-dialog.component.scss',
 })
 export class DownloadDetailDialogComponent implements DialogLifecycle {
-  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void {
     this.dialogRef.close();

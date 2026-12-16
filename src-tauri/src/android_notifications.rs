@@ -106,14 +106,12 @@ fn facts() -> Result<PresentationFacts, String> {
             .call_static_method(class, "notificationFocused", "()Z", &[])
             .and_then(|v| v.z())
             .map_err(|e| e.to_string())?;
-        let thread = env
-            .call_static_method(class, "notificationOpenThread", "()I", &[])
-            .and_then(|v| v.i())
-            .map_err(|e| e.to_string())?;
         Ok(PresentationFacts {
             visible,
             focused,
-            active_thread: (thread > 0).then_some(thread),
+            // TODO: Read the session/revision-validated focusedThread from the
+            // Web-to-Rust bridge, never a Kotlin selection mirror.
+            active_thread: None,
         })
     })
 }

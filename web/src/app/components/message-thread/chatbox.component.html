@@ -5,16 +5,16 @@
     [class.msg-container--has-floating-composer]="
       !!composerBinding() &&
       !nativeComposerOccluded() &&
-      (!nativeComposer.supported || nativeComposerActive())
+      (!nativeComposer.supported || workspaceActive()())
     "
     [class.msg-container--friendship-ended]="friendshipEnded()"
     #container
     appKbdOffset
   >
     <app-message-header
+      [allowSendIndicator]="!atBottom()"
       #msgHeader
       [userMsgTrd]="userMsgTrd()"
-      [tailCueVisible]="tailCueVisible()"
       (searchJump)="onSearchJump($event)"
       (sendingTasksRequested)="openUploadDetails()"
     ></app-message-header>
@@ -34,7 +34,11 @@
            technology to announce historical messages as if they were newly received. -->
       <div class="msg-content" #content role="list">
         <div class="msg-sentinel" #topSentinel></div>
-        <!-- TODO: One @for over Entries, rendering message components directly. -->
+        <!-- TODO: Outer content adds only top/bottom avoidance padding around an inner
+             all-Entry container. One @for tracks renderId for messages, albums, gaps,
+             separators, spinners and 3dot. Tail spinner/3dot are mutually exclusive.
+             Wire spinner results by admission key and request.renderId; never create
+             a second auxiliary renderer. Trim and UUID anchoring use the inner list. -->
       </div>
       @if (showWindowSkeleton()) {
         <app-message-window-status status="skeleton" />
@@ -85,7 +89,7 @@
         <button
           type="button"
           class="msg-latest"
-          (click)="scrollToLatest()"
+          (click)="returnToLatest()"
           [attr.aria-label]="'chat.scrollToLatestAria' | transloco"
         >
           <svg
@@ -168,8 +172,9 @@
         {{ 'chat.quotaPausedBanner' | transloco }}
       </div>
     }
-    <!-- TODO: Workspace owns avoidance placeholder and composer reserve. Do not
-         snapshot composer transforms or retain a second composer in an outgoing scene. -->
+    <!-- TODO: Move placeholder/reserve ownership with the whole composer. Preserve
+         external avoidance/resize hookups; do not snapshot transforms or clone editors.
+         Chatbox requests composer avoidance while its dialog stack is nonempty. -->
     @if (composerBinding() && !selectionMode()) {
       <div
         class="msg-composer-placeholder"
@@ -182,7 +187,10 @@
         </div>
       </div>
     }
-    @if (!nativeComposer.supported && composerMounted()) {
+    <!-- Keep the whole composer on its existing platform surface so all controls
+         move with the keyboard. Do not split native input from Web controls or
+         change recording/upload contracts before their redesign is decided. -->
+    @if (!nativeComposer.supported) {
       <app-chat-input
         [class.msg-composer--unbound]="!composerBinding()"
         [class.msg-composer--away]="selectionMode() || composerAvoided()"
@@ -196,17 +204,17 @@
         [enabled]="!!composerBinding()"
         [attr.inert]="!interactionActive() || !composerBinding() ? '' : null"
         [threadId]="threadId()"
-        [draftSource]="draftSource()"
-        [seedDraft]="seedDraft()"
-        (draftChange)="draftChange.emit($event)"
         (send)="onSendIntent($event)"
       >
         <!-- TODO: Composer owns reference intent and preview. -->
       </app-chat-input>
     }
 
-    <app-chatbox-popup [threadId]="threadId()" />
+    <app-chatbox-popup />
 
+    <!-- TODO: Open this file-only panel through Chatbox dialog management. Move
+         queue ownership and cleanup with it; pure text remains in composer.
+         Reuse internal-dialog composer hiding, not a paste-specific visibility path. -->
     @if (pasteOpen()) {
       <app-paste-panel
         [items]="pasteItems()"

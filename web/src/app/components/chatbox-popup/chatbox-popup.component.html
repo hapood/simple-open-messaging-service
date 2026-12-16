@@ -1,27 +1,10 @@
-@for (dialog of dialogs(); track dialog.id) {
-  <button
-    type="button"
-    class="chatbox-popup__backdrop"
-    [style.z-index]="$index * 2"
-    [inert]="$index !== dialogs().length - 1"
-    (click)="lifecycle.requestBack(dialog.id)"
-    [attr.aria-label]="'common.cancel' | transloco"
-  ></button>
-  <section
-    class="chatbox-popup__surface"
-    [class.chatbox-popup__surface--right]="dialog.presentation === 'right'"
-    role="dialog"
-    [attr.aria-modal]="$index === dialogs().length - 1 ? 'true' : null"
-    [attr.aria-label]="'common.dialog' | transloco"
-    [style.z-index]="$index * 2 + 1"
-    [inert]="$index !== dialogs().length - 1"
-    tabindex="-1"
-    cdkFocusInitial
-    [cdkTrapFocus]="$index === dialogs().length - 1"
-    [cdkTrapFocusAutoCapture]="$index === dialogs().length - 1"
-  >
+@for (dialog of dialogs(); track dialog.ref) {
+  <div class="dialog-layer" [inert]="!$last" [style.z-index]="$index">
     <ng-container
-      [ngComponentOutlet]="dialog.component" [ngComponentOutletInputs]="dialog.inputs" [ngComponentOutletInjector]="dialogInjector(dialog.id)" [dialogRef]="ref(dialog.id)"
+      [ngComponentOutlet]="dialog.component"
+      [ngComponentOutletInputs]="dialog.inputs"
+      [ngComponentOutletInjector]="dialog.ref.injector(parentInjector)"
+      [dialogRef]="dialog.ref"
     />
-  </section>
+  </div>
 }

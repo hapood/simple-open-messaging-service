@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import type { LayoutMode } from '../../services/layout.service';
 
 export interface OverlayFrameClock {
@@ -23,7 +24,8 @@ export class CompactOverlayMotion {
   private progress = 0;
   private frame?: number;
   private generation = 0;
-  private moving = false;
+  private readonly motionActive = signal(false);
+  readonly animating = this.motionActive.asReadonly();
   private frozen = false;
   private disposed = false;
   /** Resting open state to apply if the mode leaves compact before the slide ends. */
@@ -41,7 +43,7 @@ export class CompactOverlayMotion {
     if (this.disposed) return;
     const changedMode = this.mode !== mode;
     this.mode = mode;
-    if (this.moving && !reducedMotion && !changedMode) {
+    if (this.motionActive() && !reducedMotion && !changedMode) {
       this.restOpen = undefined;
       if (open === this.target) {
         this.paint(this.progress, true);
@@ -51,7 +53,7 @@ export class CompactOverlayMotion {
       this.move(open ? 1 : 0);
       return;
     }
-    if (this.moving && changedMode && !reducedMotion) {
+    if (this.motionActive() && changedMode && !reducedMotion) {
       this.release();
       this.restOpen = open;
       return;
@@ -106,7 +108,7 @@ export class CompactOverlayMotion {
     const started = this.clock.now();
     // A reversal travels only the remaining distance, without resetting to an endpoint.
     const duration = (to === 1 ? 300 : 200) * Math.abs(to - from);
-    this.moving = true;
+    this.motionActive.set(true);
     this.hold();
     this.visible(true);
     const tick: FrameRequestCallback = (now) => {
@@ -121,7 +123,7 @@ export class CompactOverlayMotion {
         return;
       }
       this.frame = undefined;
-      this.moving = false;
+      this.motionActive.set(false);
       this.release();
       const restOpen = this.restOpen;
       this.restOpen = undefined;
@@ -143,7 +145,7 @@ export class CompactOverlayMotion {
     this.generation++;
     if (this.frame !== undefined) this.clock.cancel(this.frame);
     this.frame = undefined;
-    this.moving = false;
+    this.motionActive.set(false);
     this.restOpen = undefined;
     this.release();
   }

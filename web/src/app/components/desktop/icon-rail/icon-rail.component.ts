@@ -215,6 +215,6 @@ export class IconRailComponent {
   /** Open Settings as a wide two-column dialog. icon-rail is desktop-only, so this is always the dialog
    *  surface (mobile uses the aside via the nav-drawer entry). */
   settings(): void {
-    this.routeService.openSettingsDialog();
+    this.routeService.openSettings();
   }
 }

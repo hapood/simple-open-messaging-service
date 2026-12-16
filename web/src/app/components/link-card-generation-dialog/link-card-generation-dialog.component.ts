@@ -9,7 +9,7 @@ OnInit,
 signal,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
 import {
 LinkCardGenerationService,
 type LinkCardContent,
@@ -36,7 +36,7 @@ export type LinkCardGenerationDialogResult =
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class LinkCardGenerationDialogComponent implements OnInit, DialogLifecycle {
-  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void { this.dialogRef.close(); }
 

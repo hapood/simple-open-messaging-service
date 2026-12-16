@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy,Component,inject,input } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { DIALOG_REF,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
 
 import { AppIconType,IconComponent } from '../icon/icon.component';
 
@@ -99,7 +99,7 @@ import { AppIconType,IconComponent } from '../icon/icon.component';
   `],
 })
 export class ClientIncompatibleDialogComponent implements DialogLifecycle {
-  private readonly dialogRef = inject(DIALOG_REF);
+  private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void { /* This notice requires explicit acknowledgement. */ }
 

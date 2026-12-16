@@ -36,9 +36,10 @@ export async function syncThreadFeed(
     take: number;
     previewCount: number;
   }) => Promise<unknown>,
+  onCommitted: (feedId: number) => void,
 ): Promise<ThreadFeedSyncResult> {
   return storage.withThreadFeedLock(() =>
-    syncThreadFeedUnlocked(storage, target, request),
+    syncThreadFeedUnlocked(storage, target, request, onCommitted),
   );
 }
 
@@ -46,6 +47,7 @@ async function syncThreadFeedUnlocked(
   storage: ThreadFeedSyncStorage,
   target: number,
   request: Parameters<typeof syncThreadFeed>[2],
+  onCommitted: (feedId: number) => void,
 ): Promise<ThreadFeedSyncResult> {
   const initial = (await storage.readAccountState()).threadFeedCursor ?? 0;
   if (
@@ -109,6 +111,7 @@ async function syncThreadFeedUnlocked(
       ))
         states.set(state.threadId, state);
       cursor = page.scannedThrough;
+      onCommitted(cursor);
       target = Math.max(target, page.threadFeedEndId);
     }
     return { states: [...states.values()], cursor };

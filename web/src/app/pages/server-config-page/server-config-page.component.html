@@ -1,6 +1,8 @@
 <div
   class="cfg-viewport"
   [class.cfg-viewport--dialog]="dialog()"
+  [cdkTrapFocus]="dialog()"
+  [cdkTrapFocusAutoCapture]="dialog()"
   appAuthViewport
 >
   @if (canGoBack()) {

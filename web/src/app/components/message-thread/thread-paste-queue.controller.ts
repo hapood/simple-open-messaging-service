@@ -9,7 +9,13 @@ export type ThreadPasteItem = PastePanelItem &
     | { source: 'native'; selection: NativeUploadSelection }
   );
 
-/** Owns paste deduplication and preview-URL lifetime independently of sending. */
+/** Owns paste deduplication and preview-URL lifetime independently of sending.
+ * TODO: Move this queue into the Chatbox file-paste dialog with its preview and
+ * send actions; no text editor belongs there. Pure text stays in composer.
+ * Dialog destruction and Chatbox rebind release unsubmitted resources through
+ * normal dialog ownership, not Workspace/composer-specific paste cleanup.
+ * take transfers ownership to send admission; dialog cleanup must not discard
+ * resources already transferred to the sending workflow. */
 export class ThreadPasteQueueController {
   constructor(private readonly discardNative: (partId: string) => void) {}
 
@@ -70,10 +76,10 @@ export class ThreadPasteQueueController {
   remove(id: string): void {
     const item = this.items().find((candidate) => candidate.id === id);
     if (!item) return;
-    this.release(item);
     this.items.update((items) =>
       items.filter((candidate) => candidate.id !== id),
     );
+    this.release(item);
   }
 
   take(): ThreadPasteItem[] {
@@ -83,8 +89,10 @@ export class ThreadPasteQueueController {
   }
 
   cancel(): void {
-    for (const item of this.items()) this.release(item);
-    this.items.set([]);
+    // Detach ownership before releasing resources: callbacks may enqueue new items
+    // or reenter cleanup. Neither must release the same batch twice or lose new work.
+    const items = this.take();
+    for (const item of items) this.release(item);
   }
 
   release(item: ThreadPasteItem): void {

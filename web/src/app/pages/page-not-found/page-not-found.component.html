@@ -6,8 +6,7 @@
   [path]="currentPath()"
   [pathLabel]="'notFound.pathLabel' | transloco"
   [primaryLabel]="'notFound.back' | transloco"
-  [secondaryLabel]="'notFound.goBack' | transloco"
-  [showSecondary]="canGoBack()"
   (primaryAction)="goHome()"
-  (secondaryAction)="goBack()"
 />
+
+<app-root-popup />

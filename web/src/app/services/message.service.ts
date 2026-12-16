@@ -2,10 +2,11 @@ import type { SendMessageResponse, StageMediaResponse, SendCompletedResponse } f
 import type { UploadPartResult } from './upload-transport';
 import { WebUploadTransport } from './web-upload-transport';
 import { NativeUploadTransport } from './native-upload-transport.service';
-import { Injectable } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
+import { BusinessHttp } from './business-http';
 import type { StoredNonMediaSendContent } from './send-outbox-storage';
 import { HttpClient, HttpContext } from '@angular/common/http';
-import { defer, firstValueFrom, Observable, switchMap } from 'rxjs';
+import { Observable, switchMap } from 'rxjs';
 import {
   MessageQueryRow,
   StandardResponse,
@@ -17,10 +18,8 @@ import type {
   UploadPartIdentity,
   UploadProgressHandler,
 } from './upload-transport';
-import type { ThreadAliasApplied } from '../../../../shared/thread-attention';
 import {
   SessionLifecycleService,
-  type SessionWorkScope,
 } from './session-lifecycle.service';
 import { REPLAY_SAFE } from '../request-context';
 import type { ForwardWireBundle } from '../components/forward-detail/forward-bundle.model';
@@ -56,11 +55,7 @@ interface MessageTombstoneQueryPage {
 })
 export class MsgService {
   private readonly nativeUpload = new NativeUploadTransport();
-
-  private readonly aliasWrites = new WeakMap<
-    SessionWorkScope,
-    Map<number, Promise<StandardResponse<ThreadAliasApplied>>>
-  >();
+  private readonly businessHttp = inject(BusinessHttp);
 
   constructor(
     private http: HttpClient,
@@ -131,15 +126,17 @@ export class MsgService {
     clientMessageId: string;
   }) {
     const { account, namespaceId, profileRev } = params.target;
-    return this.http.post<StandardResponse<SendMessageResponse>>(
+    // Transitional transport path: native message commands still need their typed
+    // Rust operation. The public method, never its UI caller, owns work binding.
+    return this.businessHttp.withWork(http => http.post<StandardResponse<SendMessageResponse>>(
       `${apiPrefix()}/send-contact-card`,
       {
         threadId: params.threadId,
         target: { account, namespaceId, profileRev },
         clientMessageId: params.clientMessageId,
       },
-      { context: new HttpContext().set(REPLAY_SAFE, true) },
-    );
+      new HttpContext().set(REPLAY_SAFE, true),
+    ));
   }
 
   /**
@@ -154,17 +151,17 @@ export class MsgService {
     mode: 'DIRECT' | 'HISTORY';
     clientMessageId: string;
   }) {
-    return this.http.post<StandardResponse<SendMessageResponse>>(
+    return this.businessHttp.withWork(http => http.post<StandardResponse<SendMessageResponse>>(
       `${apiPrefix()}/send-forward`,
       params,
-      { context: new HttpContext().set(REPLAY_SAFE, true) },
-    );
+      new HttpContext().set(REPLAY_SAFE, true),
+    ));
   }
 
   getForwardBundle(bundleId: string) {
-    return this.http.get<StandardResponse<ForwardWireBundle>>(
+    return this.businessHttp.withWork(http => http.get<StandardResponse<ForwardWireBundle>>(
       `${apiPrefix()}/forward-bundles/${encodeURIComponent(bundleId)}`,
-    );
+    ));
   }
 
   /**
@@ -272,80 +269,20 @@ export class MsgService {
   }
 
   withdrawMessage(params: { threadId: number; seq: number }) {
-    return this.http.post<
+    return this.businessHttp.withWork(http => http.post<
       StandardResponse<{
         deletionSeq: number;
         threadId: number;
         messageSeq: number;
       }>
-    >(`${apiPrefix()}/withdraw-message`, params);
+    >(`${apiPrefix()}/withdraw-message`, params));
   }
 
   reportMessage(params: { threadId: number; seq: number }) {
-    return this.http.post<StandardResponse<Record<string, never>>>(
+    return this.businessHttp.withWork(http => http.post<StandardResponse<Record<string, never>>>(
       `${apiPrefix()}/message-reports`,
       params,
-    );
-  }
-
-  /** Mute / unmute a conversation (suppresses notifications, not delivery). */
-  setMuted(params: { threadId: number; muted: boolean }) {
-    return this.http.post<StandardResponse>(
-      `${apiPrefix()}/thread/set-muted`,
-      params,
-    );
-  }
-
-  /** Block / unblock new-message delivery for a conversation; history is retained. */
-  setBlocked(params: { threadId: number; blocked: boolean }) {
-    return this.http.post<StandardResponse>(
-      `${apiPrefix()}/thread/set-blocked`,
-      params,
-    );
-  }
-
-  /** Pin / unpin a conversation (pinned-first ordering). */
-  setPinned(params: { threadId: number; pinned: boolean }) {
-    return this.http.post<StandardResponse>(
-      `${apiPrefix()}/thread/set-pinned`,
-      params,
-    );
-  }
-
-  /** Set a per-user alias/remark for a conversation — overrides the displayed name for the caller.
-   *  An empty string clears it. */
-  setAlias(params: { threadId: number; alias?: string }) {
-    return defer(() => {
-      const scope = this.lifecycle.capture();
-      const body = { ...params };
-      let writes = this.aliasWrites.get(scope);
-      if (!writes) {
-        writes = new Map();
-        this.aliasWrites.set(scope, writes);
-      }
-      const queue = writes;
-      // Serialize edits only within the captured login scope, even across mounted editors.
-      const previous = queue.get(body.threadId) ?? Promise.resolve();
-      const pending = previous
-        .catch(() => undefined)
-        .then(() => {
-          if (!this.lifecycle.isCurrent(scope))
-            throw new Error('alias edit belongs to an expired session');
-          return firstValueFrom(
-            this.http.post<StandardResponse<ThreadAliasApplied>>(
-              `${apiPrefix()}/thread/set-alias`,
-              body,
-            ),
-          );
-        });
-      queue.set(body.threadId, pending);
-      const release = () => {
-        if (queue.get(body.threadId) === pending) queue.delete(body.threadId);
-        if (queue.size === 0) this.aliasWrites.delete(scope);
-      };
-      void pending.then(release, release);
-      return pending;
-    });
+    ));
   }
 
   /**
@@ -359,9 +296,9 @@ export class MsgService {
     take: number;
     lastSeq?: number;
   }) {
-    return this.http.post<
+    return this.businessHttp.withWork(http => http.post<
       StandardResponse<{ seq: number; createdAt: number }[]>
-    >(`${apiPrefix()}/search-messages`, params);
+    >(`${apiPrefix()}/search-messages`, params));
   }
 
   /** Manually re-run federated media localization for one message. */

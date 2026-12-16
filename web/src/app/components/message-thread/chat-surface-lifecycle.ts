@@ -1,15 +1,18 @@
 import { signal } from '@angular/core';
 import { BehaviorSubject } from 'rxjs';
+import type { WorkspaceTabContent } from '../../services/workspace-tab';
+
+export type ConversationBindingInput = Extract<WorkspaceTabContent, { kind: 'chat' }>;
 
 /** Conversation identity and cancellation shared by one-shot bound capabilities.
  * Each capability owns its subscriptions and releases them on this signal's abort.
  * Foreground changes do not end the binding or control workspace animations. */
-/** TODO: This is the legacy ordinary-conversation binding, not the generic host
- * contract. Move thread identity into conversation-scene configuration and migrate
- * composer/read/send consumers together. Host binding keeps only cancellation;
- * do not replace threadId with an optional field or a sentinel for other scenes. */
+/** Conversation-only binding. Search/forward own their distinct content inputs;
+ * no generic scene layer or optional thread identity belongs here. */
 export interface ChatSurfaceBinding {
   readonly threadId: number;
+  /** Captured on bind; live read acknowledgements never rewrite this value. */
+  readonly initialReadSeq: number | null;
   readonly signal: AbortSignal;
 }
 
@@ -36,11 +39,15 @@ export class ChatSurfaceLifecycle {
     return state.phase === 'bound' ? state.binding : undefined;
   }
 
-  bind(threadId: number): ChatSurfaceBinding {
+  bind(input: ConversationBindingInput): ChatSurfaceBinding {
     if (this.value().phase !== 'unbound')
       throw new Error('chat surface is not unbound');
     this.abort = new AbortController();
-    const binding = { threadId, signal: this.abort.signal };
+    const binding: ChatSurfaceBinding = {
+      threadId: input.threadId,
+      initialReadSeq: input.readSeq,
+      signal: this.abort.signal,
+    };
     this.publish({ phase: 'bound', binding });
     return binding;
   }

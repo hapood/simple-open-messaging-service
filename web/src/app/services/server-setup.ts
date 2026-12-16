@@ -40,7 +40,11 @@ export function checkServerSetup(
 
 /**
  * The commit point. Once Rust admits it, the save runs to success or failure and
- * is never cancelled by this side; dismissal must wait for the returned result.
+ * is never cancelled by this side. UI dismissal can be disabled during save, but
+ * owner destruction still detaches its consumer and does not roll back the commit.
+ * TODO: Publish committed origin state through the native runtime observation path,
+ * independent of this subscription. The tap below is skipped on early teardown;
+ * neither stale renderer state nor a detached JS promise may become the authority.
  */
 export function commitServerSetup(
   id: string,

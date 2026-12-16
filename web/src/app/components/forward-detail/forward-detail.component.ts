@@ -149,7 +149,11 @@ export class ForwardDetailComponent implements OnInit, OnDestroy {
   }
 
   private closeSnapshotWindow(): void {
-    // TODO: Abort the snapshot binding and release its one-shot source/kernel.
+    // TODO: Abort snapshot-owned requests, checks and player operations; release
+    // the one-shot source. No separate kernel installation or teardown facade.
+    // Wire the admitted snapshot lifetime into dialogs.bind(signal). Unbind only
+    // invalidates work; snapshot replacement/destruction closes the internal stack.
+    // Until that lifetime exists, internal opening deliberately rejects admission.
   }
 
   private mount(
@@ -161,7 +165,8 @@ export class ForwardDetailComponent implements OnInit, OnDestroy {
     this.closeSnapshotWindow();
     // TODO: Consume raw manifest messages with bundleId + message.id identity.
     // Do not fabricate numeric seqs, live Messages or a second display-item list.
-    // Snapshot transform owns grouping; commit/render uses the shared kernel.
+    // The forward Chatbox owns snapshot grouping, traversal and render/position
+    // commits directly. Reuse focused geometry/player capabilities, not a kernel.
     // Asset requests must retain closure.accessContext authorization. Resolve
     // quoteTargetId within its bundle; unavailable targets must remain explicit.
     // Nested preview summaries belong to snapshot components, with cycle checks;

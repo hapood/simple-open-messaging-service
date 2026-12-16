@@ -11,6 +11,7 @@ import type {
 export interface LocalThreadState {
   threadId: number;
   threadFeedId: number;
+  threadOrderId: number;
   type: 'P2P' | 'GROUP';
   publisherNamespaceId: number;
   selfMentionNamespaceId: number | null;
@@ -51,6 +52,10 @@ export function threadAttentionFields(state: LocalThreadAttention) {
   return {
     threadId: state.threadId,
     threadFeedId: state.threadFeedId,
+    threadOrderId: state.threadOrderId,
+    muted: state.muted,
+    pinned: state.pinned,
+    pinnedAt: state.pinnedAt,
     type: state.type,
     publisherNamespaceId: state.publisherNamespaceId,
     selfMentionNamespaceId: state.selfMentionNamespaceId,
@@ -78,9 +83,6 @@ export function createLocalThreadState(
     ...threadAttentionFields(state),
     deletedHwm: 0,
     messageHead: null,
-    muted: false,
-    pinned: false,
-    pinnedAt: null,
   };
 }
 
@@ -125,6 +127,7 @@ export function restoreThread(
     selfMentionNamespaceId: row.selfMentionNamespaceId,
     visible: true,
     threadFeedId: row.threadFeedId,
+    threadOrderId: row.threadOrderId,
     role: row.role,
     ...projectThreadPreview(preview),
     messageEndSeq: targets.messageEndSeq,

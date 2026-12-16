@@ -57,18 +57,22 @@
           </button>
         }
       </span>
-      <app-sending-task-indicator
+      <app-text-face
         class="msg-subtitle"
+        [class.empty]="subtitleEmpty()"
         [identity]="presentationIdentity()"
-        [bio]="subtitle()"
-        [suppressed]="tailCueVisible()"
-        [composerActive]="composerEditing()"
-        [messageCount]="taskSummary().messageCount"
-        [failedCount]="taskSummary().failedCount"
-        [unavailable]="taskSummary().unavailable"
-        [uploadCount]="taskSummary().uploadCount"
-        (openPanel)="openSendingTasks()"
-      />
+        [text]="subtitle()"
+        [alternateActive]="showTasks()"
+      >
+        <app-outbox-indicator
+          [active]="showTasks()"
+          [messageCount]="taskSummary().messageCount"
+          [failedCount]="taskSummary().failedCount"
+          [unavailable]="taskSummary().unavailable"
+          [uploadCount]="taskSummary().uploadCount"
+          (openPanel)="openSendingTasks()"
+        />
+      </app-text-face>
     </div>
     <div class="msg-actions">
       @if (canCall()) {

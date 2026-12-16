@@ -7,8 +7,8 @@ import { TranslocoPipe } from '@jsverse/transloco';
 import { map } from 'rxjs';
 import { MessageEntryDirective } from './message-entry.directive';
 import { CbSource } from '../../lib/chat-box/cb-source';
-import { PAGE_SIZE } from '../../lib/chat-box/chat-box-scroller';
-import type { SpinnerData, SpinnerChange } from '../message-thread/chatbox-auxiliary.contract';
+import { PAGE_SIZE, type SpinnerEntry } from '../../lib/chat-box/chatbox-entry.contract';
+import type { SpinnerChange } from '../message-thread/chatbox-auxiliary.contract';
 import { MessageSubscription } from '../../lib/chat-box/message-subscription';
 
 /** One mounted edge subscription. The component owns requests, not the scroll kernel. */
@@ -22,6 +22,7 @@ import { MessageSubscription } from '../../lib/chat-box/message-subscription';
   }],
   styleUrl: './spinner-entry.component.scss',
   host: {
+    '[attr.data-render-id]': 'data().renderId',
     '[attr.data-auxiliary-slot]': 'data().slot',
     '[attr.data-subscription-state]': 'state()',
   },
@@ -36,11 +37,12 @@ import { MessageSubscription } from '../../lib/chat-box/message-subscription';
   `,
 })
 export class SpinnerEntryComponent {
-  readonly data = input.required<SpinnerData>();
+  readonly data = input.required<SpinnerEntry>();
   private readonly source = inject(CbSource);
   private readonly messages = inject(MessageEntryDirective);
   readonly bindingSignal = this.messages.bindingSignal;
-  // TODO: Wire the auxiliary slot output to Chatbox's independent change map.
+  // TODO: Store output under its admission key, then match request.renderId in
+  // the all-Entry transform. Slots describe placement, never Entry identity.
   // Preserve request identity, fixed direction and captured previous-end or next-start
   // boundary. Fixed-direction requests extend continuously from the mounted edge;
   // they do not create the joining gaps used by 3dot catch-up. Page items/hasMore
@@ -59,7 +61,7 @@ export class SpinnerEntryComponent {
   private readonly requestTombs = new Map<number, MessageDeletionType>();
 
   private readonly requestIdentity = computed(() => this.data(), {
-    equal: (a, b) => a.slot === b.slot && a.requestId === b.requestId &&
+    equal: (a, b) => a.renderId === b.renderId && a.slot === b.slot && a.requestId === b.requestId &&
       a.direction === b.direction && a.cursor === b.cursor,
   });
 
@@ -73,11 +75,9 @@ export class SpinnerEntryComponent {
       const consumer = new MessageSubscription<SpinnerChange>(
         'spinner',
         () => {
-          const page = entry.cursor === null
-            ? source.requestMessagesForEmptyWindow(PAGE_SIZE)
-            : entry.direction === 'older'
-              ? source.requestOlder(entry.cursor, PAGE_SIZE)
-              : source.requestNewer(entry.cursor, PAGE_SIZE);
+          const page = entry.direction === 'older'
+            ? source.requestOlder(entry.cursor, PAGE_SIZE)
+            : source.requestNewer(entry.cursor, PAGE_SIZE);
           return page.pipe(map((result): SpinnerChange => {
             if (result.kind === 'error') throw result.error;
             return {

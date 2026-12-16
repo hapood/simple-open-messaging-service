@@ -9,13 +9,14 @@ import {
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { TextMessageItem } from '../chat-item';
 import { MessageEntryDirective } from '../message-entry.directive';
-import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chat-box-scroller';
+import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chatbox-entry.contract';
 import { AvatarComponent } from '../../user-avatar/avatar.component';
 import type { AvatarView } from '../../user-avatar/avatar-view';
 import { messageSenderPresentation } from '../message-sender';
 import { QuoteBlockComponent } from '../quote-block/quote-block.component';
 import { LinkCardService } from '../../../services/link-card.service';
 import { ExternalLinkService } from '../../../services/external-link.service';
+import { DialogService } from '../../../services/dialog.service';
 import type { HistoryAnchor } from '../../../services/history-anchor';
 
 /**
@@ -66,6 +67,7 @@ export class TextRowComponent {
 
   private readonly linkCards = inject(LinkCardService);
   private readonly externalLinks = inject(ExternalLinkService);
+  private readonly dialogs = inject(DialogService);
   readonly senderView = input<AvatarView>();
   readonly data = input.required<TextMessageItem>();
   /** Group head (shows avatar + other party's name) / mid-group. */
@@ -110,6 +112,6 @@ export class TextRowComponent {
     if (this.tombSubscription.bindingSignal().aborted ||
         this.deleted) return;
     const card = this.linkCard();
-    if (card) await this.externalLinks.open(card.url);
+    if (card) await this.externalLinks.open(card.url, this.dialogs);
   }
 }

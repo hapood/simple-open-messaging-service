@@ -63,9 +63,9 @@ import java.io.InterruptedIOException
  *    it straight to the live webview via window.__SOMS_DEEP_LINK__.
  *  - Token bridge: kicks off the Firebase token task in onCreate and exposes the result to JS via the
  *    SomsFcm @JavascriptInterface (added in onWebViewCreate) and the window.__SOMS_FCM_TOKEN__ hook.
- *  - Back button: hardware-back is routed to the web nav state machine (window.__SOMS_BACK__), which peels
- *    one layer (pane → aside → chat → home); a SomsBack @JavascriptInterface lets JS finish the activity
- *    when the nav stack is empty (at home). TauriActivity sets handleBackNavigation=false, so we own back.
+ *  - Back button: system commits enter the renderer through window.__SOMS_BACK__.
+ *    TauriActivity disables automatic WebView history handling. Kotlin does not own the business stack.
+ *    TODO: Shared scheduling and Rust root policy must replace the legacy direct dispatch.
  *  - Safe-area insets: measures the status-bar / gesture-bar insets via WindowInsets and exposes them to
  *    JS as SomsShell.getSafeInsets() (a @JavascriptInterface added in onWebViewCreate). Android WebView
  *    is edge-to-edge but env(safe-area-inset-*) returns 0, so this is the only way the web layer learns
@@ -860,9 +860,9 @@ class MainActivity : TauriActivity() {
         // Expose the Kotlin→JS-callable surface (token read + permission request). Added once here,
         // when the webview is created, rather than repeatedly in onResume.
         webView.addJavascriptInterface(SomsFcmInterface(this), "SomsFcm")
-        // window.SomsBack.exit() — the JS nav state machine calls it to finish the activity when
-        // hardware-back has nothing left to peel (at home).
-        webView.addJavascriptInterface(SomsBackInterface(this), "SomsBack")
+        // TODO: Execute task backgrounding only on an explicit Rust host command.
+        // Root Back must not finish this Activity or use WebView.canGoBack as
+        // business authority. A missing renderer response is not exit permission.
         // window.SomsShell.getSafeInsets() — the web app reads the per-device status-bar inset here (in
         // main.ts, before bootstrap) to set --soms-safe-top for a FOUC-free first paint. Android WebView's
         // env(safe-area-inset-top) is 0, so this @JavascriptInterface is the only source.
@@ -1716,15 +1716,6 @@ class MainActivity : TauriActivity() {
             SomsMessagingService.clearSessionMessageNotifs(a)
         }
 
-        /** UI state only: Rust owns the notification projection and Kotlin owns presentation. */
-        @JavascriptInterface
-        fun setActiveThreadId(threadId: Int) {
-            val a = activityRef.get() ?: return
-            val selected = threadId.takeIf { it > 0 } ?: -1
-            SomsMessagingService.activeThreadId = selected
-            a.runOnUiThread { SomsMessagingService.presentationChanged() }
-        }
-
         /** Push the session token (POST /auth/login, app client) into encrypted storage so the Kotlin-owned
          *  /events stream (RealtimeService) and the background Rust thread-feed fetchers
          *  (FCM / WorkManager) can authenticate while the WebView is suspended. Called from JS on login;
@@ -2013,19 +2004,6 @@ class MainActivity : TauriActivity() {
                 "bridge getFirebaseConfig returned; configured=${config != null}"
             }
             return config
-        }
-    }
-
-    /** JS-callable surface exposed as window.SomsBack. The nav state machine calls exit() (via
-     *  window.SomsBack.exit()) when hardware-back has nothing left to peel — finishing the activity = the
-     *  app exit. @JavascriptInterface methods run on a background JS thread, so finish() hops to the UI thread. */
-    private class SomsBackInterface(activity: MainActivity) {
-        private val activityRef = java.lang.ref.WeakReference(activity)
-
-        @JavascriptInterface
-        fun exit() {
-            val a = activityRef.get() ?: return
-            a.runOnUiThread { a.finish() }
         }
     }
 

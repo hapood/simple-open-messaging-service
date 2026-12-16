@@ -12,7 +12,7 @@ import {
   untracked,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import type { EntryChange, GapEntry } from '../../lib/chat-box/chat-box-scroller';
+import type { EntryChange, GapEntry } from '../../lib/chat-box/chatbox-entry.contract';
 import { GapSource } from '../../lib/chat-box/cb-source';
 import type { MessageInput } from './message-input';
 import { MessageSubscription } from '../../lib/chat-box/message-subscription';
