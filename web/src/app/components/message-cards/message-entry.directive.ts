@@ -22,7 +22,10 @@ export class MessageEntryDirective {
       if (binding.aborted) return;
       const subscription = tombs.pipe(takeUntil(fromEvent(binding, 'abort')))
         .subscribe((seqs) => {
-          if (!binding.aborted) this.tomb.emit(seqs);
+          // A new binding can reuse the same thread id or mounted directive before
+          // effect cleanup runs. Reject its predecessor's emissions immediately.
+          if (!binding.aborted && this.bindingSignal() === binding && this.tombs() === tombs)
+            this.tomb.emit(seqs);
         });
       onCleanup(() => subscription.unsubscribe());
     });

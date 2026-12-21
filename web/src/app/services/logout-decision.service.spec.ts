@@ -2,6 +2,8 @@ import { TestBed } from '@angular/core/testing';
 import { PopupType } from './dialog-contracts';
 import { DialogService } from './dialog.service';
 import { LogoutDecisionService } from './logout-decision.service';
+import { LogoutDecisionDialogService } from './logout-decision-dialog.service';
+import { provideSessionUi } from './session-ui.provider';
 
 describe('LogoutDecisionService', () => {
   let result: (
@@ -17,13 +19,20 @@ describe('LogoutDecisionService', () => {
     });
     TestBed.configureTestingModule({
       providers: [
-        LogoutDecisionService,
+        provideSessionUi(),
         { provide: DialogService, useValue: { popupDlg } },
       ],
     });
   });
 
   afterEach(() => TestBed.resetTestingModule());
+
+  it('aliases the existing contract to one lazily resolved dialog implementation', () => {
+    expect(TestBed.inject(LogoutDecisionService)).toBe(
+      TestBed.inject(LogoutDecisionDialogService),
+    );
+    expect(popupDlg).not.toHaveBeenCalled();
+  });
 
   it('requires an explicit retry and explains an uncertain timeout', async () => {
     const pending = TestBed.inject(LogoutDecisionService).decide({

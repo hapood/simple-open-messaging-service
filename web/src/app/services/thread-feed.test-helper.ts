@@ -38,6 +38,10 @@ export function threadFeedSnapshot(
   return {
     ...threadStructure(threadId, fields),
     threadFeedId: 1,
+    threadOrderId: 1,
+    muted: false,
+    pinned: false,
+    pinnedAt: null,
     alias: null,
     messageEndSeq: 0,
     joinRequestEndFeedId: 0,

@@ -1,4 +1,3 @@
-import { isTauri } from '../../services/runtime';
 import type { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
 import type {
   StoredNonMediaSendContent,
@@ -11,14 +10,13 @@ type RetryTask<Content> = { clientMessageId: string; threadId: number; item: Con
 
 export interface ThreadSendRetryHandlers {
   message(task: RetryTask<StoredNonMediaSendContent>): Promise<void>;
-  webAttachment(task: RetryTask<MediaContent<StoredSendFile>>): Promise<void>;
-  nativeAttachment(task: RetryTask<MediaContent<StoredSendFile>>): Promise<void>;
+  attachment(task: RetryTask<MediaContent<StoredSendFile>>): Promise<void>;
 }
 
 /** Manual retry uses the durable request, never a rendered card or a retained closure. */
 export class ThreadSendRetryController {
   constructor(
-    private readonly outbox: ThreadSendOutbox,
+    private readonly outbox: Pick<ThreadSendOutbox, 'retry' | 'setPhase'>,
     private readonly handlers: ThreadSendRetryHandlers,
   ) {}
 
@@ -33,8 +31,7 @@ export class ThreadSendRetryController {
       }
       const files = item.type === 'GALLERY' ? item.files : [item.file];
       if (files.length === 0) throw new Error('attachment task has no files');
-      if (isTauri()) await this.handlers.nativeAttachment({ ...task, item });
-      else await this.handlers.webAttachment({ ...task, item });
+      await this.handlers.attachment({ ...task, item });
     } catch (error) {
       this.outbox.setPhase(clientMessageId, 'failed');
       throw error;

@@ -21,7 +21,7 @@ import {
 } from '../../services/model';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import { ToastService } from '../../services/toast.service';
-import type { ProfileNamespaceBinding } from '../../services/webdb-storage';
+import type { ProfileNamespaceBinding } from '../../services/client-storage.types';
 import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
 
 describe('GroupInfoComponent reactive display identity', () => {

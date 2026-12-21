@@ -8,7 +8,8 @@ import {
 import { of } from 'rxjs';
 import { CspSafeIcuTranspiler } from '../../i18n/csp-safe-icu.transpiler';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
-import { CallAdapterService, IDLE_CALL } from '../../services/call-adapter';
+import { CallAdapterService } from '../../services/call-adapter.service';
+import { IDLE_CALL } from '../../services/call-adapter';
 import { CallEventService } from '../../services/call-event.service';
 import { ConversationListService } from '../../services/conversation-list.service';
 import { PopupType } from '../../services/dialog-contracts';

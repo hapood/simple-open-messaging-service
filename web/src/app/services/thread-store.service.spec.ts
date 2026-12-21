@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { NEVER, Observable, Subject, of } from 'rxjs';
 import { ThreadRepository } from './thread-store.service';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 import { UserService } from './user.service';
 import { SessionStateService } from './session-state.service';
 import type { SessionAccount } from './session/session-store';
@@ -21,7 +21,7 @@ import {
 import { threadFeedSnapshot } from './thread-feed.test-helper';
 import { ProfileRepository } from './profile-store.service';
 import type { LocalThreadAttention } from '../../../../shared/thread-attention';
-import type { ThreadAttentionProjection } from './webdb-storage';
+import type { ThreadAttentionProjection } from './client-storage.types';
 import type { ThreadNotificationUpdate } from './thread-notification';
 
 type Emission<T> = T extends Observable<infer Value> ? Value : never;
@@ -102,34 +102,34 @@ function setup() {
     reportActiveThread: vi.fn<ActiveThreadPresentation['reportActiveThread']>(),
   } satisfies Pick<ActiveThreadPresentation, 'reportActiveThread'>;
   const webdb = {
-    profileWake$: new Subject<Emission<WebdbService['profileWake$']>>(),
+    profileWake$: new Subject<Emission<ClientStorage['profileWake$']>>(),
     workerFailed$: new Subject<void>(),
     threadFeedCommitted$: new Subject<
-      Emission<WebdbService['threadFeedCommitted$']>
+      Emission<ClientStorage['threadFeedCommitted$']>
     >(),
     groupMetaCommitted$: new Subject<
-      Emission<WebdbService['groupMetaCommitted$']>
+      Emission<ClientStorage['groupMetaCommitted$']>
     >(),
     stateFeedCommitted$: new Subject<
-      Emission<WebdbService['stateFeedCommitted$']>
+      Emission<ClientStorage['stateFeedCommitted$']>
     >(),
-    getThreads: vi.fn<WebdbService['getThreads']>().mockResolvedValue([]),
+    getThreads: vi.fn<ClientStorage['getThreads']>().mockResolvedValue([]),
     getThreadStates: vi
-      .fn<WebdbService['getThreadStates']>()
+      .fn<ClientStorage['getThreadStates']>()
       .mockResolvedValue([]),
     projectThreadAttention: vi
-      .fn<WebdbService['projectThreadAttention']>()
+      .fn<ClientStorage['projectThreadAttention']>()
       .mockResolvedValue(attentionProjection(0)),
     patchThread: vi
-      .fn<WebdbService['patchThread']>()
+      .fn<ClientStorage['patchThread']>()
       .mockResolvedValue(undefined),
     deleteThread: vi
-      .fn<WebdbService['deleteThread']>()
+      .fn<ClientStorage['deleteThread']>()
       .mockResolvedValue(undefined),
     pullProfileNamespaceChanges: vi
-      .fn<WebdbService['pullProfileNamespaceChanges']>()
+      .fn<ClientStorage['pullProfileNamespaceChanges']>()
       .mockResolvedValue(undefined),
-  } satisfies Partial<WebdbService>;
+  } satisfies Partial<ClientStorage>;
   const user = {
     sessionUserId: signal<number | null>(1),
     establishSession: vi
@@ -172,7 +172,7 @@ function setup() {
       ThreadRepository,
       SessionLifecycleService,
       AppDataLifetime,
-      { provide: WebdbService, useValue: webdb },
+      { provide: ClientStorage, useValue: webdb },
       { provide: ActiveThreadPresentation, useValue: presentation },
       { provide: UserService, useValue: user },
       { provide: SessionStateService, useValue: { account: signal(selfAccount) } },

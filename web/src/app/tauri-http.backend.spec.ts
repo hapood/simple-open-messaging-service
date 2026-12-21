@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { nativeTauriFixture } from './services/platform/internal/native-ipc.test-helper';
 import { provideZonelessChangeDetection } from '@angular/core';
 import {
   HttpBackend,
@@ -139,20 +140,6 @@ describe('TauriHttpBackend DI wiring', () => {
  * `window.__TAURI__.core.invoke`) so they exercise the real `TauriHttpBackend` end-to-end without an SDK.
  */
 describe('TauriHttpBackend content-type synthesis under Tauri (regression: 415 on JSON POSTs)', () => {
-  // A narrowed view of the `window` globals `isTauri`/`tauriInvoke` read (declared on Window only via an
-  // index signature, hence dot access is forbidden — go through this typed cast instead).
-  type TauriWindow = {
-    __TAURI_INTERNALS__?: unknown;
-    __TAURI__?: {
-      core: {
-        invoke: (
-          cmd: string,
-          args?: Record<string, unknown>,
-        ) => Promise<unknown>;
-      };
-    };
-  };
-  const tauriWindow = (): TauriWindow => window as unknown as TauriWindow;
 
   // The webview→Rust `api_request` args captured by the fake invoke bridge.
   let invokeArgs:
@@ -169,8 +156,8 @@ describe('TauriHttpBackend content-type synthesis under Tauri (regression: 415 o
   beforeEach(() => {
     invokeArgs = undefined;
     // `isTauri()` keys off `__TAURI_INTERNALS__`; `tauriInvoke()` off `window.__TAURI__.core.invoke`.
-    tauriWindow().__TAURI_INTERNALS__ = {};
-    tauriWindow().__TAURI__ = {
+    window.__TAURI_INTERNALS__ = {};
+    window.__TAURI__ = nativeTauriFixture({
       core: {
         invoke: async (
           cmd: string,
@@ -192,7 +179,7 @@ describe('TauriHttpBackend content-type synthesis under Tauri (regression: 415 o
           };
         },
       },
-    };
+    });
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -203,8 +190,8 @@ describe('TauriHttpBackend content-type synthesis under Tauri (regression: 415 o
   });
 
   afterEach(() => {
-    tauriWindow().__TAURI_INTERNALS__ = undefined;
-    tauriWindow().__TAURI__ = undefined;
+    window.__TAURI_INTERNALS__ = undefined;
+    window.__TAURI__ = undefined;
   });
 
   it('forwards Content-Type: application/json for a JSON object body (otherwise reqwest POSTs with no media type → 415)', async () => {
@@ -299,7 +286,7 @@ describe('TauriHttpBackend content-type synthesis under Tauri (regression: 415 o
   });
 
   it('surfaces a non-2xx backend response as an HttpErrorResponse carrying the status', async () => {
-    tauriWindow().__TAURI__ = {
+    window.__TAURI__ = nativeTauriFixture({
       core: {
         invoke: async () => ({
           status: 415,
@@ -307,7 +294,7 @@ describe('TauriHttpBackend content-type synthesis under Tauri (regression: 415 o
           body: '{"code":1,"message":"Unsupported Media Type"}',
         }),
       },
-    };
+    });
     const backend = TestBed.inject(HttpBackend);
     const err = await firstValueFrom(
       backend.handle(
@@ -319,7 +306,7 @@ describe('TauriHttpBackend content-type synthesis under Tauri (regression: 415 o
   });
 
   it('preserves a Rust-generated plain-text 504 instead of turning it into a network error', async () => {
-    tauriWindow().__TAURI__ = {
+    window.__TAURI__ = nativeTauriFixture({
       core: {
         invoke: async () => ({
           status: 504,
@@ -327,7 +314,7 @@ describe('TauriHttpBackend content-type synthesis under Tauri (regression: 415 o
           text: 'Gateway Timeout',
         }),
       },
-    };
+    });
     const err = (await firstValueFrom(
       TestBed.inject(HttpBackend).handle(
         new HttpRequest('POST', '/api/v1/send-message', {}),
@@ -339,18 +326,6 @@ describe('TauriHttpBackend content-type synthesis under Tauri (regression: 415 o
 });
 
 describe('TauriHttpBackend media proxy routing under Tauri', () => {
-  type TauriWindow = {
-    __TAURI_INTERNALS__?: unknown;
-    __TAURI__?: {
-      core: {
-        invoke: (
-          cmd: string,
-          args?: Record<string, unknown>,
-        ) => Promise<unknown>;
-      };
-    };
-  };
-  const tauriWindow = (): TauriWindow => window as unknown as TauriWindow;
   let calls: Array<{
     cmd: string;
     args?: Record<string, unknown>;
@@ -358,8 +333,8 @@ describe('TauriHttpBackend media proxy routing under Tauri', () => {
 
   beforeEach(() => {
     calls = [];
-    tauriWindow().__TAURI_INTERNALS__ = {};
-    tauriWindow().__TAURI__ = {
+    window.__TAURI_INTERNALS__ = {};
+    window.__TAURI__ = nativeTauriFixture({
       core: {
         invoke: async (
           cmd: string,
@@ -373,7 +348,7 @@ describe('TauriHttpBackend media proxy routing under Tauri', () => {
           };
         },
       },
-    };
+    });
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -384,8 +359,8 @@ describe('TauriHttpBackend media proxy routing under Tauri', () => {
   });
 
   afterEach(() => {
-    tauriWindow().__TAURI_INTERNALS__ = undefined;
-    tauriWindow().__TAURI__ = undefined;
+    window.__TAURI_INTERNALS__ = undefined;
+    window.__TAURI__ = undefined;
   });
 
   it('decodes native mention data URLs locally without an authenticated media or API request', async () => {
@@ -455,11 +430,11 @@ describe('TauriHttpBackend media proxy routing under Tauri', () => {
 
   it('cancels the reservation when unsubscribed before its acknowledgement', async () => {
     let acknowledge!: () => void;
-    tauriWindow().__TAURI__ = { core: { invoke: async (cmd, args) => {
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke: async (cmd, args) => {
       calls.push({ cmd, args });
       if (args?.['prepareOnly']) await new Promise<void>(resolve => { acknowledge = resolve; });
       return { status: 204, headers: {} };
-    } } };
+    } } });
     const subscription = TestBed.inject(HttpBackend).handle(new HttpRequest('GET', '/api/v1/test')).subscribe();
     await new Promise(resolve => setTimeout(resolve, 0));
     subscription.unsubscribe();
@@ -479,7 +454,7 @@ describe('TauriHttpBackend media proxy routing under Tauri', () => {
   it('triggers cancel_http_request when unsubscribed before completion', async () => {
     const backend = TestBed.inject(HttpBackend);
     let capturedReqId: string | undefined;
-    tauriWindow().__TAURI__ = {
+    window.__TAURI__ = nativeTauriFixture({
       core: {
         invoke: async (cmd: string, args?: Record<string, unknown>) => {
           if (args?.['prepareOnly']) return { status: 204, headers: {} };
@@ -492,7 +467,7 @@ describe('TauriHttpBackend media proxy routing under Tauri', () => {
           return true;
         },
       },
-    };
+    });
 
     const sub = backend.handle(new HttpRequest('GET', '/api/v1/threads')).subscribe();
     // Allow the microtask (serializeBody etc.) to complete and dispatch invoke

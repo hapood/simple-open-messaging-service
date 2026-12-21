@@ -200,9 +200,10 @@ strictly owner-atomic:
   `SomsSecureStore` under its process monitor records `KEY_LOGIN_SESSION_ID`
   alongside the encrypted token, preventing delayed logout commands from wiping
   a successor login's Android credentials.
-- Unowned residual credentials that fail restoration on cold start are purged
-  only via dedicated `discardResidualToken` / `secure_clear_residual_token`
-  entry points, which fail closed if any login session is active.
+- The renderer exposes no unowned residual-credential cleanup capability. A
+  missing native login UUID is an invariant violation, not permission to delete
+  credentials. Credential deletion remains part of lifecycle-owned teardown;
+  the unused residual JavaScript, JNI, and Tauri entry points have been removed.
 
 This is a partial integration, not complete native ownership.
 Native voice/upload orchestration also remains outside the completed ownership

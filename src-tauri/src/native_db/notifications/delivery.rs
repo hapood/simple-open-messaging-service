@@ -1,7 +1,6 @@
 //! Serial prepare/acknowledge boundary. Prepared state is never published as a current card.
 use crate::native_db::notifications::NotificationTarget;
-use super::{alert::{AlertPolicy, AlertState}, content::NotificationCommand};
-use std::time::Instant;
+use super::content::NotificationCommand;
 
 // Keep the shared delivery model independent of the build host. Only the
 // active OS adapter constructs its handle variant; shared tests exercise all.
@@ -21,39 +20,30 @@ pub(crate) enum DeliveryResult {
     Uncertain,
 }
 
+impl DeliveryResult {
+    /// A successful show must identify the OS resource it created or replaced.
+    /// Receipts are validated and discarded; they never populate a card mirror.
+    pub(crate) fn validate(self, showing: bool) -> Result<(), String> {
+        match self {
+            Self::Accepted { handle: None } if showing => {
+                Err("accepted notification show must return a platform handle".into())
+            }
+            Self::Accepted { .. } => Ok(()),
+            Self::Rejected => Err("notification rejected by platform".into()),
+            Self::NotExecuted => Err("notification not executed".into()),
+            Self::Uncertain => Err("notification result uncertain".into()),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ObservedCard {
+    pub(crate) login_session_id: String,
     pub(crate) target: NotificationTarget,
     pub(crate) notification_id: String,
     pub(crate) handle: PlatformHandle,
-}
-
-/// Stable selection is independent of OS enumeration order. Rebuilding supplies
-/// current content, so selection does not infer recency from opaque instance IDs.
-#[cfg(any(test, target_os = "android", target_os = "macos", target_os = "windows"))]
-pub(crate) fn select_restored_cards(mut cards: Vec<ObservedCard>) -> (Vec<ObservedCard>, Vec<ObservedCard>) {
-    cards.sort_by(|a, b| (&a.target, &a.notification_id, &a.handle).cmp(&(&b.target, &b.notification_id, &b.handle)));
-    let mut retained = Vec::new();
-    let mut duplicates = Vec::new();
-    let mut previous = None;
-    for card in cards {
-        if previous == Some(card.target) {
-            duplicates.push(card);
-        } else {
-            previous = Some(card.target);
-            retained.push(card);
-        }
-    }
-    (retained, duplicates)
-}
-
-struct PublishedCard {
-    notification_id: String,
-    // Linux/Windows callbacks identify a submitted update, unlike Android/macOS
-    // card-instance callbacks. Imported cards have no receipt from this process.
-    #[cfg(any(target_os = "linux", target_os = "windows", test))]
-    operation_id: Option<String>,
-    handle: PlatformHandle,
+    /// Last presentation time read from this OS card, not a process-owned clock.
+    pub(crate) posted_at_ms: i64,
 }
 
 pub(crate) struct PreparedDelivery {
@@ -61,330 +51,6 @@ pub(crate) struct PreparedDelivery {
     pub(crate) notification_id: Option<String>,
     pub(crate) command: NotificationCommand,
     pub(crate) previous_handle: Option<PlatformHandle>,
-}
-
-struct Pending {
-    operation_id: String,
-    candidate: AlertState,
-    alert_thread: Option<NotificationTarget>,
-    command: NotificationCommand,
-    notification_id: Option<String>,
-    dismissed: bool,
-}
-
-#[derive(Default)]
-pub(crate) struct DeliveryState {
-    committed: AlertState,
-    pending: Option<Pending>,
-    published: std::collections::HashMap<NotificationTarget, PublishedCard>,
-}
-
-impl DeliveryState {
-    /// Import once while the owner still rejects business work. Reject ambiguous
-    /// thread ownership atomically rather than silently losing an OS handle.
-    pub(crate) fn import_cards(&mut self, cards: Vec<ObservedCard>) -> Result<(), &'static str> {
-        if self.pending.is_some() || !self.published.is_empty() {
-            return Err("notification import requires an empty delivery state");
-        }
-        let mut threads = std::collections::HashSet::new();
-        let mut instances = std::collections::HashSet::new();
-        for card in &cards {
-            let id = uuid::Uuid::parse_str(&card.notification_id).map_err(|_| "invalid notification instance")?;
-            if !card.target.valid() || id.to_string() != card.notification_id {
-                return Err("invalid notification observation");
-            }
-            if !threads.insert(card.target) || !instances.insert(&card.notification_id) {
-                return Err("ambiguous notification observations");
-            }
-        }
-        for card in cards {
-            self.committed.import_instance(card.target, card.notification_id.clone());
-            self.published.insert(card.target, PublishedCard {
-                notification_id: card.notification_id,
-                #[cfg(any(target_os = "linux", target_os = "windows", test))]
-                operation_id: None,
-                handle: card.handle,
-            });
-        }
-        Ok(())
-    }
-
-    /// Capture instances before fetching. Callers hold the presentation lane through
-    /// fetch/merge and reconstruction; dismissal observations still retire live cards.
-    pub(crate) fn reconstruction_candidates(&self) -> Vec<(NotificationTarget, String)> {
-        self.published.iter().map(|(thread, card)| (*thread, card.notification_id.clone())).collect()
-    }
-
-    /// `merged` is the complete current projection for this candidate, not a delta.
-    /// Recheck live identity at prepare time so a dismissal or replacement during
-    /// fetch cannot authorize recreation of the old card.
-    pub(crate) fn prepare_reconstruction(
-        &mut self,
-        target: NotificationTarget,
-        notification_id: &str,
-        merged: Option<NotificationCommand>,
-        policy: AlertPolicy,
-        now: Instant,
-    ) -> Result<Option<PreparedDelivery>, &'static str> {
-        if self.pending.is_some() {
-            return Err("notification delivery awaits a result");
-        }
-        if !self.published.get(&target).is_some_and(|card| card.notification_id == notification_id) {
-            return Ok(None);
-        }
-        let command = match merged {
-            Some(NotificationCommand::Show(mut content)) => {
-                if content.target != target { return Err("reconstruction thread mismatch"); }
-                if content.count > 0 {
-                    content.silent = true;
-                    NotificationCommand::Show(content)
-                } else { NotificationCommand::Remove { target } }
-            }
-            Some(NotificationCommand::Remove { target: other }) if other != target => {
-                return Err("reconstruction thread mismatch");
-            }
-            _ => NotificationCommand::Remove { target },
-        };
-        self.prepare(command, policy, false, now).map(Some)
-    }
-
-    pub(crate) fn prepare(
-        &mut self,
-        mut command: NotificationCommand,
-        policy: AlertPolicy,
-        allow_alert: bool,
-        now: Instant,
-    ) -> Result<PreparedDelivery, &'static str> {
-        if self.pending.is_some() {
-            return Err("notification delivery awaits a result");
-        }
-        let mut candidate = self.committed.clone();
-        let notification_id = candidate.apply_with_instances(
-            std::slice::from_mut(&mut command), policy, allow_alert, now,
-        ).pop().flatten();
-        let operation_id = uuid::Uuid::new_v4().to_string();
-        let alert_thread = match &command {
-            NotificationCommand::Show(content) if !content.silent => Some(content.target),
-            _ => None,
-        };
-        let target = match &command {
-            NotificationCommand::Show(content) => content.target,
-            NotificationCommand::Remove { target } => *target,
-        };
-        let previous_handle = self.published.get(&target).map(|card| card.handle.clone());
-        self.pending = Some(Pending {
-            operation_id: operation_id.clone(), candidate, alert_thread,
-            command: command.clone(), notification_id: notification_id.clone(), dismissed: false,
-        });
-        Ok(PreparedDelivery { operation_id, notification_id, command, previous_handle })
-    }
-
-    /// Commit only accepted receipts. Unknown outcomes end this attempt without
-    /// committing; possible OS side effects are tolerated rather than blocking delivery.
-    pub(crate) fn complete(&mut self, operation_id: &str, result: DeliveryResult, at: Instant) -> Result<(), &'static str> {
-        if !self.pending.as_ref().is_some_and(|pending| pending.operation_id == operation_id) {
-            return Err("notification result does not match pending operation");
-        }
-        if matches!(result, DeliveryResult::Uncertain) {
-            log::warn!("notification result uncertain; treating attempt as unsuccessful; OS side effects may exist");
-        }
-        if matches!(result, DeliveryResult::Accepted { handle: None })
-            && matches!(self.pending.as_ref().unwrap().command, NotificationCommand::Show(_)) {
-            return Err("accepted show must return a platform handle");
-        }
-        let mut pending = self.pending.take().unwrap();
-        if let DeliveryResult::Accepted { handle } = result {
-            match &pending.command {
-                NotificationCommand::Show(content) if !pending.dismissed => {
-                    self.published.insert(content.target, PublishedCard {
-                        notification_id: pending.notification_id.clone().unwrap(),
-                        #[cfg(any(target_os = "linux", target_os = "windows", test))]
-                        operation_id: Some(pending.operation_id.clone()),
-                        handle: handle.unwrap(),
-                    });
-                }
-                NotificationCommand::Remove { target } => { self.published.remove(target); }
-                _ => {}
-            }
-            if let Some(target) = pending.alert_thread {
-                pending.candidate.accepted_alert_at(target, at);
-            }
-            self.committed = pending.candidate;
-        }
-        Ok(())
-    }
-
-    /// Some OS callbacks belong to a submitted update object, not the whole card.
-    /// Ignore a retired object's event once a newer update is pending or published.
-    #[cfg(any(target_os = "linux", target_os = "windows", test))]
-    pub(crate) fn dismissed_operation(&mut self, target: NotificationTarget, notification_id: &str, operation_id: &str) {
-        if let Some(pending) = &self.pending {
-            let pending_thread = match &pending.command {
-                NotificationCommand::Show(content) => content.target,
-                NotificationCommand::Remove { target } => *target,
-            };
-            if pending_thread == target {
-                if pending.operation_id == operation_id && pending.notification_id.as_deref() == Some(notification_id) {
-                    self.dismissed(target, notification_id);
-                } else if self.published.get(&target).is_some_and(|card| card.notification_id == notification_id && card.operation_id.as_deref() == Some(operation_id)) {
-                    // The old OS object disappeared while a replacement was being
-                    // submitted. Retire only committed state: acceptance may publish
-                    // the replacement, but rejection must not preserve a ghost card.
-                    self.committed.dismissed_instance(target, notification_id);
-                    self.published.remove(&target);
-                }
-                return;
-            }
-        }
-        if self.published.get(&target).is_some_and(|card| card.notification_id == notification_id && card.operation_id.as_deref() == Some(operation_id)) {
-            self.dismissed(target, notification_id);
-        }
-    }
-
-    /// A history object's callback belongs to the imported version, not a later update.
-    #[cfg(any(target_os = "windows", test))]
-    pub(crate) fn dismissed_imported(&mut self, target: NotificationTarget, notification_id: &str) {
-        if self.published.get(&target).is_some_and(|card|
-            card.notification_id == notification_id && card.operation_id.is_none()) {
-            self.committed.dismissed_instance(target, notification_id);
-            self.published.remove(&target);
-        } else {
-            log::warn!("notification removal observation has no matching imported instance");
-        }
-    }
-
-    pub(crate) fn dismissed(&mut self, target: NotificationTarget, notification_id: &str) {
-        let published = self.published.get(&target)
-            .is_some_and(|card| card.notification_id == notification_id);
-        let pending = self.pending.as_ref().is_some_and(|pending| {
-            let pending_target = match &pending.command {
-                NotificationCommand::Show(content) => content.target,
-                NotificationCommand::Remove { target } => *target,
-            };
-            pending_target == target && pending.notification_id.as_deref() == Some(notification_id)
-        });
-        if !published && !pending {
-            // Late/duplicate events and the non-atomic startup import can miss.
-            // Diagnostic only: never enumerate or rebuild in response.
-            log::warn!("notification removal observation has no matching in-memory instance");
-        }
-        self.committed.dismissed_instance(target, notification_id);
-        if self.published.get(&target).is_some_and(|card| card.notification_id == notification_id) {
-            self.published.remove(&target);
-        }
-        // A dismissal can arrive before submission's acknowledgement. Retire the same
-        // instance in the candidate too, so a late acceptance cannot resurrect it.
-        if let Some(pending) = &mut self.pending {
-            pending.candidate.dismissed_instance(target, notification_id);
-            let pending_thread = match &pending.command {
-                NotificationCommand::Show(content) => content.target,
-                NotificationCommand::Remove { target } => *target,
-            };
-            if pending_thread == target && pending.notification_id.as_deref() == Some(notification_id) {
-                pending.dismissed = true;
-            }
-        }
-    }
-}
-
-/// Own the operation through its receipt even if the original caller stops waiting.
-/// Platforms execute one prepared command; only this lane advances committed policy.
-pub(crate) async fn deliver<F, Fut, O>(
-    work: crate::login_connection::DatabaseWork,
-    command: NotificationCommand,
-    policy: AlertPolicy,
-    allow_alert: bool,
-    observe: O,
-    execute: F,
-) -> Result<(), String>
-where
-    O: FnOnce() -> Result<super::content::PresentationFacts, String> + Send + 'static,
-    F: FnOnce(PreparedDelivery) -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = Result<DeliveryResult, String>> + Send,
-{
-    tauri::async_runtime::spawn(async move {
-        let owner = work.owner().clone();
-        let _lane = owner.notification_delivery_lane.lock().await;
-        work.assert_current().map_err(|e| e.to_string())?;
-        let command = super::content::observe_before_delivery(command, observe()?);
-        let prepared = owner.notification_delivery.lock().map_err(|_| "notification state poisoned")?
-            .prepare(command, policy, allow_alert, Instant::now()).map_err(str::to_owned)?;
-        let operation_id = prepared.operation_id.clone();
-        let outcome = if work.assert_current().is_err() {
-            Ok(DeliveryResult::NotExecuted)
-        } else {
-            execute(prepared).await
-        };
-        settle(&owner, &operation_id, outcome)
-    }).await.map_err(|e| format!("join notification transaction: {e}"))?
-}
-
-fn settle(
-    owner: &crate::login_connection::LoginConnection,
-    operation_id: &str,
-    outcome: Result<DeliveryResult, String>,
-) -> Result<(), String> {
-    let (result, error) = match outcome {
-        Ok(DeliveryResult::Accepted { handle }) => (DeliveryResult::Accepted { handle }, None),
-        Ok(DeliveryResult::Rejected) => (DeliveryResult::Rejected, Some("notification rejected by platform".to_owned())),
-        Ok(DeliveryResult::NotExecuted) => (DeliveryResult::NotExecuted, Some("notification not executed".to_owned())),
-        Ok(DeliveryResult::Uncertain) => (DeliveryResult::Uncertain, Some("notification result uncertain".to_owned())),
-        Err(error) => (DeliveryResult::Uncertain, Some(error)),
-    };
-    owner.notification_delivery.lock().map_err(|_| "notification state poisoned")?
-        .complete(operation_id, result, Instant::now()).map_err(str::to_owned)?;
-    error.map_or(Ok(()), Err)
-}
-
-/// Execute an explicitly supplied full projection against the original candidate
-/// identities. The caller retains the candidates across retries. Cancellation of
-/// the waiter cannot abandon OS receipts or release the lane during execution.
-pub(crate) async fn reconstruct<F, Fut, O>(
-    work: crate::login_connection::DatabaseWork,
-    candidates: Vec<(NotificationTarget, String)>,
-    merged: Vec<NotificationCommand>,
-    policy: AlertPolicy,
-    observe: O,
-    mut execute: F,
-) -> Result<(), String>
-where
-    O: Fn() -> Result<super::content::PresentationFacts, String> + Send + 'static,
-    F: FnMut(PreparedDelivery) -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = Result<DeliveryResult, String>> + Send,
-{
-    tauri::async_runtime::spawn(async move {
-        let owner = work.owner().clone();
-        let _lane = owner.notification_delivery_lane.lock().await;
-        work.assert_current().map_err(|e| e.to_string())?;
-        let mut projection = std::collections::HashMap::new();
-        for command in merged {
-            let thread = match &command {
-                NotificationCommand::Show(content) => content.target,
-                NotificationCommand::Remove { target } => *target,
-            };
-            if projection.insert(thread, command).is_some() {
-                return Err("duplicate reconstruction thread".into());
-            }
-        }
-        for (thread, instance) in candidates {
-            work.assert_current().map_err(|e| e.to_string())?;
-            let facts = observe()?;
-            let command = projection.get(&thread).cloned()
-                .map(|command| super::content::observe_before_delivery(command, facts));
-            let prepared = owner.notification_delivery.lock().map_err(|_| "notification state poisoned")?
-                .prepare_reconstruction(thread, &instance, command, policy, Instant::now())
-                .map_err(str::to_owned)?;
-            let Some(prepared) = prepared else { continue };
-            let operation = prepared.operation_id.clone();
-            let outcome = if work.assert_current().is_err() {
-                Ok(DeliveryResult::NotExecuted)
-            } else {
-                execute(prepared).await
-            };
-            settle(&owner, &operation, outcome)?;
-        }
-        Ok(())
-    }).await.map_err(|e| format!("join notification reconstruction: {e}"))?
 }
 
 #[cfg(test)]

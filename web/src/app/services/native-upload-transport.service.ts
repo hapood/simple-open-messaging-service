@@ -1,5 +1,5 @@
 import { Observable } from 'rxjs';
-import { tauriInvoke } from './runtime';
+import { requireNativeChannel, tauriInvoke } from './platform/internal/native-ipc';
 import type { StandardResponse } from './model';
 import type { UploadPartIdentity, UploadProgressHandler, UploadPartResult } from './upload-transport';
 
@@ -16,14 +16,17 @@ export class NativeUploadTransport {
   constructor(private readonly runtime = {
     invoke: tauriInvoke,
     channel: (receive: (event: Progress) => void): unknown => {
-      const Channel = window.__TAURI__?.core?.Channel;
-      if (!Channel) throw new Error('Native IPC Channel is unavailable');
+      const Channel = requireNativeChannel();
       return new Channel<Progress>(receive);
     },
   }) {}
 
   prepare(clientMessageId: string, sources: readonly { partId: string; path: string; size: number }[]): Promise<void> {
     return this.runtime.invoke('prepare_native_upload_sources', { clientMessageId, sources });
+  }
+
+  stopLocal(clientMessageId: string): Promise<void> {
+    return this.runtime.invoke('cancel_upload', { clientMessageId });
   }
 
   release(clientMessageId: string): Promise<void> {

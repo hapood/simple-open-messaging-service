@@ -1,11 +1,12 @@
 import { Injectable, OnDestroy, inject, signal } from '@angular/core';
 import { Subject, Subscription, filter } from 'rxjs';
 import { WebsocketService } from './websocket.service';
+import { CallAdapterService } from './call-adapter.service';
 import {
-  CallAdapterService,
   IDLE_CALL,
   type CallPhase,
   type CallSnapshot,
+  type CallSnapshotUpdate,
   type CallTerminalReason,
   type CallSignalPayload,
 } from './call-adapter';
@@ -59,10 +60,11 @@ const PHASE_BY_EVENT: Record<string, CallPhase> = {
  * of "native owns the call, the WebView is disposable chrome" (mirrors how the thread repository routes
  * GROUP_* and how {@link WebsocketService} self-starts).
  *
- * The UI merges SSE lifecycle events with snapshots from the selected call adapter. Android forwards
- * Rust-owned snapshots through `window.__SOMS_CALL_EVENT__`; browser/desktop uses the adapter listener.
- * Native peer display info takes precedence when present. On Android, Rust consumes WebRTC signaling
- * and Kotlin adapts platform media; the renderer only presents the call state.
+ * The UI merges SSE lifecycle events with snapshots delivered by the selected call adapter. The
+ * listener is the same on every host: the renderer-owned adapter publishes its own state and the Android
+ * adapter forwards the Rust-owned pushes to it. Native peer display info takes precedence when present. On
+ * Android, Rust consumes WebRTC signaling and Kotlin adapts platform media; the renderer only presents the
+ * call state.
  *
  * `callState` holds active phases, a brief `'ended'` result, or `'idle'`. The overlay remains visible
  * through the terminal display interval; the system notice is the persistent call record.
@@ -89,12 +91,10 @@ export class CallEventService implements OnDestroy {
   private readonly sub: Subscription;
 
   constructor() {
-    // Seed from native (re-derive on boot / WebView reclaim — a call may already be live). On web/desktop
-    // (no native bridge) this returns idle.
+    // Seed from the adapter (re-derive on boot / WebView reclaim — a call may already be live). On
+    // web/desktop this returns idle until the renderer owns a call.
     this.callState.set(this.adapter.snapshot());
-    this.adapter.setSnapshotListener((snap) => this.applyAdapter(snap));
-    // Rust-owned native snapshot forwarded by the Android media adapter.
-    window.__SOMS_CALL_EVENT__ = (snap) => this.applyNative(snap);
+    this.adapter.setSnapshotListener((snap) => this.applySnapshot(snap));
     // SSE CALL_EVENT lifecycle (the incoming frame carries the peer display info).
     this.sub = this.ws.eventSubject
       .pipe(
@@ -120,20 +120,32 @@ export class CallEventService implements OnDestroy {
     this.adapter.applyLifecycle(next);
   }
 
-  private applyAdapter(next: CallSnapshot): void {
+  /** One path for every host. A host may omit fields it does not own; they keep the current value. An
+   *  empty peer label means "not provided": the SSE frame owns it on the foreground path. */
+  private applySnapshot(next: CallSnapshotUpdate): void {
     // A pre-call media failure has no identity or terminal notice. Do not mount
     // terminal chrome or disable retry for a call that never existed.
     if (next.phase === 'ended' && !next.callSid) {
       this.callState.set({ ...IDLE_CALL });
       return;
     }
-    this.rememberOwnedCall(next);
-    if (next.phase === 'ended' && next.callSid) {
-      this.showTerminal(next.callSid, next.terminalReason ?? 'completed');
+    const cur = this.callState();
+    const merged: CallSnapshot = {
+      ...cur,
+      ...next,
+      peerName: next.peerName || cur.peerName,
+      peerAvatar: next.peerAvatar || cur.peerAvatar,
+      step: next.step ?? cur.step,
+      cameraEnabled: next.cameraEnabled ?? cur.cameraEnabled,
+      remoteCameraEnabled: next.remoteCameraEnabled ?? cur.remoteCameraEnabled,
+    };
+    this.rememberOwnedCall(merged);
+    if (merged.phase === 'ended' && merged.callSid) {
+      this.showTerminal(merged.callSid, merged.terminalReason ?? 'completed');
       return;
     }
-    if (this.callState().phase === 'ended' && next.phase === 'idle') return;
-    this.callState.set(next);
+    if (cur.phase === 'ended' && next.phase === 'idle') return;
+    this.callState.set(merged);
   }
 
   private rememberOwnedCall(next: CallSnapshot): void {
@@ -141,46 +153,6 @@ export class CallEventService implements OnDestroy {
       this.lastOwnedCallSid = next.callSid;
       this.lastOwnedSnapshot = next;
     }
-  }
-
-  /** Merge a native snapshot push. The native snapshot carries peerName + peerAvatar (the caller passes the
-   *  callee's at initiate; the callee gets the caller's from the CALL_INCOMING FCM push or the SSE frame) —
-   *  prefer the native value when present, else keep the SSE-set one (the foreground incoming path). */
-  private applyNative(snap: {
-    phase: string;
-    callSid: string | null;
-    threadId: number;
-    peerUserId: number;
-    callType: 'AUDIO' | 'VIDEO';
-    isCaller: boolean;
-    mediaState: string;
-    startedAt: number;
-    muted: boolean;
-    cameraEnabled?: boolean;
-    remoteCameraEnabled?: boolean;
-    videoUpgradeState?: 'idle' | 'upgrading' | 'failed';
-    swapped?: boolean;
-    peerName?: string;
-    peerAvatar?: string;
-    step?: string;
-    terminalReason?: CallTerminalReason | null;
-  }): void {
-    if (snap.phase === 'ended' && snap.callSid) {
-      this.showTerminal(snap.callSid, snap.terminalReason ?? 'completed');
-      return;
-    }
-    if (this.callState().phase === 'ended' && snap.phase === 'idle') return;
-    const cur = this.callState();
-    this.commit({
-      ...cur,
-      ...snap,
-      phase: (snap.phase as CallPhase) ?? cur.phase,
-      peerName: snap.peerName || cur.peerName,
-      peerAvatar: snap.peerAvatar || cur.peerAvatar,
-      step: snap.step ?? cur.step,
-      cameraEnabled: snap.cameraEnabled ?? cur.cameraEnabled,
-      remoteCameraEnabled: snap.remoteCameraEnabled ?? cur.remoteCameraEnabled,
-    });
   }
 
   /** Apply one CALL_EVENT lifecycle frame. `incoming` seeds the full snapshot (callee side) + fires
@@ -304,7 +276,7 @@ export class CallEventService implements OnDestroy {
   ngOnDestroy(): void {
     this.clearTerminalDisplay();
     this.sub.unsubscribe();
+    // The Android adapter keeps its page hook and simply stops forwarding to this owner.
     this.adapter.setSnapshotListener(undefined);
-    window.__SOMS_CALL_EVENT__ = undefined;
   }
 }

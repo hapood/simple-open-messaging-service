@@ -8,7 +8,8 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { KeyboardInsetService, uncompensatedKbdInset } from '../services/keyboard-inset.service';
+import { PLATFORM } from '../services/platform-bridge';
+import { KeyboardInsetService } from '../services/keyboard-inset.service';
 
 /** Native-only focused-field lift. Browsers own their keyboard focus reveal and viewport panning. */
 export function authFocusedLift(inputBottom: number, keyboardTop: number): number {
@@ -25,6 +26,8 @@ export function authFocusedLift(inputBottom: number, keyboardTop: number): numbe
 })
 export class AuthViewportDirective {
   private readonly keyboard = inject(KeyboardInsetService);
+  /** The edge-to-edge WebView does not pan for focus; browsers do and must not be lifted again. */
+  private readonly native = inject(PLATFORM).kind === 'android';
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly destroyRef = inject(DestroyRef);
   private readonly focusedLift = signal(0);
@@ -32,13 +35,12 @@ export class AuthViewportDirective {
   private measureFrame: number | null = null;
 
   constructor() {
-    // Re-measure at the settled animation endpoint. Focus changes are handled separately below; reading
+    // Re-measure as the visible viewport changes. Focus changes are handled separately below; reading
     // both signals here also covers a keyboard opening while an autofocused field already owns focus.
     effect(() => {
-      if (!this.keyboard.available) return;
+      if (!this.native) return;
       this.keyboard.inset();
       this.keyboard.open();
-      this.keyboard.viewportReduction();
       this.scheduleFocusedLift();
     });
     this.destroyRef.onDestroy(() => {
@@ -48,14 +50,14 @@ export class AuthViewportDirective {
 
   @HostBinding('class.auth-native-viewport')
   get nativeViewport(): boolean {
-    return this.keyboard.available;
+    return this.native;
   }
 
   /** Native-only styling hook. Browser auth pages keep their existing soft-keyboard layout; the subtle
-   * centered lift is an Android shell treatment backed by authoritative WindowInsets geometry. */
+   * centered lift is an Android shell treatment backed by the host-reported visible viewport. */
   @HostBinding('class.auth-native-keyboard-open')
   get nativeKeyboardOpen(): boolean {
-    return this.ownsFocus() && this.keyboard.available && this.keyboard.open();
+    return this.ownsFocus() && this.native && this.keyboard.open();
   }
 
   @HostBinding('style.--auth-focused-lift')
@@ -72,7 +74,7 @@ export class AuthViewportDirective {
   }
 
   private scheduleFocusedLift(): void {
-    if (!this.keyboard.available) return;
+    if (!this.native) return;
     if (this.measureFrame !== null) cancelAnimationFrame(this.measureFrame);
     this.measureFrame = requestAnimationFrame(() => {
       this.measureFrame = null;
@@ -85,7 +87,7 @@ export class AuthViewportDirective {
     const ownsFocus = active instanceof HTMLElement && this.host.contains(active);
     this.ownsFocus.set(ownsFocus);
 
-    if (!ownsFocus || !this.keyboard.available || !this.keyboard.open()) {
+    if (!ownsFocus || !this.native || !this.keyboard.open()) {
       this.focusedLift.set(0);
       return;
     }
@@ -95,11 +97,9 @@ export class AuthViewportDirective {
       return;
     }
 
-    // Native inset is the authoritative input. Do not infer the keyboard edge from the host's CSS height:
-    // that would make the geometry calculation depend on style/layout having already settled.
-    const keyboardTop = document.documentElement.clientHeight - uncompensatedKbdInset(
-      this.keyboard.inset(), this.keyboard.viewportReduction(),
-    );
+    // The reported occlusion is the authoritative input. Do not infer the keyboard edge from the host's
+    // CSS height: that would make the geometry calculation depend on style/layout having already settled.
+    const keyboardTop = document.documentElement.clientHeight - this.keyboard.inset();
 
     // A rapid account→password switch can happen while the previous CSS transition is between frames.
     // Recover the input's untransformed position from the ACTUAL rendered matrix, rather than adding the

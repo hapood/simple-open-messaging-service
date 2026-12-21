@@ -8,9 +8,9 @@ import { DialogService } from './dialog.service';
 import { LayoutService } from './layout.service';
 import { NavStateMachineService } from './nav-state.service';
 import { PanelDialogRegistry } from './panel-dialog.service';
-import { apiOrigin } from './runtime';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { ThreadNavigationIntentService } from './thread-navigation-intent.service';
+import { provideSessionUi } from './session-ui.provider';
 import { UserService } from './user.service';
 
 describe('notification navigation with real navigation and route services', () => {
@@ -26,6 +26,7 @@ describe('notification navigation with real navigation and route services', () =
     TestBed.configureTestingModule({
       providers: [
         provideDialogComponents(),
+        provideSessionUi(),
         provideZonelessChangeDetection(),
         { provide: Router, useValue: {} },
         { provide: LayoutService, useValue: { mode: signal('compact') } },
@@ -184,7 +185,6 @@ describe('ThreadNavigationIntentService session readiness and fencing', () => {
       acknowledge,
     });
   beforeEach(() => {
-    apiOrigin.set('https://primary');
     sessionId.set(null);
     navigationReady.set(false);
     items.set([{ threadId: 7, messageEndSeq: 10 }]);
@@ -197,6 +197,7 @@ describe('ThreadNavigationIntentService session readiness and fencing', () => {
     TestBed.configureTestingModule({
       providers: [
         provideDialogComponents(),
+        provideSessionUi(),
         provideZonelessChangeDetection(),
         { provide: UserService, useValue: { sessionId } },
         {
@@ -232,7 +233,6 @@ describe('ThreadNavigationIntentService session readiness and fencing', () => {
   });
   afterEach(() => {
     TestBed.resetTestingModule();
-    apiOrigin.set('');
   });
   it('uses the shared group entry with Applications and acknowledges before deferred mount', () => {
     sessionId.set(11);
@@ -370,10 +370,10 @@ describe('ThreadNavigationIntentService session readiness and fencing', () => {
     TestBed.tick();
     expect(openExternalChat).not.toHaveBeenCalled();
   });
-  it('retires a tap when the configured primary origin changes during hydration', () => {
+  it('retires a tap when session ownership is invalidated during hydration', () => {
     offer();
     TestBed.tick();
-    apiOrigin.set('https://other');
+    lifecycle.invalidateSession();
     sessionId.set(11);
     navigationReady.set(true);
     TestBed.tick();

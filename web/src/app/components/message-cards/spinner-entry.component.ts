@@ -1,4 +1,4 @@
-import type { MessageDeletionType } from '../../../../../shared/message-tomb';
+import { EntryResult } from './entry-result';
 import type { MessageTombs } from './message-entry.directive';
 import {
   ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal,
@@ -38,7 +38,7 @@ import { MessageSubscription } from '../../lib/chat-box/message-subscription';
 })
 export class SpinnerEntryComponent {
   readonly data = input.required<SpinnerEntry>();
-  private readonly source = inject(CbSource);
+  readonly source = input.required<CbSource>();
   private readonly messages = inject(MessageEntryDirective);
   readonly bindingSignal = this.messages.bindingSignal;
   // TODO: Store output under its admission key, then match request.renderId in
@@ -57,8 +57,7 @@ export class SpinnerEntryComponent {
   readonly change = output<SpinnerChange>();
   readonly state = signal<'idle' | 'loading' | 'ready' | 'failed'>('idle');
   private consumer: MessageSubscription<SpinnerChange> | null = null;
-  private pending: SpinnerChange | null = null;
-  private readonly requestTombs = new Map<number, MessageDeletionType>();
+  private readonly delivery = new EntryResult<SpinnerChange>((change) => this.change.emit(change));
 
   private readonly requestIdentity = computed(() => this.data(), {
     equal: (a, b) => a.renderId === b.renderId && a.slot === b.slot && a.requestId === b.requestId &&
@@ -69,7 +68,7 @@ export class SpinnerEntryComponent {
     this.messages.tomb.subscribe((seqs) => this.recordTombs(seqs));
     effect((onCleanup) => {
       const entry = this.requestIdentity();
-      const source = this.source;
+      const source = this.source();
       const binding = this.bindingSignal();
       if (binding.aborted) return;
       const consumer = new MessageSubscription<SpinnerChange>(
@@ -90,20 +89,10 @@ export class SpinnerEntryComponent {
         },
         (change) => {
           if (binding.aborted) return;
-          const seqs = this.requestTombs;
-          this.pending = seqs.size > 0
-            ? {
-                ...change,
-                items: change.items.filter((item) => !('seq' in item) || !seqs.has(item.seq)),
-              }
-            : change;
-          this.requestTombs.clear();
           this.state.set('ready');
-          this.change.emit(this.pending);
+          this.delivery.receive(change);
         },
         () => {
-          this.pending = null;
-          this.requestTombs.clear();
           if (binding.aborted) return;
           this.state.set('failed');
         },
@@ -112,8 +101,6 @@ export class SpinnerEntryComponent {
       const stop = () => {
         consumer.destroy();
         this.consumer = null;
-        this.pending = null;
-        this.requestTombs.clear();
         this.state.set('idle');
       };
       binding.addEventListener('abort', stop, { once: true });
@@ -128,18 +115,7 @@ export class SpinnerEntryComponent {
 
   private recordTombs(seqs: MessageTombs): void {
     if (this.bindingSignal().aborted) return;
-    if (this.state() === 'loading') {
-      for (const [seq, type] of seqs) this.requestTombs.set(seq, type);
-      return;
-    }
-    const pending = this.pending;
-    if (!pending) return;
-    const items = pending.items.filter((item) => !('seq' in item) || !seqs.has(item.seq));
-    if (items.length === pending.items.length &&
-        items.every((message, index) => message === pending.items[index])) return;
-    // Preserve terminal evidence even when tombs remove every delivered message.
-    this.pending = { ...pending, items };
-    this.change.emit(this.pending);
+    this.delivery.tombs(seqs);
   }
 
   retry(): void {

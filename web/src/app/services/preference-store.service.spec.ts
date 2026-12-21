@@ -1,10 +1,15 @@
+import { TestBed } from '@angular/core/testing';
+import { PLATFORM } from './platform-bridge';
 import { PreferenceStore } from './preference-store.service';
 
 describe('PreferenceStore', () => {
   let store: PreferenceStore;
 
   beforeEach(() => {
-    store = new PreferenceStore();
+    TestBed.configureTestingModule({
+      providers: [{ provide: PLATFORM, useValue: { kind: 'browser' } }],
+    });
+    store = TestBed.inject(PreferenceStore);
   });
 
   afterEach(async () => {

@@ -1,10 +1,10 @@
-import { effect, inject, Injectable } from '@angular/core';
+import { DestroyRef, effect, inject, Injectable } from '@angular/core';
 import { Overlay, OverlayRef } from '@angular/cdk/overlay';
 import { ComponentPortal } from '@angular/cdk/portal';
 import { CallEventService } from './call-event.service';
 import { CallScreenComponent } from '../components/call-screen/call-screen.component';
 import { CallPresentationService } from './call-presentation.service';
-import { isAndroidNative } from './runtime';
+import { injectPlatform } from './platform-bridge';
 
 /**
  * Mounts the {@link CallScreenComponent} as a fullscreen BODY-LEVEL CDK overlay (a sibling of `<app-root>`,
@@ -31,6 +31,7 @@ import { isAndroidNative } from './runtime';
  */
 @Injectable({ providedIn: 'root' })
 export class CallOverlayService {
+  private readonly platform = injectPlatform();
   private readonly overlay = inject(Overlay);
   private readonly events = inject(CallEventService);
   private readonly presentation = inject(CallPresentationService);
@@ -38,7 +39,10 @@ export class CallOverlayService {
   private ref: OverlayRef | null = null;
 
   constructor() {
+    const owner = inject(DestroyRef);
+    owner.onDestroy(() => this.close());
     window.__SOMS_CALL_FLOAT__ = (action) => {
+      if (owner.destroyed) return;
       if (action === 'restore') this.presentation.restore();
     };
     // Re-evaluated on every callState change. effect() needs an injection context; the service ctor provides
@@ -48,7 +52,7 @@ export class CallOverlayService {
       const active = state.phase !== 'idle';
       const minimized = this.presentation.minimized();
       const video = state.callType === 'VIDEO';
-      const nativeVoice = isAndroidNative() && !video;
+      const nativeVoice = this.platform.kind === 'android' && !video;
       const pip = active && minimized && !nativeVoice;
       // Fullscreen video clears the app so the native surface can show through. The in-app
       // window stays opaque around a small transparent hole, so that class stays off.
@@ -60,9 +64,12 @@ export class CallOverlayService {
       if (webShown && !this.ref) this.open();
       else if (!webShown && this.ref) this.close();
       this.ref?.overlayElement.classList.toggle('call-pane-pip', pip);
-      this.ref?.overlayElement.classList.toggle('call-pane-voice', pip && !video);
-      if (isAndroidNative()) {
-        window.SomsCall!.setInAppFloat?.(active && minimized && !video, false);
+      this.ref?.overlayElement.classList.toggle(
+        'call-pane-voice',
+        pip && !video,
+      );
+      if (this.platform.kind === 'android') {
+        this.platform.call.setInAppFloat(active && minimized && !video, false);
       }
       if (!active) this.presentation.restore();
     });

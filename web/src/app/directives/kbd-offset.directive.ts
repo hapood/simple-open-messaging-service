@@ -1,11 +1,9 @@
+import { injectPlatform } from '../services/platform-bridge';
 import { computed, Directive, effect, inject, signal } from '@angular/core';
-import {
-  KeyboardInsetService,
-  uncompensatedKbdInset,
-} from '../services/keyboard-inset.service';
+import { KeyboardInsetService } from '../services/keyboard-inset.service';
 import { InputDeviceService } from '../services/input-device.service';
 import { LayoutService } from '../services/layout.service';
-import { isTauri } from '../services/runtime';
+
 
 /** Layout policy kept pure so the browser/Tauri boundary is regression-testable without spoofing globals. */
 export function shouldResizeChatHost(
@@ -21,9 +19,9 @@ export function shouldResizeChatHost(
  * Placed on the full-height chat container (the playground `.pg-stage` and the production
  * `.msg-container`). Binds the keyboard occlusion height as the `--kbd-lift` CSS variable on its host
  * (consumed by `.msg-viewport` and `.ci-input-bar` as a compositor-only `translateY(-K)` lift — see those
- * SCSS files). The keyboard GEOMETRY itself — the single `inset` signal, unified across the Android
- * native push and the browser `visualViewport` — is owned by {@link KeyboardInsetService}; this directive
- * applies only POLICY on top of it:
+ * SCSS files). The keyboard GEOMETRY itself — the single `inset` signal, derived on every host from the
+ * visible viewport height — is owned by {@link KeyboardInsetService}; this directive applies only POLICY
+ * on top of it:
  *
  * - {@link offset}: the lift height. 0 when a physical keyboard is in use, or while a route-transition
  *   slide is in flight (immunity frame — hold the current lift so a native push mid-slide does not lift
@@ -44,6 +42,7 @@ export function shouldResizeChatHost(
   },
 })
 export class KbdOffsetDirective {
+  private readonly platform = injectPlatform();
   private readonly kbd = inject(KeyboardInsetService);
   private readonly layout = inject(LayoutService);
   private readonly inputDevice = inject(InputDeviceService);
@@ -51,13 +50,13 @@ export class KbdOffsetDirective {
   /** Soft-keyboard lift height (px) — bound as `--kbd-lift` on the host so `.msg-viewport` and
    *  `.ci-input-bar` translate the surface above the keyboard. ~0 when no keyboard is open. */
   readonly offset = signal(0);
-  /** Native IME duration while an endpoint-driven animation is active; 60ms retains the existing
-   *  low-pass smoothing for ordinary/non-animated inset corrections. */
+  /** Low-pass smoothing of per-frame occlusion changes: a host reports the visible viewport while the
+   *  keyboard animates and the CSS transition follows it. */
   readonly duration = signal(60);
   /** Mobile browsers resize the whole chat surface so the header remains in view. Tauri keeps the
-   * compositor-only lift: its native IME bridge deliberately avoids layout churn during animation. */
+   * compositor-only lift. */
   readonly resizeHost = computed(
-    () => shouldResizeChatHost(isTauri(), this.inputDevice.hasPhysicalKeyboard()),
+    () => shouldResizeChatHost((this.platform.kind !== 'browser'), this.inputDevice.hasPhysicalKeyboard()),
   );
 
   private readonly track = effect(() => {
@@ -72,15 +71,9 @@ export class KbdOffsetDirective {
     // otherwise re-run the effect and lift mid-transition). Returning here keeps the effect subscribed to
     // `reflowFrozen()`, so it re-runs on thaw.
     if (frozen) return;
+    // The custom keyboard panel owns the slot during a native↔custom handoff; otherwise follow the
+    // occlusion the host reports.
     const override = this.kbd.layoutOverride();
-    const animation = this.kbd.animation();
-    const viewportReduction = this.kbd.viewportReduction();
-    this.duration.set(animation?.durationMs ?? 60);
-    const rawOffset = override ?? animation?.target ?? this.kbd.inset();
-    this.offset.set(
-      override !== null
-        ? rawOffset
-        : uncompensatedKbdInset(rawOffset, viewportReduction),
-    );
+    this.offset.set(override ?? this.kbd.inset());
   });
 }

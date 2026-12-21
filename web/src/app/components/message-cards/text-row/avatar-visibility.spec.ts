@@ -1,192 +1,123 @@
 import {
-  createComponent,
-  EnvironmentInjector,
+  Component,
+  input,
   provideZonelessChangeDetection,
 } from '@angular/core';
+import { DemandAvatarComponent } from '../../user-avatar/demand-avatar.component';
+import type { AvatarProfileRef } from '../../../services/avatar-profile-ref';
+import { UserAvatarType } from '../../user-avatar/model';
 import { TestBed } from '@angular/core/testing';
-import {
-  provideTransloco,
-  provideTranslocoTranspiler,
-} from '@jsverse/transloco';
-import { CspSafeIcuTranspiler } from '../../../i18n/csp-safe-icu.transpiler';
-import { InlineTranslocoLoader } from '../../../i18n/transloco.loader';
 import { DialogService } from '../../../services/dialog.service';
-import { ImageDownloadService } from '../../../services/image-download.service';
+import { ExternalLinkService } from '../../../services/external-link.service';
 import { LinkCardService } from '../../../services/link-card.service';
-import type { AuthoredMessageItem, ChatMsgData } from '../chat-item';
+import type { MessageEntry } from '../../../lib/chat-box/chatbox-entry.contract';
 import { TextRowComponent } from './text-row.component';
 
-/**
- * Guards the `data-show-self-avatar` chat-appearance preference: the CSS that hides the avatar when the
- * preference is off MUST be scoped to self-sent rows (`.msg-row.msg-self .msg-avatar`) — never the other
- * party's avatar. This mounts the real TextRowComponent (kernel-style, via createComponent) with its real
- * `_row-base.scss` styles and reads `getComputedStyle` on the `.msg-avatar` slot in a real headless browser,
- * so the Angular emulated-`:host-context` cascade is exercised exactly as in production. A regression that
- * broadens the hide selector (e.g. dropping the `.msg-self` qualifier) would fail here.
- *
- * The real avatar is a pure renderer, so these tests need no profile or session providers.
- */
-
-function buildMsg(
-  overrides: Partial<
-    Extract<AuthoredMessageItem, { images: null; file: null }>
-  >,
-): AuthoredMessageItem {
-  return {
-    type: 'msg',
-    msgId: 1,
-    creator: JSON.stringify([0, 'me']),
-    isSelf: false,
-    name: 'Alice',
-    text: 'hi',
-    time: '12:00',
-    contentType: 'PURE_TEXT',
-    images: null,
-    file: null,
-    createdAtMs: 1700000000000,
-    ...overrides,
-  };
+@Component({ selector: 'app-demand-avatar', template: '' })
+class AvatarStubComponent {
+  readonly profile = input<AvatarProfileRef>();
+  readonly account = input<string>();
+  readonly type = input(UserAvatarType.OTHER);
 }
 
-describe('TextRowComponent — avatar visibility vs data-show-self-avatar', () => {
-  const HTML = document.documentElement;
-
+// Exercise the production raw Entry template and styles; stub only avatar loading.
+describe('TextRowComponent applied avatar layout', () => {
   beforeEach(() => {
-    HTML.removeAttribute('data-show-self-avatar');
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
-        provideTransloco({
-          config: {
-            availableLangs: ['en', 'zh-CN'],
-            defaultLang: 'en',
-            reRenderOnLangChange: true,
-          },
-          loader: InlineTranslocoLoader,
-        }),
-        provideTranslocoTranspiler(CspSafeIcuTranspiler),
-        {
-          provide: LinkCardService,
-          useValue: { matchFirst: () => null },
-        },
-        {
-          provide: ImageDownloadService,
-          useValue: { thumbnailUrl: ({ src }: { src: string }) => src },
-        },
-        {
-          provide: DialogService,
-          useValue: { popupDlg: () => undefined },
-        },
+        { provide: LinkCardService, useValue: { matchFirst: () => null } },
+        { provide: ExternalLinkService, useValue: {} },
+        { provide: DialogService, useValue: {} },
       ],
     });
-  });
-
-  afterEach(() => {
-    HTML.removeAttribute('data-show-self-avatar');
-  });
-
-  /** Mount a group-head message row attached to the document (so `:host-context(<html>)` can match),
-   *  set the preference attribute, and return the `.msg-avatar` slot's resolved `display`. */
-  function avatarDisplayFor(
-    data: ChatMsgData,
-    pref: 'true' | 'false' | 'unset',
-  ): string {
-    HTML.setAttribute(
-      'data-show-self-avatar',
-      pref === 'unset' ? 'false' : pref,
-    );
-    if (pref === 'unset') HTML.removeAttribute('data-show-self-avatar');
-
-    const envInjector = TestBed.inject(EnvironmentInjector);
-    const ref = createComponent(TextRowComponent, {
-      environmentInjector: envInjector,
+    // Avatar media loading is independent of the row's layout contract.
+    TestBed.overrideComponent(TextRowComponent, {
+      remove: { imports: [DemandAvatarComponent] },
+      add: { imports: [AvatarStubComponent] },
     });
-    const host = ref.location.nativeElement as HTMLElement;
-    document.body.appendChild(host);
-    try {
-      ref.setInput('data', data);
-      ref.setInput('isShowHead', true); // group head → avatar slot is rendered
-      ref.changeDetectorRef.detectChanges();
+  });
 
-      const slot = host.querySelector<HTMLElement>('.msg-avatar');
-      expect(slot).not.toBeNull();
-      return getComputedStyle(slot!).display;
-    } finally {
-      document.body.removeChild(host);
-      ref.destroy();
-    }
-  }
+  afterEach(() =>
+    document.documentElement.removeAttribute('data-show-self-avatar'),
+  );
 
-  function senderNameShownFor(data: ChatMsgData, isShowHead = true): boolean {
+  it('uses applied flags for visibility and spacing despite a conflicting global preference', () => {
     const fixture = TestBed.createComponent(TextRowComponent);
-    fixture.componentRef.setInput('data', data);
-    fixture.componentRef.setInput('isShowHead', isShowHead);
-    fixture.detectChanges();
-    return fixture.nativeElement.querySelector('.msg-name') !== null;
-  }
-
-  it('keeps the OTHER party avatar visible regardless of the preference (the reported bug guard)', () => {
-    const other = buildMsg({
-      isSelf: false,
-      creator: JSON.stringify([1, 'alice']),
-      name: 'Alice',
-    });
-    // Turning "show my avatar" OFF must hide only SELF avatars — never the other party's.
-    expect(avatarDisplayFor(other, 'false')).not.toBe('none');
-    expect(avatarDisplayFor(other, 'true')).not.toBe('none');
-    // No preference set yet (fresh load) behaves like "off" for self, but still shows the other party.
-    expect(avatarDisplayFor(other, 'unset')).not.toBe('none');
-  });
-
-  it('hides the SELF avatar when the preference is off and shows it when on', () => {
-    const self = buildMsg({
-      isSelf: true,
-      creator: JSON.stringify([0, 'me']),
-      name: 'Me',
-    });
-    expect(avatarDisplayFor(self, 'false')).toBe('none');
-    expect(avatarDisplayFor(self, 'unset')).toBe('none');
-    expect(avatarDisplayFor(self, 'true')).toBe('block');
-  });
-
-  it('hides the redundant sender name in a direct conversation', () => {
-    expect(
-      senderNameShownFor(
-        buildMsg({ isSelf: false, senderDisplayContext: 'direct' }),
-      ),
-    ).toBe(false);
-  });
-
-  it('shows a snapshot sender name without treating the source as a group conversation', () => {
-    expect(
-      senderNameShownFor(buildMsg({ senderDisplayContext: 'forward' })),
-    ).toBe(true);
-  });
-
-  it('keeps sender labels hidden for non-head rows and self messages', () => {
-    expect(
-      senderNameShownFor(buildMsg({ senderDisplayContext: 'forward' }), false),
-    ).toBe(false);
-    expect(
-      senderNameShownFor(
-        buildMsg({ senderDisplayContext: 'forward', isSelf: true }),
-      ),
-    ).toBe(false);
-  });
-
-  it('keeps sender-label policy separate from group business facts', () => {
-    expect(
-      senderNameShownFor(
-        buildMsg({ isGroupConversation: true, senderDisplayContext: 'direct' }),
-      ),
-    ).toBe(false);
-  });
-
-  it('shows the sender name for an incoming group-conversation head', () => {
-    expect(
-      senderNameShownFor(
-        buildMsg({ isSelf: false, senderDisplayContext: 'group' }),
-      ),
-    ).toBe(true);
+    const host = fixture.nativeElement as HTMLElement;
+    document.body.appendChild(host);
+    host.style.setProperty('--chat-timeline-gap-group', '12px');
+    host.style.setProperty('--chat-timeline-gap-compact', '2px');
+    host.style.setProperty('--chat-timeline-gap-item', '6px');
+    host.style.setProperty('--chat-timeline-inset-inline', '16px');
+    try {
+      for (const preference of ['true', 'false']) {
+        document.documentElement.setAttribute(
+          'data-show-self-avatar',
+          preference,
+        );
+        for (const [self, position, head, column, margin, padding] of [
+          [true, 'single', true, true, '8px', '12px'],
+          [true, 'head', true, true, '8px', '12px'],
+          [true, 'body', false, true, '48px', '2px'],
+          [true, 'tail', false, true, '48px', '2px'],
+          [true, 'single', false, false, '0px', '12px'],
+          [true, 'tail', false, false, '0px', '2px'],
+          [false, 'head', true, true, '8px', '12px'],
+          [false, 'body', false, true, '48px', '2px'],
+          [false, 'tail', false, true, '48px', '2px'],
+        ] as const) {
+          fixture.componentRef.setInput('entry', {
+            kind: 'message',
+            renderId: 'one',
+            selections: new Map(),
+            message: {
+              seq: 1,
+              namespaceId: 0,
+              originSeq: null,
+              publisherNamespaceId: 0,
+              profileNamespaceId: 0,
+              profileRev: 1,
+              threadId: 1,
+              creator: { account: 'me', namespaceId: 0 },
+              contentType: 'PURE_TEXT',
+              content: 'Hello',
+              createdAt: 0,
+              updatedAt: 0,
+              isDeleted: false,
+              localState: 'READY',
+            },
+            view: {
+              isSelf: self,
+              isShowHead: head,
+              hasAvatarColumn: column,
+              isGroupStart: position === 'single' || position === 'head',
+              groupPosition: position,
+            },
+          } satisfies MessageEntry);
+          fixture.detectChanges();
+          const avatar = host.querySelector<HTMLElement>('.msg-avatar');
+          expect(!!avatar).toBe(head);
+          if (avatar) {
+            expect(getComputedStyle(avatar).display).not.toBe('none');
+            expect(getComputedStyle(avatar).position).toBe('static');
+          }
+          const col = getComputedStyle(host.querySelector('.msg-col')!);
+          expect(self ? col.marginRight : col.marginLeft).toBe(margin);
+          expect(host.children.length).toBe(1);
+          const row = host.querySelector<HTMLElement>('.msg-row')!;
+          expect(getComputedStyle(row).paddingTop).toBe(padding);
+          expect(row.classList.contains(`msg-grp-${position}`)).toBe(true);
+          expect(
+            host
+              .querySelector('.msg-bubble')!
+              .classList.contains(`msg-${position}`),
+          ).toBe(true);
+        }
+      }
+    } finally {
+      fixture.destroy();
+      host.remove();
+    }
   });
 });

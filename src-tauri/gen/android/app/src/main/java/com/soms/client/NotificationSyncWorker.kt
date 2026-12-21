@@ -21,7 +21,7 @@ class NotificationSyncWorker(
 
         // Failures wait for the next wake; no immediate WorkManager retry.
         try {
-            SomsMessagingService.renderAwayNotification(ctx, allowAlert = true)
+            SomsMessagingService.renderAwayNotification(ctx, allowAlert = true, request = """{"kind":"poll"}""")
         } catch (e: Exception) {
             // Network failure / parse error — don't surface.
         }

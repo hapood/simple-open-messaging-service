@@ -17,7 +17,7 @@ describe('NavStateMachineService', () => {
   let svc: NavStateMachineService;
   // The session-end effect watches UserService.sessionUserId; stubbed to a controllable signal so the
   // session-end reset tests can drive the id → null edge without instantiating the real UserService (and its
-  // WebdbService / ProfileRepository dependency chain). Starts null — the boot state — so existing tests
+  // ClientStorage / ProfileRepository dependency chain). Starts null — the boot state — so existing tests
   // (which never end a session) are unaffected by the effect.
   let sessionUserId: ReturnType<typeof signal<number | null>>;
 

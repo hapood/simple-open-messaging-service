@@ -2,7 +2,7 @@ import { inject, Injectable } from '@angular/core';
 import { BrowserSendFiles } from './browser-send-files.service';
 import { NavStateMachineService } from './nav-state.service';
 import { NativeMediaCacheService } from './native-media-cache.service';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 
 export interface LocalCacheStats {
   messageCount: number;
@@ -16,7 +16,7 @@ export interface LocalCacheStats {
 export class LocalDataManagementService {
   private readonly nav = inject(NavStateMachineService);
   private readonly browserFiles = inject(BrowserSendFiles);
-  private readonly webdb = inject(WebdbService);
+  private readonly webdb = inject(ClientStorage);
   private readonly media = inject(NativeMediaCacheService);
 
   async stats(): Promise<LocalCacheStats> {

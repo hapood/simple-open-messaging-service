@@ -46,13 +46,18 @@ class SomsMessagingService : FirebaseMessagingService() {
             "NEW_MESSAGE", "REQUEST_ATTENTION" -> {
                 // Keep FCM as a wake even in the foreground: SSE can be temporarily disconnected.
                 // Both wakes synchronize through Rust's cursor, so only the winner projects cards.
-                val target = data["threadFeedEndId"]?.toIntOrNull()?.takeIf { it >= 0 } ?: -1
-                val stateTarget = data["stateFeedEndId"]?.toLongOrNull()?.takeIf { it >= 0 } ?: 0L
-                if (target < 0 && stateTarget == 0L) return
+                val targets = JSONArray()
+                for ((field, stream) in listOf("threadFeedEndId" to "thread", "stateFeedEndId" to "state")) {
+                    val raw = data[field] ?: continue
+                    val feedId = raw.toIntOrNull()?.takeIf { it >= 0 } ?: return
+                    targets.put(JSONObject().put("stream", stream).put("feedId", feedId))
+                }
+                if (targets.length() == 0) return
+                val request = JSONObject().put("kind", "targets").put("targets", targets).toString()
                 // Firebase's callback has a short lifetime; network + SQLite projection belongs in
                 // expedited work, which may finish even if this process is reclaimed after the callback.
                 try {
-                    NotificationPushWorker.enqueue(this, target, stateTarget)
+                    NotificationPushWorker.enqueue(this, request)
                 } catch (e: RuntimeException) {
                     SomsLog.w("Notif", e) { "could not enqueue push projection" }
                 }
@@ -151,13 +156,38 @@ class SomsMessagingService : FirebaseMessagingService() {
         }
 
         /** FCM and scheduled polls wake the shared Rust feed lane; -1 requests a catch-up poll. */
-        fun renderAwayNotification(ctx: Context, allowAlert: Boolean, threadFeedEndId: Int = -1, stateFeedEndId: Long = 0L) {
-            renderAwayNotificationOnce(ctx, allowAlert, threadFeedEndId, stateFeedEndId)
+        fun renderAwayNotification(ctx: Context, allowAlert: Boolean, request: String) {
+            renderAwayNotificationOnce(ctx, allowAlert, request)
         }
 
         /** Foreground wakes use the same coalescing lane as FCM and background SSE. */
         fun renderForegroundNotification(ctx: Context, threadFeedEndId: Int) {
-            renderAwayNotification(ctx, allowAlert = true, threadFeedEndId = threadFeedEndId)
+            val target = JSONObject().put("stream", "thread").put("feedId", threadFeedEndId)
+            val request = JSONObject().put("kind", "targets").put("targets", JSONArray().put(target))
+            renderAwayNotification(ctx, allowAlert = true, request = request.toString())
+        }
+
+        @androidx.annotation.Keep
+        @JvmStatic
+        fun injectNotificationOpen(script: String) {
+            SomsBridge.eval(script)
+        }
+
+        /** Drop every message card. Logout clear does not select by login. */
+        @androidx.annotation.Keep
+        @JvmStatic
+        fun clearAllMessageNotifications() {
+            clearAllMessageNotifs(SomsApplication.appContext)
+        }
+
+        @androidx.annotation.Keep
+        @JvmStatic
+        fun cancelMessageNotification(tag: String) {
+            val ctx = SomsApplication.appContext
+            val nm = ContextCompat.getSystemService(ctx, NotificationManager::class.java) ?: return
+            for (sbn in nm.activeNotifications) {
+                if (sbn.tag == tag) nm.cancel(sbn.tag, sbn.id)
+            }
         }
 
         /** Query OS facts only. A failed enumeration must never look like an empty panel. */
@@ -171,10 +201,14 @@ class SomsMessagingService : FirebaseMessagingService() {
                 val notification = sbn.notification
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notification.channelId != CHANNEL_MESSAGES) continue
                 val target = notification.extras.getString(EXTRA_TARGET) ?: continue
+                val postedAt = if (notification.extras.containsKey("postedAt"))
+                    notification.extras.getLong("postedAt") else sbn.postTime
                 cards.put(JSONObject()
                     .put("target", JSONObject(target))
+                    .put("loginSessionId", notification.extras.getString("loginSessionId") ?: JSONObject.NULL)
                     .put("tag", sbn.tag ?: JSONObject.NULL)
-                    .put("id", sbn.id))
+                    .put("id", sbn.id)
+                    .put("postedAt", postedAt))
             }
             return cards.toString()
         }
@@ -219,17 +253,9 @@ class SomsMessagingService : FirebaseMessagingService() {
             }
         }
 
-        private fun renderAwayNotificationOnce(ctx: Context, allowAlert: Boolean, target: Int, stateTarget: Long) {
+        private fun renderAwayNotificationOnce(ctx: Context, allowAlert: Boolean, request: String) {
             val userId = SomsSecureStore.getCurrentUserId(ctx) ?: return
-            val token = SomsSecureStore.getSessionToken(ctx) ?: return
-            val metadata = RustRuntimeBridge.synchronizeNotifications(userId, target, allowAlert, stateTarget) ?: return
-            val committed = JSONObject(metadata).getJSONObject("commitEvent")
-            RustRuntimeBridge.withCurrentSession(committed.getString("loginSessionId")) {
-                if (appInForeground && SomsSecureStore.getCurrentUserId(ctx) == userId &&
-                    SomsSecureStore.getSessionToken(ctx) == token) {
-                    SomsBridge.eval("window.__SOMS_EVENT__ && window.__SOMS_EVENT__($committed);")
-                }
-            }
+            RustRuntimeBridge.synchronizeNotifications(userId, request, allowAlert)
         }
 
         /** Post one conversation card. Tap deep-links into the thread. */
@@ -244,6 +270,7 @@ class SomsMessagingService : FirebaseMessagingService() {
             val intent = Intent(ctx, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(EXTRA_TARGET, d.target)
+                putExtra("loginSessionId", d.loginSessionId)
                 d.latestSeq?.let { putExtra(EXTRA_LATEST_SEQ, it) }
                 putExtra("notificationId", d.tag)
                 // Each card instance has a distinct PendingIntent identity; updates reuse it.
@@ -252,18 +279,17 @@ class SomsMessagingService : FirebaseMessagingService() {
             val pendingIntent = PendingIntent.getActivity(
                 ctx, id, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            val dismissed = PendingIntent.getBroadcast(
-                ctx, id,
-                Intent(ctx, NotificationDismissedReceiver::class.java)
-                    .setData(android.net.Uri.parse("soms-notification://card/${d.tag}"))
-                    .putExtra(EXTRA_TARGET, d.target).putExtra("notificationId", d.tag),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
+            val postedAt = System.currentTimeMillis()
             val builder = NotificationCompat.Builder(ctx, CHANNEL_MESSAGES)
                 // Enumeration cannot inspect PendingIntent extras. Expose the same
                 // Rust-owned thread target on the card for restart reconstruction.
-                .addExtras(Bundle().apply { putString(EXTRA_TARGET, d.target) })
-                .setDeleteIntent(dismissed)
+                .addExtras(Bundle().apply {
+                    putString(EXTRA_TARGET, d.target)
+                    putString("loginSessionId", d.loginSessionId)
+                    putLong("postedAt", postedAt)
+                })
+                .setWhen(postedAt)
+                .setShowWhen(true)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(d.title.ifEmpty { ctx.getString(R.string.app_name) })
                 // Standard notification badging only: supply this card's Rust-projected count, not an
@@ -271,7 +297,7 @@ class SomsMessagingService : FirebaseMessagingService() {
                 // a number, a dot, or no badge. Do not maintain a separate OEM badge counter.
                 .setNumber(NotifThreadLogic.badgeNumber(d.count))
                 .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
-                .setAutoCancel(true)
+                .setAutoCancel(false)
                 .setOnlyAlertOnce(false)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
@@ -333,7 +359,6 @@ class SomsMessagingService : FirebaseMessagingService() {
         }
 
         fun clearSessionMessageNotifs(ctx: Context) {
-            SomsBridge.DeepLink.clear()
             clearAllMessageNotifs(ctx)
         }
 

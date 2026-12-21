@@ -1,3 +1,4 @@
+import { injectPlatform } from './platform-bridge';
 import type { SendMessageResponse, StageMediaResponse, SendCompletedResponse } from '../../../../shared/message-publication';
 import type { UploadPartResult } from './upload-transport';
 import { WebUploadTransport } from './web-upload-transport';
@@ -13,7 +14,6 @@ import {
   type ContactCardSendTarget,
 } from './model';
 import { apiPrefix } from './constants';
-import { isTauri } from './runtime';
 import type {
   UploadPartIdentity,
   UploadProgressHandler,
@@ -54,6 +54,7 @@ interface MessageTombstoneQueryPage {
   providedIn: 'root',
 })
 export class MsgService {
+  private readonly platform = injectPlatform();
   private readonly nativeUpload = new NativeUploadTransport();
   private readonly businessHttp = inject(BusinessHttp);
 
@@ -235,7 +236,7 @@ export class MsgService {
    *  handling injects the real on-disk path as `File.path`. Otherwise (browser; Android — no `File.path`)
    *  the File is an in-memory blob with no path, so sequential HttpClient chunks are used. */
   private canStream(file: File): boolean {
-    return isTauri() && typeof (file as { path?: string }).path === 'string';
+    return (this.platform.kind !== 'browser') && typeof (file as { path?: string }).path === 'string';
   }
 
   /** Raw page contract used by the browser history walker. Cursor recovery, range reduction, commit,

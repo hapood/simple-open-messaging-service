@@ -1,7 +1,7 @@
+import { injectPlatform } from './platform-bridge';
 import { Injectable, OnDestroy, inject } from '@angular/core';
 import { SwUpdate } from '@angular/service-worker';
 import { getPushWorkerRegistration } from './push-worker-registration';
-import { isTauri } from './runtime';
 import { UpdateService } from './update.service';
 
 const UPDATE_INTERVAL_MS = 60 * 60 * 1000;
@@ -12,6 +12,7 @@ const UPDATE_INTERVAL_MS = 60 * 60 * 1000;
  */
 @Injectable({ providedIn: 'root' })
 export class ServiceWorkerLifecycleService implements OnDestroy {
+  private readonly platform = injectPlatform();
   private readonly swUpdate = inject(SwUpdate);
   // Subscribe before starting checks, including while session restoration is pending.
   private readonly updates = inject(UpdateService);
@@ -22,14 +23,14 @@ export class ServiceWorkerLifecycleService implements OnDestroy {
   private pushCheck?: Promise<void>;
 
   start(): void {
-    if (this.started || this.destroyed || isTauri()) return;
+    if (this.started || this.destroyed || (this.platform.kind !== 'browser')) return;
     this.started = true;
     this.checkForUpdates();
     this.timer = setInterval(() => this.checkForUpdates(), UPDATE_INTERVAL_MS);
   }
 
   checkForUpdates(): void {
-    if (this.destroyed || isTauri()) return;
+    if (this.destroyed || (this.platform.kind !== 'browser')) return;
     // Separate single-flight lanes: an unavailable app-shell controller must not
     // prevent an existing notification worker from updating, or vice versa.
     if (this.swUpdate.isEnabled && !this.appCheck) {

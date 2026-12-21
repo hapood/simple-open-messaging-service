@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ProfileNamespaceBinding } from '../services/webdb-storage';
+import type { ProfileNamespaceBinding } from '../services/client-storage.types';
 import { namespaceDisplayDomain } from './namespace-domain.pipe';
 
 function binding(

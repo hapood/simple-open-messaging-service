@@ -33,7 +33,7 @@ internal class CallInAppFloat(private val activity: MainActivity) {
         setTextColor(0xFFFFFFFF.toInt())
         background = circle(0xFFC62828.toInt())
         setOnClickListener {
-            val sid = CallController.callSid
+            val sid = CallController.callSid ?: return@setOnClickListener
             if (sid.isNotEmpty()) CallController.end(sid, "completed")
         }
     }
@@ -81,6 +81,9 @@ internal class CallInAppFloat(private val activity: MainActivity) {
         }
     }
 
+    // TODO: Render and constrain the native Android float against effective input-panel/composer
+    // geometry. Rust must own shared avoidance policy; this adapter executes bounds and reports drag
+    // facts. Do not duplicate browser/desktop positioning policy or permit dragging into the keyboard.
     private fun onDrag(view: View, event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {

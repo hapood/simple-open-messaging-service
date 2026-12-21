@@ -8,7 +8,8 @@ import {
   MemorySessionStorage,
   resetTestAppState,
 } from './session-store.test-helper';
-import { AppStateStorage, PreferenceStorage } from '../preference-storage';
+import { BrowserPreferenceStorage } from '../preference-storage';
+import { BrowserAppStateStorage } from '../browser-app-state-storage';
 
 async function setup() {
   const storage = new MemorySessionStorage();
@@ -168,8 +169,42 @@ describe('app-state session lifecycle', () => {
     expect((await store.read()).session?.id).toBe(first.id);
   });
 
+  it('uses browser transactions by default to admit only one competing real IDB activation', async () => {
+    await resetTestAppState();
+    try {
+      const store = new SessionStore();
+      await store.initialize();
+      await store.configure({ primary: 'https://chat.test' });
+      const first = createSessionCacheDescriptor();
+      const second = createSessionCacheDescriptor();
+      const results = await Promise.allSettled([
+        store.activate(first.id, { userId: 1, account: 'first', namespaceId: 0 }),
+        new SessionStore().activate(second.id, {
+          userId: 2,
+          account: 'second',
+          namespaceId: 0,
+        }),
+      ]);
+      expect(results.map((result) => result.status)).toEqual([
+        'fulfilled',
+        'rejected',
+      ]);
+      expect(await new SessionStore().read()).toMatchObject({
+        lifecycleState: 'active',
+        session: { id: first.id },
+        account: { userId: 1, account: 'first', namespaceId: 0 },
+      });
+    } finally {
+      try {
+        await resetTestAppState();
+      } finally {
+        await new BrowserPreferenceStorage().close();
+      }
+    }
+  });
+
   it('rolls back a failed real IDB transaction and reads a coherent lifecycle snapshot', async () => {
-    const appState = new AppStateStorage();
+    const appState = new BrowserAppStateStorage();
     await resetTestAppState(appState);
     try {
       const store = new SessionStore(appState);
@@ -191,7 +226,7 @@ describe('app-state session lifecycle', () => {
       try {
         await resetTestAppState(appState);
       } finally {
-        await new PreferenceStorage().close();
+        await new BrowserPreferenceStorage().close();
       }
     }
   });

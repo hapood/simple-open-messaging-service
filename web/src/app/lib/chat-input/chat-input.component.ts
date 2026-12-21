@@ -1,3 +1,4 @@
+import { injectPlatform } from '../../services/platform-bridge';
 import type { DialogRef } from '../../services/dialog-lifecycle';
 import {
   ChangeDetectionStrategy,
@@ -46,7 +47,6 @@ import {
   type NativeUploadSelection,
 } from '../../services/native-upload.service';
 import { PreferenceStore } from '../../services/preference-store.service';
-import { assetUrl } from '../../services/runtime';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { ToastService } from '../../services/toast.service';
 import { EMOJI_CATEGORIES } from './emoji-data';
@@ -149,6 +149,7 @@ const MAX_RECORD_SECS = 60;
   encapsulation: ViewEncapsulation.None,
 })
 export class ChatInputComponent implements OnDestroy {
+  private readonly platform = injectPlatform();
   readonly AppIconType = AppIconType;
   private readonly nativeUploads = inject(NativeUploadService);
   private readonly toast = inject(ToastService);
@@ -185,8 +186,15 @@ export class ChatInputComponent implements OnDestroy {
   readonly compact = input(false);
   /** Disable the send key + ignore Enter while a send/upload is in flight (parent-driven). */
   readonly sending = input(false);
-  /** Structured send intent — the host switches on `kind`. */
-  readonly send = output<ChatSendRequest>();
+  readonly composerInput = output<import('../../services/composer-input.contract').ComposerInputEvent>();
+
+  onDraftChange(change: import('../../services/composer-input.contract').ComposerDraftChange): void {
+    this.composerInput.emit({ ...change, source: 'web' });
+  }
+
+  private emitSend(request: ChatSendRequest): void {
+    this.composerInput.emit({ kind: 'send', source: 'web', request });
+  }
   private draftRevision = 0;
   private pendingAdmission?: {
     binding: ChatSurfaceBinding;
@@ -233,7 +241,7 @@ export class ChatInputComponent implements OnDestroy {
     },
   );
   readonly linkFavicon = computed(() =>
-    assetUrl(
+    this.platform.mediaUrl.assetUrl(
       this.linkGeneration()?.favicon ?? this.linkGeneration()?.content?.favicon,
     ),
   );
@@ -378,7 +386,7 @@ export class ChatInputComponent implements OnDestroy {
     if (files.length === 0) return;
     this.closeEmoji();
     this.closeAttach();
-    this.send.emit({
+    this.emitSend({
       kind: 'paste',
       text: data.getData('text/plain'),
       files,
@@ -679,7 +687,7 @@ export class ChatInputComponent implements OnDestroy {
     this.pendingAdmission = pending;
     try {
       let admission: Promise<void> | undefined;
-      this.send.emit({
+      this.emitSend({
         ...intent,
         admit: (result) => {
           admission = result;
@@ -728,7 +736,7 @@ export class ChatInputComponent implements OnDestroy {
       void this.nativeUploads.pick('image').then(
         (files) => {
           if (binding.signal.aborted) return;
-          if (files.length) this.send.emit({ kind: 'native-files', files });
+          if (files.length) this.emitSend({ kind: 'native-files', files });
         },
         () => {
           if (!binding.signal.aborted)
@@ -750,7 +758,7 @@ export class ChatInputComponent implements OnDestroy {
       input.files &&
       input.files.length > 0
     )
-      this.send.emit({
+      this.emitSend({
         kind: 'image',
         files: Array.from(input.files),
       });
@@ -764,7 +772,7 @@ export class ChatInputComponent implements OnDestroy {
       void this.nativeUploads.pick('file').then(
         (files) => {
           if (binding.signal.aborted) return;
-          if (files.length) this.send.emit({ kind: 'native-files', files });
+          if (files.length) this.emitSend({ kind: 'native-files', files });
         },
         () => {
           if (!binding.signal.aborted)
@@ -784,7 +792,7 @@ export class ChatInputComponent implements OnDestroy {
       input.files &&
       input.files.length > 0
     )
-      this.send.emit({
+      this.emitSend({
         kind: 'file',
         files: Array.from(input.files),
       });
@@ -835,7 +843,7 @@ export class ChatInputComponent implements OnDestroy {
     else if (key === 'file') this.onFileClick();
     else if (key === 'contact')
       this.route.popupDlg(PopupType.CONTACT_PICKER, undefined, (result) => {
-        if (result) this.send.emit({ kind: 'contact', ...result });
+        if (result) this.emitSend({ kind: 'contact', ...result });
       });
   }
 
@@ -1125,7 +1133,7 @@ export class ChatInputComponent implements OnDestroy {
       type: mime || chunks[0].type || 'audio/webm',
     });
     const duration = Math.max(1, Math.round(durationMs / 1000));
-    this.send.emit({ kind: 'audio', blob, duration, mimeType: blob.type });
+    this.emitSend({ kind: 'audio', blob, duration, mimeType: blob.type });
   }
 
   private flashRecordError(key: string): void {

@@ -1,11 +1,17 @@
-import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import {
+  HttpClient,
+  HttpErrorResponse,
+  HttpResponse,
+  type HttpEvent,
+} from '@angular/common/http';
 import '@angular/compiler';
 import {
   type DestroyableInjector,
   Injector,
   inject,
-  runInInjectionContext,
+  signal,
 } from '@angular/core';
+import { TranslocoService } from '@jsverse/transloco';
 import { Observable, firstValueFrom } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -13,6 +19,7 @@ import {
   RESTART_APP_DOCUMENT,
 } from '../app-data-lifetime.service';
 import { AuthService } from '../auth.service';
+import { PLATFORM } from '../platform-bridge';
 import {
   advanceNotificationSince,
   readNotificationSince,
@@ -22,14 +29,24 @@ import {
   BrowserSessionService,
 } from '../browser-session.service';
 import { LogoutDecisionService } from '../logout-decision.service';
-import { PreferenceStore } from '../preference-store.service';
-import { ServerConfigDialogService } from '../server-config-dialog.service';
-import { registrationDouble } from '../service-worker-test-doubles';
+import { BusinessHttp } from '../business-http';
+import { ClientStorage } from '../client-storage';
+import { bootstrapPlatform } from '../platform/platform.factory';
+import { nativeTauriFixture } from '../platform/internal/native-ipc.test-helper';
+import { PushService } from '../push.service';
+import { ToastService } from '../toast.service';
+import { WebPushService } from '../web-push.service';
+import { PersonalRequestQueryService } from '../personal-request-query.service';
+import { ProfileRepository } from '../profile-store.service';
+import { ThreadSendOutbox } from '../thread-send-outbox.service';
+import { BrowserPreferenceStorage } from '../preference-storage';
+import { ServerConfigurationWorkService } from '../server-configuration-work.service';
+import { SessionStore } from './session-store';
 import { SessionLifecycleService } from '../session-lifecycle.service';
 import { SessionStartupService } from '../session-startup.service';
 import { SessionStateService } from '../session-state.service';
 import { UserService } from '../user.service';
-import { WebdbStorage } from '../webdb-storage';
+import { BrowserClientStorage } from '../browser-client-storage';
 import {
   SessionSupersededError,
   parseLoginSessionId,
@@ -42,43 +59,47 @@ type Request = {
   flush(value: unknown): void;
   fail(status?: number): void;
 };
-const databases: WebdbStorage[] = [];
-const preferenceStores: PreferenceStore[] = [];
+const databases: BrowserClientStorage[] = [];
+const preferenceStores: BrowserPreferenceStorage[] = [];
 const injectors = new Set<DestroyableInjector>();
 
 function client(
-  preferences = new PreferenceStore(),
+  preferences = new BrowserPreferenceStorage(),
   provideBrowserSession = true,
 ) {
-  const database = new WebdbStorage();
-  databases.push(database);
-  preferenceStores.push(preferences);
   const appData = new AppDataLifetime();
   const lifecycle = new SessionLifecycleService(appData);
+  const database = new BrowserClientStorage(undefined, lifecycle);
+  database.bindAppDataLifetime(appData.signal);
+  databases.push(database);
+  preferenceStores.push(preferences);
   const state = new SessionStateService();
   const user = {
-    sessionProfile: () => undefined,
+    sessionProfile: signal<ReturnType<UserService['sessionProfile']>>(undefined),
     resetSessionState: vi.fn(),
     releaseSession: vi.fn<() => Promise<void>>(() => {
       throw new Error('Native release is forbidden on the browser');
     }),
-    restoreWebdb: vi.fn(async (signal: AbortSignal) => {
-      if (signal.aborted) throw new Error('Obsolete restoration');
-      await database.openExistingForUser('1');
+    restoreWebdb: vi.fn<UserService['restoreWebdb']>(async (signal, account) => {
+      if (signal.aborted) throw new SessionSupersededError();
+      await database.openExistingForUser(String(account.userId));
     }),
-  };
+  } satisfies Pick<
+    UserService,
+    'sessionProfile' | 'resetSessionState' | 'releaseSession' | 'restoreWebdb'
+  >;
   const requests: Request[] = [];
-  const http = {
-    post: (url: string, body: unknown) =>
-      new Observable((subscriber) => {
+  const http = new HttpClient({
+    handle: (outgoing) =>
+      new Observable<HttpEvent<unknown>>((subscriber) => {
         let finished = false;
         const request: Request = {
-          url,
-          body,
+          url: outgoing.url,
+          body: outgoing.body,
           aborted: false,
           flush: (value) => {
             finished = true;
-            subscriber.next(value);
+            subscriber.next(new HttpResponse({ body: value }));
             subscriber.complete();
           },
           fail: (status = 0) => {
@@ -91,23 +112,46 @@ function client(
           if (!finished) request.aborted = true;
         };
       }),
-  };
-  const toast = { warn: vi.fn(), info: vi.fn() };
+  });
+  const toast = { warn: vi.fn(), info: vi.fn() } satisfies Pick<
+    ToastService,
+    'warn' | 'info'
+  >;
   const injector = Injector.create({
     providers: [
-      ServerConfigDialogService,
+      AuthService,
+      BusinessHttp,
+      ServerConfigurationWorkService,
+      { provide: PLATFORM, useFactory: bootstrapPlatform },
       { provide: HttpClient, useValue: http },
+      { provide: ClientStorage, useValue: database },
+      { provide: UserService, useValue: user },
+      {
+        provide: PushService,
+        useValue: { onLogin: vi.fn<PushService['onLogin']>() },
+      },
+      {
+        provide: WebPushService,
+        useValue: {
+          onLogin: vi.fn<WebPushService['onLogin']>().mockResolvedValue(undefined),
+          unsubscribe: vi
+            .fn<WebPushService['unsubscribe']>()
+            .mockResolvedValue(undefined),
+        } satisfies Pick<WebPushService, 'onLogin' | 'unsubscribe'>,
+      },
+      { provide: TranslocoService, useValue: { translate: (key: string) => key } },
+      { provide: ToastService, useValue: toast },
       SessionStartupService,
       { provide: AppDataLifetime, useValue: appData },
       { provide: RESTART_APP_DOCUMENT, useValue: vi.fn() },
-      {
-        provide: BrowserSessionService,
-        useFactory: () =>
-          new BrowserSessionService(database, user as never, lifecycle, state),
-      },
+      BrowserSessionService,
       {
         provide: LogoutDecisionService,
-        useValue: { decide: vi.fn().mockResolvedValue('localOnly') },
+        useValue: {
+          decide: vi
+            .fn<LogoutDecisionService['decide']>()
+            .mockResolvedValue('localOnly'),
+        } satisfies LogoutDecisionService,
       },
       { provide: SessionStateService, useValue: state },
       { provide: SessionLifecycleService, useValue: lifecycle },
@@ -120,21 +164,7 @@ function client(
   });
   injectors.add(injector);
   const owner = injector.get(BROWSER_SESSION);
-  const auth = runInInjectionContext(
-    injector,
-    () =>
-      new AuthService(
-        http as never,
-        { onLogin: vi.fn() } as never,
-        {
-          onLogin: vi.fn(),
-          unsubscribe: vi.fn().mockResolvedValue(undefined),
-        } as never,
-        user as never,
-        { translate: (key: string) => key } as never,
-        toast as never,
-      ),
-  );
+  const auth = injector.get(AuthService);
   return {
     auth,
     owner,
@@ -214,7 +244,7 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
     const invoke = vi.fn(async (command: string) =>
       command === 'init_pick_origin' ? 'https://chat.test' : null,
     );
-    window.__TAURI__ = { core: { invoke } };
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     try {
       const app = client(undefined, false);
       expect(app.owner).toBeNull();
@@ -394,32 +424,62 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
     ).not.toContain(session.indexedDbName);
   });
 
-  it('cancels notification recovery and releases retry timers when its injector is destroyed', async () => {
-    const app = client();
-    const registration = vi
-      .spyOn(navigator.serviceWorker, 'getRegistration')
-      .mockResolvedValue(registrationDouble());
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.useFakeTimers();
+  it('cancels a durable cache restoration on injector destruction without deleting the login', async () => {
+    const original = client();
+    const session = await signIn(original);
+    original.destroy();
+    await original.database.close();
+    const durable = await new SessionStore().read();
+    expect(durable.lifecycleState).toBe('active');
+    expect(durable.session).toEqual(session);
 
-    const restoring = app.owner!.restore(true);
-    const rejected = expect(restoring).rejects.toBeInstanceOf(
-      SessionSupersededError,
+    const app = client(original.preferences);
+    const entered = deferred<void>();
+    const finishRead = deferred<void>();
+    const openExisting = app.database.openExistingForUser.bind(app.database);
+    vi.spyOn(app.database, 'openExistingForUser').mockImplementationOnce(
+      async (id) => {
+        const cache = await openExisting(id);
+        entered.resolve();
+        await finishRead.promise;
+        return cache;
+      },
     );
-    // IndexedDB initialization is real asynchronous I/O, not a timer/microtask.
-    await vi.waitFor(() => expect(app.startup.retryIn()).toBe(1000));
-    expect(registration).toHaveBeenCalledOnce();
+    const restored = app.owner!.restore(true).then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    try {
+      // A real active journal and cache must reach resource restoration, not the signed-out branch.
+      await entered.promise;
+      const work = app.lifecycle.capture();
+      expect(app.user.restoreWebdb).toHaveBeenCalledExactlyOnceWith(
+        work.signal,
+        durable.account,
+      );
+      expect(work.signal.aborted).toBe(false);
+      expect(app.database.ready()).toBe(true);
+      expect(app.auth.loggedIn()).toBe(false);
 
-    app.destroy();
-    await rejected;
-    expect(app.startup.retryIn()).toBeNull();
-    expect(vi.getTimerCount()).toBe(0);
-    app.startup.retryNow();
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(registration).toHaveBeenCalledOnce();
-    expect(app.user.restoreWebdb).not.toHaveBeenCalled();
-    expect(app.owner!.currentSession).toBeNull();
-    expect(app.lifecycle.capture().sessionId).toBeNull();
+      app.destroy();
+      expect(app.appData.signal.aborted).toBe(true);
+      expect(work.signal.aborted).toBe(true);
+      finishRead.resolve();
+      expect(await restored).toEqual({
+        error: expect.any(SessionSupersededError),
+      });
+      expect(app.owner!.currentSession).toBeNull();
+      expect(app.lifecycle.capture().sessionId).toBeNull();
+      expect(app.auth.loggedIn()).toBe(false);
+      expect(app.restart).not.toHaveBeenCalled();
+      expect(await new SessionStore().read()).toEqual(durable);
+      expect((await indexedDB.databases()).map(({ name }) => name)).toContain(
+        session.indexedDbName,
+      );
+    } finally {
+      finishRead.resolve();
+      await restored;
+    }
   });
 
   it('aborts the actual HTTP observable at logout timeout', async () => {
@@ -445,6 +505,49 @@ function deferred<T>() {
 }
 
 describe('native logout adapter integration', () => {
+  const loginId = parseLoginSessionId('11111111-2222-4d9e-af01-234567890abc');
+  const account = { userId: 42, account: 'me', namespaceId: 0 };
+
+  function nativeInvoke(logout: (command: string) => Promise<unknown>) {
+    return vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      switch (command) {
+        case 'init_pick_origin':
+          return 'https://chat.test';
+        case 'secure_get_login':
+          return { token: 'stored-token', sessionUuid: loginId };
+        case 'login_session_for_token':
+          expect(args).toEqual({ token: 'stored-token', sessionUuid: loginId });
+          return { sessionUuid: loginId, account };
+        case 'native_db_validate_cache':
+          return undefined;
+        case 'set_session_token':
+          expect(args).toEqual({
+            token: 'stored-token',
+            sessionUuid: loginId,
+            account,
+          });
+          return { sessionUuid: loginId, account };
+        case 'secure_set_token':
+          expect(args).toEqual({ token: 'stored-token', sessionUuid: loginId });
+          return undefined;
+        default:
+          return logout(command);
+      }
+    });
+  }
+
+  async function restoreNative(app: ReturnType<typeof client>) {
+    app.user.restoreWebdb.mockResolvedValue(undefined);
+    app.user.releaseSession.mockImplementation(async () =>
+      app.lifecycle.invalidateSession(),
+    );
+    await app.auth.restoreSession();
+    expect(app.lifecycle.capture().sessionId).toBe(loginId);
+    expect(app.lifecycle.capture().signal.aborted).toBe(false);
+    expect(app.state.account()).toEqual(account);
+    expect(app.auth.isLoggedIn()).toBe(true);
+  }
+
   for (const android of [false, true]) {
     it(`releases without deleting and waits for Rust revocation (${android ? 'Android' : 'desktop'})`, async () => {
       const admission = deferred<void>();
@@ -454,18 +557,19 @@ describe('native logout adapter integration', () => {
         navigator,
         'userAgent',
       );
-      const invoke = vi.fn(async (command: string) => {
+      const invoke = nativeInvoke(async (command) => {
         if (command === 'begin_logout') return admission.promise;
         if (command === 'try_logout') {
           await remote.promise;
           return { status: 'revoked' };
         }
         if (command === 'logout_status') return 'awaitingRevocation';
-        return undefined;
+        if (command === 'finish_logout') return undefined;
+        throw new Error(`Unexpected native command: ${command}`);
       });
       try {
         window.__TAURI_INTERNALS__ = {};
-        window.__TAURI__ = { core: { invoke } };
+        window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
         if (android) {
           Object.defineProperty(navigator, 'userAgent', {
             value: 'Android',
@@ -474,6 +578,8 @@ describe('native logout adapter integration', () => {
           Object.defineProperty(window, 'SomsFcm', {
             value: {
               setSessionToken: setToken,
+              getSessionToken: () => 'stored-token',
+              getLoginSessionId: () => loginId,
               clearMessageNotifications: vi.fn(),
             },
             configurable: true,
@@ -481,19 +587,18 @@ describe('native logout adapter integration', () => {
         }
         const app = client(undefined, false);
         expect(app.owner).toBeNull();
-        const loginId = parseLoginSessionId(
-          '11111111-2222-4d9e-af01-234567890abc',
-        );
-        (
-          app.auth as unknown as { nativeLoginUuid: typeof loginId }
-        ).nativeLoginUuid = loginId;
-        app.state.admit({ userId: 42, account: 'me', namespaceId: 0 });
-        app.user.releaseSession.mockResolvedValue(undefined);
+        await restoreNative(app);
+        const work = app.lifecycle.capture();
+        invoke.mockClear();
+        setToken.mockClear();
         let finished = false;
         const done = firstValueFrom(app.auth.logout()).then(() => {
           finished = true;
         });
         try {
+          expect(app.appData.signal.aborted).toBe(true);
+          expect(work.signal.aborted).toBe(true);
+          expect(app.restart).not.toHaveBeenCalled();
           expect(app.user.releaseSession).not.toHaveBeenCalled();
           expect(setToken).not.toHaveBeenCalled();
           expect(finished).toBe(false);
@@ -501,7 +606,9 @@ describe('native logout adapter integration', () => {
           await vi.waitFor(() => {
             expect(invoke).toHaveBeenCalledWith('try_logout', undefined);
           });
-          expect(app.user.releaseSession).toHaveBeenCalledTimes(1);
+          expect(app.user.releaseSession).not.toHaveBeenCalled();
+          expect(app.appData.signal.aborted).toBe(true);
+          expect(work.signal.aborted).toBe(true);
           expect(setToken).not.toHaveBeenCalled();
           expect(invoke).not.toHaveBeenCalledWith('finish_logout', {
             localOnly: false,
@@ -509,6 +616,15 @@ describe('native logout adapter integration', () => {
           expect(finished).toBe(false);
           remote.resolve();
           await done;
+          expect(app.user.releaseSession).toHaveBeenCalledTimes(1);
+          const finishCall = invoke.mock.calls.findIndex(
+            ([command]) => command === 'finish_logout',
+          );
+          expect(finishCall).toBeGreaterThanOrEqual(0);
+          expect(app.user.releaseSession.mock.invocationCallOrder[0]).toBeLessThan(
+            invoke.mock.invocationCallOrder[finishCall],
+          );
+          expect(app.restart).toHaveBeenCalledOnce();
           expect(invoke).toHaveBeenCalledWith('finish_logout', {
             localOnly: false,
           });
@@ -538,18 +654,19 @@ describe('native logout adapter integration', () => {
 
   it('coalesces repeated native logout requests until cleanup completes', async () => {
     const cleanup = deferred<void>();
-    const invoke = vi.fn(async (command: string) => {
+    const invoke = nativeInvoke(async (command) => {
+      if (command === 'begin_logout') return undefined;
       if (command === 'logout_status') return 'awaitingRevocation';
       if (command === 'try_logout') return { status: 'revoked' };
       if (command === 'finish_logout') return cleanup.promise;
-      return undefined;
+      throw new Error(`Unexpected native command: ${command}`);
     });
     window.__TAURI_INTERNALS__ = {};
-    window.__TAURI__ = { core: { invoke } };
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     try {
       const app = client(undefined, false);
-      app.state.admit({ userId: 42, account: 'me', namespaceId: 0 });
-      app.user.releaseSession.mockResolvedValue(undefined);
+      await restoreNative(app);
+      invoke.mockClear();
       const first = firstValueFrom(app.auth.logout());
       const second = firstValueFrom(app.auth.logout());
       await vi.waitFor(() =>
@@ -574,23 +691,26 @@ describe('native logout adapter integration', () => {
   it('retries failed native cleanup without repeating revocation', async () => {
     let cleanupPending = false;
     let cleanupAttempts = 0;
-    const invoke = vi.fn(async (command: string) => {
+    const invoke = nativeInvoke(async (command) => {
+      if (command === 'begin_logout') return undefined;
       if (command === 'logout_status')
         return cleanupPending ? 'awaitingCleanup' : 'awaitingRevocation';
       if (command === 'try_logout') {
         cleanupPending = true;
         return { status: 'revoked' };
       }
-      if (command === 'finish_logout' && ++cleanupAttempts === 1)
-        throw new Error('storage unavailable');
-      return undefined;
+      if (command === 'finish_logout') {
+        if (++cleanupAttempts === 1) throw new Error('storage unavailable');
+        return undefined;
+      }
+      throw new Error(`Unexpected native command: ${command}`);
     });
     window.__TAURI_INTERNALS__ = {};
-    window.__TAURI__ = { core: { invoke } };
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     try {
       const app = client(undefined, false);
-      app.state.admit({ userId: 42, account: 'me', namespaceId: 0 });
-      app.user.releaseSession.mockResolvedValue(undefined);
+      await restoreNative(app);
+      invoke.mockClear();
       await expect(firstValueFrom(app.auth.logout())).rejects.toThrow(
         'storage unavailable',
       );
@@ -607,22 +727,43 @@ describe('native logout adapter integration', () => {
   });
 
   it('the real release primitive invalidates and closes without touching persistent data', async () => {
-    const invalidateSession = vi.fn();
-    const resetSessionState = vi.fn();
-    const close = vi.fn(async () => {});
-    const closeAndDelete = vi.fn();
-    const resourceOwner = {
-      sessionLifecycle: { invalidateSession },
-      resetSessionState,
-      webdb: { close, closeAndDelete },
-    };
-    const releasing = UserService.prototype.releaseSession.call(
-      resourceOwner as unknown as UserService,
-    );
+    const app = client();
+    const session = await signIn(app);
+    const durable = await new SessionStore().read();
+    const owner = Injector.create({
+      providers: [
+        UserService,
+        { provide: SessionStateService, useValue: app.state },
+        { provide: SessionLifecycleService, useValue: app.lifecycle },
+        { provide: ClientStorage, useValue: app.database },
+        {
+          provide: HttpClient,
+          useValue: new HttpClient({
+            handle: () => {
+              throw new Error('Release must not issue HTTP');
+            },
+          }),
+        },
+        { provide: PersonalRequestQueryService, useValue: {} },
+        { provide: ThreadSendOutbox, useValue: {} },
+        { provide: ProfileRepository, useValue: {} },
+      ],
+    });
+    injectors.add(owner);
+    const user = owner.get(UserService);
+    const invalidateSession = vi.spyOn(app.lifecycle, 'invalidateSession');
+    const resetSessionState = vi.spyOn(user, 'resetSessionState');
+    const close = vi.spyOn(app.database, 'close');
+    const work = app.lifecycle.capture();
+    await user.releaseSession();
     expect(invalidateSession).toHaveBeenCalledTimes(1);
     expect(resetSessionState).toHaveBeenCalledTimes(1);
-    await releasing;
+    expect(work.signal.aborted).toBe(true);
     expect(close).toHaveBeenCalledTimes(1);
-    expect(closeAndDelete).not.toHaveBeenCalled();
+    expect(app.database.ready()).toBe(false);
+    expect(await new SessionStore().read()).toEqual(durable);
+    expect((await indexedDB.databases()).map(({ name }) => name)).toContain(
+      session.indexedDbName,
+    );
   });
 });

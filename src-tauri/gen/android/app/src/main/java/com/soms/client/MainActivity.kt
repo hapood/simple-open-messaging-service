@@ -58,9 +58,8 @@ import java.io.InterruptedIOException
  *
  *  - Foreground flag: onResume/onStop flip [SomsMessagingService.appInForeground] so the FCM service
  *    suppresses system notifications while the user is already looking at the chat (SSE has it).
- *  - Deep links: a notification tap carries EXTRA_TARGET (a validated target JSON document). Cold start captures it before the webview
- *    exists (SomsBridge.DeepLink); onWebViewCreate consumes it. Warm start (app already running) routes
- *    it straight to the live webview via window.__SOMS_DEEP_LINK__.
+ *  - Notification taps: cold and warm starts forward OS extras to the Rust click owner, which
+ *    validates the input and delivers it when the page and Home are ready.
  *  - Token bridge: kicks off the Firebase token task in onCreate and exposes the result to JS via the
  *    SomsFcm @JavascriptInterface (added in onWebViewCreate) and the window.__SOMS_FCM_TOKEN__ hook.
  *  - Back button: system commits enter the renderer through window.__SOMS_BACK__.
@@ -70,10 +69,11 @@ import java.io.InterruptedIOException
  *    JS as SomsShell.getSafeInsets() (a @JavascriptInterface added in onWebViewCreate). Android WebView
  *    is edge-to-edge but env(safe-area-inset-*) returns 0, so this is the only way the web layer learns
  *    the per-device inset to pad content below the status bar (see --soms-safe-top in _tokens.scss).
- *  - IME (keyboard) height: the same edge-to-edge gap blinds window.visualViewport to the soft keyboard, so
- *    the IME inset is measured via WindowInsets (Type.ime) and published as one structured
- *    window.__SOMS_IME_EVENT__ stream (per-frame via WindowInsetsAnimation on API 30+; snapshot-readable)
- *    web's KbdOffsetDirective can lift the chat input bar above the keyboard (see ime-insets.service.ts).
+ *  - Visible viewport: the same edge-to-edge gap blinds window.visualViewport to the soft keyboard, so
+ *    the visible viewport height is derived from WindowInsets (Type.ime) and published as one
+ *    window.__SOMS_VIEWPORT__ stream (per-frame via WindowInsetsAnimation on API 30+; snapshot-readable).
+ *    It is the same fact a browser exposes as VisualViewport.height: the page derives keyboard occlusion
+ *    from it with the one formula every host shares.
  *
  * The webview reference comes from WryActivity.onWebViewCreate — the idiomatic Tauri v2 hook — rather
  * than fishing it out of the view tree, so this stays stable across Tauri versions.
@@ -198,29 +198,32 @@ class MainActivity : TauriActivity() {
     // visible-frame IME source (computeImeFromVisibleFrame) can subtract it — the visible display frame
     // excludes the nav bar together with the keyboard, so it must be peeled off to isolate the IME height.
     @Volatile private var navBottomDevicePx = 0
-    // Soft-keyboard (IME) height in CSS px — VERSION-GATED, one authoritative source per branch (NOT a max
-    // of two). API 30+: Type.ime() is the official, reliable inset (onApplyWindowInsets delivers the settled
-    // value; a WindowInsetsAnimation callback pushes per-frame during the open/close animation). Pre-API 30:
-    // Type.ime() is only an AndroidX backport that mis-splits IME vs nav on OEM ROMs (Honor Android 8 / EMUI
-    // returns 0 with the keyboard open), so it is ignored; an OnGlobalLayoutListener measures the IME via
-    // getWindowVisibleDisplayFrame — the canonical pre-IME-insets technique. (Type.ime() and the visible
-    // frame derive from the SAME system window-frame data pre-30, so combining them would add complexity
-    // without an independent signal; the visible frame is the more direct, more reliable query.) Pushed to JS
-    // as structured geometry events in CSS px and readable at boot via getImeSnapshot(). Android WebView's
-    // visualViewport doesn't reflect the IME (edge-to-edge, window undivided), so this is the only source of
-    // the keyboard height for the web layer.
+    // Soft-keyboard (IME) coverage in device px — VERSION-GATED, one authoritative source per branch (NOT a
+    // max of two). API 30+: Type.ime() is the official, reliable inset (onApplyWindowInsets delivers the
+    // settled value; a WindowInsetsAnimation callback pushes per-frame during the open/close animation).
+    // Pre-API 30: Type.ime() is only an AndroidX backport that mis-splits IME vs nav on OEM ROMs (Honor
+    // Android 8 / EMUI returns 0 with the keyboard open), so it is ignored; an OnGlobalLayoutListener
+    // measures the IME via getWindowVisibleDisplayFrame — the canonical pre-IME-insets technique. (Type.ime()
+    // and the visible frame derive from the SAME system window-frame data pre-30, so combining them would add
+    // complexity without an independent signal; the visible frame is the more direct, more reliable query.)
+    // Subtracting it from the WebView height yields the visible viewport, which is what the page receives
+    // (see pushViewport). Android WebView's visualViewport doesn't reflect the IME (edge-to-edge, window
+    // undivided), so this is the only source of the keyboard's coverage for the web layer.
+    @Volatile private var imeHeightDevicePx = 0
+    // Rounded CSS twin, kept for the pre-API-30 change detection.
     @Volatile private var imeHeightCss = 0
-    // Captured in WindowInsetsAnimation.onPrepare, before the end-state insets are applied. onStart runs
-    // after that layout and imeHeightCss may already contain the destination, so it cannot identify the
-    // animation direction reliably there.
-    @Volatile private var imeAnimationStartCss = 0
     @Volatile private var imeAnimationPrepared = false
-    @Volatile private var imeAnimationId = 0
+    // The show/hide request an in-flight IME animation answers, captured in onPrepare.
     @Volatile private var imeAnimationRequestId: Long? = null
-    // Visibility is independent of bottom occlusion: a floating IME is visible while reporting a zero
-    // bottom inset. The web state machine uses visibility to choose the active keyboard surface and height
-    // only for layout.
+    // Visibility is independent of bottom coverage: a floating IME is visible while covering nothing. It
+    // stays native: the page only learns the visible viewport height.
     @Volatile private var imeVisible = false
+    // Atomic observation snapshot for page bootstrap; null until the first publication.
+    @Volatile private var viewportSnapshot = "null"
+    private var activeImeAnimation: WindowInsetsAnimationCompat? = null
+    private var imeAnimationSequence = 0L
+    private var imeTargetDevicePx: Int? = null
+    private var imeObservationPhase = "unknown"
     @Volatile private var imeRequestId: Long? = null
     @Volatile private var imeRequestVisible: Boolean? = null
     private var composerSlot: NativeComposerController? = null
@@ -545,15 +548,20 @@ class MainActivity : TauriActivity() {
             val derived = computeImeFromVisibleFrame(content, navBottomDevicePx)
             val css = Math.max(0, Math.round(derived / resources.displayMetrics.density))
             val visible = derived > 0
-            composer().updateImeAnimationProgress(derived, navBottomDevicePx)
-            if (css == imeHeightCss && visible == imeVisible) return
-            imeHeightCss = css
-            imeVisible = visible
-            pushImeEvent(phase = "change", targetCss = css, isFinal = true)
+            // The visible-frame value is already net; the native overlay expects window coverage.
+            composer().updateImeAnimationProgress(derived + navBottomDevicePx, navBottomDevicePx)
+            if (css != imeHeightCss || visible != imeVisible) {
+                imeHeightDevicePx = derived
+                imeHeightCss = css
+                imeVisible = visible
+                settleImeRequest(imeRequestId)
+            }
+            // Also publishes an unchanged IME with a new WebView height (a rotation).
+            pushViewport()
         }
         ViewCompat.setOnApplyWindowInsetsListener(content) { _, insets ->
             val status = insets.getInsets(WindowInsetsCompat.Type.statusBars())
-            val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            val nav = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars())
             // Bottom inset = max(navigation bar, mandatory gesture area). navigationBars() covers the
             // 3-button nav bar; mandatorySystemGestures() covers the gesture pill on full-screen /
             // bezel-less devices, where navigationBars() alone can under-report on some OEM
@@ -582,14 +590,21 @@ class MainActivity : TauriActivity() {
             // observer, which atomically updates and publishes changed measurements.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-                imeHeightCss = Math.max(0, Math.round(ime.bottom / d))
-                imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
-                if (!imeAnimationPrepared) {
-                    pushImeEvent(
-                        phase = "change",
-                        targetCss = imeHeightCss,
-                        isFinal = true,
-                    )
+                if (imeAnimationPrepared) {
+                    // onApply is the destination, not the current animated frame.
+                    if (imeTargetDevicePx != maxOf(0, ime.bottom)) {
+                        imeTargetDevicePx = maxOf(0, ime.bottom)
+                        pushViewport()
+                    }
+                } else {
+                    imeHeightDevicePx = maxOf(0, ime.bottom)
+                    imeHeightCss = Math.max(0, Math.round(ime.bottom / d))
+                    imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+                    imeObservationPhase = "unknown"
+                    // Insets are dispatched before layout, so the WebView can still have its previous size
+                    // here (a rotation). Publish once layout has applied the final one.
+                    SomsBridge.webView?.post { pushViewport() }
+                    settleImeRequest(imeRequestId)
                 }
                 composer().updateInsets(ime.bottom, navBottomDevicePx)
             } else {
@@ -618,85 +633,60 @@ class MainActivity : TauriActivity() {
                 object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_STOP) {
                     override fun onPrepare(animation: WindowInsetsAnimationCompat) {
                         if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) {
+                            // Capture current coverage before destination insets are applied.
+                            activeImeAnimation = animation
+                            imeAnimationSequence += 1
+                            imeTargetDevicePx = null
+                            imeObservationPhase = "prepare"
                             composer().onImeAnimationPrepare()
-                            imeAnimationStartCss = imeHeightCss
                             imeAnimationPrepared = true
-                            imeAnimationId += 1
                             imeAnimationRequestId = imeRequestId
-                            pushImeEvent(
-                                phase = "prepare",
-                                currentCss = imeAnimationStartCss,
-                                isFinal = false,
-                                requestId = imeAnimationRequestId,
-                            )
+                            pushViewport()
                         }
-                    }
-
-                    override fun onStart(
-                        animation: WindowInsetsAnimationCompat,
-                        bounds: WindowInsetsAnimationCompat.BoundsCompat,
-                    ): WindowInsetsAnimationCompat.BoundsCompat {
-                        if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) {
-                            val d = resources.displayMetrics.density
-                            val lower = Math.max(0, Math.round(bounds.lowerBound.bottom / d))
-                            val upper = Math.max(0, Math.round(bounds.upperBound.bottom / d))
-                            // onStart follows the end-state layout, so use the pre-layout value captured in
-                            // onPrepare. Pick the opposite (farther) bound; this also handles a visible IME
-                            // animating between two different heights.
-                            val target =
-                                if (Math.abs(imeAnimationStartCss - lower) <= Math.abs(imeAnimationStartCss - upper)) upper
-                                else lower
-                            pushImeEvent(
-                                phase = "start",
-                                currentCss = imeAnimationStartCss,
-                                targetCss = target,
-                                durationMs = animation.durationMillis,
-                                isFinal = false,
-                                requestId = imeAnimationRequestId,
-                            )
-                        }
-                        return bounds
                     }
 
                     override fun onProgress(
                         insets: WindowInsetsCompat,
                         runningAnims: MutableList<WindowInsetsAnimationCompat>,
                     ): WindowInsetsCompat {
+                        if (runningAnims.none { it === activeImeAnimation }) return insets
+                        imeObservationPhase = "progress"
                         val d = resources.displayMetrics.density
-                        imeHeightCss = Math.max(0, Math.round(insets.getInsets(WindowInsetsCompat.Type.ime()).bottom / d))
+                        val coverage = maxOf(0, insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+                        imeHeightDevicePx = coverage
+                        imeHeightCss = Math.max(0, Math.round(coverage / d))
                         imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
-                        composer().updateImeAnimationProgress(
-                            insets.getInsets(WindowInsetsCompat.Type.ime()).bottom,
-                            navBottomDevicePx,
-                        )
-                        pushImeEvent(
-                            phase = "progress",
-                            isFinal = false,
-                            requestId = imeAnimationRequestId,
-                        )
+                        composer().updateImeAnimationProgress(coverage, navBottomDevicePx)
+                        pushViewport()
                         return insets
                     }
 
                     override fun onEnd(animation: WindowInsetsAnimationCompat) {
-                        if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) {
+                        if (animation === activeImeAnimation) {
                             imeAnimationPrepared = false
                             // onEnd can follow a cancelled/reversed animation. Re-sample root insets rather
                             // than trusting the last progress frame, then publish one authoritative final.
                             ViewCompat.getRootWindowInsets(content)?.let { finalInsets ->
                                 val d = resources.displayMetrics.density
-                                imeHeightCss = Math.max(
+                                val coverage = maxOf(
                                     0,
-                                    Math.round(finalInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom / d),
+                                    finalInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom,
                                 )
+                                imeHeightDevicePx = coverage
+                                imeHeightCss = Math.max(0, Math.round(coverage / d))
                                 imeVisible = finalInsets.isVisible(WindowInsetsCompat.Type.ime())
                             }
-                            pushImeEvent(
-                                phase = "end",
-                                targetCss = imeHeightCss,
-                                isFinal = true,
-                                requestId = imeAnimationRequestId,
-                            )
+                            // Android onEnd does not distinguish cancellation. Only assert completion
+                            // when a known destination and an available final sample agree.
+                            imeObservationPhase = if (ViewCompat.getRootWindowInsets(content) != null &&
+                                imeTargetDevicePx == imeHeightDevicePx) "ended" else "unknown"
+                            composer().updateImeAnimationProgress(imeHeightDevicePx, navBottomDevicePx)
                             composer().onImeAnimationEnd()
+                            pushViewport()
+                            activeImeAnimation = null
+                            imeTargetDevicePx = null
+                            imeObservationPhase = "unknown"
+                            settleImeRequest(imeAnimationRequestId)
                             imeAnimationRequestId = null
                         }
                     }
@@ -718,6 +708,13 @@ class MainActivity : TauriActivity() {
                 ViewCompat.setOnApplyWindowInsetsListener(content, null)
             }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            disposeLegacyImeObserver = {
+                activeImeAnimation = null
+                ViewCompat.setWindowInsetsAnimationCallback(content, null)
+                ViewCompat.setOnApplyWindowInsetsListener(content, null)
+            }
+        }
         ViewCompat.requestApplyInsets(content)
     }
 
@@ -730,7 +727,9 @@ class MainActivity : TauriActivity() {
     private fun computeImeFromVisibleFrame(content: View, navBottomDevicePx: Int): Int {
         val rect = android.graphics.Rect()
         content.getWindowVisibleDisplayFrame(rect)
-        return Math.max(0, content.height - rect.bottom - navBottomDevicePx)
+        val location = IntArray(2)
+        content.rootView.getLocationOnScreen(location)
+        return maxOf(0, location[1] + content.rootView.height - rect.bottom - navBottomDevicePx)
     }
 
     /** Push the latest insets to the webview as --soms-safe-top / --soms-safe-bottom on :root. A no-op
@@ -743,37 +742,96 @@ class MainActivity : TauriActivity() {
         v.evaluateJavascript(js, null)
     }
 
-    /** One atomic native→web geometry event. Kotlin reports Android facts in WebView CSS px; the Angular
-     *  keyboard state machine owns every layout and native↔custom handoff decision. */
-    private fun pushImeEvent(
-        phase: String,
-        currentCss: Int = imeHeightCss,
-        targetCss: Int? = null,
-        durationMs: Long = 0,
-        isFinal: Boolean,
-        requestId: Long? = imeRequestId,
-    ) {
+    /** Intersect bottom window coverage with this WebView's actual position. CSS conversion is
+     * valid for this host's unzoomed density-scaled page, not arbitrary browser zoom geometry. */
+    private fun webViewCoverageCss(v: WebView, coverage: Int): Int {
+        if (coverage <= 0) return 0
+        val rootLocation = IntArray(2)
+        val viewLocation = IntArray(2)
+        v.rootView.getLocationOnScreen(rootLocation)
+        v.getLocationOnScreen(viewLocation)
+        val coveredTop = rootLocation[1] + v.rootView.height - coverage
+        val overlap = (viewLocation[1] + v.height - maxOf(viewLocation[1], coveredTop)).coerceIn(0, v.height)
+        return Math.round(overlap / resources.displayMetrics.density)
+    }
+
+    /** Each OS callback is an observation, including equal-height phase transitions. The legacy
+     * visible-frame estimate excludes stable navigation coverage and has no exact animation endpoint. */
+    internal fun publishInputPanel(owner: NativeComposerController) {
+        // Outgoing controllers and their queued layout callbacks cannot publish for a new owner.
+        if (composerSlot !== owner || isDestroyed) return
+        pushViewport()
+    }
+
+    private var lastPanelObservation: String? = null
+    private val legacyPanelHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private data class LegacyPanelKey(
+        val owner: NativeComposerController?, val generation: Long?,
+        val current: Int, val layout: Int, val safe: Int,
+    )
+    private val legacyPanelStability = LegacyPanelStability(
+        schedule = { delay, callback ->
+            val runnable = Runnable { callback() }
+            legacyPanelHandler.postDelayed(runnable, delay)
+            val cancel: () -> Unit = { legacyPanelHandler.removeCallbacks(runnable) }
+            cancel
+        },
+        settled = { if (!isDestroyed) pushViewport() },
+    )
+
+    private fun pushViewport() {
+        if (isDestroyed) return
         val v = SomsBridge.webView ?: return
-        val payload = JSONObject()
-            .put("phase", phase)
-            .put("currentPx", currentCss)
-            .put("targetPx", targetCss ?: JSONObject.NULL)
-            .put("durationMs", durationMs)
-            .put("animationId", imeAnimationId)
-            .put("requestId", requestId ?: JSONObject.NULL)
-            .put("visible", imeVisible)
-            .put("isFinal", isFinal)
-            .toString()
-        v.evaluateJavascript(
-            "window.__SOMS_IME_EVENT__&&window.__SOMS_IME_EVENT__($payload);",
-            null,
+        val d = resources.displayMetrics.density
+        val layout = Math.round(v.height / d)
+        val nativeInsets = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        fun netCoverage(raw: Int): Int = InputPanelGeometry.netCoverage(
+            webViewCoverageCss(v, raw), safeInsetBottomCss,
         )
-        if (
-            isFinal &&
-            requestId != null &&
-            imeRequestId == requestId &&
-            imeRequestVisible == imeVisible
-        ) {
+        // Legacy measurements already exclude the stable bar. Restore window coordinates before
+        // intersecting with the WebView, then subtract exactly the CSS reservation used by Chatbox.
+        val systemCurrent = netCoverage(
+            if (nativeInsets) imeHeightDevicePx else imeHeightDevicePx + navBottomDevicePx,
+        )
+        val replacement = composerSlot?.replacementPanelHeightCss()
+        val panel = InputPanelGeometry.select(
+            systemCurrent,
+            imeTargetDevicePx?.let(::netCoverage),
+            imeObservationPhase,
+            replacement,
+            composerSlot?.handingPanelToSystem() == true,
+        ) ?: return
+        val coverage = panel.current
+        val phase = if (!nativeInsets && replacement == null) {
+            legacyPanelStability.observe(LegacyPanelKey(composerSlot, composerSlot?.panelObservationGeneration(), coverage, layout, safeInsetBottomCss))
+        } else {
+            // Explicit replacement-panel completion and modern OS animations own their phase.
+            legacyPanelStability.invalidate()
+            panel.phase
+        }
+        val observation = JSONObject()
+            .put("source", if (nativeInsets) "android-insets" else "android-visible-frame")
+            .put("bottomOcclusion", coverage)
+            .put("targetBottomOcclusion", panel.target)
+            .put("phase", phase)
+            .put("duration", if (panel.usesSystemAnimation) activeImeAnimation?.durationMillis?.takeIf { it >= 0 } ?: JSONObject.NULL else JSONObject.NULL)
+            .put("animationId", if (panel.usesSystemAnimation) activeImeAnimation?.let { imeAnimationSequence } ?: JSONObject.NULL else JSONObject.NULL)
+            .put("rawWindowIme", if (nativeInsets) Math.round(imeHeightDevicePx / d) else JSONObject.NULL)
+            .put("viewport", JSONObject().put("height", maxOf(0, layout - coverage))
+                .put("offsetTop", 0).put("layoutHeight", layout))
+        val signature = observation.toString()
+        if (signature == lastPanelObservation) return
+        lastPanelObservation = signature
+        observation.put("timestamp", android.os.SystemClock.uptimeMillis())
+        viewportSnapshot = observation.toString()
+        v.evaluateJavascript(
+            "window.__SOMS_VIEWPORT__&&window.__SOMS_VIEWPORT__($viewportSnapshot);", null,
+        )
+    }
+
+    /** A settled transition answers the pending show/hide request once the IME reached its visibility. */
+    private fun settleImeRequest(requestId: Long?) {
+        if (requestId != null && imeRequestId == requestId && imeRequestVisible == imeVisible) {
             imeRequestId = null
             imeRequestVisible = null
         }
@@ -789,11 +847,8 @@ class MainActivity : TauriActivity() {
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
                 val controller = WindowInsetsControllerCompat(window, v)
                 if (imeVisible == visible) {
-                    pushImeEvent(
-                        phase = "change",
-                        targetCss = imeHeightCss,
-                        isFinal = true,
-                    )
+                    pushViewport()
+                    settleImeRequest(requestId)
                     return@post
                 }
                 if (visible) {
@@ -893,7 +948,6 @@ class MainActivity : TauriActivity() {
         applyCallRendererPolicy()
         // Deliver anything that arrived before the webview was ready.
         SomsBridge.FcmToken.current?.let { emitToken(it) }
-        SomsBridge.eval("window.__SOMS_DEEP_LINK__ && window.__SOMS_DEEP_LINK__();")
         notifyShareAvailable()
         // This (re)created WebView replaces any prior one — release its orphaned video surfaces so the next
         // rect report re-creates them here (ensureRenderers's guard would otherwise skip).
@@ -1076,11 +1130,8 @@ class MainActivity : TauriActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         captureSharedText(intent)
-        // Warm start: app already running, user tapped a notification. Route straight to the live
-        // webview. (setIntent is unnecessary — singleTask + CLEAR_TOP keeps the back stack sane.)
-        if (offerNotificationTap(intent)) {
-            SomsBridge.eval("window.__SOMS_DEEP_LINK__ && window.__SOMS_DEEP_LINK__();")
-        }
+        // Rust owns admission and delivery for warm-start notification taps too.
+        offerNotificationTap(intent)
         // Warm-start answer: the app was already running when the user tapped Answer on the ringing notif.
         if (intent.action == CallService.ACTION_ANSWER) {
             intent.getStringExtra(CallService.EXTRA_SID)?.let { handleCallAnswer(it, intent) }
@@ -1289,6 +1340,7 @@ class MainActivity : TauriActivity() {
     override fun onDestroy() {
         mediaCopyExecutor.shutdownNow()
         pendingMediaSave = null
+        legacyPanelStability.dispose()
         disposeLegacyImeObserver?.invoke()
         disposeLegacyImeObserver = null
         launchOverlay?.removeCallbacks(launchTimeout)
@@ -1476,16 +1528,10 @@ class MainActivity : TauriActivity() {
         SomsBridge.eval("window.__SOMS_FCM_TOKEN__ && window.__SOMS_FCM_TOKEN__(${SomsBridge.jsonStr(token)});")
     }
 
-    /** Navigate the web app to a thread. Calls window.__SOMS_DEEP_LINK__ if registered; the web app
-     *  installs that handler at boot (PushService.init), so warm-start routing lands immediately. */
+    /** Forward notification extras to the shared Rust click owner on cold and warm starts. */
     private fun offerNotificationTap(intent: Intent): Boolean {
-        val thread = intent.getStringExtra(SomsMessagingService.EXTRA_TARGET)
-        val instance = intent.getStringExtra("notificationId")
-        if (instance != null) {
-            thread?.let { RustRuntimeBridge.notificationDismissed(it, instance) }
-        }
         val opening = intent.notificationOpeningPayload() ?: return false
-        return SomsBridge.DeepLink.offer(opening)
+        return RustRuntimeBridge.offerNotificationClick(opening)
     }
 
     /** Fetch the current FCM registration token asynchronously and stash it for the JS bridge. Delegates to
@@ -1702,14 +1748,6 @@ class MainActivity : TauriActivity() {
             a.runOnUiThread { a.requestNotificationPermission() }
         }
 
-        // Historical bridge names; the value is an opaque {id, threadId, sessionId} JSON receipt.
-        // Echo the exact receipt only after JS accepts selection, not merely on reading the tap.
-        @JavascriptInterface
-        fun getPendingThreadId(): String? = SomsBridge.DeepLink.peek()
-
-        @JavascriptInterface
-        fun acknowledgeThreadId(receipt: String) = SomsBridge.DeepLink.acknowledge(receipt)
-
         @JavascriptInterface
         fun clearMessageNotifications() {
             val a = activityRef.get() ?: return
@@ -1730,7 +1768,6 @@ class MainActivity : TauriActivity() {
             // A login may race the activity leaving the screen. Start/promote only while visible;
             // otherwise FCM / WorkManager cover the background until the next onResume.
             if (token.isNullOrEmpty()) {
-                SomsBridge.DeepLink.clear()
                 a.stopService(Intent(a, RealtimeService::class.java))
             } else if (SomsMessagingService.appInForeground) {
                 try {
@@ -1739,14 +1776,6 @@ class MainActivity : TauriActivity() {
                     Log.w("SomsActivity", "realtime login start skipped: ${e.javaClass.simpleName}: ${e.message}")
                 }
             }
-        }
-
-        @JavascriptInterface
-        fun discardResidualToken() {
-            val a = activityRef.get() ?: return
-            SomsSecureStore.discardResidualToken(a)
-            SomsBridge.DeepLink.clear()
-            a.stopService(Intent(a, RealtimeService::class.java))
         }
 
         /** Synchronous read of the persisted session token from encrypted storage — the SAME store
@@ -2025,6 +2054,13 @@ class MainActivity : TauriActivity() {
                 .toString()
         }
 
+        /** Root Back only. The web entry already decided this is business root. */
+        @JavascriptInterface
+        fun backgroundTask() {
+            val a = activityRef.get() ?: return
+            a.runOnUiThread { a.moveTaskToBack(true) }
+        }
+
         /** Keep transparent edge-to-edge system-bar icons legible when the web theme overrides the OS. */
         @JavascriptInterface
         fun setSystemBarTheme(dark: Boolean) {
@@ -2038,16 +2074,11 @@ class MainActivity : TauriActivity() {
             SomsLog.setEnabled(enabled)
         }
 
-        /** Atomic boot/reload snapshot; runtime changes arrive through __SOMS_IME_EVENT__. */
+        /** Atomic boot/reload snapshot of the visible viewport height and the layout height it was derived
+         *  from, both in CSS px; runtime changes arrive through window.__SOMS_VIEWPORT__. */
         @JavascriptInterface
-        fun getImeSnapshot(): String {
-            val a = activityRef.get()
-            val current = a?.imeHeightCss ?: 0
-            return JSONObject()
-                .put("currentPx", current)
-                .put("visible", a?.imeVisible ?: false)
-                .put("requestId", a?.imeRequestId ?: JSONObject.NULL)
-                .toString()
+        fun getViewportSnapshot(): String {
+            return activityRef.get()?.viewportSnapshot ?: "null"
         }
 
         /** Atomic capability only; Angular owns focus, timing, and keyboard-mode policy. */

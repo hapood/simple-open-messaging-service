@@ -1,7 +1,7 @@
+import { injectPlatform } from './platform-bridge';
 import { DestroyRef, Injectable, computed, inject, signal, type Signal } from '@angular/core';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 import { BrowserSendFiles } from './browser-send-files.service';
-import { isTauri } from './runtime';
 import { SessionLifecycleService, type SessionWorkScope } from './session-lifecycle.service';
 import type { StoredSendTask } from './send-outbox-storage';
 import type { MessagePublicationReceipt } from '../../../../shared/message-publication';
@@ -43,7 +43,8 @@ function initialExecution(task: PendingSendTask, phase: SendPhase): SendExecutio
  */
 @Injectable({ providedIn: 'root' })
 export class ThreadSendOutbox {
-  private readonly database = inject(WebdbService);
+  private readonly platform = injectPlatform();
+  private readonly database = inject(ClientStorage);
   private readonly browserFiles = inject(BrowserSendFiles);
   private readonly lifecycle = inject(SessionLifecycleService);
   private readonly projection = signal<ReadonlyMap<string, SendingTask>>(new Map());
@@ -137,7 +138,7 @@ export class ThreadSendOutbox {
   private async loadProjection(scope: SessionWorkScope, reset: boolean): Promise<void> {
     const tasks = await this.database.pendingSends();
     this.lifecycle.assertCurrent(scope);
-    if (reset && !isTauri()) {
+    if (reset && this.platform.kind === 'browser') {
       const retainedPaths = new Set(tasks.flatMap(task => {
         const item = task.item;
         return (item.type === 'GALLERY' ? item.files : 'file' in item ? [item.file] : []).map(file => file.path);
@@ -331,7 +332,7 @@ export class ThreadSendOutbox {
   }
 
   private releaseBrowserFiles(task: PendingSendTask): void {
-    if (isTauri()) return;
+    if ((this.platform.kind !== 'browser')) return;
     const item = task.item;
     const files = item.type === 'GALLERY' ? item.files : 'file' in item ? [item.file] : [];
     for (const file of files) this.browserFiles.release(file.path);

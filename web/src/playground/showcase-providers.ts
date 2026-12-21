@@ -12,7 +12,7 @@ import { ThreadSendOutbox } from '../app/services/thread-send-outbox.service';
 import { SendingTaskPresentation } from '../app/services/sending-task-presentation.service';
 import { LayoutService } from '../app/services/layout.service';
 import { CallEventService } from '../app/services/call-event.service';
-import { CallAdapterService } from '../app/services/call-adapter';
+import { CallAdapterService } from '../app/services/call-adapter.service';
 import { LinkCardGenerationService } from '../app/services/link-card-generation.service';
 import { playgroundSceneProviders } from './playground-host';
 

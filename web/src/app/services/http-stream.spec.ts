@@ -1,4 +1,6 @@
-import { appHttpStream } from './http-stream';
+import { bootstrapPlatform } from './platform/platform.factory';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
+const appHttpStream: import('../../../../shared/http-stream').HttpStreamTransport = (url, options) => bootstrapPlatform().httpStream(url, options);
 import { consumeAppSse } from './sse-client';
 
 describe('native HTTP streaming adapter', () => {
@@ -12,7 +14,7 @@ describe('native HTTP streaming adapter', () => {
     messages = [];
     window.__TAURI_INTERNALS__ = {};
     invoke = vi.fn(() => new Promise(() => {}));
-    window.__TAURI__ = {
+    window.__TAURI__ = nativeTauriFixture({
       core: {
         invoke,
         Channel: class<T> {
@@ -23,7 +25,7 @@ describe('native HTTP streaming adapter', () => {
           }
         },
       },
-    };
+    });
   });
   afterEach(() => {
     delete window.__TAURI__;
@@ -33,7 +35,7 @@ describe('native HTTP streaming adapter', () => {
 
   it('delivers incremental UTF-8 SSE before EOF and filters heartbeats', async () => {
     const frame = vi.fn();
-    const result = consumeAppSse('/api/v1/events', {
+    const result = consumeAppSse(appHttpStream, '/api/v1/events', {
       signal: new AbortController().signal,
       onFrame: frame,
     });
@@ -85,7 +87,7 @@ describe('native HTTP streaming adapter', () => {
   it('exposes HTTP status and cancels when an SSE response is rejected', async () => {
     const response = vi.fn();
     const frame = vi.fn();
-    const result = consumeAppSse('/api/v1/events', {
+    const result = consumeAppSse(appHttpStream, '/api/v1/events', {
       signal: new AbortController().signal,
       onResponse: response,
       onFrame: frame,
@@ -237,7 +239,7 @@ describe('native HTTP streaming adapter', () => {
         signal: new AbortController().signal,
         onChunk: vi.fn(),
       }),
-    ).rejects.toThrow('Native streaming channel unavailable');
+    ).rejects.toThrow('Tauri bridge is unavailable');
     expect(fetch).not.toHaveBeenCalled();
   });
 });

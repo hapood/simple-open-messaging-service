@@ -35,6 +35,7 @@ export type ChatboxChange =
   | { readonly kind: 'entry'; readonly change: EntryChange }
   | { readonly kind: 'spinner'; readonly change: SpinnerChange }
   | { readonly kind: 'activity'; readonly change: SendActivityChange }
+  | { readonly kind: 'activity-result'; readonly change: import('./activity-entry').ActivityResult }
   | { readonly kind: 'avatar-preference'; readonly showSelfAvatar: boolean }
   | { readonly kind: 'unread'; readonly seq: number | null }
   | { readonly kind: 'latest-seq'; readonly notification: LatestMessageNotification };
@@ -56,9 +57,9 @@ export interface ChatboxDisplayState {
 export type PendingUnreadChange = Extract<ChatboxChange, { kind: 'unread' }> | undefined;
 
 export interface ChatboxChangeReceiver {
-  /** Store without executing. Loader/spinner results await scroll-specific checks.
-   * All other changes, including avatar preference, coalesce the change-owned 100ms
-   * check. Stop/activation retries deferred work without bypassing its throttle. */
+  /** Highlights request an immediate commonly admitted check, even during motion.
+   * Spinner results await directional checks. Other changes coalesce at 100ms.
+   * Active highlight animations block item transforms, not padding or highlights. */
   enqueueChange(change: ChatboxChange): void;
   /** Synchronously accumulate/validate padding and schedule its own 100ms check.
    * Both scroll-specific and ordinary checks apply and clear captured padding;
@@ -98,15 +99,16 @@ export interface ChatboxChangeReceiver {
  * handles (timers/microtasks); do not merge them into one total dirty flag or check.
  * markTrimNeeded internally coalesces its own 100ms trim check; requestPadding
  * independently coalesces its own 100ms padding check. Neither requires an extra
- * caller-side scheduling call. Non-loader changes share a third, change-owned
+ * caller-side scheduling call. Non-loader, non-highlight changes share a third, change-owned
  * 100ms check, including avatar preference stored in a latest-value pending variable.
  * Capture that preference record with the transaction; clear only the consumed
  * version, retaining any replacement received during render. Apply it through the
  * transform, not component-local preference subscriptions or workspace recreation.
  * All change categories follow current + next, not a special preference override:
  * component-bound Entry/presentation data is current, not a duplicate host/context
- * presentation store. Enqueue writes next; checks capture admitted next for
- * transform. Successful application advances current and empties only the consumed
+ * presentation store. Enqueue writes next; checks own common admission only.
+ * Each check enters transform at most once; transform captures eligible next using
+ * current scroll state, including padding while ordinary changes remain pending. Successful application advances current and empties only the consumed
  * next records/versions/prefixes. Deferred/failed work and newer arrivals remain.
  * Empty next means no change, not a reset; false/null/empty replacement payloads
  * retain their explicit meanings. Preserve each category's map/ordered-list rules.
@@ -121,11 +123,19 @@ export interface ChatboxChangeReceiver {
  * Empty checks return; blocked checks retain work and resume on eligible lifecycle
  * events rather than polling. Binding abort cancels all three scheduling handles.
  * Padding, composer/keyboard/top-bar changes and viewport resize do not mark trim.
+ * Every check requires active (visible), including scroll-specific padding checks.
+ * Inactive checks retain pending changes, trim and additive padding in order.
+ * Activation retries retained work through each owner's scheduling without clearing
+ * queues or preapplying current heights. Deactivation first finishes running motion
+ * at its stable endpoint and calculates final position; this is not queue consumption.
  * Callers do not test admission timing. Check validates lifecycle, render completion,
- * reentry and scrolling state; retain deferred work and retry on stability.
+ * and reentry only; transform selects motion-eligible work. Retain deferred work
+ * and retry on stability. Never consume padding before or after transform in check.
  * Do not recursively trim/render from render completion. Select only eligible work.
- * After successful application remove only the consumed map records/versions and
- * clear their pending markers. Never clear an entire map after rendering: a
+ * Capture structural maps consumed together in one batch. Matching/traversal and
+ * item unmounting never delete changes. After successful application remove all
+ * captured eligible records/versions (even unmatched UUIDs) and their pending markers.
+ * Failed application retains the batch; scroll-ineligible records remain untouched. Never clear an entire map after rendering: a
  * reentrant producer may have replaced the same UUID with a newer payload.
  * Consume only the processed prefix of latest-message notifications; retain facts
  * received during the transaction. Both scroll-specific and ordinary checks consume
@@ -137,15 +147,17 @@ export interface ChatboxChangeReceiver {
  * auxiliary map for the corresponding spinner change. Its three admission keys are
  * top spinner, bottom spinner and ActivityEntry; the dedicated directional transform
  * consumes only the selected spinner key, never ActivityEntry or the other spinner.
- * Before that transform, compute the opposite-side trim boundary from mounted DOM
- * without mutating Entries or DOM. Apply the retained range, repair the opposite
+ * Inside transform, before mutation, compute the opposite-side trim boundary from
+ * mounted DOM without mutating Entries or DOM. Apply the retained range, repair the opposite
  * edge spinner and apply the selected change in one transform and one render.
  * Any height change (gap, revoke, merge, ActivityEntry or other layout change) marks
  * a later trim check; do not calculate another boundary using stale pre-render
  * geometry. Deferred ordinary trim checks both ends only when scrolling is stable.
  * Padding uses an independent signed-delta list, not this change union. Producers
  * show overlays first, then report top/bottom pixel deltas. Consume during motion
- * without Entry rendering, transform or trim. Top/bottom div heights aggregate all
+ * inside transform without Entry scanning, rebuilding, rendering or trim when
+ * padding-only. Combined work uses one positioning transaction, never duplicate
+ * anchor compensation. Top/bottom div heights aggregate all
  * producers without source-specific state. Preserve queued work during loading.
  * Outer content adds only avoidance padding around the inner all-Entry container.
  * Inner content includes spinner/ActivityEntry and supplies trim geometry. Trim triggers past

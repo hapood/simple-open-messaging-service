@@ -1,8 +1,11 @@
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { TestBed } from '@angular/core/testing';
 import type { StoredDownloadRecord } from './download-history-storage';
-import { WebdbService } from './webdb.service';
-import { BrowserDownloadAdapter, DOWNLOAD_ADAPTER, DownloadService, type DownloadAdapter, type DownloadTaskEvent } from './download.service';
+import { ClientStorage } from './client-storage';
+import { DownloadService } from './download.service';
+import { BrowserDownloadAdapter } from './download/browser-download.adapter';
+import { DOWNLOAD_ADAPTER } from './download/download-adapter.provider';
+import type { DownloadAdapter, DownloadTaskEvent } from './download/download.contract';
 
 const request = { threadId: 10, path: '/uploads/file.bin', filename: 'file.bin', mimeType: 'application/octet-stream' };
 
@@ -22,7 +25,7 @@ describe('browser download delegation', () => {
       reject = no;
     }));
     TestBed.configureTestingModule({ providers: [
-      { provide: WebdbService, useValue: { downloadRecords } },
+      { provide: ClientStorage, useValue: { downloadRecords } },
     ] });
     const service = TestBed.inject(DownloadService);
     const events: DownloadTaskEvent[] = [];
@@ -39,7 +42,7 @@ describe('browser download delegation', () => {
     const failure = new Error('history read failed');
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     TestBed.configureTestingModule({ providers: [
-      { provide: WebdbService, useValue: { downloadRecords: vi.fn().mockRejectedValue(failure) } },
+      { provide: ClientStorage, useValue: { downloadRecords: vi.fn().mockRejectedValue(failure) } },
     ] });
     TestBed.inject(DownloadService);
     TestBed.tick();
@@ -79,7 +82,7 @@ describe('browser download delegation', () => {
   it('publishes native progress and failure only to its owning thread', async () => {
     let publish!: Parameters<DownloadAdapter['download']>[2];
     let reject!: (error: Error) => void;
-    const adapter: DownloadAdapter = { download: (_request, _signal, callback) => {
+    const adapter: DownloadAdapter = { managedTasks: true, download: (_request, _signal, callback) => {
       publish = callback;
       return new Promise((_resolve, fail) => { reject = fail; });
     } };
@@ -227,7 +230,7 @@ describe('browser download delegation', () => {
     });
     TestBed.configureTestingModule({ providers: [
       { provide: DOWNLOAD_ADAPTER, useValue: { download } },
-      { provide: WebdbService, useValue: {
+      { provide: ClientStorage, useValue: {
         downloadRecords: vi.fn(async () => []),
         putDownloadRecord: vi.fn(async (record: { id: string; destination: string | null }) => { records.set(record.id, record); }),
         removeDownloadRecord: vi.fn(async (id: string) => { records.delete(id); }),

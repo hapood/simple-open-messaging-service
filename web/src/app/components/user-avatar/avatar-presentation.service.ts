@@ -17,7 +17,8 @@ import {
 } from '../../services/profile-store.service';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import { namespaceDisplayDomain } from '../../services/profile-namespace-domain';
-import { assetUrl } from '../../services/runtime';
+import { injectPlatform } from '../../services/platform-bridge';
+import type { PlatformMediaUrl } from '../../services/media-url';
 import { avatarColorKey, type AvatarSource } from './avatar-source';
 import type { AvatarView } from './avatar-view';
 import { UserAvatarType } from './model';
@@ -56,11 +57,14 @@ function retainImageEntry(
 }
 
 /** Immediate presentation while async profile/badge resolution is pending. */
-export function initialAvatarView(source: AvatarSource): AvatarView {
+export function initialAvatarView(
+  source: AvatarSource,
+  mediaUrl: PlatformMediaUrl,
+): AvatarView {
   if (source.kind === 'forward')
     return {
       name: source.name,
-      imageUrl: source.imageUrl ? assetUrl(source.imageUrl) : null,
+      imageUrl: source.imageUrl ? mediaUrl.assetUrl(source.imageUrl) : null,
       type: UserAvatarType.OTHER,
     };
   return {
@@ -73,7 +77,7 @@ export function initialAvatarView(source: AvatarSource): AvatarView {
         : source.name,
     imageUrl:
       source.kind === 'snapshot' && source.imageUrl
-        ? assetUrl(source.imageUrl)
+        ? mediaUrl.assetUrl(source.imageUrl)
         : null,
     federatedDomain:
       source.domainSource?.type === 'snapshot'
@@ -85,18 +89,24 @@ export function initialAvatarView(source: AvatarSource): AvatarView {
 /** Source adapters own resolution and resources; renderers consume only AvatarView. */
 @Injectable({ providedIn: 'root' })
 export class AvatarPresentationService {
+  private readonly platform = injectPlatform();
+
+  initialView(source: AvatarSource): AvatarView {
+    return initialAvatarView(source, this.platform.mediaUrl);
+  }
+
   private readonly injector = inject(Injector);
   private readonly active = new Map<string, Observable<AvatarView>>();
 
   resolve(source: AvatarSource): Observable<AvatarView> {
     // Forward resource selection belongs to its domain; it exposes no author identity.
-    if (source.kind === 'forward') return of(initialAvatarView(source));
+    if (source.kind === 'forward') return of(this.initialView(source));
     const key = JSON.stringify(source);
     if (source.kind === 'demand') {
       const existing = this.active.get(key);
       if (existing) return existing;
     }
-    const base = initialAvatarView(source);
+    const base = this.initialView(source);
     const domain = source.domainSource;
     const domain$ = !domain
       ? of(null)

@@ -110,11 +110,6 @@ identifier = "allow-secure-clear-token"
 description = "Enables the secure_clear_token command (OS credential store)."
 commands.allow = ["secure_clear_token"]
 
-[[permission]]
-identifier = "allow-secure-clear-residual-token"
-description = "Clears a residual desktop credential only when no native login session is active."
-commands.allow = ["secure_clear_residual_token"]
-
 # Desktop SSE supervisor (Rust-owned /events stream). Desktop-only (Android owns SSE in Kotlin); these
 # commands are #[cfg(desktop)] in lib.rs, so the entries are inert on a mobile build.
 [[permission]]
@@ -254,6 +249,7 @@ commands.allow = [
   "native_db_get_message_by_origin",
   "native_message_history_start",
   "native_message_history_interval_start",
+  "native_message_history_interval_observe",
   "native_project_local_interval",
   "native_evaluate_entry_seam",
   "native_message_history_cancel",
@@ -274,12 +270,18 @@ commands.allow = [
 [[permission]]
 identifier = "allow-desktop-notifications"
 description = "Updates or clears desktop message notifications through the native manager."
-commands.allow = ["desktop_notifications_clear", "desktop_notification_pending", "desktop_notification_acknowledge", "desktop_notification_permission", "desktop_notification_request_permission", "desktop_notification_open_settings", "desktop_notification_presentation_changed", "desktop_badge_refresh"]
+commands.allow = ["desktop_notifications_clear", "desktop_notification_permission", "desktop_notification_request_permission", "desktop_notification_open_settings", "desktop_notification_presentation_changed", "desktop_badge_refresh"]
+
+[[permission]]
+identifier = "allow-notification-renderer-lifecycle"
+description = "Reports renderer attachment, click consumption, and Home lifetime to the Rust notification owner."
+commands.allow = ["notification_click_attached", "notification_click_consumed", "notification_home_ready", "notification_home_released"]
 
 [default]
 description = "All app-defined IPC commands: origin get/set/is-configured + session token + secure (keyring) token + shell dynamic-update (init_*) + desktop SSE supervisor (sse_*)."
 permissions = [
   "allow-launch-update",
+  "allow-notification-renderer-lifecycle",
   "allow-exit-app",
   "allow-server-setup",
   "allow-desktop-notifications",
@@ -297,7 +299,6 @@ permissions = [
   "allow-secure-set-token",
   "allow-secure-get-login",
   "allow-secure-clear-token",
-  "allow-secure-clear-residual-token",
   "allow-init-check-compat",
   "allow-init-validate-cert",
   "allow-init-compat-status",

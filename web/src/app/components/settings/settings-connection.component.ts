@@ -15,11 +15,7 @@ import {
 } from '../../services/websocket.service';
 import { LanguageService } from '../../services/language.service';
 import { apiPrefix } from '../../services/constants';
-import {
-  apiOrigin,
-  getActiveApiOrigin,
-  getOriginMode,
-} from '../../services/runtime';
+import { PLATFORM } from '../../services/platform-bridge';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom, timeout, TimeoutError } from 'rxjs';
 
@@ -154,6 +150,7 @@ export function classifyProbeError(e: unknown): string {
   styleUrl: './sub-page.scss',
 })
 export class SettingsConnectionComponent {
+  private readonly platform = inject(PLATFORM);
   private readonly ws = inject(WebsocketService);
   private readonly transloco = inject(TranslocoService);
   private readonly language = inject(LanguageService);
@@ -166,7 +163,7 @@ export class SettingsConnectionComponent {
   /** Which origin is ACTIVE — 'primary' (normal) or 'secondary' (the LAN fallback). Loaded from Rust's
    *  get_origin_mode on init + after each health probe; stays 'primary' in the browser build. */
   readonly originMode = signal<'primary' | 'secondary'>('primary');
-  readonly activeOrigin = signal(apiOrigin());
+  readonly activeOrigin = signal(this.platform.origin.apiOrigin());
   /** Probe deadline (ms). Bounds the `checking` lifecycle so a hung connection (host reachable but
    *  never responding) can't wedge the button forever — complements the re-entrancy guard. Tuned as a
    *  liveness budget (see `check()`), NOT against the server's request-handling window. */
@@ -239,10 +236,11 @@ export class SettingsConnectionComponent {
   /** Read the active mode from Rust (get_origin_mode). Re-called after each health probe (a probe may
    *  trigger a switch). Stays 'primary' in the browser build (no fallback) or if the IPC is unavailable. */
   private async loadOriginMode(): Promise<void> {
+    const origin = this.platform.origin;
     try {
       const [mode, active] = await Promise.all([
-        getOriginMode(),
-        getActiveApiOrigin(),
+        origin.getOriginMode(),
+        origin.getActiveApiOrigin(),
       ]);
       this.originMode.set(mode);
       this.activeOrigin.set(active);

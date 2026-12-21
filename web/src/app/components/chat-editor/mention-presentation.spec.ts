@@ -1,3 +1,4 @@
+import { createMediaUrl } from '../../services/media-url';
 import { Subject } from 'rxjs';
 import { ChatMember, suggestionPopup } from './chat-editor.component';
 import {
@@ -17,12 +18,15 @@ describe('mention item presentation', () => {
   it('shows the local page immediately, updates one item, and releases old consumers', () => {
     const alice = new Subject<ReturnType<typeof initialAvatarView>>();
     const bob = new Subject<ReturnType<typeof initialAvatarView>>();
-    const resolve = vi.fn(({ profile }) =>
-      profile.account === 'alice' ? alice : bob,
+    const resolve = vi.fn<AvatarPresentationService['resolve']>((source) =>
+      source.kind === 'demand' && source.profile.account === 'alice'
+        ? alice
+        : bob,
     );
     const popup = suggestionPopup({
       resolve,
-    } as unknown as AvatarPresentationService);
+      initialView: (source) => initialAvatarView(source, createMediaUrl('')),
+    });
     const member = (account: string): ChatMember => ({
       id: account,
       label: account,
@@ -41,11 +45,14 @@ describe('mention item presentation', () => {
     try {
       expect(labels()).toBe('alicebob');
       expect(document.querySelectorAll('.cb-mention-avatar')).toHaveLength(2);
-      const view = initialAvatarView({
-        kind: 'snapshot',
-        name: 'Alice ready',
-        imageUrl: null,
-      });
+      const view = initialAvatarView(
+        {
+          kind: 'snapshot',
+          name: 'Alice ready',
+          imageUrl: null,
+        },
+        createMediaUrl(''),
+      );
       alice.next(view);
       expect(labels()).toBe('Alice readybob');
       popup.onKeyDown({

@@ -1,33 +1,46 @@
-import { defer, EMPTY, Observable } from 'rxjs';
+import { SourceTombs, type TombCommit } from './source-tombs';
+import type { ActivityRequest, ActivityResult } from './activity-entry';
+import { Observable } from 'rxjs';
 import { awaitAbortable } from '../../lib/async/cancellation-scope';
 import { MessageRepository } from '../../services/message-repository.service';
 import {
   failedMatchingIntentIds,
   ThreadSendOutbox,
 } from '../../services/thread-send-outbox.service';
-import type { MessageInput, ServerGap } from '../message-cards/message-input';
+import type { MessageInput } from '../message-cards/message-input';
 import type {
   MessagePageResult,
   SourceWindowResult,
   CbSource,
   CbSourceWindowRequest,
   GapSource,
+  GapPageRequest,
+  GapPageResult,
 } from '../../lib/chat-box/cb-source';
 
 type HistoryQuery =
   | CbSourceWindowRequest
   | { kind: 'older'; before: number; count: number }
-  | { kind: 'newer'; after: number; count: number };
+  | { kind: 'newer'; after: number; count: number }
+  | { kind: 'activity'; start: number; end: number; count: number }
+  | { kind: 'gap-newer'; after: number; through: number; count: number }
+  | { kind: 'gap-older'; before: number; through: number; count: number };
 
 interface HistoryResult {
   items: MessageInput[];
   hasOld: boolean;
   hasNew: boolean;
+  /** Local (left,right] scan boundary; older wire cursor is converted by queryHistory. */
+  gapCoverage?: { scannedThrough: number; hasMore: boolean };
+  /** Required for a finite descending Activity scan, independent of visible items. */
+  activityCoverage?: { coveredAfter: number; hasMore: boolean };
 }
 
 /** One-shot binding source. Repository owns database access; source owns queries.
  * No native history facade, display DTO, shared head mirror or tomb scheduler. */
 export class HttpItemSource implements CbSource, GapSource {
+  private readonly tombSubscription: SourceTombs;
+  readonly tombs: SourceTombs['changes'];
   private readonly cancellation = new AbortController();
   private readonly signal: AbortSignal;
   private readonly onLifetimeAbort = (): void => this.destroy();
@@ -37,9 +50,12 @@ export class HttpItemSource implements CbSource, GapSource {
     private readonly repo: MessageRepository,
     private readonly outbox: ThreadSendOutbox,
     signal: AbortSignal,
+    tombCommits: Observable<TombCommit>,
   ) {
     signal.throwIfAborted();
     this.signal = AbortSignal.any([signal, this.cancellation.signal]);
+    this.tombSubscription = new SourceTombs(tombCommits, this.signal, threadId);
+    this.tombs = this.tombSubscription.changes;
     this.signal.addEventListener('abort', this.onLifetimeAbort, { once: true });
     // Conversation latest seq/author notifications belong to Chatbox, which
     // subscribes before creating this source. No source head mirror or relay.
@@ -100,6 +116,20 @@ export class HttpItemSource implements CbSource, GapSource {
     };
   }
 
+  async requestActivity(request: ActivityRequest, signal: AbortSignal): Promise<ActivityResult> {
+    const workSignal = AbortSignal.any([this.signal, signal]);
+    workSignal.throwIfAborted();
+    const result = await this.queryHistory({ kind: 'activity', start: request.start, end: request.end, count: 20 }, workSignal);
+    const coverage = result.activityCoverage;
+    if (!coverage || coverage.coveredAfter < request.end || coverage.coveredAfter > request.start)
+      throw new Error('Missing or invalid Activity scan coverage');
+    const items = await this.suppressDeleted(result.items, workSignal);
+    workSignal.throwIfAborted();
+    await this.confirmSendingTasks(items);
+    workSignal.throwIfAborted();
+    return { kind: 'activity-result', request, items, ...coverage };
+  }
+
   requestOlder(cursorId: number, count: number): Observable<MessagePageResult> {
     return messagePageRequest(this.signal, (signal) =>
       this.loadPage({ kind: 'older', before: cursorId, count }, signal),
@@ -112,20 +142,29 @@ export class HttpItemSource implements CbSource, GapSource {
     );
   }
 
-  watchInterval(_gap: ServerGap): Observable<MessageInput[]> {
-    return defer(() => {
-      if (this.signal.aborted) return EMPTY;
-      // TODO: Own the interval consumer here: subscribe before requesting, query
-      // notified coordinates, commit via repo, then publish complete raw replacements.
-      // Preserve unscanned gap fragments and publish only after commit. Chatbox
-      // owns pending notification consumption; do not add a source callback relay.
-      // Unsubscribe and binding abort cancel this consumer;
-      // do not restore the removed repository pump, timers or global tomb scheduling.
-      throw new Error('TODO: implement source-owned interval subscription');
-    });
+  async requestGapPage(request: GapPageRequest, signal: AbortSignal): Promise<GapPageResult> {
+    const workSignal = AbortSignal.any([this.signal, signal]);
+    workSignal.throwIfAborted();
+    if (!Number.isSafeInteger(request.left) || !Number.isSafeInteger(request.right) ||
+      request.left < 0 || request.right <= request.left || request.right >= Number.MAX_SAFE_INTEGER ||
+      !Number.isSafeInteger(request.count) || request.count <= 0)
+      throw new Error('Invalid bounded gap request');
+    // Wire cursors are exclusive; the opposite through boundary is inclusive.
+    const query: HistoryQuery = request.direction === 'newer'
+      ? { kind: 'gap-newer', after: request.left, through: request.right, count: request.count }
+      : { kind: 'gap-older', before: request.right + 1, through: request.left + 1, count: request.count };
+    const result = await this.queryHistory(query, workSignal);
+    const coverage = result.gapCoverage;
+    if (!coverage || !Number.isSafeInteger(coverage.scannedThrough) ||
+      coverage.scannedThrough < request.left || coverage.scannedThrough > request.right)
+      throw new Error('Missing or invalid bounded gap coverage');
+    const items = await this.suppressDeleted(result.items, workSignal);
+    workSignal.throwIfAborted();
+    return { items, ...coverage };
   }
 
   destroy(): void {
+    this.tombSubscription.destroy();
     this.signal.removeEventListener('abort', this.onLifetimeAbort);
     this.cancellation.abort();
   }
@@ -161,6 +200,11 @@ export class HttpItemSource implements CbSource, GapSource {
   ): Promise<HistoryResult> {
     signal.throwIfAborted();
     // TODO: Coordinate repository message/range reads with message-page transport.
+    // Bounded gap queries must return actual committed gapCoverage in local
+    // (left,right] coordinates. Do not derive scan evidence from filtered rows.
+    // Native range reconciliation remains Rust-owned; browser commits cannot stand
+    // in for the native path. Gap interval SSE belongs to mounted components,
+    // not this source. The source owns only its thread-bound tomb subscription.
     // Mixed cached/network history is required; do not require an all-gap interval.
     // Validate scan progress, commit through repo, return raw committed messages and
     // server gaps with explicit directional evidence. Empty items never prove an edge.

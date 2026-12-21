@@ -1,33 +1,25 @@
 /// <reference lib="webworker" />
-import { threadNotificationCopy } from './thread-notification-copy';
-
 import { LoginConnection } from './session/login-connection';
 import { WorkerShortJsonTransport } from './worker-short-json-transport';
-import { WebdbStorage } from './webdb-storage';
+import { BrowserClientStorage } from './browser-client-storage';
 import { BusinessCode } from './biz-code';
-import { coalesceThreadFeedWakes } from './thread-feed-sync';
 import { TrailingSingleFlight } from '../../../../shared/trailing-single-flight';
-import { parseNotificationTarget } from '../../../../shared/notification-target';
 import { syncGroupMetaPage } from './group-meta-sync';
 import { syncTombstonePage } from './tombstone-sync';
 import { ThreadResourceScheduler } from './thread-resource-scheduler';
-import { syncPushState } from './push-state-sync';
-import { syncPushThreads, type PushThreadResult } from './push-thread-sync';
-import { PreferenceStorage } from './preference-storage';
+import { BrowserPreferenceStorage } from './preference-storage';
 import {
   restoreSessionCacheDescriptor,
   type SessionCacheDescriptor,
 } from './session/session-identity';
 import { apiPrefix } from './constants';
-import en from '../i18n/en.json';
-import zh from '../i18n/zh-CN.json';
 import {
   type ProfileDemand,
   type ProfileKey,
 } from '../../../../shared/profile-demand';
 
-const storage = new WebdbStorage(() => null);
-const preferences = new PreferenceStorage();
+const storage = new BrowserClientStorage(() => null);
+const preferences = new BrowserPreferenceStorage();
 // The dedicated worker is the transport owner; terminating it ends all work.
 // Do not share this lane with the main thread or the long-lived SSE connection.
 const shortJson = new WorkerShortJsonTransport();
@@ -40,9 +32,7 @@ storage.messageDbCommitted$.subscribe((event) => {
 // API endpoints are worker-local configuration, not per-event payload. Same-origin
 // relative paths work in the worker scope; the dev proxy / Tauri backend match them.
 const URLS = {
-  threadFeed: `${apiPrefix()}/thread-feed`,
   groupMeta: `${apiPrefix()}/user/group-meta`,
-  stateFeed: `${apiPrefix()}/user/state-feed`,
   tombstone: `${apiPrefix()}/deleted-messages/query`,
   profileResolution: `${apiPrefix()}/user/profile-resolution`,
 } as const;
@@ -57,8 +47,6 @@ let workerLogin: LoginConnection | undefined;
 let storageLifecycle = Promise.resolve();
 let activeStorageUsers = 0;
 const idleWaiters: Array<() => void> = [];
-
-let feedPort: MessagePort | null = null;
 
 const resourceScheduler = new ThreadResourceScheduler({
   runTombPage: async (threadId) => {
@@ -210,50 +198,6 @@ function enqueueConcurrent(task: () => Promise<void>): void {
   });
 }
 
-async function synchronizeNotifications(
-  userId: string,
-  target: number,
-): Promise<PushThreadResult> {
-  const language =
-    (await preferences.get<string>('language')) ?? navigator.language;
-  const locale = language.startsWith('zh') ? zh : en;
-  const result = await syncPushThreads(
-    storage,
-    Number(userId),
-    target,
-    requestThreadFeed,
-    preferences,
-    threadNotificationCopy(language),
-    feedId => {
-      postMessage({ type: 'thread-feed-committed', userId: Number(userId), feedId });
-      if (openedUserId === userId) {
-        enqueueConcurrent(() => withUserStorage(userId, () => schedulePendingThreadResources()));
-      }
-    },
-  );
-  if (openedUserId === userId) {
-    const feedIds = new Map(
-      result.states.flatMap((state) =>
-        state.threadFeedId !== null
-          ? [[state.threadId, state.threadFeedId] as const]
-          : [],
-      ),
-    );
-    postMessage({
-      type: 'notification-batch',
-      userId: Number(userId),
-      syncComplete: !result.error,
-      entries: result.notifications.flatMap((descriptor) => {
-        const target = parseNotificationTarget(descriptor.data.target);
-        const feedId =
-          target?.kind === 'thread' ? feedIds.get(target.threadId) : undefined;
-        return feedId === undefined ? [] : [{ feedId, descriptor }];
-      }),
-    });
-  }
-  return result;
-}
-
 interface ResolvedProfile {
   publisherNamespaceId: number;
   profileNamespaceId: number;
@@ -328,40 +272,6 @@ const requestProfile = async (
   } as const;
 };
 
-const requestStateFeed = async (query: {
-  mode: 'full' | 'delta';
-  after: number;
-  through: number;
-  take: number;
-}) => {
-  const params = new URLSearchParams({
-    mode: query.mode,
-    after: String(query.after),
-    through: String(query.through),
-    take: String(query.take),
-  });
-  return shortJson.request<
-    Awaited<ReturnType<Parameters<typeof syncPushState>[2]>>
-  >(
-    `${URLS.stateFeed}?${params}`,
-    { credentials: 'same-origin' },
-    'state feed',
-  );
-};
-
-const requestThreadFeed = async (body: unknown) => {
-  return shortJson.request(
-    URLS.threadFeed,
-    {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    },
-    'thread feed',
-  );
-};
-
 const requestGroupMeta = async (input: {
   threadId: number;
   after: string;
@@ -408,12 +318,11 @@ const requestTombstone = async (input: {
   );
 };
 
-type Request = { cacheDescriptor?: SessionCacheDescriptor | null } & (
+export type Request = { cacheDescriptor?: SessionCacheDescriptor | null } & (
   | {
       id: number;
-      type: 'bind-thread-feed';
+      type: 'schedule-pending-resources';
       userId: string;
-      port: MessagePort;
     }
   | {
       id: number;
@@ -448,139 +357,7 @@ addEventListener('message', ({ data }: MessageEvent<Request>) => {
       workerLogin.bindAccount(data.userId);
       const release = await acquireUserStorage(data.userId);
       try {
-        if (data.type === 'bind-thread-feed') {
-          feedPort?.close();
-          const port = data.port;
-          feedPort = port;
-          const wake = coalesceThreadFeedWakes(
-            (task) => {
-              enqueueConcurrent(() => withUserStorage(data.userId, task));
-            },
-            async (target) => {
-              if (feedPort !== port) return;
-              try {
-                const result = await synchronizeNotifications(
-                  data.userId,
-                  target,
-                );
-                if (result.error)
-                  console.warn(
-                    '[thread-feed] wake failed; next wake retries',
-                    result.error,
-                  );
-              } catch (error) {
-                console.warn(
-                  '[thread-feed] wake unavailable; next wake retries',
-                  error,
-                );
-              }
-            },
-          );
-          const wakeState = coalesceThreadFeedWakes(
-            (task) => {
-              enqueueConcurrent(() => withUserStorage(data.userId, task));
-            },
-            async (target) => {
-              if (feedPort !== port) return;
-              try {
-                const language =
-                  (await preferences.get<string>('language')) ??
-                  navigator.language;
-                const result = await syncPushState(
-                  storage,
-                  target,
-                  requestStateFeed,
-                  preferences,
-                  language,
-                );
-                if (feedPort === port) {
-                  postMessage({
-                    type: 'notification-batch',
-                    userId: Number(data.userId),
-                    stream: 'state',
-                    syncComplete: !result.error,
-                    entries: result.notifications.map((descriptor) => ({
-                      feedId: result.cursor,
-                      descriptor,
-                    })),
-                  });
-                  postMessage({
-                    type: 'state-feed-committed',
-                    userId: Number(data.userId),
-                  });
-                  await schedulePendingThreadResources();
-                }
-                if (result.error) throw result.error;
-              } catch (error) {
-                console.warn(
-                  '[state-feed] wake failed; next wake retries',
-                  error,
-                );
-              }
-            },
-          );
-          port.onmessage = (event) => {
-            if (feedPort !== port) return;
-            const message = event.data as {
-              stateTarget?: unknown;
-              target?: unknown;
-              event?: unknown;
-              data?: unknown;
-            };
-            if (
-              message.event === 'PROFILE_AVAILABLE' ||
-              message.event === 'PROFILE_UNAVAILABLE'
-            ) {
-              const key = profileKey(message.data);
-              if (!key) return;
-              enqueueConcurrent(() =>
-                withUserStorage(data.userId, async () => {
-                  try {
-                    if (message.event === 'PROFILE_AVAILABLE') {
-                      await requestProfile({
-                        publisherNamespaceId: key.publisherNamespaceId,
-                        lookup: 'ACCOUNT_PROFILE',
-                        target: {
-                          profileNamespaceId: key.profileNamespaceId,
-                          account: key.account,
-                          rev: key.rev,
-                        },
-                      });
-                      postMessage({
-                        type: 'profile-wake',
-                        wake: { event: 'PROFILE_AVAILABLE', key },
-                      });
-                      return;
-                    }
-                    const reason =
-                      message.data &&
-                      typeof message.data === 'object' &&
-                      typeof (message.data as { reason?: unknown }).reason ===
-                        'string'
-                        ? (message.data as { reason: string }).reason
-                        : 'TEMPORARILY_UNAVAILABLE';
-                    postMessage({
-                      type: 'profile-wake',
-                      wake: { event: 'PROFILE_UNAVAILABLE', key, reason },
-                    });
-                  } catch (error) {
-                    console.warn(
-                      '[profile] event materialization failed',
-                      error,
-                    );
-                  }
-                }),
-              );
-              return;
-            }
-            if (typeof message.stateTarget === 'number')
-              wakeState(message.stateTarget);
-            if (typeof message.target === 'number') wake(message.target);
-          };
-          port.start();
-          const account = await storage.readAccountState();
-          if (account.stateFeedTarget > (account.stateFeedId ?? 0))
-            wakeState(account.stateFeedTarget);
+        if (data.type === 'schedule-pending-resources') {
           await schedulePendingThreadResources();
           postMessage({ id: data.id, ok: true });
           return;
@@ -611,25 +388,3 @@ addEventListener('message', ({ data }: MessageEvent<Request>) => {
     }
   })();
 });
-
-function profileKey(value: unknown): ProfileKey | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-  const key = value as Partial<ProfileKey>;
-  if (
-    !Number.isSafeInteger(key.publisherNamespaceId) ||
-    Number(key.publisherNamespaceId) < 0 ||
-    !Number.isSafeInteger(key.profileNamespaceId) ||
-    Number(key.profileNamespaceId) < 0 ||
-    typeof key.account !== 'string' ||
-    !key.account ||
-    !Number.isSafeInteger(key.rev) ||
-    Number(key.rev) < 1
-  )
-    return;
-  return {
-    publisherNamespaceId: Number(key.publisherNamespaceId),
-    profileNamespaceId: Number(key.profileNamespaceId),
-    account: key.account,
-    rev: Number(key.rev),
-  };
-}

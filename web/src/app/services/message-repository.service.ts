@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 
 /**
  * Shared message database capabilities used by binding sources.
@@ -9,53 +9,53 @@ import { WebdbService } from './webdb.service';
  */
 @Injectable({ providedIn: 'root' })
 export class MessageRepository {
-  private readonly database = inject(WebdbService);
+  private readonly database = inject(ClientStorage);
 
   queryCachedMessages(
-    ...args: Parameters<WebdbService['queryCachedMessages']>
-  ): ReturnType<WebdbService['queryCachedMessages']> {
+    ...args: Parameters<ClientStorage['queryCachedMessages']>
+  ): ReturnType<ClientStorage['queryCachedMessages']> {
     return this.database.queryCachedMessages(...args);
   }
 
   getMessageRanges(
-    ...args: Parameters<WebdbService['getMessageRanges']>
-  ): ReturnType<WebdbService['getMessageRanges']> {
+    ...args: Parameters<ClientStorage['getMessageRanges']>
+  ): ReturnType<ClientStorage['getMessageRanges']> {
     return this.database.getMessageRanges(...args);
   }
 
   getMessageHead(
-    ...args: Parameters<WebdbService['getMessageHead']>
-  ): ReturnType<WebdbService['getMessageHead']> {
+    ...args: Parameters<ClientStorage['getMessageHead']>
+  ): ReturnType<ClientStorage['getMessageHead']> {
     return this.database.getMessageHead(...args);
   }
 
   commitMessagePage(
-    ...args: Parameters<WebdbService['commitBrowserMessagePage']>
-  ): ReturnType<WebdbService['commitBrowserMessagePage']> {
+    ...args: Parameters<ClientStorage['commitBrowserMessagePage']>
+  ): ReturnType<ClientStorage['commitBrowserMessagePage']> {
     return this.database.commitBrowserMessagePage(...args);
   }
 
   putCachedMessages(
-    ...args: Parameters<WebdbService['putCachedMessages']>
-  ): ReturnType<WebdbService['putCachedMessages']> {
+    ...args: Parameters<ClientStorage['putCachedMessages']>
+  ): ReturnType<ClientStorage['putCachedMessages']> {
     return this.database.putCachedMessages(...args);
   }
 
   getMessageByOrigin(
-    ...args: Parameters<WebdbService['getMessageByOrigin']>
-  ): ReturnType<WebdbService['getMessageByOrigin']> {
+    ...args: Parameters<ClientStorage['getMessageByOrigin']>
+  ): ReturnType<ClientStorage['getMessageByOrigin']> {
     return this.database.getMessageByOrigin(...args);
   }
 
   getMessage(
-    ...args: Parameters<WebdbService['getMessage']>
-  ): ReturnType<WebdbService['getMessage']> {
+    ...args: Parameters<ClientStorage['getMessage']>
+  ): ReturnType<ClientStorage['getMessage']> {
     return this.database.getMessage(...args);
   }
 
   getMessageDeletions(
-    ...args: Parameters<WebdbService['getMessageDeletions']>
-  ): ReturnType<WebdbService['getMessageDeletions']> {
+    ...args: Parameters<ClientStorage['getMessageDeletions']>
+  ): ReturnType<ClientStorage['getMessageDeletions']> {
     return this.database.getMessageDeletions(...args);
   }
 

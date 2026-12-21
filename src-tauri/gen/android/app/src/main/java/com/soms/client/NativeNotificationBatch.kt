@@ -38,6 +38,7 @@ class NativeNotificationBatch(
             }
             NotifDescriptor(
                 tag = notificationId,
+                loginSessionId = payload.getString("loginSessionId"),
                 remove = remove,
                 title = if (remove) "" else content.getString("title"),
                 body = if (remove) "" else content.getString("body"),

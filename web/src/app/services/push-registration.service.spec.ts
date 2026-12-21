@@ -1,4 +1,6 @@
 import { TestBed } from '@angular/core/testing';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
+import { signal } from '@angular/core';
 import { provideHttpClient } from '@angular/common/http';
 import {
   provideHttpClientTesting,
@@ -9,9 +11,12 @@ import {
   PushRegistrationService,
   type PushRegistration,
 } from './push-registration.service';
-import { AppStateStorage } from './preference-storage';
+import type { AppStateKeyValueStorage } from './app-state-storage';
+import { APP_STATE_STORAGE } from './app-state-storage.provider';
 import { SessionLifecycleService } from './session-lifecycle.service';
-import { apiOrigin } from './runtime';
+import { PLATFORM, type PlatformBridge } from './platform-bridge';
+import { BrowserSessionService } from './platform/browser-session.service';
+import { STATE_FEED_WORKER_FACTORY } from './platform/browser-storage-worker.provider';
 
 describe('Shared push registration recovery', () => {
   let service: PushRegistrationService;
@@ -34,32 +39,37 @@ describe('Shared push registration recovery', () => {
   const pending = () =>
     http.expectOne((request) => request.url.endsWith('/devices/register'));
   /** The checkpoint is keyed by the server it is registered with. */
-  const checkpoint = `pushRegistration:${apiOrigin()}/api/v1`;
+  let checkpoint: string;
 
   beforeEach(() => {
     // These tests cover registration recovery, not cross-tab lock scheduling.
     // Run the lock adapter inline so fake-timer retries remain deterministic.
     vi.spyOn(navigator.locks, 'request').mockImplementation(
       async (name, optionsOrCallback, callback) =>
-        (callback ?? (optionsOrCallback as LockGrantedCallback<unknown>))({
+        (
+          callback ??
+          (typeof optionsOrCallback === 'function'
+            ? optionsOrCallback
+            : () => {
+                throw new Error('Lock callback is required');
+              })
+        )({
           name,
           mode: 'exclusive',
-        } as Lock),
+        }),
     );
     storage = new Map();
-    vi.spyOn(AppStateStorage.prototype, 'get').mockImplementation(async (key) =>
-      storage.get(key),
-    );
-    vi.spyOn(AppStateStorage.prototype, 'set').mockImplementation(
-      async (key, value) => {
+    const appState: AppStateKeyValueStorage = {
+      async get<T>(key: string): Promise<T | undefined> {
+        return storage.get(key) as T | undefined;
+      },
+      async set<T>(key: string, value: T): Promise<void> {
         storage.set(key, value);
       },
-    );
-    vi.spyOn(AppStateStorage.prototype, 'remove').mockImplementation(
-      async (key) => {
+      async remove(key: string): Promise<void> {
         storage.delete(key);
       },
-    );
+    };
     local = { platform: 'WEB', token: 'old', p256dh: 'key', auth: 'auth' };
     create = vi.fn(
       async (_replace: boolean) =>
@@ -71,8 +81,13 @@ describe('Shared push registration recovery', () => {
         }),
     );
     TestBed.configureTestingModule({
-      providers: [provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: APP_STATE_STORAGE, useValue: appState },
+      ],
     });
+    checkpoint = `pushRegistration:${TestBed.inject(PLATFORM).origin.apiOrigin()}/api/v1`;
     service = TestBed.inject(PushRegistrationService);
     http = TestBed.inject(HttpTestingController);
     service.setAdapter({ read: async () => local, create });
@@ -224,4 +239,88 @@ describe('Shared push registration recovery', () => {
     await settle();
     expect(create).not.toHaveBeenCalled();
   });
+});
+
+describe('native push registration checkpoint composition', () => {
+  const originalTauri = window.__TAURI__;
+  let http: HttpTestingController;
+
+  afterEach(() => {
+    try {
+      http.verify();
+    } finally {
+      TestBed.resetTestingModule();
+      window.__TAURI__ = originalTauri;
+    }
+  });
+
+  it.each(['desktop', 'android'] as const)(
+    'uses the selected %s key/value adapter without browser lifecycle storage',
+    async (kind) => {
+      const host: Pick<PlatformBridge, 'kind'> & {
+        origin: Pick<PlatformBridge['origin'], 'apiOrigin'>;
+      } = { kind, origin: { apiOrigin: signal('https://chat.test') } };
+      const forbidden = vi.fn(() => {
+        throw new Error('Unexpected browser authority');
+      });
+      const invoke = vi.fn().mockResolvedValue(null);
+      window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
+      const open = vi.spyOn(indexedDB, 'open');
+      TestBed.configureTestingModule({
+        providers: [
+          provideHttpClient(),
+          provideHttpClientTesting(),
+          { provide: PLATFORM, useValue: host },
+          { provide: BrowserSessionService, useFactory: forbidden },
+          { provide: STATE_FEED_WORKER_FACTORY, useFactory: forbidden },
+        ],
+      });
+      http = TestBed.inject(HttpTestingController);
+      const service = TestBed.inject(PushRegistrationService);
+      const create =
+        vi.fn<(replace: boolean) => Promise<PushRegistration | null>>();
+      service.setAdapter({
+        read: async () => ({ platform: 'ANDROID', token: 'native-token' }),
+        create,
+      });
+      service.onEvent('HELLO', { sessionId: 5, pushSubscriptionRev: 1 });
+      const request = await vi.waitFor(() =>
+        http.expectOne((request) => request.url.endsWith('/devices/register')),
+      );
+      expect(request.request.body).toMatchObject({
+        sessionId: 5,
+        pushSubscriptionRev: 1,
+        token: 'native-token',
+      });
+      request.flush({
+        code: 0,
+        data: { sessionId: 5, pushSubscriptionRev: 1, registered: true },
+      });
+      const key = 'pushRegistration:https://chat.test/api/v1';
+      expect(invoke.mock.calls).toEqual([
+        ['native_db_get_app_state', { key }],
+        [
+          'native_db_put_app_state',
+          {
+            key,
+            value: {
+              sessionId: 5,
+              rev: 1,
+              phase: 'prepared',
+              token: 'native-token',
+            },
+          },
+        ],
+      ]);
+      TestBed.inject(SessionLifecycleService).invalidateSession();
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenLastCalledWith('native_db_delete_app_state', {
+          key,
+        }),
+      );
+      expect(create).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      expect(forbidden).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -1,10 +1,10 @@
 import { Injectable, inject } from '@angular/core';
-import { AppStateStorage } from './preference-storage';
+import { BrowserAppStateStorage } from './browser-app-state-storage';
 import {
   SessionLifecycleService,
   type SessionWorkScope,
 } from './session-lifecycle.service';
-import { isTauri, tauriInvoke } from './runtime';
+import { injectPlatform } from './platform-bridge';
 
 const RECENT_TARGETS_KEY = 'forwardRecentThreads';
 const MAX_RECENT_TARGETS = 12;
@@ -33,7 +33,8 @@ function ownsHistory(
 /** Recent targets belong to the current login and are removed by logout cleanup. */
 @Injectable({ providedIn: 'root' })
 export class ForwardRecentTargetsService {
-  private readonly appState = new AppStateStorage();
+  private readonly platform = injectPlatform();
+  private readonly appState = new BrowserAppStateStorage();
   private readonly lifecycle = inject(SessionLifecycleService);
   private pending: Promise<unknown> = Promise.resolve();
 
@@ -43,10 +44,8 @@ export class ForwardRecentTargetsService {
         if (scope.sessionId === null || !this.lifecycle.isCurrent(scope))
           return [];
         let recent: number[];
-        if (isTauri()) {
-          recent = await tauriInvoke<number[]>('forward_recent_targets_read', {
-            expectedSessionUuid: scope.sessionId,
-          });
+        if (this.platform.kind !== 'browser') {
+          recent = await this.platform.nativeRecentTargets.read(scope.sessionId);
         } else {
           const state = await this.appState.readSnapshot();
           recent = ownsHistory(state, scope)
@@ -67,11 +66,8 @@ export class ForwardRecentTargetsService {
     const next = this.pending.then(async () => {
       if (scope.sessionId === null || !this.lifecycle.isCurrent(scope))
         return [];
-      const recent = isTauri()
-        ? await tauriInvoke<number[]>('forward_recent_targets_remember', {
-            expectedSessionUuid: scope.sessionId,
-            threadIds: selected,
-          })
+      const recent = this.platform.kind !== 'browser'
+        ? await this.platform.nativeRecentTargets.remember(scope.sessionId, selected)
         : await this.appState.update((state) => {
             if (!this.lifecycle.isCurrent(scope) || !ownsHistory(state, scope))
               return [];

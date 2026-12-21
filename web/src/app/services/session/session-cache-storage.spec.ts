@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WebdbStorage } from '../webdb-storage';
+import { BrowserClientStorage } from '../browser-client-storage';
 import { createSessionCacheDescriptor } from './session-identity';
 
-const owned: WebdbStorage[] = [];
+const owned: BrowserClientStorage[] = [];
 
-function storage(worker?: Worker): WebdbStorage {
-  const result = new WebdbStorage(() => worker ?? null);
+function storage(worker?: Worker): BrowserClientStorage {
+  const result = new BrowserClientStorage(() => worker ?? null);
   owned.push(result);
   return result;
 }
 
-async function writeProbe(cache: WebdbStorage, name: string): Promise<void> {
+async function writeProbe(cache: BrowserClientStorage, name: string): Promise<void> {
   await (
     await cache.db()
   ).put('profiles', {
@@ -24,7 +24,7 @@ async function writeProbe(cache: WebdbStorage, name: string): Promise<void> {
   });
 }
 
-async function readProbe(cache: WebdbStorage): Promise<string | undefined> {
+async function readProbe(cache: BrowserClientStorage): Promise<string | undefined> {
   return (await (await cache.db()).get('profiles', [1, 1, 'probe', 1]))?.name;
 }
 

@@ -13,7 +13,7 @@ import {
 import { TranslocoModule } from '@jsverse/transloco';
 import { TranslocoService } from '@jsverse/transloco';
 import { CallEventService } from '../../services/call-event.service';
-import { CallAdapterService } from '../../services/call-adapter';
+import { CallAdapterService } from '../../services/call-adapter.service';
 import { CallRingtoneService } from '../../services/call-ringtone.service';
 import { CallPresentationService } from '../../services/call-presentation.service';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
@@ -506,7 +506,7 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
       .call-screen.float {
         inset: auto;
         right: 16px;
-        bottom: calc(var(--soms-bottom-occupation, 72px) + 16px);
+        bottom: calc(var(--soms-safe-bottom, 0px) + 16px);
         touch-action: none;
         width: 120px;
         height: 160px;
@@ -1250,6 +1250,9 @@ export class CallScreenComponent implements OnDestroy {
     this.suppressFloatClick = false;
   }
 
+  // TODO: Browser/desktop small-window JS positioning must avoid measured composer/effective
+  // input-panel occupation and forbid dragging into that region. Android's future native float
+  // belongs to the native adapter, with shared policy owned by Rust; do not duplicate it here.
   onFloatPointerMove(event: PointerEvent): void {
     const origin = this.floatOrigin;
     if (!origin) return;

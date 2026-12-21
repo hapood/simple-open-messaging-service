@@ -3,7 +3,7 @@ use crate::native_db::notifications::NotificationTarget;
 use super::{
     alert::AlertPolicy,
     content::{NotificationCommand, PresentationFacts},
-    delivery::{self, DeliveryResult, PreparedDelivery},
+    delivery::{DeliveryResult, PreparedDelivery},
     presentation, NotificationBatch,
 };
 use crate::login_connection::DatabaseWork;
@@ -37,19 +37,47 @@ where
         + 'static,
 {
     tauri::async_runtime::spawn_blocking(move || {
-        if work.assert_current().is_err() {
-            return Ok(DeliveryResult::NotExecuted);
+        work.assert_current().map_err(|error| error.to_string())?;
+        let mut prepared = prepared;
+        if let NotificationCommand::Show(content) = &mut prepared.command {
+            match policy()? {
+                AlertPolicy::Cooldown(interval) => {
+                    let last = *work.owner().notification_last_alert.lock()
+                        .map_err(|_| "notification alert timing poisoned")?;
+                    content.silent |= last.is_some_and(|last|
+                        std::time::Instant::now().saturating_duration_since(last) < interval);
+                }
+                AlertPolicy::OncePerThread => {
+                    // The handle comes only from this batch's OS query.
+                    content.silent |= prepared.previous_handle.is_some();
+                }
+            }
         }
-        (platform.execute)(prepared, avatars)
+        let showing = matches!(&prepared.command, NotificationCommand::Show(_));
+        let alerting = matches!(&prepared.command, NotificationCommand::Show(content) if !content.silent);
+        let operation_id = prepared.operation_id.clone();
+        let result = (platform.execute)(prepared, avatars)
+            .map_err(|error| format!("notification operation {operation_id}: {error}"))?;
+        if showing && matches!(&result, DeliveryResult::Accepted { handle: None }) {
+            return Err("accepted notification show must return a platform handle".into());
+        }
+        if alerting && matches!(&result, DeliveryResult::Accepted { .. }) {
+            *work.owner().notification_last_alert.lock()
+                .map_err(|_| "notification alert timing poisoned")? = Some(std::time::Instant::now());
+        }
+        Ok(result)
     })
     .await
     .map_err(|e| format!("notification execution interrupted: {e}"))?
 }
 
-#[cfg(any(target_os = "android", test))]
-pub(crate) async fn deliver_command<F, E>(
+/// Execute a prepared batch while the caller retains both notification lanes.
+/// Snapshot lifetime, suppression, receipts and partial failures are identical
+/// for database projections and explicit commands.
+async fn execute_commands<F, E>(
     work: DatabaseWork,
-    command: NotificationCommand,
+    snapshot: crate::notification_platform::DeliverySnapshot,
+    commands: Vec<NotificationCommand>,
     avatars: Vec<Vec<u8>>,
     allow_alert: bool,
     platform: Platform<F, E>,
@@ -57,178 +85,112 @@ pub(crate) async fn deliver_command<F, E>(
 where
     F: Fn() -> Result<PresentationFacts, String> + Clone + Send + 'static,
     E: Fn(PreparedDelivery, Vec<Vec<u8>>) -> Result<DeliveryResult, String>
-        + Clone
-        + Send
-        + 'static,
+        + Clone + Send + 'static,
 {
-    tauri::async_runtime::spawn(async move {
-        let owner = work.owner().clone();
-        let restoration = owner.notification_reconstruction.lock().await;
-        work.assert_current().map_err(|e| e.to_string())?;
-        if restoration.is_some() {
-            return Err("notification delivery paused for reconstruction".into());
+    let mut failures = Vec::new();
+    let commands = snapshot.limit(commands);
+    for command in commands {
+        work.assert_current().map_err(|error| error.to_string())?;
+        let mut command = super::content::observe_before_delivery(command, (platform.facts)()?);
+        if let NotificationCommand::Show(content) = &mut command {
+            content.silent |= !allow_alert;
         }
-        deliver_admitted_command(work, command, avatars, allow_alert, platform).await
-    })
-    .await
-    .map_err(|e| format!("join native notification command: {e}"))?
+        for prepared in snapshot.prepare(command) {
+            work.assert_current().map_err(|error| error.to_string())?;
+            let showing = matches!(&prepared.command, NotificationCommand::Show(_));
+            let result = execute(work.clone(), prepared, avatars.clone(), platform.clone()).await
+                .and_then(|receipt| receipt.validate(showing));
+            if let Err(error) = result {
+                failures.push(error);
+            }
+        }
+    }
+    if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
 
-/// Caller holds the reconstruction lane through the receipt. Batch delivery uses
-/// this directly rather than recursively acquiring its own admission lock.
-async fn deliver_admitted_command<F, E>(
-    work: DatabaseWork,
-    command: NotificationCommand,
-    avatars: Vec<Vec<u8>>,
-    allow_alert: bool,
-    platform: Platform<F, E>,
-) -> Result<(), String>
-where
-    F: Fn() -> Result<PresentationFacts, String> + Clone + Send + 'static,
-    E: Fn(PreparedDelivery, Vec<Vec<u8>>) -> Result<DeliveryResult, String>
-        + Clone
-        + Send
-        + 'static,
-{
-    delivery::deliver(
-        work.clone(),
-        command,
-        policy()?,
-        allow_alert,
-        platform.facts.clone(),
-        move |prepared| execute(work, prepared, avatars, platform),
-    )
-    .await
+pub(crate) enum BatchInput {
+    Commands {
+        work: DatabaseWork,
+        commands: Vec<NotificationCommand>,
+        avatars: Vec<Vec<u8>>,
+    },
+    Projection(NotificationBatch),
 }
 
+/// One batch entry point owns admission, OS observation and all platform receipts.
 pub(crate) async fn deliver_batch<F, E>(
-    batch: NotificationBatch,
+    input: BatchInput,
     allow_alert: bool,
     platform: Platform<F, E>,
 ) -> Result<(), String>
 where
     F: Fn() -> Result<PresentationFacts, String> + Clone + Send + 'static,
     E: Fn(PreparedDelivery, Vec<Vec<u8>>) -> Result<DeliveryResult, String>
-        + Clone
-        + Send
-        + 'static,
+        + Clone + Send + 'static,
 {
-    // The batch owns reconstruction through receipt completion, not its caller.
-    tauri::async_runtime::spawn(deliver_batch_owned(batch, allow_alert, platform))
-        .await
-        .map_err(|e| format!("join native notification batch: {e}"))?
+    // This task retains admission through the final receipt even if its caller exits.
+    tauri::async_runtime::spawn(deliver_batch_owned(input, allow_alert, platform))
+        .await.map_err(|error| format!("join native notification batch: {error}"))?
 }
 
 async fn deliver_batch_owned<F, E>(
-    mut batch: NotificationBatch,
+    input: BatchInput,
     allow_alert: bool,
     platform: Platform<F, E>,
 ) -> Result<(), String>
 where
     F: Fn() -> Result<PresentationFacts, String> + Clone + Send + 'static,
     E: Fn(PreparedDelivery, Vec<Vec<u8>>) -> Result<DeliveryResult, String>
-        + Clone
-        + Send
-        + 'static,
+        + Clone + Send + 'static,
 {
-    let work = batch
-        .work
-        .clone()
-        .ok_or("notification batch has no captured work")?;
+    let work = match &input {
+        BatchInput::Commands { work, .. } => work.clone(),
+        BatchInput::Projection(batch) => batch.work.clone(),
+    };
     let owner = work.owner().clone();
-    let mut restoration = owner.notification_reconstruction.lock().await;
+    let _batch = owner.notification_batch_lane.lock().await;
+    let _delivery = owner.notification_delivery_lane.lock().await;
     work.assert_current().map_err(|e| e.to_string())?;
+    let snapshot = crate::notification_platform::delivery_snapshot(String::from(owner.id().clone())).await?;
+    let mut batch = match input {
+        BatchInput::Commands { commands, avatars, .. } => {
+            return execute_commands(work, snapshot, commands, avatars, allow_alert, platform).await;
+        }
+        BatchInput::Projection(batch) => batch,
+    };
     // Re-read under the serial presentation lane: later local reads or feed commits
     // must not be undone by an older queued batch.
     let user = batch.user_id;
     batch.requests = super::super::spawn_owned_database(Ok(work.clone()), move |conn| super::requests::read(conn, user))
         .await.map_err(|e| e.to_string())??;
-    if batch.requests_existing_only {
-        if restoration.is_some() { return Ok(()); }
-        // Reuse exact-instance reconstruction for a local refresh. Dismissal while
-        // preparing content cannot resurrect a card that was only just observed.
-        let candidates = owner.notification_delivery.lock().map_err(|_| "notification state poisoned")?
-            .reconstruction_candidates().into_iter().filter(|(target,_)| !matches!(target, NotificationTarget::Thread { .. })).collect();
-        batch.reconstruction = true;
-        let projected = presentation::prepare_batch(work.clone(), &batch, (platform.facts)()?, false).await?;
-        let execution_work = work.clone();
-        let execution_platform = platform.clone();
-        return delivery::reconstruct(work, candidates, projected.commands, policy()?, platform.facts.clone(), move |prepared| {
-            execute(execution_work.clone(), prepared, projected.avatars.clone(), execution_platform.clone())
-        }).await;
-    }
-    let candidate_threads: std::collections::HashSet<_> = restoration
-        .as_ref()
-        .into_iter()
-        .flatten()
-        .map(|(thread, _)| *thread)
-        .collect();
-    if let Some(candidates) = restoration.as_ref() {
-        if batch.sync_error.is_some() {
-            return Err("notification reconstruction awaits complete synchronization".into());
+    let live = snapshot.cards().iter().map(|card| card.target)
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let projected = if batch.requests_only {
+        let (preferences, language) = super::super::spawn_owned_work(work.clone(), || {
+            Ok((super::super::preferences::notification_preferences()?,
+                super::super::preferences::notification_language()?))
+        }).await.map_err(|error| format!("join notification preferences: {error}"))??;
+        let mut commands = batch.requests.iter()
+            .map(|value| super::requests::command(value, &preferences, &language, false))
+            .collect::<Vec<_>>();
+        for target in &live {
+            if !matches!(target, NotificationTarget::Thread { .. })
+                && !batch.requests.iter().any(|value| value.target == *target)
+            {
+                commands.push(NotificationCommand::Remove { target: *target });
+            }
         }
-        let user_id = batch.user_id;
-        let states = super::reconstruction_states(work.clone(), user_id).await?;
-        let full = super::for_reconstruction(work.clone(), user_id, states).await?;
-        let projected =
-            presentation::prepare_batch(work.clone(), &full, (platform.facts)()?, false).await?;
-        let execution_work = work.clone();
-        let execution_platform = platform.clone();
-        delivery::reconstruct(
-            work.clone(),
-            candidates.clone(),
-            projected.commands,
-            policy()?,
-            platform.facts.clone(),
-            move |prepared| {
-                execute(
-                    execution_work.clone(),
-                    prepared,
-                    projected.avatars.clone(),
-                    execution_platform.clone(),
-                )
-            },
-        )
-        .await?;
-        *restoration = None;
-    }
-    let request_candidates = owner.notification_delivery.lock().map_err(|_| "notification state poisoned")?.reconstruction_candidates();
-    let previous_requests = owner.notification_requests.lock().map_err(|_| "request notification state poisoned")?.clone().unwrap_or_default();
-    let projected =
-        presentation::prepare_batch(work.clone(), &batch, (platform.facts)()?, allow_alert).await?;
-    for command in projected.commands {
-        let thread = match &command {
-            NotificationCommand::Show(content) => content.target,
-            NotificationCommand::Remove { target } => *target,
-        };
-        if candidate_threads.contains(&thread) {
-            continue;
-        }
-        let arrival = batch.requests.iter().find(|value| value.target == thread)
-            .is_some_and(|value| previous_requests.get(&thread).is_some_and(|old| value.end > old.end));
-        if !matches!(thread, NotificationTarget::Thread { .. }) && !arrival {
-            let candidates = request_candidates.iter().filter(|(target,_)| *target == thread).cloned().collect();
-            let execution_work = work.clone();
-            let execution_platform = platform.clone();
-            let avatars = projected.avatars.clone();
-            delivery::reconstruct(work.clone(), candidates, vec![command], policy()?, platform.facts.clone(), move |prepared| {
-                execute(execution_work.clone(), prepared, avatars.clone(), execution_platform.clone())
-            }).await?;
-            continue;
-        }
-        deliver_admitted_command(
-            work.clone(),
-            command,
-            projected.avatars.clone(),
-            allow_alert,
-            platform.clone(),
-        )
-        .await?;
-    }
-    if !batch.requests_existing_only {
+        presentation::package(commands, batch.unread_total, &[])?
+    } else {
+        presentation::prepare_batch(work.clone(), &batch, (platform.facts)()?, allow_alert, &live).await?
+    };
+    let delivery_result = execute_commands(
+        work, snapshot, projected.commands, projected.avatars, allow_alert, platform,
+    ).await;
+    if !batch.requests_only {
         *owner.notification_requests.lock().map_err(|_| "request notification state poisoned")? = Some(batch.requests.into_iter().map(|value| (value.target, value)).collect());
     }
-    Ok(())
+    delivery_result
 }
 
 #[cfg(test)]

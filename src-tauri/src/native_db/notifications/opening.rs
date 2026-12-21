@@ -25,6 +25,47 @@ impl NotificationOpening {
     }
 }
 
+/// Complete notification navigation envelope, identified by login and OS card instance.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NotificationClickIntent {
+    pub(crate) login_session_id: String,
+    pub(crate) notification_id: String,
+    pub(crate) target: NotificationTarget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) latest_seq: Option<i32>,
+}
+
+impl NotificationClickIntent {
+    pub(crate) fn new(
+        login_session_id: String,
+        notification_id: String,
+        opening: NotificationOpening,
+    ) -> Option<Self> {
+        let value = Self {
+            login_session_id,
+            notification_id,
+            target: opening.target,
+            latest_seq: opening.latest_seq,
+        };
+        value.valid().then_some(value)
+    }
+
+    fn valid(&self) -> bool {
+        let Ok(login) = uuid::Uuid::parse_str(&self.login_session_id) else { return false };
+        if login.to_string() != self.login_session_id { return false; }
+        // Platform notification coordinates are opaque; only login identity is a UUID.
+        !self.notification_id.trim().is_empty() &&
+            NotificationOpening::new(self.target, self.latest_seq).is_some()
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let value: Self = serde_json::from_str(raw).ok()?;
+        value.valid().then_some(value)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

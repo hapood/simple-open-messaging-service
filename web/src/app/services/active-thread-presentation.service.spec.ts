@@ -1,4 +1,5 @@
 import { provideZonelessChangeDetection } from '@angular/core';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import { TestBed } from '@angular/core/testing';
 import { ActiveThreadPresentation } from './active-thread-presentation.service';
 import { AppDataLifetime } from './app-data-lifetime.service';
@@ -12,7 +13,7 @@ describe('ActiveThreadPresentation', () => {
   beforeEach(() => {
     invoke.mockReset().mockResolvedValue(undefined);
     window.__TAURI_INTERNALS__ = {};
-    window.__TAURI__ = { core: { invoke } };
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     TestBed.configureTestingModule({
       providers: [provideZonelessChangeDetection()],
     });

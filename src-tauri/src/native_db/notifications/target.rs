@@ -22,7 +22,7 @@ impl NotificationTarget {
             Self::FriendRequests {} => true,
         }
     }
-    #[cfg(any(target_os = "windows", target_os = "linux", test))]
+    #[cfg(any(target_os = "windows", test))]
     pub(crate) fn key(self) -> String {
         match self {
             Self::Thread { thread_id } => format!("thread/{thread_id}"),

@@ -12,24 +12,3 @@ export async function clearBrowserMessageNotifications(): Promise<void> {
     if (notification.tag.startsWith(SOMS_TAG_PREFIX)) notification.close();
   }
 }
-
-export class BrowserNotificationAdapter {
-  private async withProjectionLock(run: () => Promise<void>): Promise<void> {
-    try {
-      if (navigator.locks)
-        await navigator.locks.request('soms-notification-projection', run);
-      else await run();
-    } catch (error) {
-      console.warn('[notification] browser cleanup failed', error);
-    }
-  }
-
-  async presentationChanged(): Promise<void> {
-    const reg = await getPushWorkerRegistration();
-    reg?.active?.postMessage({ type: SOMS_NOTIF_MSG.PRESENTATION_CHANGED });
-  }
-
-  async clear(): Promise<void> {
-    await this.withProjectionLock(clearBrowserMessageNotifications);
-  }
-}

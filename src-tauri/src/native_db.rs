@@ -11,10 +11,6 @@ pub(crate) mod attention;
 pub(crate) mod call_peer;
 pub(crate) mod client_state;
 pub(crate) mod contacts;
-#[cfg(any(target_os = "macos", test))]
-pub(crate) mod desktop_badge;
-#[cfg(desktop)]
-pub(crate) mod desktop_notifications;
 mod device_connection;
 mod group_meta_store;
 pub(crate) mod history_ipc;
@@ -211,7 +207,7 @@ where
 }
 
 /// Multi-await domain operations pass the owner captured at their original intent, never the slot.
-fn spawn_owned_database<T, F>(
+pub(crate) fn spawn_owned_database<T, F>(
     work: Result<crate::login_connection::DatabaseWork, String>,
     operation: F,
 ) -> tauri::async_runtime::JoinHandle<Result<T, String>>
@@ -263,6 +259,10 @@ pub(crate) fn restore_login_credential(
                 .map_err(|e| e.to_string())?;
         }
         owner.assert_active().map_err(|e| e.to_string())?;
+        crate::notification_platform::close_other_login_cards(
+            &String::from(owner.id().clone()),
+            || owner.cancellation().is_cancelled(),
+        )?;
     }
     Ok(Some(String::from(id)))
 }
@@ -358,7 +358,11 @@ pub(crate) fn activate_login_account(
                     .commit(token.to_string())
                     .map_err(|e| e.to_string())?;
             }
-            owner.assert_active().map_err(|e| e.to_string())
+            owner.assert_active().map_err(|e| e.to_string())?;
+            crate::notification_platform::close_other_login_cards(
+                &String::from(owner.id().clone()),
+                || owner.cancellation().is_cancelled(),
+            )
         })
     })
 }
@@ -386,7 +390,7 @@ pub(crate) fn end_login_durable(
         }
         owner.end().map_err(|e| e.to_string())?;
         #[cfg(target_os = "macos")]
-        desktop_badge::reset();
+        crate::desktop_badge::reset();
     }
     let preferences = preferences_connection()?;
     let record = preferences
@@ -762,12 +766,13 @@ fn prepare_fresh_login(
     if let Some(owner) = &current {
         owner.end().map_err(|e| e.to_string())?;
         #[cfg(target_os = "macos")]
-        desktop_badge::reset();
+        crate::desktop_badge::reset();
     }
-    let _lifetime = lifetime::CACHE_LIFETIME.invalidate()?;
     if let Some(owner) = &current {
         login_connections::LOGIN_CONNECTIONS.release(owner)?;
     }
+    crate::notification_platform::clear()?;
+    let _lifetime = lifetime::CACHE_LIFETIME.invalidate()?;
     preferences.with_database(|conn| {
         let directory = location::directory()?;
         let record = crate::login_session_store::SessionStore::read(conn)?;
@@ -1046,7 +1051,9 @@ fn reset_frontend_storage(
     let expected = expected.ok_or("SESSION_SUPERSEDED")?;
     // The captured UUID must still own the slot even when the journal itself is unreadable.
     validate_recovery_owner(Some(&expected), owner.as_deref())?;
-    reset_frontend_storage_owned(owner, &_guard)
+    reset_frontend_storage_owned(owner, &_guard)?;
+    drop(_replacement);
+    crate::notification_platform::clear()
 }
 
 /// Only callers already holding the replacement fence and validated recovery authority enter here.

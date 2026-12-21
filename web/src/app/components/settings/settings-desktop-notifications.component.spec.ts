@@ -1,7 +1,10 @@
 import { TestBed } from '@angular/core/testing';
+import { nativeTauriFixture } from '../../services/platform/internal/native-ipc.test-helper';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { SettingsDesktopNotificationsComponent } from './settings-desktop-notifications.component';
 import { NotificationPrefsService } from '../../services/notification-prefs.service';
+import { PLATFORM, type PlatformBridge } from '../../services/platform-bridge';
+import type { PlatformDesktopNotifications } from '../../services/platform/desktop-notifications';
 
 /**
  * `tauriInvoke` resolves `window.__TAURI__.core.invoke` at call time, so this spec installs the
@@ -10,12 +13,13 @@ import { NotificationPrefsService } from '../../services/notification-prefs.serv
  * auth.service.native.spec.ts). This also verifies the real runtime routing, not a stand-in.
  */
 describe('native desktop notification settings', () => {
-  type MockWindow = {
-    __TAURI_INTERNALS__?: unknown;
-    __TAURI__?: { core: { invoke: ReturnType<typeof vi.fn> } };
-  };
-  const w = window as unknown as MockWindow;
-  let invoke: ReturnType<typeof vi.fn>;
+  const w = window;
+  const originalInternals = w.__TAURI_INTERNALS__;
+  const originalTauri = w.__TAURI__;
+  let invoke =
+    vi.fn<
+      (command: string, args?: Record<string, unknown>) => Promise<unknown>
+    >();
   let component: SettingsDesktopNotificationsComponent;
   const prefs = {
     enabled: signal(true),
@@ -30,7 +34,7 @@ describe('native desktop notification settings', () => {
     vi.clearAllMocks();
     invoke = vi.fn().mockName('invoke').mockResolvedValue('notDetermined');
     w.__TAURI_INTERNALS__ = {};
-    w.__TAURI__ = { core: { invoke } };
+    w.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -42,12 +46,12 @@ describe('native desktop notification settings', () => {
     component = TestBed.createComponent(
       SettingsDesktopNotificationsComponent,
     ).componentInstance;
-    await Promise.resolve();
+    await vi.waitFor(() => expect(component.busy()).toBe(false));
   });
   afterEach(() => {
     TestBed.resetTestingModule();
-    delete w.__TAURI_INTERNALS__;
-    delete w.__TAURI__;
+    w.__TAURI_INTERNALS__ = originalInternals;
+    w.__TAURI__ = originalTauri;
   });
 
   it('queries native permission without requesting it on entry', () => {
@@ -83,7 +87,7 @@ describe('native desktop notification settings', () => {
   it('refreshes permission when focus returns from system settings', async () => {
     invoke.mockResolvedValue('authorized');
     window.dispatchEvent(new Event('focus'));
-    await Promise.resolve();
+    await vi.waitFor(() => expect(component.busy()).toBe(false));
     expect(component.permission()).toBe('authorized');
   });
 
@@ -123,6 +127,46 @@ describe('native desktop notification settings', () => {
     window.dispatchEvent(new Event('focus'));
     expect(invoke).toHaveBeenCalledTimes(calls);
     expect(component.permission()).toBe('notDetermined');
+  });
+
+  it('uses the injected capability and captures it once per operation', async () => {
+    TestBed.resetTestingModule();
+    const permission = vi
+      .fn<PlatformDesktopNotifications['permission']>()
+      .mockResolvedValue('notDetermined');
+    const notifications: PlatformDesktopNotifications = {
+      permission,
+      requestPermission: vi.fn().mockResolvedValue('authorized'),
+      openSettings: vi.fn().mockResolvedValue(undefined),
+    };
+    const read = vi.fn(() => notifications);
+    const platform: Pick<PlatformBridge, 'desktopNotifications'> = {
+      get desktopNotifications() {
+        return read();
+      },
+    };
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: PLATFORM, useValue: platform },
+        { provide: NotificationPrefsService, useValue: prefs },
+      ],
+    }).overrideComponent(SettingsDesktopNotificationsComponent, {
+      set: { template: '' },
+    });
+    invoke.mockClear();
+    component = TestBed.createComponent(
+      SettingsDesktopNotificationsComponent,
+    ).componentInstance;
+    await vi.waitFor(() => expect(component.busy()).toBe(false));
+    expect(read).toHaveBeenCalledTimes(1);
+    await component.requestPermission();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(component.permission()).toBe('authorized');
+    await component.openSettings();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(notifications.openSettings).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it('writes validated preview values through the existing preference store', () => {

@@ -6,18 +6,21 @@ import {
   untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { BrowserFeedBridge } from './browser-feed-bridge.service';
 import { BROWSER_SESSION } from './browser-session.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { AuthService } from './auth.service';
 import { PushRegistrationService } from './push-registration.service';
 import { WebsocketService } from './websocket.service';
 import { ThreadRepository } from './thread-store.service';
-import { apiOrigin, isTauri } from './runtime';
+import { PLATFORM } from './platform-bridge';
 
 /** Application-session realtime orchestration. Transport reports events; auth owns session actions.
  * Browser foreground recovery lives here; native connection owners keep their foreground lifecycle. */
 @Injectable({ providedIn: 'root' })
 export class SseLifecycleService {
+  private readonly platform = inject(PLATFORM);
+  private readonly feedBridge = inject(BrowserFeedBridge);
   private readonly browserSession = inject(BROWSER_SESSION);
   private readonly lifecycle = inject(SessionLifecycleService);
   private readonly auth = inject(AuthService);
@@ -37,6 +40,8 @@ export class SseLifecycleService {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((message) => {
         if (message.event !== 'HELLO' || !this.browserSession) {
+          void this.feedBridge.wake(message.event, message.data).catch(error =>
+            console.warn('[feed] wake delivery failed', error));
           this.pushRegistration.onEvent(message.event, message.data);
           return;
         }
@@ -47,8 +52,11 @@ export class SseLifecycleService {
         if (!scope.sessionId || this.browserSession.currentSession?.id !== scope.sessionId) return;
         void this.browserSession.bindIdentity({ userId: data!.userId!, serverSessionId: data!.sessionId! })
           .then(() => {
-            if (this.lifecycle.isCurrent(scope))
+            if (this.lifecycle.isCurrent(scope)) {
               this.pushRegistration.onEvent(message.event, message.data);
+              void this.feedBridge.wake(message.event, message.data).catch(error =>
+                console.warn('[feed] wake delivery failed', error));
+            }
           })
           .catch((error) => {
             if (this.lifecycle.isCurrent(scope))
@@ -59,7 +67,7 @@ export class SseLifecycleService {
     let previousOrigin: string | undefined;
     effect(() => {
       const authenticated = this.auth.loggedIn();
-      const origin = apiOrigin();
+      const origin = this.platform.origin.apiOrigin();
       untracked(() => {
         if (!authenticated || !this.auth.isLoggedIn()) this.ws.disconnect();
         else {
@@ -88,6 +96,6 @@ export class SseLifecycleService {
   }
 
   private onVisibilityChange = (): void => {
-    if (!isTauri() && document.visibilityState === 'visible') this.ws.connect();
+    if (this.platform.kind === 'browser' && document.visibilityState === 'visible') this.ws.connect();
   };
 }

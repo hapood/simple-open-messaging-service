@@ -1,7 +1,5 @@
 //! Shared native alert eligibility; OS adapters receive an already-decided silent flag.
-use crate::native_db::notifications::NotificationTarget;
-use std::time::{Duration, Instant};
-use super::content::NotificationCommand;
+use std::time::Duration;
 
 #[derive(Clone, Copy)]
 pub(crate) enum AlertPolicy {
@@ -16,101 +14,6 @@ impl AlertPolicy {
             Some("cooldown_2s") => Ok(Self::Cooldown(Duration::from_secs(2))),
             Some("once_per_thread") => Ok(Self::OncePerThread),
             Some(_) => Err("invalid notification alert policy".into()),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-struct NotificationCard {
-    id: String,
-    last_alert: Option<Instant>,
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct AlertState {
-    last_alert: Option<Instant>,
-    cards: std::collections::HashMap<NotificationTarget, NotificationCard>,
-}
-
-impl AlertState {
-    /// OS presence is not evidence of an audible alert or its acceptance time.
-    pub(crate) fn import_instance(&mut self, target: NotificationTarget, id: String) {
-        self.cards.insert(target, NotificationCard { id, last_alert: None });
-    }
-
-    pub(crate) fn accepted_alert_at(&mut self, target: NotificationTarget, at: Instant) {
-        self.last_alert = Some(at);
-        if let Some(card) = self.cards.get_mut(&target) {
-            card.last_alert = Some(at);
-        }
-    }
-
-    pub(crate) fn dismissed_instance(&mut self, target: NotificationTarget, notification_id: &str) {
-        if self.cards.get(&target).is_some_and(|card| card.id == notification_id) {
-            self.cards.remove(&target);
-        }
-    }
-
-    pub(crate) fn notification_id(&self, target: NotificationTarget) -> Option<&str> {
-        self.cards.get(&target).map(|card| card.id.as_str())
-    }
-
-    pub(crate) fn apply_with_instances(
-        &mut self,
-        commands: &mut [NotificationCommand],
-        policy: AlertPolicy,
-        allow_alert: bool,
-        now: Instant,
-    ) -> Vec<Option<String>> {
-        commands.iter_mut().map(|command| {
-            let removed = match command {
-                NotificationCommand::Remove { target } => self.notification_id(*target).map(str::to_owned),
-                _ => None,
-            };
-            self.apply(std::slice::from_mut(command), policy, allow_alert, now);
-            match command {
-                NotificationCommand::Show(content) => self.notification_id(content.target).map(str::to_owned),
-                NotificationCommand::Remove { .. } => removed,
-            }
-        }).collect()
-    }
-
-    /// Owned by one login's notification runtime, not a process-global platform singleton.
-    /// Removal retires the card; a later new card may alert again.
-    pub(crate) fn apply(
-        &mut self,
-        commands: &mut [NotificationCommand],
-        policy: AlertPolicy,
-        allow_alert: bool,
-        now: Instant,
-    ) {
-        for command in commands {
-            match command {
-                NotificationCommand::Remove { target } => {
-                    self.cards.remove(target);
-                }
-                NotificationCommand::Show(content) => {
-                    let card = self.cards.entry(content.target).or_insert_with(|| NotificationCard {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        last_alert: None,
-                    });
-                    if content.silent || !allow_alert {
-                        content.silent = true;
-                        continue;
-                    }
-                    let eligible = match policy {
-                        AlertPolicy::Cooldown(interval) => self.last_alert.is_none_or(|last| {
-                            now.saturating_duration_since(last) >= interval
-                        }),
-                        AlertPolicy::OncePerThread => card.last_alert.is_none(),
-                    };
-                    content.silent = !eligible;
-                    if eligible {
-                        self.last_alert = Some(now);
-                        card.last_alert = Some(now);
-                    }
-                }
-            }
         }
     }
 }

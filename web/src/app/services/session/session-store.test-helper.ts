@@ -1,9 +1,9 @@
-import { AppStateStorage } from '../preference-storage';
+import { BrowserAppStateStorage } from '../browser-app-state-storage';
 import type { SessionStoreStorage } from './session-store';
 
 /** Clear test lifecycle records, not the storage-owned format marker. */
 export async function resetTestAppState(
-  storage: SessionStoreStorage = new AppStateStorage(),
+  storage: SessionStoreStorage = new BrowserAppStateStorage(),
 ): Promise<void> {
   await storage.update((state) => {
     for (const key of state.keys()) {

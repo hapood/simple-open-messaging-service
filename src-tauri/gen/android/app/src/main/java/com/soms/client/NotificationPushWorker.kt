@@ -21,22 +21,21 @@ class NotificationPushWorker(appContext: Context, params: WorkerParameters) :
     )
 
     override suspend fun doWork(): Result {
-        val target = inputData.getInt(KEY_TARGET, -1)
-        val stateTarget = inputData.getLong("stateFeedEndId", 0L)
-        SomsMessagingService.renderAwayNotification(applicationContext, allowAlert = true, threadFeedEndId = target, stateFeedEndId = stateTarget)
+        val request = inputData.getString(KEY_TARGETS) ?: return Result.failure()
+        SomsMessagingService.renderAwayNotification(applicationContext, allowAlert = true, request = request)
         return Result.success()
     }
 
     companion object {
-        private const val KEY_TARGET = "threadFeedEndId"
+        private const val KEY_TARGETS = "feedRequest"
         private const val PUSH_WORK_NOTIF_ID = 0x9
 
-        fun enqueue(ctx: Context, target: Int, stateTarget: Long = 0L) {
-            val request = OneTimeWorkRequestBuilder<NotificationPushWorker>()
-                .setInputData(Data.Builder().putInt(KEY_TARGET, target).putLong("stateFeedEndId", stateTarget).build())
+        fun enqueue(ctx: Context, request: String) {
+            val work = OneTimeWorkRequestBuilder<NotificationPushWorker>()
+                .setInputData(Data.Builder().putString(KEY_TARGETS, request).build())
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .build()
-            WorkManager.getInstance(ctx).enqueue(request)
+            WorkManager.getInstance(ctx).enqueue(work)
         }
     }
 }

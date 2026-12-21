@@ -160,29 +160,6 @@ object SomsSecureStore {
         }
     }
 
-    /** Clear an unauthenticated/residual credential that failed Rust restoration on cold start. */
-    fun discardResidualToken(ctx: Context) {
-        var releaseResources: (() -> Unit)? = null
-        try {
-            RustRuntimeBridge.discardResidualToken(Runnable {
-                synchronized(this) {
-                    if (getSessionToken(ctx) != null) {
-                        releaseResources = CallController.prepareSessionResourceRelease()
-                    }
-                    prefs(ctx).edit()
-                        .remove(KEY_SESSION_TOKEN)
-                        .remove(KEY_LOGIN_SESSION_ID)
-                        .remove(KEY_CURRENT_USER_ID)
-                        .remove("session_id")
-                        .apply()
-                    SomsMessagingService.clearSessionMessageNotifs(ctx)
-                }
-            })
-        } finally {
-            releaseResources?.invoke()
-        }
-    }
-
     @Synchronized fun getSessionToken(ctx: Context): String? = prefs(ctx).getString(KEY_SESSION_TOKEN, null)
 
     @Synchronized fun getLoginSessionId(ctx: Context): String? = prefs(ctx).getString(KEY_LOGIN_SESSION_ID, null)

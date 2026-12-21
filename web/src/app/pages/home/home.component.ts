@@ -1,6 +1,8 @@
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { HomeLifetime } from '../../services/home-lifetime.service';
 import { RootPopupComponent } from '../../components/root-popup/root-popup.component';
 import { PageDialogScopeDirective } from '../../services/page-dialog-scope.directive';
-import { Component, inject, ChangeDetectionStrategy } from '@angular/core';
+import { Component, DestroyRef, inject, ChangeDetectionStrategy } from '@angular/core';
 import { UserService } from '../../services/user.service';
 import { AuthService } from '../../services/auth.service';
 import { ThreadRepository } from '../../services/thread-store.service';
@@ -27,6 +29,18 @@ import { HomeShellComponent } from '../../components/home-shell/home-shell.compo
   `,
 })
 export class HomeComponent {
+  private readonly home = inject(HomeLifetime);
+
+  constructor() {
+    this.home.admit().pipe(takeUntilDestroyed()).subscribe({
+      error: error => console.error('[notification] Home admission failed', error),
+    });
+    inject(DestroyRef).onDestroy(() => {
+      void this.home.release().catch(error =>
+        console.error('[notification] Home release failed', error));
+    });
+  }
+
   private readonly userService = inject(UserService);
   private readonly authService = inject(AuthService);
   // Injected to instantiate the DB-layer root singletons that self-subscribe to the SSE stream in their

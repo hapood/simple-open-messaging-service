@@ -1,6 +1,7 @@
-import { WebdbStorage } from './webdb-storage';
-import type { ProfileNamespacePairKey } from './webdb-storage';
-import { WebdbService } from './webdb.service';
+import { AppDataLifetime } from './app-data-lifetime.service';
+import { BrowserClientStorage } from './browser-client-storage';
+import type { ProfileNamespacePairKey } from './client-storage.types';
+import { ClientStorage } from './client-storage';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { syncThreadFeed } from './thread-feed-sync';
 import { threadFeedSnapshot } from './thread-feed.test-helper';
@@ -9,11 +10,14 @@ import type { SessionCacheDescriptor } from './session/session-identity';
 
 describe('shared background storage', () => {
   const userId = '9107';
-  let storage: WebdbStorage;
+  let storage: BrowserClientStorage;
   let session: SessionCacheDescriptor;
 
   beforeEach(async () => {
-    storage = new WebdbStorage(() => null, new SessionLifecycleService());
+    storage = new BrowserClientStorage(
+      () => null,
+      new SessionLifecycleService(new AppDataLifetime()),
+    );
     session = await prepareSession();
     storage.bindSessionCache(session);
   });
@@ -101,25 +105,39 @@ describe('shared background storage', () => {
 
   it('runs feed synchronization without an Angular injector or a nested worker', async () => {
     await storage.openForUser(userId);
-    const result = await syncThreadFeed(storage, 1, async () => ({
-      code: 0,
-      data: {
-        items: [
-          threadFeedSnapshot(7, {
-            profileAccount: 'peer',
-            publisherNamespaceId: 0,
-            profileRev: 0,
-            messageEndSeq: 2,
-            author: { account: 'peer', namespaceId: 0 },
-            unreadCount: 2,
-          }),
-        ],
-        scannedThrough: 1,
-        through: 1,
-        threadFeedEndId: 1,
-        hasMore: false,
-      },
-    }));
+    const committedRows: Promise<unknown>[] = [];
+    const committed = vi.fn((feedId: number) => {
+      expect(feedId).toBe(1);
+      committedRows.push(storage.getThreadStates());
+    });
+    const result = await syncThreadFeed(
+      storage,
+      1,
+      async () => ({
+        code: 0,
+        data: {
+          items: [
+            threadFeedSnapshot(7, {
+              profileAccount: 'peer',
+              publisherNamespaceId: 0,
+              profileRev: 0,
+              messageEndSeq: 2,
+              author: { account: 'peer', namespaceId: 0 },
+              unreadCount: 2,
+            }),
+          ],
+          scannedThrough: 1,
+          through: 1,
+          threadFeedEndId: 1,
+          hasMore: false,
+        },
+      }),
+      committed,
+    );
+    expect(committed).toHaveBeenCalledExactlyOnceWith(1);
+    expect(await Promise.all(committedRows)).toEqual([
+      [expect.objectContaining({ threadId: 7, threadFeedId: 1 })],
+    ]);
     expect(result.error).toBeUndefined();
     expect(result.cursor).toBe(1);
     expect(
@@ -128,7 +146,10 @@ describe('shared background storage', () => {
         : result.states[0].unreadCount,
     ).toBe(2);
     await storage.close();
-    const page = new WebdbStorage(() => null, new SessionLifecycleService());
+    const page = new BrowserClientStorage(
+      () => null,
+      new SessionLifecycleService(new AppDataLifetime()),
+    );
     page.bindSessionCache(session);
     try {
       await page.openExistingForUser(userId);
@@ -250,7 +271,10 @@ describe('shared background storage', () => {
     await storage.mergeThreadStates([state], 1);
     const expected = {
       lastMessageSeq: 1,
-      lastMessagePreview: { kind: 'text' as const, text: 'Independent preview' },
+      lastMessagePreview: {
+        kind: 'text' as const,
+        text: 'Independent preview',
+      },
       lastMessageAt: Date.parse('2026-01-01T00:00:00.000Z'),
       lastMessageSenderAccount: 'peer',
       lastMessageSenderNamespaceId: 0,
@@ -285,7 +309,14 @@ describe('shared background storage', () => {
   it('reads committed server counts without consulting message slots or persisting derived columns', async () => {
     await storage.openForUser(userId);
     await storage.mergeThreadStates(
-      [threadFeedSnapshot(7, { unreadCount: -1, publisherNamespaceId: 0, profileAccount: 'peer', profileRev: 0 })],
+      [
+        threadFeedSnapshot(7, {
+          unreadCount: -1,
+          publisherNamespaceId: 0,
+          profileAccount: 'peer',
+          profileRev: 0,
+        }),
+      ],
       1,
     );
     await storage.advanceThreadRead(7, 100);
@@ -349,15 +380,24 @@ describe('shared background storage', () => {
     ]);
     expect((await storage.getThreads())[0].profileRev).toBe(4);
     expect(await db.get('threads', 7)).not.toHaveProperty('threadProfileRev');
-    await storage.patchThread(7, { pinned: true, pinnedAt: 100 });
+    await storage.mergeThreadStates([
+      threadFeedSnapshot(7, {
+        profileAccount: 'peer',
+        publisherNamespaceId: 0,
+        profileRev: 4,
+        threadFeedId: 2,
+        pinned: true,
+        pinnedAt: 100,
+      }),
+    ]);
     expect((await storage.getThreads())[0].profileRev).toBe(4);
     expect(await db.get('threads', 7)).not.toHaveProperty('threadProfileRev');
   });
 
-  it('rejects local patches without feed state and leaves other threads unchanged', async () => {
+  it('does not synthesize missing feed state when advancing local read progress', async () => {
     await storage.openForUser(userId);
-    await expect(storage.patchThread(7, { muted: true })).rejects.toThrow(
-      'cannot patch thread before feed state exists',
+    await expect(storage.advanceThreadRead(7, 1)).rejects.toThrow(
+      'cannot mark a thread read before its feed snapshot',
     );
     expect(await (await storage.db()).get('threads', 7)).toBeUndefined();
     await storage.mergeThreadStates([
@@ -368,8 +408,8 @@ describe('shared background storage', () => {
       }),
     ]);
     const before = await (await storage.db()).get('threads', 7);
-    await expect(storage.patchThread(8, { muted: true })).rejects.toThrow(
-      'cannot patch thread before feed state exists',
+    await expect(storage.advanceThreadRead(8, 1)).rejects.toThrow(
+      'cannot mark a thread read before its feed snapshot',
     );
     expect(await (await storage.db()).get('threads', 7)).toEqual(before);
     expect(await (await storage.db()).get('threads', 8)).toBeUndefined();
@@ -413,7 +453,7 @@ describe('shared background storage', () => {
     expect((await storage.readAccountState()).threadFeedCursor).toBe(1);
   });
 
-  it('deletes the unified state and its preview and group metadata together', async () => {
+  it('clears unified state, preview and group metadata together on account recreation', async () => {
     await storage.openForUser(userId);
     await storage.mergeThreadStates(
       [
@@ -441,8 +481,12 @@ describe('shared background storage', () => {
       ],
       1,
     );
+    const before = await storage.db();
+    expect(await before.get('threads', 7)).toBeDefined();
+    expect(await before.get('threadPreviews', 7)).toBeDefined();
+    expect(await before.get('groupMeta', 7)).toBeDefined();
+    await storage.recreateForUser(userId);
     const db = await storage.db();
-    await storage.deleteThread(7);
     expect(await db.get('threads', 7)).toBeUndefined();
     expect(await db.get('threadPreviews', 7)).toBeUndefined();
     expect(await db.get('groupMeta', 7)).toBeUndefined();
@@ -501,14 +545,22 @@ describe('shared background storage', () => {
       name: 'Selected peer',
       bio: 'Exact bio',
     });
-    await storage.patchThread(7, { muted: true });
+    await storage.mergeThreadStates([
+      threadFeedSnapshot(7, {
+        profileAccount: 'peer',
+        publisherNamespaceId: 7,
+        profileRev: 2,
+        threadFeedId: 2,
+        muted: true,
+      }),
+    ]);
     expect((await storage.getThreads())[0].profile.name).toBe('Selected peer');
     await storage.close();
     await storage.openForUser(userId);
     expect((await storage.getThreads())[0].profile.name).toBe('Selected peer');
   });
 
-  it('preserves feed aliases across local patches, stale replay and reopening', async () => {
+  it('preserves feed aliases across committed mute changes, stale replay and reopening', async () => {
     await storage.openForUser(userId);
     const state = threadFeedSnapshot(7, {
       profileAccount: 'peer',
@@ -517,7 +569,10 @@ describe('shared background storage', () => {
       alias: 'Private',
     });
     await storage.mergeThreadStates([state], 1);
-    await storage.patchThread(7, { muted: true });
+    await storage.mergeThreadStates(
+      [{ ...state, threadFeedId: 2, muted: true }],
+      2,
+    );
     expect((await storage.getThreads())[0].alias).toBe('Private');
     expect(await (await storage.db()).get('threads', 7)).toHaveProperty(
       'alias',
@@ -527,8 +582,8 @@ describe('shared background storage', () => {
     await storage.openExistingForUser(userId);
     expect((await storage.getThreads())[0].alias).toBe('Private');
     await storage.mergeThreadStates(
-      [{ ...state, threadFeedId: 2, alias: null }],
-      2,
+      [{ ...state, threadFeedId: 3, alias: null }],
+      3,
     );
     await storage.mergeThreadStates([state], 1);
     expect((await storage.getThreads())[0].alias).toBeNull();
@@ -543,9 +598,9 @@ describe('shared background storage', () => {
 
   it('serializes cursor consumption across two account database owners', async () => {
     await storage.openForUser(userId);
-    const background = new WebdbStorage(
+    const background = new BrowserClientStorage(
       () => null,
-      new SessionLifecycleService(),
+      new SessionLifecycleService(new AppDataLifetime()),
     );
     background.bindSessionCache(session);
     await background.openExistingForUser(userId);
@@ -572,11 +627,13 @@ describe('shared background storage', () => {
         hasMore: false,
       },
     });
+    const committed = vi.fn();
     try {
       await Promise.all([
-        syncThreadFeed(storage, 1, request),
-        syncThreadFeed(background, 1, request),
+        syncThreadFeed(storage, 1, request, committed),
+        syncThreadFeed(background, 1, request, committed),
       ]);
+      expect(committed).toHaveBeenCalledExactlyOnceWith(1);
       expect(request).toHaveBeenCalledOnce();
       expect(lock.mock.calls.map((call) => call[0])).toEqual([
         'soms-thread-feed-' + userId,
@@ -590,8 +647,8 @@ describe('shared background storage', () => {
   });
 
   it('retains the existing session invalidation gate', async () => {
-    const lifetime = new SessionLifecycleService();
-    storage = new WebdbStorage(() => null, lifetime);
+    const lifetime = new SessionLifecycleService(new AppDataLifetime());
+    storage = new BrowserClientStorage(() => null, lifetime);
     storage.bindSessionCache(session);
     await storage.openForUser(userId);
     lifetime.invalidateSession();
@@ -601,9 +658,9 @@ describe('shared background storage', () => {
 
   it('closes the background handle when another context deletes the cache and rejects a late response', async () => {
     await storage.openForUser(userId);
-    const background = new WebdbStorage(
+    const background = new BrowserClientStorage(
       () => null,
-      new SessionLifecycleService(),
+      new SessionLifecycleService(new AppDataLifetime()),
     );
     background.bindSessionCache(session);
     await background.openExistingForUser(userId);
@@ -612,12 +669,18 @@ describe('shared background storage', () => {
     const requested = new Promise<void>((resolve) => {
       started = resolve;
     });
-    const sync = syncThreadFeed(background, 1, () => {
-      started();
-      return new Promise((resolve) => {
-        respond = resolve;
-      });
-    });
+    const committed = vi.fn();
+    const sync = syncThreadFeed(
+      background,
+      1,
+      () => {
+        started();
+        return new Promise((resolve) => {
+          respond = resolve;
+        });
+      },
+      committed,
+    );
     await requested;
     await storage.closeAndDelete(userId);
     expect(background.ready()).toBe(false);
@@ -636,6 +699,7 @@ describe('shared background storage', () => {
       states: [],
       error: expect.any(String),
     });
+    expect(committed).not.toHaveBeenCalled();
     expect(
       (await indexedDB.databases()).some((db) => db.name?.endsWith(userId)),
     ).toBe(false);
@@ -645,11 +709,14 @@ describe('shared background storage', () => {
 
 describe('profile-namespace change feed consumption', () => {
   const userId = '9107';
-  let storage: WebdbStorage;
+  let storage: BrowserClientStorage;
   let session: SessionCacheDescriptor;
 
   beforeEach(async () => {
-    storage = new WebdbStorage(() => null, new SessionLifecycleService());
+    storage = new BrowserClientStorage(
+      () => null,
+      new SessionLifecycleService(new AppDataLifetime()),
+    );
     session = await prepareSession();
     storage.bindSessionCache(session);
   });
@@ -1162,11 +1229,14 @@ describe('profile-namespace change feed consumption', () => {
 
 describe('profile-namespace pull single-flight', () => {
   const userId = '9107';
-  let storage: WebdbStorage;
+  let storage: BrowserClientStorage;
   let session: SessionCacheDescriptor;
 
   beforeEach(async () => {
-    storage = new WebdbStorage(() => null, new SessionLifecycleService());
+    storage = new BrowserClientStorage(
+      () => null,
+      new SessionLifecycleService(new AppDataLifetime()),
+    );
     session = await prepareSession();
     storage.bindSessionCache(session);
   });

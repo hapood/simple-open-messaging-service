@@ -1,3 +1,4 @@
+import { injectPlatform } from '../platform-bridge';
 import { BusinessHttp, type BusinessHttpRequest } from '../business-http';
 import { Injectable, inject } from '@angular/core';
 import { defer, map, Observable, of, switchMap } from 'rxjs';
@@ -5,7 +6,6 @@ import type { RequestSnapshot } from '../../../../../shared/request-snapshot';
 import { avatarProfileDemand } from '../avatar-profile-ref';
 import { avatarBlobDataUrl } from '../profile-avatar-bytes';
 import { ProfileRepository } from '../profile-store.service';
-import { assetUrl } from '../runtime';
 import type { InviteSubject } from '../model';
 
 import { apiPrefix } from '../constants';
@@ -20,6 +20,7 @@ import type {
  * BusinessHttp; transport interceptors do not own work lifetimes. */
 @Injectable({ providedIn: 'root' })
 export class WebRelationshipCommands implements RelationshipCommands {
+  private readonly platform = injectPlatform();
   private readonly http = inject(BusinessHttp);
   private readonly profiles = inject(ProfileRepository);
 
@@ -70,7 +71,7 @@ export class WebRelationshipCommands implements RelationshipCommands {
       if (!avatar || avatar.startsWith('data:')) {
         return of({ displayName: target.name, avatar });
       }
-      return http.blob(assetUrl(avatar)).pipe(
+      return http.blob(this.platform.mediaUrl.assetUrl(avatar)).pipe(
         switchMap((blob) => avatarBlobDataUrl(blob)),
         map((value) => ({ displayName: target.name, avatar: value })),
       );

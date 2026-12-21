@@ -1,0 +1,210 @@
+//! Freedesktop notification transport. No card registry or persisted handles.
+use super::ExecutionFailure;
+
+const SERVICE: &str = "org.freedesktop.Notifications";
+const PATH: &str = "/org/freedesktop/Notifications";
+
+fn submission_failure(error: zbus::Error) -> ExecutionFailure {
+    // The bus can report a missing reply as a method error even after the daemon
+    // executed the request. Only a definite failure reply establishes rejection.
+    match &error {
+        zbus::Error::MethodError(name, ..)
+            if !matches!(
+                name.as_str(),
+                "org.freedesktop.DBus.Error.NoReply"
+                    | "org.freedesktop.DBus.Error.Timeout"
+                    | "org.freedesktop.DBus.Error.TimedOut"
+                    | "org.freedesktop.DBus.Error.Disconnected"
+            ) =>
+        {
+            ExecutionFailure::Rejected(error.to_string())
+        }
+        _ => ExecutionFailure::Uncertain(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{submission_failure, ExecutionFailure, Registry, RegistryCache};
+
+    #[test]
+    fn bus_generated_missing_reply_errors_do_not_prove_rejection() {
+        for name in [
+            "org.freedesktop.DBus.Error.NoReply",
+            "org.freedesktop.DBus.Error.Timeout",
+            "org.freedesktop.DBus.Error.TimedOut",
+            "org.freedesktop.DBus.Error.Disconnected",
+        ] {
+            assert!(matches!(
+                submission_failure(method_error(name)),
+                ExecutionFailure::Uncertain(_)
+            ));
+        }
+        assert!(matches!(
+            submission_failure(method_error("org.freedesktop.DBus.Error.AccessDenied")),
+            ExecutionFailure::Rejected(_)
+        ));
+    }
+
+    fn method_error(name: &str) -> zbus::Error {
+        let message =
+            zbus::message::Message::method_call("/org/freedesktop/Notifications", "Notify")
+                .unwrap()
+                .build(&())
+                .unwrap();
+        zbus::Error::MethodError(name.try_into().unwrap(), None, message)
+    }
+
+    #[test]
+    fn failed_delete_persistence_does_not_reload_retired_handle() {
+        let mut cache = RegistryCache::default();
+        let mut registry = Registry::default();
+        registry.ids.insert("7".into(), 42);
+        cache.load(|| Ok(registry.clone())).unwrap();
+        registry.ids.remove("7");
+        assert!(cache
+            .save(&registry, |_| Err("disk unavailable".into()))
+            .is_err());
+        let live = cache
+            .load(|| panic!("must not reload stale disk state"))
+            .unwrap();
+        assert!(!live.ids.contains_key("7"));
+        cache
+            .save(&live, |saved| {
+                assert!(saved.ids.is_empty());
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn failed_show_persistence_keeps_the_accepted_platform_handle() {
+        let mut cache = RegistryCache::default();
+        let mut registry = Registry::default();
+        registry.ids.insert("7".into(), 42);
+        assert!(cache
+            .save(&registry, |_| Err("disk unavailable".into()))
+            .is_err());
+        let mut live = cache.load(|| panic!("must use accepted handle")).unwrap();
+        assert_eq!(live.ids.get("7"), Some(&42));
+        live.ids.insert("8".into(), 43);
+        cache
+            .save(&live, |saved| {
+                assert_eq!(saved.ids.get("7"), Some(&42));
+                assert_eq!(saved.ids.get("8"), Some(&43));
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+pub(super) struct Session {
+    connection: zbus::blocking::Connection,
+    bus: String,
+    owner: String,
+}
+
+impl Session {
+    pub(super) fn connect() -> Result<Self, String> {
+        let connection = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
+        let proxy = zbus::blocking::Proxy::new(&connection, SERVICE, PATH, SERVICE)
+            .map_err(|e| e.to_string())?;
+        // Activate the service before resolving its unique owner. Version/name alone are not an identity.
+        let _: (String, String, String, String) = proxy
+            .call("GetServerInformation", &())
+            .map_err(|e| e.to_string())?;
+        let dbus = zbus::blocking::fdo::DBusProxy::new(&connection).map_err(|e| e.to_string())?;
+        let bus = dbus.get_id().map_err(|e| e.to_string())?.to_string();
+        let owner = dbus
+            .get_name_owner(
+                SERVICE
+                    .try_into()
+                    .map_err(|e: zbus::names::Error| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?
+            .to_string();
+        Ok(Self {
+            connection,
+            bus,
+            owner,
+        })
+    }
+
+    pub(super) fn notify(
+        &self,
+        replaces: u32,
+        title: &str,
+        body: &str,
+        silent: bool,
+    ) -> Result<u32, ExecutionFailure> {
+        let proxy =
+            zbus::blocking::Proxy::new(&self.connection, self.owner.as_str(), PATH, SERVICE)
+                .map_err(|e| e.to_string())?;
+        let hints = std::collections::HashMap::from([(
+            "suppress-sound",
+            zbus::zvariant::Value::from(silent),
+        )]);
+        proxy
+            .call(
+                "Notify",
+                &(
+                    "SOMS.im",
+                    replaces,
+                    "",
+                    title,
+                    body,
+                    vec!["default", ""],
+                    hints,
+                    -1i32,
+                ),
+            )
+            .map_err(submission_failure)
+    }
+
+    /// Install the signal match before Notify, so an immediate close is not lost.
+    pub(super) fn signals(&self) -> Result<zbus::proxy::SignalStream<'static>, String> {
+        tauri::async_runtime::block_on(async {
+            let proxy =
+                zbus::Proxy::new(self.connection.inner(), self.owner.as_str(), PATH, SERVICE)
+                    .await?;
+            proxy.receive_all_signals().await
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    pub(super) fn listen(
+        &self,
+        mut signals: zbus::proxy::SignalStream<'static>,
+        id: u32,
+        mut observation: impl FnMut(bool) + Send + 'static,
+    ) -> tauri::async_runtime::JoinHandle<()> {
+        tauri::async_runtime::spawn(async move {
+            use futures_util::StreamExt;
+            while let Some(signal) = signals.next().await {
+                match signal.header().member().map(|member| member.as_str()) {
+                    Some("ActionInvoked") => {
+                        if let Ok((target, action)) = signal.body().deserialize::<(u32, String)>() {
+                            if target == id && action == "default" {
+                                observation(true);
+                            }
+                        }
+                    }
+                    Some("NotificationClosed") => {
+                        if let Ok((target, _reason)) = signal.body().deserialize::<(u32, u32)>() {
+                            if target == id {
+                                observation(false);
+                                break;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
+    }
+
+    pub(super) fn identity(&self) -> String {
+        format!("{}/{}", self.bus, self.owner)
+    }
+
+}

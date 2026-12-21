@@ -3,7 +3,7 @@ import { ConversationListService } from '../app/services/conversation-list.servi
 import { LayoutService } from '../app/services/layout.service';
 import { ComposerDraftService } from '../app/services/composer-draft.service';
 import { PreferenceStore } from '../app/services/preference-store.service';
-import { WebdbService } from '../app/services/webdb.service';
+import { ClientStorage } from '../app/services/client-storage';
 import { MemberProfileRepository } from '../app/services/member-profile-store.service';
 import { ProfileNamespaceRepository } from '../app/services/profile-namespace-store.service';
 
@@ -42,7 +42,7 @@ export const playgroundSceneProviders = [
     },
   },
   {
-    provide: WebdbService,
+    provide: ClientStorage,
     useValue: { downloadRecords: async () => [] },
   },
   {

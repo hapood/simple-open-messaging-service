@@ -1,7 +1,8 @@
 import { TestBed } from '@angular/core/testing';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import { vi } from 'vitest';
 import { ForwardRecentTargetsService } from './forward-recent-targets.service';
-import { AppStateStorage } from './preference-storage';
+import { BrowserAppStateStorage } from './browser-app-state-storage';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import {
   parseLoginSessionId,
@@ -21,7 +22,7 @@ function deferred<T>() {
 describe('ForwardRecentTargetsService', () => {
   let recent: ForwardRecentTargetsService;
   let lifecycle: SessionLifecycleService;
-  const appState = new AppStateStorage();
+  const appState = new BrowserAppStateStorage();
 
   function createRuntime(sessionId: LoginSessionId): void {
     TestBed.configureTestingModule({});
@@ -32,8 +33,9 @@ describe('ForwardRecentTargetsService', () => {
 
   function recreateForSuccessor(): void {
     lifecycle.invalidateSession();
-    expect(() => lifecycle.bindSession(SECOND)).toThrow(SessionSupersededError);
     TestBed.resetTestingModule();
+    // Renderer teardown is terminal; session invalidation alone is replaceable.
+    expect(() => lifecycle.bindSession(SECOND)).toThrow(SessionSupersededError);
     createRuntime(SECOND);
   }
 
@@ -113,12 +115,12 @@ describe('ForwardRecentTargetsService', () => {
 
   it('deletes an admitted write and rejects work delayed until after cleanup', async () => {
     await recent.remember([1]);
-    const update = AppStateStorage.prototype.update;
+    const update = BrowserAppStateStorage.prototype.update;
     const admitted = deferred<void>();
     const resume = deferred<void>();
-    vi.spyOn(AppStateStorage.prototype, 'update').mockImplementationOnce(
+    vi.spyOn(BrowserAppStateStorage.prototype, 'update').mockImplementationOnce(
       async function <T>(
-        this: AppStateStorage,
+        this: BrowserAppStateStorage,
         change: (state: Map<string, unknown>) => T,
       ) {
         admitted.resolve();
@@ -141,7 +143,7 @@ describe('ForwardRecentTargetsService', () => {
   it('discards a browser snapshot delivered after session replacement', async () => {
     const snapshot = deferred<ReadonlyMap<string, unknown>>();
     const admitted = deferred<void>();
-    vi.spyOn(AppStateStorage.prototype, 'readSnapshot').mockImplementationOnce(
+    vi.spyOn(BrowserAppStateStorage.prototype, 'readSnapshot').mockImplementationOnce(
       () => {
         admitted.resolve();
         return snapshot.promise;
@@ -178,6 +180,8 @@ describe('ForwardRecentTargetsService', () => {
   });
 
   it('delegates native policy to session-bound IPC and suppresses stale responses', async () => {
+    const snapshot = vi.spyOn(BrowserAppStateStorage.prototype, 'readSnapshot');
+    const update = vi.spyOn(BrowserAppStateStorage.prototype, 'update');
     const reply = deferred<number[]>();
     const admitted = deferred<void>();
     const invoke = vi.fn().mockImplementation(() => {
@@ -185,7 +189,7 @@ describe('ForwardRecentTargetsService', () => {
       return reply.promise;
     });
     window.__TAURI_INTERNALS__ = {};
-    window.__TAURI__ = { core: { invoke } };
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     const remembering = recent.remember([2, 2, -1]);
     await admitted.promise;
     expect(invoke).toHaveBeenCalledWith('forward_recent_targets_remember', {
@@ -200,6 +204,8 @@ describe('ForwardRecentTargetsService', () => {
     expect(invoke).toHaveBeenLastCalledWith('forward_recent_targets_read', {
       expectedSessionUuid: SECOND,
     });
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('suppresses stale native reads and skips signed-out IPC', async () => {
@@ -210,7 +216,7 @@ describe('ForwardRecentTargetsService', () => {
       return reply.promise;
     });
     window.__TAURI_INTERNALS__ = {};
-    window.__TAURI__ = { core: { invoke } };
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     const reading = recent.read();
     await admitted.promise;
     lifecycle.invalidateSession();
@@ -228,7 +234,7 @@ describe('ForwardRecentTargetsService', () => {
       .mockResolvedValueOnce([2])
       .mockRejectedValueOnce(new Error('read unavailable'));
     window.__TAURI_INTERNALS__ = {};
-    window.__TAURI__ = { core: { invoke } };
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     expect(await recent.remember([1])).toEqual([]);
     expect(await recent.remember([2])).toEqual([2]);
     expect(await recent.read()).toEqual([]);

@@ -1,4 +1,4 @@
-import { tauriInvoke } from './runtime';
+import { requireNativeChannel, tauriInvoke } from './platform/internal/native-ipc';
 import type { ProfileRequest } from '../../../../shared/profile-demand';
 
 /** The acknowledgement closes the cancel-before-registration race without
@@ -11,8 +11,7 @@ export async function nativeProfileRequest<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   signal?.throwIfAborted();
-  const Channel = window.__TAURI__?.core?.Channel;
-  if (!Channel) throw new Error('native IPC channel unavailable');
+  const Channel = requireNativeChannel();
   const requestId = crypto.randomUUID();
   let registered = false;
   let finished = false;

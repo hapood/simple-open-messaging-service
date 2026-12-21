@@ -24,11 +24,11 @@ import { scan } from 'rxjs';
 import { PopupType } from '../../services/dialog-contracts';
 import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
+import { DownloadService } from '../../services/download.service';
 import {
-  DownloadService,
   reduceDownloadTasks,
   type DownloadTask,
-} from '../../services/download.service';
+} from '../../services/download/download.contract';
 import { ToastService } from '../../services/toast.service';
 import { AppIconType } from '../icon/model';
 import {

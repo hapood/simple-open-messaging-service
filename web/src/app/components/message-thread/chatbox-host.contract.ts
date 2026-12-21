@@ -9,11 +9,16 @@ export interface ChatboxHostRef {
   /** Stable computed reference derived from this Chatbox's current binding.
    * Thread/content changes update the value; unbound means null. */
   readonly info: Signal<ChatboxActiveInfo | null>;
+  /** Active means visible; dialogs do not introduce a second admission state. */
   readonly active: Signal<boolean>;
   /** Top dialog first, then local interaction state. True consumes this Back. */
   handleBack(): boolean;
   activate(): void;
-  /** Clear global active only when its signal reference is this.info. */
+  /** Finish running motion at its stable endpoint and calculate final position.
+   * This does not check, apply or discard queued changes. Deactivate calls it before
+   * hiding; it is distinct from activation's consumption of retained changes. */
+  finishAnimation(): void;
+  /** Finish motion, then clear global active only when its reference is this.info. */
   deactivate(): void;
   /** Abort binding work and relinquish active, retaining the rendered DOM. */
   unbind(): void;

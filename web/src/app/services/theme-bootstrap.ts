@@ -1,4 +1,6 @@
 import { setSystemBarTheme } from './native-launch';
+import type { PlatformShell } from './platform-bridge';
+import { UnsupportedCapabilityError } from './platform/unsupported-capability-error';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type EffectiveTheme = 'light' | 'dark';
@@ -24,7 +26,9 @@ export function initialThemeMode(): ThemeMode {
   return 'system';
 }
 
-export function prepareSystemTheme(): void {
+export function prepareSystemTheme(
+  shell: Pick<PlatformShell, 'setSystemBarTheme'>,
+): void {
   const theme = resolveTheme(
     'system',
     !!window.matchMedia?.('(prefers-color-scheme: dark)').matches,
@@ -33,6 +37,10 @@ export function prepareSystemTheme(): void {
   document
     .querySelector('meta[name="theme-color"]')
     ?.setAttribute('content', META_THEME_COLOR[theme]);
-  setSystemBarTheme(theme === 'dark');
+  try {
+    setSystemBarTheme(shell, theme === 'dark');
+  } catch (error) {
+    if (!(error instanceof UnsupportedCapabilityError)) throw error;
+  }
   document.documentElement.removeAttribute('data-theme-pending');
 }

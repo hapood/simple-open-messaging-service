@@ -9,7 +9,8 @@ import { DialogService } from '../../services/dialog.service';
 import { GroupService, GrpCreateInfo } from '../../services/group.service';
 import { StandardResponse } from '../../services/model';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
-import { WebdbService, WebdbStorage } from '../../services/webdb.service';
+import { ClientStorage } from '../../services/client-storage';
+import { BrowserClientStorage } from '../../services/browser-client-storage';
 
 import { ToastService } from '../../services/toast.service';
 import { NewGroupComponent } from './new-group.component';
@@ -30,12 +31,12 @@ describe('NewGroupComponent', () => {
         },
         { provide: HttpClient, useValue: {} },
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useFactory: () =>
-            new WebdbStorage(
+            new BrowserClientStorage(
               () => null,
               new SessionLifecycleService(),
-            ) as WebdbService,
+            ) as ClientStorage,
         },
         {
           provide: TranslocoService,
@@ -76,12 +77,12 @@ describe('NewGroupComponent', () => {
         },
         { provide: HttpClient, useValue: {} },
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useFactory: () =>
-            new WebdbStorage(
+            new BrowserClientStorage(
               () => null,
               new SessionLifecycleService(),
-            ) as WebdbService,
+            ) as ClientStorage,
         },
         {
           provide: TranslocoService,

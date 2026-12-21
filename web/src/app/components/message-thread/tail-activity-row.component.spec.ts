@@ -24,7 +24,7 @@ import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { TailActivityRowComponent } from './tail-activity-row.component';
 import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
 import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
-import { WebdbService } from '../../services/webdb.service';
+import { ClientStorage } from '../../services/client-storage';
 import {
   WebsocketService,
   ConnectionState,
@@ -50,7 +50,7 @@ describe('TailActivityRowComponent', () => {
         provideZonelessChangeDetection(),
         { provide: WebsocketService, useValue: { state: connection } },
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useValue: {
             enqueuePendingSend: vi.fn().mockResolvedValue(undefined),
           },

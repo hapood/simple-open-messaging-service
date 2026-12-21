@@ -1,3 +1,4 @@
+import { ConversationFeedCompletions } from './conversation/feed-completions.service';
 import { TestBed } from '@angular/core/testing';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { provideZonelessChangeDetection } from '@angular/core';
@@ -9,17 +10,17 @@ import {
   mergeThreadAttention,
   projectThreadAttention,
 } from '../../../../shared/thread-attention';
-import { threadFeedSnapshot, threadStructure } from './thread-feed.test-helper';
+import { threadFeedSnapshot } from './thread-feed.test-helper';
 import type { Message } from './model';
 import type { ClientStateFeedItem } from './user.service';
 import {
   LocalCacheVersionMismatchError,
   LocalCacheUnavailableError,
-  STATE_FEED_WORKER_FACTORY,
-  WebdbService,
-  provideWebdbService,
-} from './webdb.service';
-import { WebdbStorage } from './webdb-storage';
+} from './client-storage.types';
+import { STATE_FEED_WORKER_FACTORY } from './platform/browser-storage-worker.provider';
+import { ClientStorage } from './client-storage';
+import { provideClientStorage } from './client-storage.provider';
+import { BrowserClientStorage } from './browser-client-storage';
 import {
   createSessionCacheDescriptor,
   type SessionCacheDescriptor,
@@ -33,7 +34,7 @@ const peerProfile = {
 };
 
 async function seedGroupFeed(
-  webdb: WebdbService,
+  webdb: BrowserClientStorage,
   publisherNamespaceId = 0,
 ): Promise<void> {
   await webdb.mergeThreadStates([
@@ -47,9 +48,9 @@ async function seedGroupFeed(
   ]);
 }
 
-describe('WebdbService', () => {
+describe('ClientStorage', () => {
   describe('IDB-backed storage (browser IndexedDB)', () => {
-    let webdb: WebdbService;
+    let webdb: BrowserClientStorage;
     let session: SessionCacheDescriptor;
 
     async function groupMeta() {
@@ -62,11 +63,14 @@ describe('WebdbService', () => {
       TestBed.configureTestingModule({
         providers: [
           provideZonelessChangeDetection(),
-          provideWebdbService(),
+          provideClientStorage(),
           { provide: STATE_FEED_WORKER_FACTORY, useValue: () => null },
         ],
       });
-      webdb = TestBed.inject(WebdbService);
+      const storage = TestBed.inject(ClientStorage);
+      if (!(storage instanceof BrowserClientStorage))
+        throw new Error('browser storage expected');
+      webdb = storage;
       session = createSessionCacheDescriptor();
       webdb.bindSessionCache(session);
     });
@@ -80,58 +84,44 @@ describe('WebdbService', () => {
     });
 
     it('rejects cache opens without a login-session binding', async () => {
-      const unbound = new WebdbStorage();
+      const unbound = new BrowserClientStorage();
       await expect(unbound.openForUser('1')).rejects.toThrow(
         'no login-session cache is bound',
       );
       await unbound.close();
     });
 
-    it('binds a transferable port only after the database worker acknowledges the account', async () => {
-      await webdb.close();
-      const worker = {
-        onmessage: null,
-        onerror: null,
-        postMessage: vi.fn(),
-        terminate: vi.fn(),
-      } as unknown as Worker;
-      const workerStorage = new WebdbStorage(
-        () => worker,
-        new SessionLifecycleService(),
+    it('exposes committed feed pages without creating a thread-feed worker port or broadcasting business state', async () => {
+      await webdb.openForUser('1');
+      const completed = vi.spyOn(
+        TestBed.inject(ConversationFeedCompletions),
+        'deliver',
       );
-      workerStorage.bindSessionCache(session);
-      await workerStorage.openForUser('1');
-      let port: MessagePort | null = null;
-      let workerPort: MessagePort | undefined;
-      try {
-        const binding = workerStorage.createThreadFeedPort();
-        const [request, transfer] = vi.mocked(worker.postMessage).mock
-          .calls[0] as unknown as [
-          { id: number; port: MessagePort },
-          Transferable[],
-        ];
-        workerPort = request.port;
-        expect(request).toMatchObject({
-          type: 'bind-thread-feed',
-          userId: '1',
-        });
-        expect(transfer).toEqual([workerPort]);
-        worker.onmessage!.call(worker, {
-          data: { id: request.id, ok: true },
-        } as MessageEvent);
-        port = await binding;
-        expect(port).not.toBeNull();
-      } finally {
-        port?.close();
-        workerPort?.close();
-        await workerStorage.closeAndDelete('1');
-      }
+      await webdb.mergeThreadStates(
+        [
+          threadFeedSnapshot(7, {
+            profileAccount: 'peer',
+            publisherNamespaceId: 0,
+            profileRev: 1,
+          }),
+        ],
+        1,
+      );
+      expect(
+        await webdb.readThreadFeedChanges({ after: 0, through: 1, take: 100 }),
+      ).toMatchObject({
+        items: [expect.objectContaining({ threadId: 7, threadFeedId: 1 })],
+        scannedThrough: 1,
+        hasMore: false,
+      });
+      expect(completed).not.toHaveBeenCalled();
+      expect(webdb).not.toHaveProperty('createThreadFeedPort');
     });
 
     it('creates a conversation from the complete feed snapshot without advancing the cursor', async () => {
       await webdb.openForUser('1');
       const snapshot = {
-        ...threadStructure(7, {
+        ...threadFeedSnapshot(7, {
           profileAccount: peerProfile.account,
           publisherNamespaceId: peerProfile.namespaceId,
           profileRev: peerProfile.profileRev,
@@ -162,7 +152,7 @@ describe('WebdbService', () => {
       await webdb.openForUser('1');
       await webdb.mergeThreadStates([
         {
-          ...threadStructure(7, {
+          ...threadFeedSnapshot(7, {
             profileAccount: peerProfile.account,
             publisherNamespaceId: peerProfile.namespaceId,
             profileRev: 2,
@@ -182,7 +172,15 @@ describe('WebdbService', () => {
         },
       ]);
       expect((await webdb.getThreads())[0]?.profileRev).toBe(2);
-      await webdb.patchThread(7, { muted: true });
+      await webdb.mergeThreadStates([
+        threadFeedSnapshot(7, {
+          profileAccount: peerProfile.account,
+          publisherNamespaceId: peerProfile.namespaceId,
+          profileRev: 2,
+          threadFeedId: 11,
+          muted: true,
+        }),
+      ]);
       const stored = (await webdb.getThreads())[0];
       expect(stored?.profileRev).toBe(2);
       if (stored?.type !== 'P2P') throw new Error('expected P2P thread');
@@ -192,7 +190,7 @@ describe('WebdbService', () => {
     it('preserves optimistic progress across snapshots and accepts remote rollback by feed ID', async () => {
       await webdb.openForUser('1');
       const snapshot = {
-        ...threadStructure(7, {
+        ...threadFeedSnapshot(7, {
           profileAccount: peerProfile.account,
           publisherNamespaceId: peerProfile.namespaceId,
           profileRev: peerProfile.profileRev,
@@ -235,7 +233,7 @@ describe('WebdbService', () => {
     it('serializes concurrent local progress and snapshots without losing either', async () => {
       await webdb.openForUser('1');
       const snapshot = {
-        ...threadStructure(7, {
+        ...threadFeedSnapshot(7, {
           profileAccount: peerProfile.account,
           publisherNamespaceId: peerProfile.namespaceId,
           profileRev: peerProfile.profileRev,
@@ -293,7 +291,7 @@ describe('WebdbService', () => {
     it('rejects an invalid batch before writing any snapshot or cursor', async () => {
       await webdb.openForUser('1');
       const snapshot = {
-        ...threadStructure(7, {
+        ...threadFeedSnapshot(7, {
           profileAccount: peerProfile.account,
           publisherNamespaceId: peerProfile.namespaceId,
           profileRev: peerProfile.profileRev,
@@ -756,7 +754,7 @@ describe('WebdbService', () => {
       expect(await webdb.countUnreadMessageSlots(42, 3, 7, owner)).toBe(1);
       expect(await webdb.countUnreadMessageSlots(42, 7, 7, owner)).toBe(0);
       const snapshot = {
-        ...threadStructure(42, {
+        ...threadFeedSnapshot(42, {
           profileAccount: 'other',
           publisherNamespaceId: 2,
           profileRev: 0,
@@ -784,7 +782,8 @@ describe('WebdbService', () => {
         state = mergeThreadAttention(state, incoming);
         expect(projectThreadAttention(state)).toMatchObject({
           lastReadSeq: 3,
-          unreadCount: 5,
+          // Server counts are authoritative; cached-slot counts remain a separate query.
+          unreadCount: incoming.unreadCount,
         });
       }
       await webdb.putCachedMessages([{ ...base, seq: 7 }]);
@@ -887,7 +886,7 @@ describe('WebdbService', () => {
         'threadResourceSync',
         'threads',
       ]);
-      expect((await webdb.db()).version).toBe(2);
+      expect((await webdb.db()).version).toBe(3);
       expect(await webdb.readAccountState()).not.toHaveProperty(
         'schemaVersion',
       );
@@ -909,7 +908,7 @@ describe('WebdbService', () => {
 
       await webdb.openForUser('1');
 
-      expect((await webdb.db()).version).toBe(2);
+      expect((await webdb.db()).version).toBe(3);
       expect((await webdb.readAccountState()).intentRequestEndId).toBeNull();
     });
 
@@ -982,7 +981,7 @@ describe('WebdbService', () => {
         isDeleted: false,
       });
       await webdb.close();
-      const newer = await openDB(session.indexedDbName, 3);
+      const newer = await openDB(session.indexedDbName, 4);
       newer.close();
 
       await expect(webdb.openExistingForUser('1')).rejects.toThrowError(
@@ -1068,12 +1067,12 @@ describe('WebdbService', () => {
         isDeleted: false,
       });
       await webdb.close();
-      const newer = await openDB(session.indexedDbName, 3);
+      const newer = await openDB(session.indexedDbName, 4);
       newer.close();
 
       await webdb.openForUser('1');
 
-      expect((await webdb.db()).version).toBe(2);
+      expect((await webdb.db()).version).toBe(3);
       expect(await webdb.readAccountState()).not.toHaveProperty(
         'schemaVersion',
       );
@@ -1240,6 +1239,8 @@ describe('WebdbService', () => {
           threadFeedSnapshot(threadId, {
             publisherNamespaceId: 0,
             profileAccount: `peer-${threadId}`,
+            threadFeedId: threadId,
+            threadOrderId: threadId,
             profileRev: 1,
           }),
         ]);
@@ -1299,24 +1300,23 @@ describe('WebdbService', () => {
 
     it('account invalidation aborts old rounds before durable cleanup begins', async () => {
       await webdb.openForUser('1');
-      const lifetime = webdb.captureMessageLifetime();
-      TestBed.inject(SessionLifecycleService).invalidateSession();
+      const lifecycle = TestBed.inject(SessionLifecycleService);
+      const lifetime = lifecycle.capture().signal;
+      lifecycle.invalidateSession();
       expect(lifetime.aborted).toBe(true);
       expect(webdb.ready()).toBe(false);
       await expect(webdb.getThreadStates()).rejects.toThrow(
-        'account cache lifetime expired',
+        'account cache binding ended',
       );
     });
 
     it('logout wins a race with full recreation and the stale reset cannot reopen either DB', async () => {
       await webdb.openForUser('1');
-      const lifetime = webdb.captureMessageLifetime();
-
       const recreate = webdb.recreateForUser('1');
       const logout = webdb.closeAndDelete('1');
       await Promise.all([recreate, logout]);
 
-      expect(lifetime.aborted).toBe(true);
+      await expect(webdb.getMessage(7, 1)).rejects.toThrow();
       expect(webdb.ready()).toBe(false);
       await expect(webdb.db()).rejects.toThrow();
       const names = (await indexedDB.databases()).map(
@@ -1325,7 +1325,7 @@ describe('WebdbService', () => {
       expect(names).not.toContain(session.indexedDbName);
     });
 
-    it('full recreation blocks new core operations and waits for an admitted core read', async () => {
+    it('full recreation closes admission without waiting for a suspended old-handle read', async () => {
       await webdb.openForUser('1');
       await webdb.mergeThreadStates([
         threadFeedSnapshot(7, {
@@ -1337,29 +1337,41 @@ describe('WebdbService', () => {
       const liveDb = await webdb.db();
       let release!: () => void;
       const held = new Promise<void>((resolve) => (release = resolve));
-      const dbSpy = vi.spyOn(webdb, 'db').mockImplementation(async () => {
+      const dbSpy = vi.spyOn(webdb, 'db').mockImplementationOnce(async () => {
         await held;
         return liveDb;
       });
-
+      const closeHandle = vi.spyOn(liveDb, 'close');
       const read = webdb.getThreads();
+      // This continuation deliberately retains the old raw IDB handle. Closing
+      // admission does not drain renderer promises; IDB rejects a new transaction
+      // on that closed handle rather than allowing it to read the replacement DB.
+      const rejected = expect(read).rejects.toMatchObject({
+        name: 'InvalidStateError',
+      });
       await Promise.resolve();
-      let recreated = false;
-      const recreate = webdb
-        .recreateForUser('1')
-        .then(() => (recreated = true));
+      const recreate = webdb.recreateForUser('1');
 
-      await expect(webdb.patchThread(8, { muted: true })).rejects.toThrowError(
-        'account cache lifetime expired',
-      );
-      expect(recreated).toBe(false);
-
-      release();
-      await read;
-      dbSpy.mockRestore();
-      await recreate;
-
-      expect(recreated).toBe(true);
+      await expect(
+        webdb.mergeThreadStates([
+          threadFeedSnapshot(8, {
+            profileAccount: 'other',
+            publisherNamespaceId: 0,
+            profileRev: 1,
+          }),
+        ]),
+      ).rejects.toThrowError('account cache binding ended');
+      try {
+        await recreate;
+        expect(closeHandle).toHaveBeenCalledOnce();
+        expect(webdb.ready()).toBe(true);
+        expect(await webdb.getThreads()).toEqual([]);
+      } finally {
+        release();
+        await rejected;
+        dbSpy.mockRestore();
+        closeHandle.mockRestore();
+      }
       expect(await webdb.getThreads()).toEqual([]);
     });
 
@@ -1372,6 +1384,8 @@ describe('WebdbService', () => {
           profileRev: peerProfile.profileRev,
         }),
         threadFeedSnapshot(9, {
+          threadFeedId: 2,
+          threadOrderId: 2,
           type: 'GROUP',
           role: 'OWNER',
           profileAccount: '!team',
@@ -1424,7 +1438,7 @@ describe('WebdbService', () => {
     it('atomically creates the thread and attention from one complete feed snapshot', async () => {
       const db = await webdb.openForUser('1');
       const head = {
-        ...threadStructure(9, {
+        ...threadFeedSnapshot(9, {
           profileAccount: peerProfile.account,
           publisherNamespaceId: peerProfile.namespaceId,
           profileRev: peerProfile.profileRev,
@@ -1441,18 +1455,18 @@ describe('WebdbService', () => {
         unreadCount: 5,
         previews: [],
       };
-      const delivered: unknown[] = [];
-      const committedRows: Array<Promise<unknown>> = [];
-      const subscription = webdb.threadFeedCommitted$.subscribe((event) => {
-        delivered.push(event);
-        committedRows.push(db!.get('threads', 9));
-      });
+      const completed = vi.spyOn(
+        TestBed.inject(ConversationFeedCompletions),
+        'deliver',
+      );
       const merged = await webdb.mergeThreadStates([head], 4);
-      expect(delivered).toEqual([{ userId: 1, states: merged }]);
-      expect(await Promise.all(committedRows)).toEqual([
-        expect.objectContaining({ threadId: 9, threadFeedId: 4 }),
-      ]);
-      subscription.unsubscribe();
+      expect(merged).toEqual([{ ...head, localReadSeq: 3 }]);
+      expect(await db!.get('threads', 9)).toMatchObject({
+        threadId: 9,
+        threadFeedId: 4,
+      });
+      // The executor publishes completion after persistence; storage never broadcasts business state.
+      expect(completed).not.toHaveBeenCalled();
       expect(await webdb.getThreads()).toEqual([
         expect.objectContaining({
           threadId: 9,
@@ -1958,40 +1972,38 @@ describe('WebdbService', () => {
       expect(await webdb.getMessageHead(7)).toBe(1);
     });
 
-    it('aborts the old lifetime, closes admission, and waits for active message operations before recreating', async () => {
+    it('evicts message bodies atomically without retiring the shared session lifetime', async () => {
       await webdb.openForUser('1');
-      const liveDb = await webdb.db();
-      let release!: () => void;
-      const held = new Promise<void>((resolve) => (release = resolve));
-      vi.spyOn(webdb, 'db').mockImplementation(async () => {
-        await held;
-        return liveDb;
+      const lifetime = TestBed.inject(SessionLifecycleService).capture().signal;
+      await webdb.commitBrowserMessagePage({
+        threadId: 7,
+        scan: { left: 0, right: 1 },
+        messages: [],
+        gaps: [],
       });
-
-      const lifetime = webdb.captureMessageLifetime();
-      const read = webdb.queryCachedMessages(7, 'desc', 10);
-      await Promise.resolve();
-      let recreated = false;
-      const recreate = webdb
-        .recreateMessageCache()
-        .then(() => (recreated = true));
-
-      expect(lifetime.aborted).toBe(true);
-      await expect(webdb.getMessage(7, 1)).rejects.toThrow();
-      await Promise.resolve();
-      expect(recreated).toBe(false);
-
-      release();
-      await read;
-      await recreate;
-      expect(recreated).toBe(true);
-      expect(lifetime.aborted).toBe(true);
-      expect(webdb.captureMessageLifetime().aborted).toBe(false);
+      await webdb.recreateMessageCache();
+      expect(lifetime.aborted).toBe(false);
+      expect(webdb.ready()).toBe(true);
+      expect(await webdb.getMessageRanges(7)).toEqual([]);
+      await webdb.commitBrowserMessagePage(
+        {
+          threadId: 7,
+          scan: { left: 0, right: 2 },
+          messages: [],
+          gaps: [],
+        },
+        lifetime,
+      );
+      expect(await webdb.getMessageRanges(7)).toEqual([
+        { threadId: 7, left: 0, right: 2, state: 'LOCAL_COVERED' },
+      ]);
     });
 
-    it('rejects an old-lifetime write after message-cache recreation', async () => {
+    it('rejects a cancelled caller write after message-cache recreation', async () => {
       await webdb.openForUser('1');
-      const lifetime = webdb.captureMessageLifetime();
+      const caller = new AbortController();
+      const lifetime = caller.signal;
+      caller.abort();
 
       await webdb.recreateMessageCache();
 

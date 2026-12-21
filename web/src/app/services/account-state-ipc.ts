@@ -1,5 +1,5 @@
 import type { AccountStateCommands } from '../../../../shared/account-state-ipc';
-import { tauriInvoke } from './runtime';
+import { tauriInvoke } from './platform/internal/native-ipc';
 
 export function invokeAccountState<K extends keyof AccountStateCommands>(
   command: K,

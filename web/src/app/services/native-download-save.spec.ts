@@ -1,12 +1,22 @@
 import { TestBed } from '@angular/core/testing';
-import { DownloadService, type DownloadTaskEvent } from './download.service';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
+import { DownloadService } from './download.service';
+import type { DownloadTaskEvent } from './download/download.contract';
 import { MediaSaveService, MediaSaveCancelledError } from './media-save.service';
 
 describe('native download and save integration', () => {
-  afterEach(() => { delete window.__TAURI_INTERNALS__; });
+  const originalTauri = window.__TAURI__;
+  afterEach(() => {
+    delete window.__TAURI_INTERNALS__;
+    window.__TAURI__ = originalTauri;
+  });
 
   function setup() {
     window.__TAURI_INTERNALS__ = {};
+    const unlisten = vi.fn();
+    window.__TAURI__ = nativeTauriFixture({
+      event: { listen: vi.fn(async () => unlisten) },
+    });
     const save = vi.fn(async (): Promise<void> => undefined);
     TestBed.configureTestingModule({ providers: [
       { provide: MediaSaveService, useValue: { save } },

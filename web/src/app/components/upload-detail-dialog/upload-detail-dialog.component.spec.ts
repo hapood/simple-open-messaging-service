@@ -12,7 +12,7 @@ import { MediaTransferService } from '../../services/media-transfer.service';
 import { MsgService } from '../../services/message.service';
 import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
 import { ThreadRepository } from '../../services/thread-store.service';
-import { WebdbService } from '../../services/webdb.service';
+import { ClientStorage } from '../../services/client-storage';
 import { WebsocketService } from '../../services/websocket.service';
 
 import { UploadDetailDialogComponent } from './upload-detail-dialog.component';
@@ -35,7 +35,7 @@ describe('UploadDetailDialogComponent task subscriptions', () => {
           useValue: { cancelUploadBatch: () => of({ code: 0 }) },
         },
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useValue: {
             enqueuePendingSend: vi.fn(async () => undefined),
             pendingSend: vi.fn(async () => null),

@@ -1,20 +1,18 @@
 /// <reference lib="webworker" />
+import type { PushWakePayload } from '../../../shared/push-wake';
 import { threadNotificationCopy } from '../app/services/thread-notification-copy';
-import { parseNotificationOpening } from '../../../shared/notification-opening';
+import { parseNotificationIntent } from '../../../shared/notification-opening';
 import { BrowserNotificationCards } from './notification-cards';
 import { API_PREFIX } from '../app/services/constants';
-import { SOMS_NOTIF_MSG } from '../app/services/sw-notif-protocol';
-import { WebdbStorage } from '../app/services/webdb-storage';
-import { PreferenceStorage } from '../app/services/preference-storage';
-import {
-  projectNotificationReconstruction,
-  syncPushThreads,
-} from '../app/services/push-thread-sync';
+import { SOMS_NOTIF_MSG, parseNotificationCommand, type FeedTarget } from '../app/services/sw-notif-protocol';
+import { BrowserClientStorage } from '../app/services/browser-client-storage';
+import { BrowserPreferenceStorage } from '../app/services/preference-storage';
+import { BrowserAppStateStorage } from '../app/services/browser-app-state-storage';
+import type { NotificationDescriptor } from '../app/services/notification-descriptor.model';
+import { projectNotificationTarget, syncPushThreads } from '../app/services/push-thread-sync';
 import {
   advanceNotificationSince,
-  readNotificationSince,
 } from '../app/services/browser-notification-checkpoint';
-import type { BrowserNotificationBatch } from '../app/services/notification-descriptor.model';
 import en from '../app/i18n/en.json';
 import zh from '../app/i18n/zh-CN.json';
 import { activePageClientId } from '../app/services/active-page';
@@ -22,38 +20,21 @@ import {
   SessionStore,
   type SessionStoreRecord,
 } from '../app/services/session/session-store';
-import {
-  isActiveMessage,
-  notificationClickUrl,
-  notificationKey,
-} from '../app/services/notification-routing';
 import { syncPushState } from '../app/services/push-state-sync';
 import {
   friendRequestNotification,
-  groupRequestNotification,
+  friendRequestNotificationChanged,
   requestNotificationSettings,
 } from '../app/services/request-notification';
 
 export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
-  const preferences = new PreferenceStorage();
+  const preferences = new BrowserPreferenceStorage();
   const cards = new BrowserNotificationCards(
     scope.registration,
     async () =>
       (await preferences.get<string>('notificationAlertPolicy')) ?? undefined,
   );
-  const sessionStore = new SessionStore();
-  // Resource restoration belongs to this Worker lifetime and the existing cache owner.
-  // Keep the original candidates on failure; recapturing could admit new instances.
-  let reconstruction:
-    | {
-        cacheId: string;
-        candidates: Map<string, string>;
-        complete: boolean;
-        threadComplete?: boolean;
-        stateComplete?: boolean;
-        pageClientId?: string;
-      }
-    | undefined;
+  const sessionStore = new SessionStore(new BrowserAppStateStorage());
 
   async function currentLogin(captured: SessionStoreRecord): Promise<boolean> {
     const current = await sessionStore.read();
@@ -71,288 +52,73 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
     return saved.lifecycleState === 'active' ? saved.session : null;
   }
 
-  async function visibleChat(pages: readonly Client[]): Promise<{
-    known: boolean;
-    threadId?: number;
-  }> {
-    const activeId = await activePageClientId(scope.navigator.locks);
-    const activePage = pages.find(
-      (page) =>
-        page.id === activeId &&
-        (page as WindowClient).visibilityState === 'visible' &&
-        (page as WindowClient).focused,
-    );
-    if (!activePage) return { known: true };
-    const channel = new MessageChannel();
-    let known = false;
-    let threadId: number | undefined;
-    let timer: ReturnType<typeof setTimeout>;
-    const reply = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, 500);
-      channel.port1.onmessage = (answer) => {
-        threadId = answer.data?.threadId;
-        known = true;
-        resolve();
-      };
-    });
-    try {
-      activePage.postMessage({ type: SOMS_NOTIF_MSG.ACTIVE_CHAT_REQUEST }, [
-        channel.port2,
-      ]);
-      await reply;
-    } catch {
-      // A closing page cannot answer; conservatively suppress visible-page alerts.
-    } finally {
-      clearTimeout(timer!);
-      channel.port1.close();
-    }
-    return { known, threadId };
-  }
+  let homeReady: ((client: WindowClient, loginSessionId: string) => void) | undefined;
 
   scope.addEventListener('message', (event) => {
-    const data = event.data as Partial<BrowserNotificationBatch> & {
-      type?: string;
-    };
-    if (data?.type === SOMS_NOTIF_MSG.RESET) {
-      reconstruction = undefined;
+    const data = parseNotificationCommand(event.data);
+    if (!data) return;
+    if (data.type === SOMS_NOTIF_MSG.SYNC) {
+      event.waitUntil(synchronizeTargets(data.targets, data.loginSessionId).catch(error =>
+        console.warn('[feed] SSE sync failed; next wake retries', error)));
+      return;
+    }
+    if (data.type === SOMS_NOTIF_MSG.HOME_INITIALIZE) {
+      event.waitUntil((async () => {
+        try {
+          if (!scope.navigator.locks) throw new Error('Notification cleanup requires Web Locks');
+          await scope.navigator.locks.request('soms-notification-projection', async () => {
+            const cache = await activeCache();
+            if (!cache || cache.id !== data.loginSessionId)
+              throw new Error('Notification cleanup session expired');
+            await cards.clearOtherSessions(cache.id);
+          });
+          event.ports[0]?.postMessage({ ok: true });
+          const source = event.source;
+          if (source && 'type' in source && source.type === 'window')
+            homeReady?.(source as WindowClient, data.loginSessionId);
+        } catch (error) {
+          event.ports[0]?.postMessage({ ok: false, error: String(error) });
+        } finally {
+          event.ports[0]?.close();
+        }
+      })());
+      return;
+    }
+    if (data.type === SOMS_NOTIF_MSG.RESET) {
       cards.reset();
       return;
     }
-    if (data?.type === SOMS_NOTIF_MSG.RESTORE) {
-      event.waitUntil(
-        (async () => {
-          try {
-            const cache = await activeCache();
-            if (cache) {
-              // Publish offline admission before enumeration. Do not wait for in-flight push work.
-              const restoring = (reconstruction = {
-                cacheId: cache.id,
-                candidates: new Map<string, string>(),
-                complete: false,
-                pageClientId: (event.source as Client | null)?.id,
-              });
-              restoring.candidates = await cards.reconstructionCandidates();
-            }
-            event.ports?.[0]?.postMessage({ ok: true });
-          } catch {
-            event.ports?.[0]?.postMessage({ ok: false });
-          }
-        })(),
-      );
-      return;
-    }
-    if (
-      data?.type === SOMS_NOTIF_MSG.PRESENTATION_CHANGED &&
-      scope.navigator.locks
-    ) {
-      event.waitUntil(
-        scope.navigator.locks.request(
-          'soms-notification-projection',
-          async () => {
-            try {
-              const pages = await scope.clients.matchAll({
-                type: 'window',
-                includeUncontrolled: true,
-              });
-              const { known, threadId } = await visibleChat(pages);
-              if (known && Number.isInteger(threadId) && threadId! > 0)
-                await cards.remove(threadId!);
-              event.ports?.[0]?.postMessage({ ok: true });
-            } catch {
-              event.ports?.[0]?.postMessage({ ok: false });
-            }
-          },
-        ),
-      );
-      return;
-    }
-    if (data?.type !== SOMS_NOTIF_MSG.PRESENT || !scope.navigator.locks) return;
+    if (data.type !== SOMS_NOTIF_MSG.TARGET_CHANGED || !scope.navigator.locks) return;
     event.waitUntil(
       scope.navigator.locks.request(
         'soms-notification-projection',
         async () => {
           const login = await sessionStore.read();
+          const target = data.target;
           if (
             login.lifecycleState !== 'active' ||
             !login.identity ||
-            data.userId !== login.identity.userId ||
-            !Array.isArray(data.entries)
+            data.loginSessionId !== login.session?.id
           )
             return;
-          const postingSessionId = login.identity.serverSessionId;
-          const stream = data.stream === 'state' ? 'state' : 'thread';
-          const since = await readNotificationSince(stream);
-          const pages = await scope.clients.matchAll({
-            type: 'window',
-            includeUncontrolled: true,
-          });
-          const { known, threadId: activeChat } = await visibleChat(pages);
           const cache = login.session;
           if (!(await currentLogin(login))) return;
-          if (
-            (data.requestReadChanged ||
-              data.groupRequestReadChanged !== undefined) &&
-            cache
-          ) {
-            const storage = new WebdbStorage();
+          if (cache) {
+            const storage = new BrowserClientStorage();
             storage.bindSessionCache(cache);
             try {
-              await storage.openExistingForUser(String(data.userId));
-              const settings = await requestNotificationSettings(
-                preferences,
-                scope.navigator.language,
-              );
-              if (data.groupRequestReadChanged !== undefined) {
-                const state = (await storage.getThreadStates()).find(
-                  (item) => item.threadId === data.groupRequestReadChanged,
-                );
-                if (
-                  (await activeCache())?.id === cache.id &&
-                  (!state ||
-                    groupRequestNotification(state, '', settings).count === 0)
-                )
-                  await cards.remove(
-                    `group-join-requests:${data.groupRequestReadChanged}`,
-                  );
-              } else {
-                const descriptor = friendRequestNotification(
-                  await storage.readAccountState(),
-                  settings,
-                );
-                if (
-                  (await activeCache())?.id === cache.id &&
-                  descriptor.count === 0
-                )
-                  await cards.remove('friend-requests');
-              }
+              await storage.openExistingForUser(String(login.identity.userId));
+              const language = (await preferences.get<string>('language')) ?? scope.navigator.language;
+              const descriptor = await projectNotificationTarget(storage, login.identity.userId,
+                target, preferences, threadNotificationCopy(language));
+              const [capped] = descriptor ? await cards.limit(cache.id, [descriptor]) : [];
+              if (!capped || capped.count === 0) await cards.remove(target, cache.id);
+              else await cards.show(capped, login.identity.serverSessionId, cache.id);
             } finally {
               await storage.close();
             }
             return;
           }
-          // A new Worker lifetime starts a new recovery round from current OS cards.
-          // This also applies when the first wake is an empty online sync result.
-          if (cache && reconstruction?.cacheId !== cache.id) {
-            reconstruction = {
-              cacheId: cache.id,
-              candidates: await cards.reconstructionCandidates(),
-              complete: false,
-              pageClientId: (event.source as Client | null)?.id,
-            };
-          }
-          const restoring =
-            reconstruction?.cacheId === cache?.id && !reconstruction?.complete
-              ? reconstruction
-              : undefined;
-          const candidateThreads = new Set(
-            [...(restoring?.candidates.values() ?? [])].filter((key) =>
-              key === 'friend-requests'
-                ? !restoring?.stateComplete
-                : !restoring?.threadComplete,
-            ),
-          );
-          if (
-            restoring &&
-            !(stream === 'state'
-              ? restoring.stateComplete
-              : restoring.threadComplete) &&
-            data.syncComplete === true &&
-            known &&
-            cache
-          ) {
-            const storage = new WebdbStorage();
-            storage.bindSessionCache(cache);
-            try {
-              await storage.openExistingForUser(String(data.userId));
-              const language =
-                (await preferences.get<string>('language')) ??
-                scope.navigator.language;
-              const locale = language.startsWith('zh') ? zh : en;
-              const projection = await projectNotificationReconstruction(
-                storage,
-                data.userId!,
-                preferences,
-                threadNotificationCopy(language),
-                await storage.getThreadStates(),
-              );
-              if ((await activeCache())?.id !== cache.id) return;
-              const candidates = new Map(
-                [...restoring.candidates].filter(
-                  ([, key]) =>
-                    (key === 'friend-requests') === (stream === 'state'),
-                ),
-              );
-              const descriptors =
-                stream === 'state'
-                  ? [
-                      friendRequestNotification(
-                        await storage.readAccountState(),
-                        await requestNotificationSettings(
-                          preferences,
-                          language,
-                        ),
-                      ),
-                    ]
-                  : projection;
-              await cards.reconstruct(
-                candidates,
-                descriptors.map((descriptor) =>
-                  isActiveMessage(descriptor.data, activeChat)
-                    ? { ...descriptor, count: 0 }
-                    : descriptor,
-                ),
-                postingSessionId,
-              );
-              if (stream === 'state') restoring.stateComplete = true;
-              else restoring.threadComplete = true;
-              restoring.complete =
-                ((restoring.stateComplete ||
-                  ![...restoring.candidates.values()].includes(
-                    'friend-requests',
-                  )) &&
-                  (restoring.threadComplete ||
-                    ![...restoring.candidates.values()].some(
-                      (key) => key !== 'friend-requests',
-                    ))) ||
-                false;
-            } finally {
-              await storage.close();
-            }
-          }
-          let end = since;
-          for (const entry of data.entries) {
-            if (
-              candidateThreads.has(notificationKey(entry.descriptor?.data)!)
-            ) {
-              if (Number.isInteger(entry.feedId))
-                end = Math.max(end, entry.feedId);
-              continue;
-            }
-            if (!(await currentLogin(login))) return;
-            if (
-              !Number.isInteger(entry.feedId) ||
-              entry.feedId <= since ||
-              !notificationKey(entry.descriptor?.data) ||
-              !Number.isInteger(entry.descriptor.count) ||
-              entry.descriptor.count < -1
-            )
-              continue;
-            if (
-              entry.descriptor.count === 0 ||
-              (known && isActiveMessage(entry.descriptor.data, activeChat))
-            )
-              await cards.remove(notificationKey(entry.descriptor.data)!);
-            else if (known) {
-              const id = await cards.show(entry.descriptor, postingSessionId);
-              if (!(await currentLogin(login))) {
-                if (id) await cards.removeInstance(id);
-                return;
-              }
-            }
-            end = Math.max(end, entry.feedId);
-          }
-          if (await currentLogin(login))
-            await advanceNotificationSince(end, stream);
         },
       ),
     );
@@ -371,35 +137,27 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
     );
   });
 
-  // Subscription recovery is not an identity authority. Background work uses
-  // the same durable login record as the online runtime.
-  async function sessionId(): Promise<number | null> {
-    const saved = await sessionStore.read();
-    return saved.lifecycleState === 'active'
-      ? (saved.identity?.serverSessionId ?? null)
-      : null;
+  type FeedWake =
+    | { type: 'PUSH_HEALTH_PROBE'; probeId: string }
+    | { type: 'NEW_MESSAGE' | 'REQUEST_ATTENTION'; targets: [FeedTarget, ...FeedTarget[]] };
+
+  function decodeFeedWake(data: PushWakePayload): FeedWake {
+    if (data.type === 'PUSH_HEALTH_PROBE') return data;
+    // Web Push carries the shared numeric business payload without FCM encoding.
+    if ('stateFeedEndId' in data) {
+      const state: FeedTarget = { stream: 'state', feedId: data.stateFeedEndId };
+      return { type: data.type, targets: 'threadFeedEndId' in data
+        ? [state, { stream: 'thread', feedId: data.threadFeedEndId }]
+        : [state] };
+    }
+    return { type: data.type,
+      targets: [{ stream: 'thread', feedId: data.threadFeedEndId }] };
   }
 
-  scope.addEventListener('push', (event) => {
-    event.waitUntil(
-      (async () => {
-        let payload: {
-          type?: string;
-          threadFeedEndId?: unknown;
-          stateFeedEndId?: unknown;
-          probeId?: unknown;
-        };
-        try {
-          payload = event.data?.json();
-        } catch {
-          return;
-        }
-        if (payload?.type === 'PUSH_HEALTH_PROBE') {
-          if (
-            typeof payload.probeId !== 'string' ||
-            !/^[0-9a-f-]{36}$/i.test(payload.probeId)
-          )
-            return;
+  // Both entry points execute in this Service Worker. No page owns a second
+  // feed drain or hands notification projection over on foreground changes.
+  async function synchronizeWake(payload: FeedWake): Promise<void> {
+        if (payload.type === 'PUSH_HEALTH_PROBE') {
           const cache = await activeCache();
           if (!cache) return;
           const response = await fetch(
@@ -430,33 +188,13 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
           );
           return;
         }
-        // Without cross-context locks, let ordinary page synchronization own the feed.
-        if (!scope.navigator.locks) return;
-        const coordinate = (raw: unknown): number | undefined => {
-          if (
-            typeof raw !== 'number' &&
-            !(typeof raw === 'string' && /^\d+$/.test(raw))
-          )
-            return undefined;
-          const value = Number(raw);
-          return Number.isInteger(value) && value >= 0 && value <= 2147483647
-            ? value
-            : undefined;
-        };
-        const target = coordinate(payload?.threadFeedEndId);
-        const stateTarget = coordinate(payload?.stateFeedEndId);
-        if (
-          !['NEW_MESSAGE', 'REQUEST_ATTENTION'].includes(payload?.type ?? '') ||
-          (target === undefined && stateTarget === undefined)
-        )
-          return;
-        // Admission only: a push already past this point is allowed to finish.
-        if (
-          reconstruction?.pageClientId &&
-          !reconstruction.complete &&
-          (await scope.clients.get(reconstruction.pageClientId))
-        )
-          return;
+        const cache = await activeCache();
+        if (!cache) return;
+        await synchronizeTargets(payload.targets, cache.id);
+  }
+
+  async function synchronizeTargets(targets: readonly FeedTarget[], loginSessionId: string): Promise<void> {
+        if (!scope.navigator.locks) throw new Error('Feed synchronization requires Web Locks');
         await scope.navigator.locks.request(
           'soms-notification-projection',
           async () => {
@@ -464,23 +202,14 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
             if (
               login.lifecycleState !== 'active' ||
               !login.identity ||
-              !login.session
+              !login.session ||
+              login.session.id !== loginSessionId
             )
               return;
             const { userId, serverSessionId: postingSessionId } =
               login.identity;
             const cache = login.session;
-            if (reconstruction?.cacheId !== cache.id) {
-              reconstruction = {
-                cacheId: cache.id,
-                candidates: await cards.reconstructionCandidates(),
-                complete: false,
-              };
-            }
-            const restoring = reconstruction.complete
-              ? undefined
-              : reconstruction;
-            const storage = new WebdbStorage();
+            const storage = new BrowserClientStorage();
             storage.bindSessionCache(cache);
             try {
               await storage.openExistingForUser(String(userId));
@@ -490,14 +219,19 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
               const language =
                 (await preferences.get<string>('language')) ??
                 scope.navigator.language;
-              const locale = language?.startsWith('zh') ? zh : en;
               const copy = threadNotificationCopy(language);
-              const stateResult =
-                stateTarget === undefined
-                  ? undefined
-                  : await syncPushState(
+              const commitPages = await scope.clients.matchAll({
+                type: 'window',
+                includeUncontrolled: true,
+              });
+              const notifications: NotificationDescriptor[] = [];
+              const failures: Error[] = [];
+              // State heads precede thread projection when both streams are requested.
+              for (const target of targets.filter(target => target.stream === 'state')) {
+                const before = await storage.readAccountState();
+                const stateResult = await syncPushState(
                       storage,
-                      stateTarget,
+                      target.feedId,
                       async (body) => {
                         if (!(await current()))
                           throw new Error('notification account expired');
@@ -520,24 +254,30 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
                           throw new Error('notification account expired');
                         return response.json();
                       },
-                      preferences,
-                      language,
                     );
-              const result =
-                target === undefined
-                  ? {
-                      states: [],
-                      notifications: [],
-                      consumed: false,
-                      cursor:
-                        (await storage.readAccountState()).threadFeedCursor ??
-                        0,
-                      error: undefined,
-                    }
-                  : await syncPushThreads(
+                 await advanceNotificationSince(stateResult.cursor, 'state');
+                if (stateResult.error !== undefined)
+                  failures.push(new Error('State feed synchronization did not complete', { cause: stateResult.error }));
+                const after = await storage.readAccountState();
+                if (friendRequestNotificationChanged(before, after)) {
+                  const descriptor = friendRequestNotification(
+                    after, await requestNotificationSettings(preferences, copy.lang));
+                  descriptor.silent ||= BigInt(after.intentRequestEndId ?? '0')
+                    <= BigInt(before.intentRequestEndId ?? '0');
+                  notifications.push(descriptor);
+                }
+                for (const page of commitPages) page.postMessage({
+                  type: SOMS_NOTIF_MSG.STATE_COMMITTED,
+                  loginSessionId: cache.id,
+                  userId,
+                  feedId: stateResult.cursor,
+                });
+              }
+              for (const target of targets.filter(target => target.stream === 'thread')) {
+                const result = await syncPushThreads(
                       storage,
                       userId,
-                      target,
+                      target.feedId,
                       async (body) => {
                         if (!(await current()))
                           throw new Error('notification account expired');
@@ -562,210 +302,137 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
                       preferences,
                       copy,
                       feedId => {
-                        for (const page of pages) page.postMessage({
-                          type: SOMS_NOTIF_MSG.COMMITTED,
+                        for (const page of commitPages) page.postMessage({
+                          type: SOMS_NOTIF_MSG.THREAD_COMMITTED,
+                          loginSessionId: cache.id,
                           userId,
-                          cursor: feedId,
+                          feedId,
                         });
                       },
                     );
-              if (!(await current())) return;
-              const pages = await scope.clients.matchAll({
-                type: 'window',
-                includeUncontrolled: true,
-              });
-              // Query the page at render time; a timeout suppresses visible-page alerts.
-              const { known, threadId: activeChat } = await visibleChat(pages);
-              const candidateThreads = new Set(
-                [...(restoring?.candidates.values() ?? [])].filter((key) =>
-                  key === 'friend-requests'
-                    ? !restoring?.stateComplete
-                    : !restoring?.threadComplete,
-                ),
-              );
-              if (
-                restoring &&
-                !restoring.threadComplete &&
-                !result.error &&
-                known &&
-                target !== undefined
-              ) {
-                const mergedStates = await storage.getThreadStates();
-                const projection = await projectNotificationReconstruction(
-                  storage,
-                  userId,
-                  preferences,
-                  copy,
-                  mergedStates,
-                );
-                if (!(await current())) return;
-                await cards.reconstruct(
-                  new Map(
-                    [...restoring.candidates].filter(
-                      ([, key]) => key !== 'friend-requests',
-                    ),
-                  ),
-                  projection.map((descriptor) =>
-                    isActiveMessage(descriptor.data, activeChat)
-                      ? { ...descriptor, count: 0 }
-                      : descriptor,
-                  ),
-                  postingSessionId,
-                );
-                if (!(await current())) return;
-                restoring.threadComplete = true;
+                notifications.push(...result.notifications);
+                if (result.consumed) await advanceNotificationSince(result.cursor);
+                if (result.error !== undefined)
+                  failures.push(new Error('Thread feed synchronization did not complete', { cause: result.error }));
               }
-              if (
-                restoring &&
-                !restoring.stateComplete &&
-                stateResult &&
-                !stateResult.error &&
-                known
-              ) {
-                const descriptor = friendRequestNotification(
-                  await storage.readAccountState(),
-                  await requestNotificationSettings(preferences, language),
-                );
-                if (!(await current())) return;
-                await cards.reconstruct(
-                  new Map(
-                    [...restoring.candidates].filter(
-                      ([, key]) => key === 'friend-requests',
-                    ),
-                  ),
-                  [descriptor],
-                  postingSessionId,
-                );
-                restoring.stateComplete = true;
-              }
-              if (restoring)
-                restoring.complete =
-                  !!(
-                    restoring.stateComplete ||
-                    ![...restoring.candidates.values()].includes(
-                      'friend-requests',
-                    )
-                  ) &&
-                  !!(
-                    restoring.threadComplete ||
-                    ![...restoring.candidates.values()].some(
-                      (key) => key !== 'friend-requests',
-                    )
-                  );
-              for (const descriptor of [
-                ...result.notifications,
-                ...(stateResult?.notifications ?? []),
-              ]) {
-                // Candidate updates belong exclusively to intersection reconstruction.
-                // In particular, a candidate clicked during fetch cannot re-enter here.
-                if (candidateThreads.has(notificationKey(descriptor.data)!))
-                  continue;
-                if (!(await current())) return;
-                if (
-                  descriptor.count === 0 ||
-                  (known && isActiveMessage(descriptor.data, activeChat))
-                )
-                  await cards.remove(notificationKey(descriptor.data)!);
-                else if (known) {
-                  const id = await cards.show(descriptor, postingSessionId);
-                  if (!(await current())) {
-                    if (id) await cards.removeInstance(id);
-                    return;
-                  }
+              // TODO: Apply notification suppression from the unified session-owned
+              // focused-thread facts. Until then, use ordinary notification policy.
+              for (const descriptor of await cards.limit(cache.id, notifications)) {
+                const target = descriptor.data.target;
+                if (descriptor.count === 0)
+                  await cards.remove(target, cache.id);
+                else {
+                  await cards.show(descriptor, postingSessionId, cache.id);
                 }
               }
-              if (result.consumed)
-                await advanceNotificationSince(result.cursor);
-              if (stateResult)
-                await advanceNotificationSince(stateResult.cursor, 'state');
-              for (const page of pages)
-                page.postMessage({
-                  type: SOMS_NOTIF_MSG.COMMITTED,
-                  userId,
-                  cursor: result.cursor,
-                  ...(stateResult ? { stateCommitted: true } : {}),
-                });
-              if (result.error)
-                console.warn('[push] partial thread sync', result.error);
+              if (failures.length) throw new AggregateError(failures, 'Feed synchronization incomplete');
             } finally {
               await storage.close();
             }
           },
         );
-      })().catch((error) =>
-        console.warn('[push] sync failed; waiting for the next wake', error),
-      ),
-    );
+  }
+
+  scope.addEventListener('push', (event) => {
+    let payload: FeedWake | null;
+    try {
+      if (!event.data) return;
+      payload = decodeFeedWake(event.data.json());
+    } catch {
+      return;
+    }
+    if (!payload) return;
+    event.waitUntil(synchronizeWake(payload).catch((error) =>
+      console.warn('[feed] push sync failed; next wake retries', error),
+    ));
   });
 
-  scope.addEventListener('notificationclose', (event) => {
-    cards.dismissed(event.notification.tag);
-  });
+  let finishActiveDelivery: (() => void) | undefined;
 
   scope.addEventListener('notificationclick', (event) => {
-    cards.dismissed(event.notification.tag);
-    const opening = parseNotificationOpening(event.notification.data);
-    const tapSessionId = event.notification.data?.sessionId;
-    event.notification.close();
-    event.waitUntil(
-      (async () => {
-        if (!opening) return;
-        if (
-          !Number.isInteger(tapSessionId) ||
-          tapSessionId <= 0 ||
-          tapSessionId > 2147483647 ||
-          tapSessionId !== (await sessionId())
-        )
-          return;
-        const activeId = scope.navigator.locks
-          ? await activePageClientId(scope.navigator.locks)
-          : undefined;
-        const pages = await scope.clients.matchAll({
-          type: 'window',
-          includeUncontrolled: true,
+    finishActiveDelivery?.();
+    let active = true;
+    let replyPort: MessagePort | undefined;
+    let finish!: () => void;
+    const finished = new Promise<void>(resolve => { finish = resolve; });
+    const finishDelivery = () => {
+      if (!active) return;
+      active = false;
+      clearTimeout(timer);
+      replyPort?.postMessage('expired');
+      replyPort?.close();
+      if (finishActiveDelivery === finishDelivery) {
+        finishActiveDelivery = undefined;
+        homeReady = undefined;
+      }
+      finish();
+    };
+    const timer = setTimeout(finishDelivery, 30_000);
+    finishActiveDelivery = finishDelivery;
+    const intent = parseNotificationIntent(event.notification.data);
+    const deliver = async () => {
+      if (!intent || intent.notificationId !== event.notification.tag ||
+          intent.loginSessionId !== (await activeCache())?.id) return;
+      if (!active) return;
+      const activeId = scope.navigator.locks
+        ? await activePageClientId(scope.navigator.locks) : undefined;
+      if (!active) return;
+      const pages = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      if (!active) return;
+      const windows = (pages as WindowClient[]).filter(candidate => {
+        const pathname = new URL(candidate.url).pathname;
+        return pathname !== '/admin' && !pathname.startsWith('/admin/');
+      });
+      let page = windows.find(candidate => candidate.id === activeId) ??
+        windows.find(candidate => candidate.focused) ??
+        windows.find(candidate => candidate.visibilityState === 'visible') ?? windows[0];
+      if (!active) return;
+      if (!page) {
+        // Install readiness before opening the page: Home may initialize before
+        // openWindow resolves. The click task owns and releases this subscription.
+        const ready = new Promise<WindowClient>(resolve => {
+          homeReady = (client, loginSessionId) => {
+            if (active && loginSessionId === intent.loginSessionId) {
+              homeReady = undefined;
+              resolve(client);
+            }
+          };
         });
-        const windows = pages as WindowClient[];
-        const appWindows = windows.filter((candidate) => {
-          const pathname = new URL(candidate.url).pathname;
-          return pathname !== '/admin' && !pathname.startsWith('/admin/');
-        });
-        const activePage = appWindows.find(
-          (candidate) => candidate.id === activeId,
-        );
-        const page =
-          activePage ??
-          appWindows.find((candidate) => candidate.focused) ??
-          appWindows.find(
-            (candidate) => candidate.visibilityState === 'visible',
-          ) ??
-          appWindows[0];
-        if (tapSessionId !== (await sessionId())) return;
-        if (page) {
-          if (!activePage)
-            console.warn(
-              '[push] active page client was not matched; reusing an existing page',
-              {
-                activeId,
-                clients: appWindows.map((candidate) => ({
-                  id: candidate.id,
-                  focused: candidate.focused,
-                  visibilityState: candidate.visibilityState,
-                })),
-              },
-            );
+        const opened = await scope.clients.openWindow('/');
+        if (!active || !opened) return;
+        const destination = await Promise.race([ready, finished.then(() => null)]);
+        if (!active || !destination) return;
+        page = destination;
+      }
+      if (page) {
+        const channel = new MessageChannel();
+        replyPort = channel.port1;
+        replyPort.onmessage = ({ data }: MessageEvent<unknown>) => {
+          if (!active) return;
+          if (data === 'consumed') event.notification.close();
+          finishDelivery();
+        };
+        replyPort.onmessageerror = finishDelivery;
+        try {
           page.postMessage({
             type: SOMS_NOTIF_MSG.OPEN,
-            ...opening,
-            sessionId: tapSessionId,
-          });
-          await page.focus();
-          return;
+            ...intent,
+          }, [channel.port2]);
+        } catch (error) {
+          channel.port2.close();
+          throw error;
         }
-        await scope.clients.openWindow(
-          notificationClickUrl(opening, tapSessionId),
-        );
-      })(),
-    );
+        void page.focus().catch(error => console.warn('[push] page focus failed', error));
+        await finished;
+        return;
+      }
+
+    };
+    // Cancellation settles event lifetime even if a browser operation is still pending.
+    // Continuations check ownership before publishing another navigation request.
+    event.waitUntil(Promise.race([deliver(), finished])
+      .catch(error => console.warn('[push] notification delivery failed', error))
+      .finally(finishDelivery));
   });
 }
 

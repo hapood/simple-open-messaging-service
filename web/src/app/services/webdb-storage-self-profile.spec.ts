@@ -2,14 +2,11 @@ import { deleteDB, openDB } from 'idb';
 import type { AccountSelfProfile } from '../../../../shared/account-state';
 import type { ProfileDemand } from '../../../../shared/profile-demand';
 import { SessionLifecycleService } from './session-lifecycle.service';
+import { AppDataLifetime } from './app-data-lifetime.service';
 import { prepareTestSessionCache } from './session/session-cache.test-helper';
 import type { SessionCacheDescriptor } from './session/session-identity';
-import {
-  LocalCacheCorruptionError,
-  LocalCacheUnavailableError,
-  LocalCacheVersionMismatchError,
-  WebdbStorage,
-} from './webdb-storage';
+import { LocalCacheCorruptionError, LocalCacheUnavailableError, LocalCacheVersionMismatchError } from './client-storage.types';
+import { BrowserClientStorage } from './browser-client-storage';
 
 const self: AccountSelfProfile = {
   id: 42,
@@ -43,8 +40,8 @@ async function rejection(run: () => Promise<unknown>): Promise<Error> {
 describe('existing account cache restoration', () => {
   let descriptor: SessionCacheDescriptor;
   let lifecycle: SessionLifecycleService;
-  let storage: WebdbStorage;
-  let writer: WebdbStorage;
+  let storage: BrowserClientStorage;
+  let writer: BrowserClientStorage;
 
   /** Make the versionless open of the seeded cache fail like a backend that cannot read it.
    *  The real request genuinely fails, because opening version 2 at version 1 is refused, so no
@@ -71,10 +68,10 @@ describe('existing account cache restoration', () => {
   beforeEach(async () => {
     descriptor = await prepareTestSessionCache();
     await deleteDB(descriptor.indexedDbName);
-    lifecycle = new SessionLifecycleService();
-    storage = new WebdbStorage(() => null, lifecycle);
+    lifecycle = new SessionLifecycleService(new AppDataLifetime());
+    storage = new BrowserClientStorage(() => null, lifecycle);
     storage.bindSessionCache(descriptor);
-    writer = new WebdbStorage(() => null);
+    writer = new BrowserClientStorage(() => null);
     writer.bindSessionCache(descriptor);
   });
 
@@ -140,10 +137,9 @@ describe('existing account cache restoration', () => {
           'account',
         );
       await writer.close();
-      const damaged = await openDB(
-        descriptor.indexedDbName,
-        corruption === 'physical-version' ? 3 : 2,
-      );
+      const damagedVersion =
+        corruption === 'physical-version' ? db.version + 1 : db.version;
+      const damaged = await openDB(descriptor.indexedDbName, damagedVersion);
       const before = await damaged.get('accountState', 'account');
       damaged.close();
       const expectedError =
@@ -159,9 +155,7 @@ describe('existing account cache restoration', () => {
       expect(storage.ready()).toBe(false);
       const unchanged = await openDB(descriptor.indexedDbName);
       try {
-        expect(unchanged.version).toBe(
-          corruption === 'physical-version' ? 3 : 2,
-        );
+        expect(unchanged.version).toBe(damagedVersion);
         expect(await unchanged.get('accountState', 'account')).toEqual(before);
       } finally {
         unchanged.close();
@@ -346,7 +340,7 @@ describe('existing account cache restoration', () => {
       await seed();
       await writer.close();
       // No account is bound to this handle.
-      await plain(() => storage.db(), 'webdb: no user / unavailable');
+      await plain(() => storage.db(), 'account cache binding ended');
 
       // Another owner ends the cache lifetime while the strict open validates the schema.
       const original = IDBObjectStore.prototype.get;
@@ -369,7 +363,7 @@ describe('existing account cache restoration', () => {
       // The discarded open closed the handle, so ordinary admission stays shut.
       await plain(
         () => storage.readAccountState(),
-        'account cache lifetime expired',
+        'account cache binding ended',
       );
 
       // An open handle without a database worker reports the transport, not damage.

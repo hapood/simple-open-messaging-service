@@ -1,15 +1,16 @@
 import { deleteDB, openDB } from 'idb';
-import { AppStateStorage, PreferenceStorage } from './preference-storage';
+import { BrowserPreferenceStorage } from './preference-storage';
+import { BrowserAppStateStorage } from './browser-app-state-storage';
 
 const DB_NAME = 'soms-client-preferences';
 
 describe('client preference storage format', () => {
-  let settings: PreferenceStorage;
-  let appState: AppStateStorage;
+  let settings: BrowserPreferenceStorage;
+  let appState: BrowserAppStateStorage;
 
   beforeEach(async () => {
-    settings = new PreferenceStorage();
-    appState = new AppStateStorage();
+    settings = new BrowserPreferenceStorage();
+    appState = new BrowserAppStateStorage();
     await settings.close();
     await deleteDB(DB_NAME);
   });

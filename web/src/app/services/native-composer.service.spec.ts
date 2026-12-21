@@ -28,12 +28,7 @@ describe('NativeComposerService global geometry', () => {
   };
 
   const inset = signal(0);
-  const animation = signal<{
-    target: number;
-    durationMs: number;
-  } | null>(null);
   const layoutOverride = signal<number | null>(null);
-  const viewportReduction = signal(0);
   const setLayoutOverride = vi
     .fn()
     .mockName('setLayoutOverride')
@@ -62,11 +57,17 @@ describe('NativeComposerService global geometry', () => {
       setSystemBarTheme: vi.fn(),
       showComposer: vi.fn().mockName('showComposer'),
       hideComposer: vi.fn().mockName('hideComposer'),
-    };
+      setDebugLogging: vi.fn(),
+      getViewportSnapshot: () => 'null',
+      setImeVisible: vi.fn(),
+      setComposerBounds: vi.fn(),
+      updateComposer: vi.fn(),
+      acknowledgeComposerAction: vi.fn(),
+      clearWebViewCache: vi.fn(),
+      backgroundTask: vi.fn(),
+    } satisfies NonNullable<Window['SomsShell']>;
     inset.set(0);
-    animation.set(null);
     layoutOverride.set(null);
-    viewportReduction.set(0);
     setLayoutOverride.mockClear();
     TestBed.configureTestingModule({
       providers: [
@@ -75,12 +76,13 @@ describe('NativeComposerService global geometry', () => {
           provide: KeyboardInsetService,
           useValue: {
             inset: inset.asReadonly(),
-            animation: animation.asReadonly(),
             layoutOverride: layoutOverride.asReadonly(),
-            viewportReduction: viewportReduction.asReadonly(),
             open: computed(() => inset() > 0),
             setLayoutOverride,
-          } as unknown as KeyboardInsetService,
+          } satisfies Pick<
+            KeyboardInsetService,
+            'inset' | 'layoutOverride' | 'open' | 'setLayoutOverride'
+          >,
         },
       ],
     });
@@ -97,13 +99,56 @@ describe('NativeComposerService global geometry', () => {
     delete window.__SOMS_COMPOSER_EVENT__;
     const root = document.documentElement;
     root.style.removeProperty('--soms-composer-height');
-    root.style.removeProperty('--soms-keyboard-height');
     root.style.removeProperty('--soms-content-bottom-reserve');
     root.style.removeProperty('--soms-snackbar-bottom-offset');
   });
 
+  it('delivers every same-turn event and rejects stale context/sequence callbacks', () => {
+    const service = TestBed.inject(NativeComposerService);
+    const received: string[] = [];
+    const subscription = service.events$.subscribe((event) =>
+      received.push(event.kind),
+    );
+    service.show(context);
+    const draft = {
+      version: 1 as const,
+      contextId: 7,
+      sequence: 1,
+      kind: 'draft' as const,
+      text: 'hello',
+      selectionStart: 5,
+      selectionEnd: 5,
+    };
+    window.__SOMS_COMPOSER_EVENT__?.(draft);
+    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, sequence: 2 });
+    window.__SOMS_COMPOSER_EVENT__?.({
+      version: 1,
+      contextId: 7,
+      sequence: 3,
+      kind: 'sendText',
+      actionId: 9,
+      text: 'hello',
+    });
+    window.__SOMS_COMPOSER_EVENT__?.(draft);
+    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, sequence: 4.5 });
+    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, contextId: 8, sequence: 10 });
+    expect(received).toEqual(['draft', 'draft', 'sendText']);
+    service.hideActive();
+    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, sequence: 4 });
+    expect(received).toHaveLength(3);
+    service.show({ ...context, contextId: 8 });
+    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, contextId: 8 });
+    expect(received).toHaveLength(4);
+    // The native show command resets its sequence even for the same context.
+    service.show({ ...context, contextId: 8 });
+    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, contextId: 8 });
+    expect(received).toHaveLength(5);
+    subscription.unsubscribe();
+  });
+
   it('leaves boot geometry untouched until the shell reports native bounds', () => {
     const service = TestBed.inject(NativeComposerService);
+    expect(service.composerHeight()).toBeNull();
     document.documentElement.style.setProperty(
       '--soms-composer-height',
       '74px',
@@ -118,20 +163,16 @@ describe('NativeComposerService global geometry', () => {
     const service = TestBed.inject(NativeComposerService);
     service.show(context);
     inset.set(320);
-    viewportReduction.set(20);
     window.__SOMS_COMPOSER_EVENT__?.({
       version: 1,
       contextId: context.contextId,
       sequence: 1,
       kind: 'geometry',
       composerHeightPx: 60.9,
-      keyboardHeightPx: 351,
-      occupiedHeightPx: 411.9,
     });
     flush();
 
     expect(css('--soms-composer-height')).toBe('60px');
-    expect(css('--soms-keyboard-height')).toBe('351px');
   });
 
   it('keeps split emoji geometry cached across a temporary hide', () => {
@@ -145,27 +186,20 @@ describe('NativeComposerService global geometry', () => {
       sequence: 1,
       kind: 'geometry',
       composerHeightPx: 64,
-      keyboardHeightPx: 288,
-      occupiedHeightPx: 352,
     });
     flush();
 
     expect(css('--soms-composer-height')).toBe('64px');
-    expect(css('--soms-keyboard-height')).toBe('288px');
 
     service.hide(context.contextId);
     flush();
     expect(service.active()).toBe(false);
     expect(css('--soms-composer-height')).toBe('64px');
-    expect(css('--soms-keyboard-height')).toBe('288px');
     expect(service.composerHeight()).toBe(64);
-    expect(service.keyboardHeight()).toBe(288);
 
     service.resetGeometry();
     expect(css('--soms-composer-height')).toBe('0px');
-    expect(css('--soms-keyboard-height')).toBe('0px');
     expect(service.composerHeight()).toBe(0);
-    expect(service.keyboardHeight()).toBe(0);
 
     service.show(context);
     expect(service.active()).toBe(true);

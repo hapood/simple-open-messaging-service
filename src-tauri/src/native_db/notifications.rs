@@ -6,14 +6,41 @@ pub(crate) use target::NotificationTarget;
 pub(crate) mod content;
 pub(crate) mod delivery;
 pub(crate) mod restoration;
-pub(crate) mod platform;
 pub(crate) mod presentation;
 pub(crate) mod runtime;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod macos_observation;
 
-static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
-pub(crate) fn initialize(app: tauri::AppHandle) { let _ = APP.set(app); }
+/// Deliver the friend-request card for the state page that just changed it.
+/// Later thread batches must not rediscover this commit.
+pub(crate) async fn deliver_friend_request(
+    work: DatabaseWork,
+    user_id: i64,
+    alert: bool,
+) -> Result<(), String> {
+    let value = super::spawn_owned_database(Ok(work.clone()), move |conn| {
+        requests::read(conn, user_id)?
+            .into_iter()
+            .find(|value| value.target == NotificationTarget::FriendRequests {})
+            .ok_or_else(|| "friend request head missing after commit".to_string())
+    }).await.map_err(|error| error.to_string())??;
+    let (preferences, language) = super::spawn_owned_work(work.clone(), || {
+        Ok((super::preferences::notification_preferences()?, super::preferences::notification_language()?))
+    }).await.map_err(|error| format!("join friend request notification: {error}"))??;
+    let command = requests::command(&value, &preferences, &language, alert);
+    #[cfg(target_os = "android")]
+    {
+        return crate::android_notifications::deliver_commands(work, vec![command], alert).await;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        #[cfg(desktop)]
+        if let Some(app) = crate::notification_platform::APP.get() {
+            return crate::desktop_notifications::deliver_commands(app.clone(), work, vec![command], alert).await;
+        }
+        Ok(())
+    }
+}
 
 /// Local reads update OS cards without waiting for the next server wake.
 pub(crate) fn refresh_requests(work: DatabaseWork, user_id: i64) {
@@ -22,15 +49,15 @@ pub(crate) fn refresh_requests(work: DatabaseWork, user_id: i64) {
     });
 }
 async fn refresh_requests_owned(work: DatabaseWork, user_id: i64) -> Result<(), String> {
-    let mut batch = from_result_at(work, user_id, vec![], 0, None).await?;
-    batch.requests_existing_only = true;
+    let mut batch = from_result_at(work, user_id, vec![], None).await?;
+    batch.requests_only = true;
     #[cfg(target_os = "android")]
     { crate::android_notifications::deliver_batch(batch, false).await }
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         #[cfg(desktop)]
-        if let Some(app) = APP.get() {
-            return super::desktop_notifications::deliver_batch(app.clone(), batch).await;
+        if let Some(app) = crate::notification_platform::APP.get() {
+            return crate::desktop_notifications::deliver_batch(app.clone(), batch).await;
         }
         Ok(())
     }
@@ -44,24 +71,19 @@ use super::attention::{read_state, LocalThreadAttention};
 use super::messages::MessageCountOwner;
 use crate::login_connection::DatabaseWork;
 
-/// Metadata and image bytes travel separately across JNI. Images are encoded files, not pixels.
-/// `login_session_id` is the immutable owner that assembled this batch.
+/// Native projection and encoded image bytes share the captured login owner.
+/// `work` is that owner, captured when the batch is assembled, never attached later.
 pub(crate) struct NotificationBatch {
     /// In-process cancellation context, never serialized into an OS notification.
-    pub(crate) work: Option<DatabaseWork>,
+    pub(crate) work: DatabaseWork,
     pub(crate) user_id: i64,
-    /// A partial feed drain must not authorize full notification reconstruction.
-    pub(crate) sync_error: Option<String>,
-    pub(crate) login_session_id: String,
-    pub(crate) metadata: String,
     pub(crate) avatars: Vec<Vec<u8>>,
-    /// Native consumers reuse the assembled projection without decoding the JNI envelope.
+    /// Native consumers use the typed projection directly.
     pub(crate) threads: Vec<NotificationThread>,
     /// Complete account total, not the sum of this delta's notification cards.
     pub(crate) unread_total: i64,
     pub(crate) requests: Vec<requests::RequestAttention>,
-    pub(crate) reconstruction: bool,
-    pub(crate) requests_existing_only: bool,
+    pub(crate) requests_only: bool,
 }
 
 #[derive(Serialize)]
@@ -119,37 +141,79 @@ pub(crate) fn synchronize(
     synchronize_heads(proxy, user_id, target, if target < 0 { -1 } else { 0 })
 }
 
-/// Background notification wake. `None` is an intentional pre-sync admission skip,
-/// not a failed feed drain or an empty projection. Online SSE uses `from_result`.
-#[cfg(any(target_os = "android", test))]
-pub(crate) fn synchronize_heads(
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum FeedSyncRequest {
+    Poll,
+    Targets { targets: Vec<FeedSyncTarget> },
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+#[serde(tag = "stream", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum FeedSyncTarget {
+    Thread { #[serde(rename = "feedId")] feed_id: i32 },
+    State { #[serde(rename = "feedId")] feed_id: i32 },
+}
+
+#[cfg(target_os = "android")]
+pub(crate) async fn synchronize_request(
     proxy: &crate::ServerSessionState,
     user_id: i64,
-    target: i32,
-    state_target: i64,
-) -> impl std::future::Future<Output = Result<Option<NotificationBatch>, String>> + Send + 'static {
-    // Offline admission is decided once, before any asynchronous synchronization.
-    // Do not wait for reconstruction to finish and then admit a stale background wake.
-    let captured: Result<_, String> = (|| {
-        let intent = super::attention::NativeThreadFeedIntent::capture(None, proxy, user_id, target)?;
-        let work = intent.database_work();
-        let paused = match work.owner().notification_reconstruction.try_lock() {
-            Ok(restoration) => restoration.is_some(),
-            Err(_) => true,
-        };
-        if paused {
-            return Ok(None);
+    request: FeedSyncRequest,
+) -> Result<Option<NotificationBatch>, String> {
+    use super::attention::{FeedBoundary, NativeThreadFeedIntent};
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Stream { State, Thread }
+    let mut targets = std::collections::BTreeMap::<Stream, FeedBoundary<i32>>::new();
+    match request {
+        FeedSyncRequest::Poll => {
+            targets.insert(Stream::State, FeedBoundary::Poll);
+            targets.insert(Stream::Thread, FeedBoundary::Poll);
         }
-        Ok(Some(intent))
-    })();
-    async move {
-        let Some(intent) = captured? else { return Ok(None) };
-        let work = intent.database_work();
-        // Background polls and push wakes must also consume personal request heads.
-        intent.state_barrier(state_target).await?;
-        let result = intent.synchronize().await?;
-        from_result_at(work, user_id, result.states, result.cursor, result.error).await.map(Some)
+        FeedSyncRequest::Targets { targets: requested } => {
+            if requested.is_empty() { return Err("feed targets must not be empty".into()); }
+            for target in requested {
+                let (stream, feed_id) = match target {
+                    FeedSyncTarget::Thread { feed_id } => (Stream::Thread, feed_id),
+                    FeedSyncTarget::State { feed_id } => (Stream::State, feed_id),
+                };
+                if feed_id < 0 { return Err("invalid feed coordinate".into()); }
+                targets.entry(stream).and_modify(|boundary| {
+                    if let FeedBoundary::Through(previous) = boundary {
+                        *previous = (*previous).max(feed_id);
+                    }
+                }).or_insert(FeedBoundary::Through(feed_id));
+            }
+        }
     }
+    // Capture one owner before executing either stream. An absent stream has no
+    // executor call; Through(0) remains a real coordinate, never an absence marker.
+    let thread = targets.remove(&Stream::Thread).map(|boundary|
+        NativeThreadFeedIntent::capture(None, proxy, user_id, boundary)
+    ).transpose()?;
+    let work = match &thread {
+        Some(intent) => intent.database_work(),
+        None => super::capture_database_work()?,
+    };
+    if let Some(boundary) = targets.remove(&Stream::State) {
+        let boundary = match boundary {
+            FeedBoundary::Poll => FeedBoundary::Poll,
+            FeedBoundary::Through(value) => FeedBoundary::Through(i64::from(value)),
+        };
+        let request = crate::login_request::LoginRequest::capture(proxy, work.owner().clone())?;
+        super::state_feed_sync::synchronize_owned(
+            work.clone(), request, user_id, boundary,
+        ).await?;
+    }
+    if let Some(intent) = thread {
+        // Thread page commits publish through NativeEvents inside the executor.
+        let result = intent.synchronize().await?;
+        return from_result_at(work, user_id, result.states, result.error)
+            .await.map(Some);
+    }
+    Ok(None)
 }
 
 #[cfg(any(target_os = "android", desktop, test))]
@@ -162,71 +226,19 @@ pub(crate) async fn from_result(
         work,
         user_id,
         result.states.clone(),
-        result.cursor,
         result.error.clone(),
     )
     .await
-}
-
-/// Project an explicit complete post-merge state set, including unchanged cards.
-/// The caller must finish synchronization before invoking this; a page/delta is
-/// never interpreted as the complete set of eligible notification threads.
-pub(crate) async fn for_reconstruction(
-    work: DatabaseWork,
-    user_id: i64,
-    merged_states: Vec<LocalThreadAttention>,
-) -> Result<NotificationBatch, String> {
-    super::spawn_owned_database(Ok(work.clone()), move |conn| {
-        let mut batch = assemble_selected(conn, user_id, merged_states, None)?;
-        batch.reconstruction = true;
-        batch.login_session_id = String::from(work.owner().id().clone());
-        batch.work = Some(work);
-        Ok(batch)
-    })
-    .await
-    .map_err(|e| format!("join notification reconstruction projection: {e}"))?
-}
-
-/// Read the complete merged set explicitly; never substitute a feed delta.
-pub(crate) async fn reconstruction_states(
-    work: DatabaseWork,
-    user_id: i64,
-) -> Result<Vec<LocalThreadAttention>, String> {
-    super::spawn_owned_database(Ok(work), move |conn| super::attention::read_states(conn, user_id))
-        .await.map_err(|e| format!("join notification reconstruction states: {e}"))?
 }
 
 async fn from_result_at(
     work: DatabaseWork,
     user_id: i64,
     states: Vec<LocalThreadAttention>,
-    cursor: i32,
     error: Option<String>,
 ) -> Result<NotificationBatch, String> {
     super::spawn_owned_database(Ok(work.clone()), move |conn| {
-        let has_threads = !states.is_empty();
-        let mut batch = assemble(conn, user_id, states, error)?;
-        let mut metadata: Value =
-            serde_json::from_str(&batch.metadata).map_err(|e| e.to_string())?;
-        let mut changes = Vec::new();
-        if has_threads {
-            changes.push("THREADS");
-        }
-        metadata["commit"] = serde_json::json!({
-            "userId": user_id,
-            "cursor": cursor,
-            "changes": changes,
-        });
-        metadata["commitEvent"] = crate::realtime::login_event_payload(
-            work.owner().id(),
-            "LOCAL_THREAD_FEED_COMMITTED",
-            "local data committed",
-            serde_json::json!({ "userId": user_id, "feedId": cursor }),
-        );
-        batch.metadata = serde_json::to_string(&metadata).map_err(|e| e.to_string())?;
-        batch.login_session_id = String::from(work.owner().id().clone());
-        batch.work = Some(work);
-        Ok(batch)
+        assemble(conn, &work, user_id, states, error)
     })
     .await
     .map_err(|e| format!("join notification assembly: {e}"))?
@@ -633,22 +645,12 @@ mod tests {
 
 fn assemble(
     conn: &mut Connection,
+    work: &DatabaseWork,
     user_id: i64,
     states: Vec<LocalThreadAttention>,
     error: Option<String>,
 ) -> Result<NotificationBatch, String> {
-    let selected = states.into_iter().filter(|state| state.notification_changed).collect();
-    assemble_selected(conn, user_id, selected, error)
-}
-
-/// Content assembly is shared; incremental selection is done by `assemble` and
-/// reconstruction passes its explicitly supplied complete state set directly.
-fn assemble_selected(
-    conn: &mut Connection,
-    user_id: i64,
-    states: Vec<LocalThreadAttention>,
-    error: Option<String>,
-) -> Result<NotificationBatch, String> {
+    let states = states.into_iter().filter(|state| state.notification_changed);
     // Avatar reads touch last_render, so reserve the writer before taking the read snapshot.
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -798,21 +800,17 @@ fn assemble_selected(
     }
     let requests = requests::read(&tx, user_id)?;
     let unread_total = super::unread::unread_total(&tx, user_id)?;
-    let metadata =
-        serde_json::to_string(&serde_json::json!({ "threads": &notifications, "unreadTotal": unread_total, "error": error }))
-            .map_err(|e| e.to_string())?;
+    if let Some(error) = error {
+        log::warn!("notification projection follows a partial feed synchronization: {error}");
+    }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(NotificationBatch {
-        work: None,
+        work: work.clone(),
         user_id,
-        sync_error: error,
         unread_total,
         threads: notifications,
         requests,
-        reconstruction: false,
-        requests_existing_only: false,
-        metadata,
+        requests_only: false,
         avatars: avatars.bytes,
-        login_session_id: String::new(),
     })
 }

@@ -6,16 +6,10 @@ import type {
   ProfileRequest,
 } from '../../../../shared/profile-demand';
 import { SessionLifecycleService } from './session-lifecycle.service';
-import { isTauri } from './runtime';
+import { injectPlatform } from './platform-bridge';
 import { NativeProfileWatchEngine } from './native-watch';
-import {
-  WebdbService,
-  type ProfileNamespaceBinding,
-  type ProfileNamespacePairKey,
-  type ProfileResolutionAttempt,
-  type ProfileSnapshot,
-  type ProfileWake,
-} from './webdb.service';
+import { ClientStorage } from './client-storage';
+import { type ProfileNamespaceBinding, type ProfileNamespacePairKey, type ProfileResolutionAttempt, type ProfileSnapshot, type ProfileWake } from './client-storage.types';
 
 /** One resolved immutable profile snapshot with its avatar bytes attached. */
 export interface ResolvedProfile {
@@ -130,7 +124,7 @@ interface NamespaceEntry {
  *  inside the native runtime; the two never mix. */
 @Injectable()
 export class BrowserProfileWatchEngine extends ProfileWatchEngine {
-  private readonly webdb = inject(WebdbService);
+  private readonly webdb = inject(ClientStorage);
   private readonly profileEntries = new Map<string, ProfileEntry>();
   private readonly profileLru = new Map<string, ResolvedProfile>();
   private readonly demandKeys = new Map<string, string>();
@@ -561,8 +555,8 @@ export const PROFILE_WATCH_ENGINE = new InjectionToken<ProfileWatchEngine>(
   {
     providedIn: 'root',
     factory: () =>
-      isTauri()
-        ? new NativeProfileWatchEngine(inject(WebdbService))
+      injectPlatform().kind !== 'browser'
+        ? new NativeProfileWatchEngine(inject(ClientStorage))
         : new BrowserProfileWatchEngine(),
   },
 );

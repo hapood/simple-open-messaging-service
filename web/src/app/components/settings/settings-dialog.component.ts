@@ -1,3 +1,4 @@
+import { injectPlatform } from '../../services/platform-bridge';
 import { A11yModule } from '@angular/cdk/a11y';
 import { NgComponentOutlet } from '@angular/common';
 import {
@@ -119,6 +120,7 @@ export class SettingsDialogComponent implements DialogLifecycle, OnInit {
 
   /** The shared category registry (owned by this dialog). */
   readonly categories = buildSettingsCategories({
+    platform: injectPlatform(),
     theme: this.theme,
     language: this.language,
     bgSync: this.bgSync,

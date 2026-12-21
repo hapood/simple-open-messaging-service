@@ -1,5 +1,6 @@
-import { Injectable, signal } from '@angular/core';
-import { isAndroidNative } from './runtime';
+import { Injectable, inject, signal } from '@angular/core';
+import { UnsupportedCapabilityError } from './platform/unsupported-capability-error';
+import { PLATFORM } from './platform-bridge';
 
 export interface NativeSharedText {
   id: string;
@@ -14,19 +15,23 @@ export interface NativeShareDraft extends NativeSharedText {
  *  has safely taken ownership, which makes Angular boot and WebView recreation lossless. */
 @Injectable({ providedIn: 'root' })
 export class NativeShareService {
+  private readonly share = inject(PLATFORM).share;
   readonly pending = signal<NativeSharedText | null>(null);
   /** Recipient-owned draft for the next link-generation phase. The native payload remains unacknowledged
    *  until that workflow has safely sent or fallen back to text. */
   readonly draft = signal<NativeShareDraft | null>(null);
 
   constructor() {
-    if (!isAndroidNative()) return;
     window.__SOMS_SHARE_AVAILABLE__ = () => this.refresh();
-    this.refresh();
+    try {
+      this.refresh();
+    } catch (error) {
+      if (!(error instanceof UnsupportedCapabilityError)) throw error;
+    }
   }
 
   refresh(): void {
-    const raw = window.SomsShare?.getPending();
+    const raw = this.share.getPending();
     if (!raw) {
       this.pending.set(null);
       return;
@@ -42,7 +47,7 @@ export class NativeShareService {
   }
 
   acknowledge(id: string): boolean {
-    const accepted = window.SomsShare?.acknowledge(id) ?? false;
+    const accepted = this.share.acknowledge(id);
     if (accepted && this.pending()?.id === id) this.pending.set(null);
     if (accepted && this.draft()?.id === id) this.draft.set(null);
     return accepted;

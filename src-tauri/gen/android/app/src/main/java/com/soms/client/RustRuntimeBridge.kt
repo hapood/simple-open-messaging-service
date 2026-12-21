@@ -36,8 +36,7 @@ object RustRuntimeBridge {
     // The account cache uses Rust's bundled SQLite. Android's platform SQLite can be too old
     // to parse its schema, so background Kotlin components must never open that file directly.
     external fun notificationPresentationChanged(visible: Boolean, focused: Boolean)
-    external fun notificationDismissed(target: String, notificationId: String)
-    external fun validateNotificationOpening(opening: String): String?
+    external fun offerNotificationClick(opening: String): Boolean
     external fun getNotificationPreference(key: String): String?
     external fun setNotificationPreference(key: String, value: String)
     external fun queryCallPeer(userId: Int, threadId: Int, account: String, namespaceId: Int): String?
@@ -45,10 +44,6 @@ object RustRuntimeBridge {
     fun storeSessionToken(token: String?, sessionUuid: String, storage: Runnable) {
         require(sessionUuid.isNotBlank()) { "sessionUuid must not be blank" }
         persistSessionToken(token?.takeIf { it.isNotEmpty() }, sessionUuid, storage)
-    }
-
-    fun discardResidualToken(storage: Runnable) {
-        clearResidualToken(storage)
     }
 
     @Synchronized
@@ -72,12 +67,11 @@ object RustRuntimeBridge {
     external fun realtimePickOrigin(): String?
 
     private external fun persistSessionToken(token: String?, sessionUuid: String, storage: Runnable)
-    private external fun clearResidualToken(storage: Runnable)
 
-    fun synchronizeNotifications(userId: Int, threadFeedEndId: Int, allowAlert: Boolean, stateFeedEndId: Long = 0L): String? {
+    fun synchronizeNotifications(userId: Int, request: String, allowAlert: Boolean) {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Notification synchronization must run off the main thread" }
         checkNotNull(databasePath) { "Rust runtime is not initialized" }
-        return queryNotifications(userId, threadFeedEndId, allowAlert, stateFeedEndId)
+        queryNotifications(userId, request, allowAlert)
     }
 
     fun synchronizeStateFeed(userId: Int, stateFeedEndId: Long): JSONObject {
@@ -87,7 +81,7 @@ object RustRuntimeBridge {
     }
 
     private external fun syncStateFeed(userId: Int, target: Long): String
-    private external fun queryNotifications(userId: Int, threadFeedEndId: Int, allowAlert: Boolean, stateFeedEndId: Long): String?
+    private external fun queryNotifications(userId: Int, request: String, allowAlert: Boolean)
     external fun readFirebaseConfig(): String?
     private external fun getServerOrigins(): String
     private external fun initializeRuntime(

@@ -1,10 +1,11 @@
+import { PLATFORM } from './platform-bridge';
 import { TestBed } from '@angular/core/testing';
 import { HttpClient } from '@angular/common/http';
 import { NEVER, of, Subject, throwError } from 'rxjs';
 import { MediaTransferService, type UploadTaskEvent, reduceUploadTasks } from './media-transfer.service';
 import { ThreadSendOutbox } from './thread-send-outbox.service';
 import { BrowserSendFiles } from './browser-send-files.service';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { NativeUploadTransport } from './native-upload-transport.service';
 import { WebUploadTransport } from './web-upload-transport';
@@ -13,7 +14,7 @@ import { MsgService } from './message.service';
 const receipt = { threadId: 9, seq: 12, clientMessageId: 'cid' };
 const published = { code: 0, message: 'success', data: { status: 'PUBLISHED' as const, result: {}, message: receipt } };
 
-async function harness() {
+async function harness(native = false) {
   const messages = {
     sendMedia: vi.fn((_params: { clientMessageId: string }) => of({ code: 0, data: { status: 'STAGED', clientMessageId: _params.clientMessageId } })),
     sendCompletedUploadBatch: vi.fn(() => of({ code: 0, data: { sent: true, completed: 1, clientMessageId: 'cid', message: receipt } })),
@@ -26,9 +27,10 @@ async function harness() {
   vi.spyOn(WebUploadTransport.prototype, 'upload').mockImplementation(messages.uploadPart as never);
   const quota = vi.fn(() => of({ code: 0, data: { breaker: { maxFileBytes: 100 } } }));
   TestBed.configureTestingModule({ providers: [
+    { provide: PLATFORM, useValue: { kind: native ? 'desktop' : 'browser' } },
     { provide: MsgService, useValue: messages },
     { provide: HttpClient, useValue: { post: quota } },
-    { provide: WebdbService, useValue: {
+    { provide: ClientStorage, useValue: {
       enqueuePendingSend: vi.fn(async () => undefined),
       pendingSend: vi.fn(async (clientMessageId: string) => outbox.get(clientMessageId)?.task ?? null),
       removePendingSend: vi.fn(async () => undefined),
@@ -45,6 +47,19 @@ async function harness() {
 
 describe('service-owned Web upload execution', () => {
   afterEach(() => vi.restoreAllMocks());
+  it('does not cancel a server batch after session replacement during local stop', async () => {
+    const h = await harness();
+    h.service.start('cid', 4);
+    let finish!: () => void;
+    h.service.registerLocalStop('cid', () => new Promise<void>(resolve => { finish = resolve; }));
+    const cancellation = h.service.cancel('cid');
+    const rejected = expect(cancellation).rejects.toThrow();
+    TestBed.inject(SessionLifecycleService).invalidateSession();
+    finish();
+    await rejected;
+    expect(h.messages.cancelUploadBatch).not.toHaveBeenCalled();
+  });
+
   it('publishes an immediate thread snapshot followed by isolated deltas', async () => {
     const h = await harness();
     const events: UploadTaskEvent[] = [];
@@ -72,7 +87,7 @@ describe('service-owned Web upload execution', () => {
     const h = await harness();
     const events: UploadTaskEvent[] = [];
     const subscription = h.service.watchThread(9).subscribe(event => events.push(event));
-    const database = TestBed.inject(WebdbService);
+    const database = TestBed.inject(ClientStorage);
     let finish!: () => void;
     vi.mocked(database.removePendingSend).mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));
     const removal = h.outbox.remove('cid');
@@ -90,7 +105,7 @@ describe('service-owned Web upload execution', () => {
     const h = await harness();
     const events: UploadTaskEvent[] = [];
     const subscription = h.service.watchThread(9).subscribe(event => events.push(event));
-    vi.mocked(TestBed.inject(WebdbService).removePendingSend).mockRejectedValue(new Error('disk unavailable'));
+    vi.mocked(TestBed.inject(ClientStorage).removePendingSend).mockRejectedValue(new Error('disk unavailable'));
     await expect(h.outbox.remove('cid')).rejects.toThrow('disk unavailable');
     TestBed.tick();
     expect(events).toHaveLength(1);
@@ -131,7 +146,7 @@ describe('service-owned Web upload execution', () => {
     const h = await harness();
     const response = new Subject<typeof published>();
     h.messages.uploadPart.mockReturnValue(response);
-    const running = h.service.executeWeb(h.task);
+    const running = h.service.execute(h.task);
     const rejected = expect(running).rejects.toThrow();
     await vi.waitFor(() => expect(h.messages.uploadPart).toHaveBeenCalledOnce());
     TestBed.inject(SessionLifecycleService).invalidateSession();
@@ -151,7 +166,7 @@ describe('service-owned Web upload execution', () => {
     ] } };
     await h.outbox.enqueue(task);
     h.messages.uploadPart.mockReturnValueOnce(first).mockReturnValueOnce(second);
-    const running = h.service.executeWeb(task);
+    const running = h.service.execute(task);
     const rejected = expect(running).rejects.toThrow();
     await vi.waitFor(() => expect(h.messages.uploadPart).toHaveBeenCalledTimes(2));
     second.error(new Error('second part failed'));
@@ -165,7 +180,7 @@ describe('service-owned Web upload execution', () => {
     const h = await harness();
     const quota = new Subject<{ code: number; data: { breaker: { maxFileBytes: number } } }>();
     h.quota.mockReturnValue(quota);
-    const running = h.service.executeWeb(h.task);
+    const running = h.service.execute(h.task);
     const rejected = expect(running).rejects.toThrow();
     await h.service.cancel('cid');
     await rejected;
@@ -178,13 +193,13 @@ describe('service-owned Web upload execution', () => {
     const h = await harness();
     const response = new Subject<typeof published>();
     h.messages.uploadPart.mockReturnValueOnce(response);
-    const old = h.service.executeWeb(h.task);
+    const old = h.service.execute(h.task);
     const rejected = expect(old).rejects.toThrow();
     await vi.waitFor(() => expect(h.messages.uploadPart).toHaveBeenCalledOnce());
     TestBed.inject(SessionLifecycleService).invalidateSession();
     const replacement = { ...h.task, item: { ...h.task.item, file: h.files.retain(new File(['next'], 'next.txt'), 'part') } };
     await h.outbox.enqueue(replacement);
-    const current = h.service.executeWeb(replacement);
+    const current = h.service.execute(replacement);
     expect(current).not.toBe(old);
     await rejected;
     await current;
@@ -193,7 +208,7 @@ describe('service-owned Web upload execution', () => {
   });
 
   it('opens every native gallery resource before uploading and fails when one is unavailable', async () => {
-    const h = await harness();
+    const h = await harness(true);
     const prepare = vi.spyOn(NativeUploadTransport.prototype, 'prepare').mockRejectedValue(new Error('Attachment unavailable. Please cancel and upload again.'));
     const release = vi.spyOn(NativeUploadTransport.prototype, 'release').mockResolvedValue();
     const task = {
@@ -204,7 +219,7 @@ describe('service-owned Web upload execution', () => {
       ] },
     };
     await h.outbox.enqueue(task);
-    await expect(h.service.executeNative(task)).rejects.toThrow('Attachment unavailable');
+    await expect(h.service.execute(task)).rejects.toThrow('Attachment unavailable');
     expect(prepare).toHaveBeenCalledWith('gallery', [
       { partId: 'a', path: 'content://one', size: 1 },
       { partId: 'b', path: 'content://two', size: 2 },
@@ -215,13 +230,13 @@ describe('service-owned Web upload execution', () => {
   });
 
   it('executes persisted native references through the Channel transport without a File registry', async () => {
-    const h = await harness();
+    const h = await harness(true);
     vi.spyOn(NativeUploadTransport.prototype, 'prepare').mockResolvedValue();
     vi.spyOn(NativeUploadTransport.prototype, 'release').mockResolvedValue();
     const upload = vi.spyOn(NativeUploadTransport.prototype, 'upload').mockReturnValue(of(published));
     const task = { ...h.task, item: { ...h.task.item, file: { ...h.task.item.file, path: 'content://provider/document/42' } } };
     await h.outbox.enqueue(task);
-    await h.service.executeNative(task);
+    await h.service.execute(task);
     expect(upload).toHaveBeenCalledWith(task.item.file, { clientMessageId: 'cid', partId: 'part', position: 0, intent: 'FILE' }, expect.any(Function));
     expect(h.messages.uploadPart).not.toHaveBeenCalled();
     expect(h.outbox.get('cid')).toBeUndefined();
@@ -234,7 +249,7 @@ describe('service-owned Web upload execution', () => {
       progress?.(4, 4);
       return response;
     });
-    const running = h.service.executeWeb(h.task);
+    const running = h.service.execute(h.task);
     await vi.waitFor(() => expect(h.messages.uploadPart).toHaveBeenCalledOnce());
     expect(h.outbox.get('cid')?.execution).toMatchObject({ loaded: 4, phase: 'sending' });
     expect(h.messages.uploadPart.mock.calls[0][1]).toEqual({ clientMessageId: 'cid', partId: 'part', position: 0, intent: 'FILE' });
@@ -250,7 +265,7 @@ describe('service-owned Web upload execution', () => {
       progress?.(2, 4);
       return throwError(() => new Error('connection lost'));
     });
-    await expect(h.service.executeWeb(h.task)).rejects.toThrow('connection lost');
+    await expect(h.service.execute(h.task)).rejects.toThrow('connection lost');
     expect(h.outbox.get('cid')?.execution).toMatchObject({ phase: 'failed', loaded: 2, failure: { kind: 'transport', message: 'connection lost' } });
     expect(h.messages.cancelUploadBatch).not.toHaveBeenCalled();
   });
@@ -260,7 +275,7 @@ describe('service-owned Web upload execution', () => {
     const missing = { ...h.task.item.file, path: 'missing', partId: 'second', intent: 'IMAGE' as const };
     const task = { ...h.task, item: { type: 'GALLERY' as const, files: [{ ...h.task.item.file, intent: 'IMAGE' as const }, missing] } };
     await h.outbox.enqueue(task);
-    await expect(h.service.executeWeb(task)).rejects.toThrow();
+    await expect(h.service.execute(task)).rejects.toThrow();
     expect(h.quota).not.toHaveBeenCalled();
     expect(h.messages.sendMedia).toHaveBeenCalledOnce();
     expect(h.outbox.get('cid')?.execution).toMatchObject({ failure: { kind: 'attachment-unavailable' } });
@@ -269,7 +284,7 @@ describe('service-owned Web upload execution', () => {
   it('rejects excessive size before uploading', async () => {
     const h = await harness();
     h.quota.mockReturnValue(of({ code: 0, data: { breaker: { maxFileBytes: 3 } } }));
-    await expect(h.service.executeWeb(h.task)).rejects.toThrow();
+    await expect(h.service.execute(h.task)).rejects.toThrow();
     expect(h.messages.sendMedia).toHaveBeenCalledOnce();
     expect(h.outbox.get('cid')?.execution).toMatchObject({ failure: { kind: 'size-limit', limit: 3 } });
   });
@@ -279,7 +294,7 @@ describe('service-owned Web upload execution', () => {
     const confirm = vi.spyOn(h.outbox, 'confirmPublished');
     h.files.release(h.task.item.file.path);
     h.messages.sendMedia.mockReturnValue(of({ code: 0, data: { status: 'PUBLISHED', clientMessageId: 'cid', message: receipt } }) as never);
-    await h.service.executeWeb(h.task);
+    await h.service.execute(h.task);
     expect(confirm).toHaveBeenCalledWith(receipt);
     expect(h.quota).not.toHaveBeenCalled();
     expect(h.messages.uploadPart).not.toHaveBeenCalled();
@@ -289,7 +304,7 @@ describe('service-owned Web upload execution', () => {
     const h = await harness();
     const response = new Subject<typeof published>();
     h.messages.uploadPart.mockReturnValue(response);
-    const running = h.service.executeWeb(h.task);
+    const running = h.service.execute(h.task);
     await vi.waitFor(() => expect(h.messages.uploadPart).toHaveBeenCalledOnce());
     const completed = vi.fn();
     h.service.cancelled('cid').subscribe({ complete: completed });
@@ -302,7 +317,7 @@ describe('service-owned Web upload execution', () => {
     const h = await harness();
     let finish!: () => void;
     vi.spyOn(h.outbox, 'confirmPublished').mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));
-    const running = h.service.executeWeb(h.task);
+    const running = h.service.execute(h.task);
     await vi.waitFor(() => expect(h.outbox.confirmPublished).toHaveBeenCalledOnce());
     h.service.start('cid', 4);
     const completed = vi.fn();
@@ -317,7 +332,7 @@ describe('service-owned Web upload execution', () => {
     const h = await harness();
     const confirm = vi.spyOn(h.outbox, 'confirmPublished');
     h.messages.uploadPart.mockReturnValue(of({ code: 0, data: { status: 'PREPARED', result: {} } }) as never);
-    await expect(h.service.executeWeb(h.task)).rejects.toThrow('without message publication');
+    await expect(h.service.execute(h.task)).rejects.toThrow('without message publication');
     expect(confirm).not.toHaveBeenCalled();
     expect(h.outbox.get('cid')?.execution.phase).toBe('failed');
   });
@@ -332,7 +347,7 @@ describe('service-owned Web upload execution', () => {
     ] } };
     await h.outbox.enqueue(task);
     h.messages.uploadPart.mockReturnValueOnce(of({ code: 0, data: { status: 'PREPARED', result: {} } }) as never).mockReturnValueOnce(second);
-    const running = h.service.executeWeb(task);
+    const running = h.service.execute(task);
     await vi.waitFor(() => expect(h.messages.uploadPart).toHaveBeenCalledTimes(2));
     expect(confirm).not.toHaveBeenCalled();
     second.next(published);
@@ -353,8 +368,8 @@ describe('service-owned Web upload execution', () => {
     const result = new Subject<typeof published>();
     h.messages.uploadPart.mockReturnValue(result);
     const subscription = h.service.watchThread(9).subscribe();
-    const running = h.service.executeWeb(h.task);
-    expect(h.service.executeWeb(h.task)).toBe(running);
+    const running = h.service.execute(h.task);
+    expect(h.service.execute(h.task)).toBe(running);
     subscription.unsubscribe();
     await vi.waitFor(() => expect(h.messages.uploadPart).toHaveBeenCalledOnce());
     expect(h.service.isUploading('cid')).toBe(true);

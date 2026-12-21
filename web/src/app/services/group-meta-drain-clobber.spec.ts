@@ -3,24 +3,22 @@ import { SessionLifecycleService } from './session-lifecycle.service';
 import { prepareTestSessionCache } from './session/session-cache.test-helper';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { threadFeedSnapshot } from './thread-feed.test-helper';
-import {
-  STATE_FEED_WORKER_FACTORY,
-  WebdbService,
-  provideWebdbService,
-} from './webdb.service';
+import { STATE_FEED_WORKER_FACTORY } from './platform/browser-storage-worker.provider';
+import { ClientStorage } from './client-storage';
+import { provideClientStorage } from './client-storage.provider';
 
 describe('group-meta drain vs renderer local patches', () => {
-  let webdb: WebdbService;
+  let webdb: ClientStorage;
 
   beforeEach(async () => {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
-        provideWebdbService(),
+        provideClientStorage(),
         { provide: STATE_FEED_WORKER_FACTORY, useValue: () => null },
       ],
     });
-    webdb = TestBed.inject(WebdbService);
+    webdb = TestBed.inject(ClientStorage);
     const session = await prepareTestSessionCache();
     TestBed.inject(SessionLifecycleService).bindSession(session.id);
     webdb.bindSessionCache(session);

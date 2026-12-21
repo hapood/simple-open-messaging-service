@@ -1,6 +1,7 @@
 import { AppComponent } from './app.component';
 import { NavigationEnd } from '@angular/router';
 import { Subject } from 'rxjs';
+import type { PlatformLaunch } from './services/platform-bridge';
 
 describe('AppComponent context menu', () => {
   function contextMenu(target: Element): MouseEvent {
@@ -48,7 +49,10 @@ describe('web startup route handoff', () => {
 
   function setup(url: string, navigated = true) {
     const events = new Subject<unknown>();
+    const report = vi.fn<PlatformLaunch['report']>().mockResolvedValue();
+    const launch: PlatformLaunch = { report };
     const context = {
+      platform: { launch },
       router: { url, navigated, events },
       auth: { isLoggedIn: () => false },
       config: { ensureLoaded: vi.fn().mockResolvedValue(undefined) },
@@ -63,10 +67,7 @@ describe('web startup route handoff', () => {
         markLaunchReady: vi.fn(),
       },
     };
-    window.__TAURI_INTERNALS__ = {};
     const finish = context.notificationPermission.markLaunchReady;
-    const invoke = vi.fn().mockResolvedValue(undefined);
-    window.__TAURI__ = { core: { invoke } };
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
       queueMicrotask(() => callback(0));
       return 1;
@@ -77,7 +78,7 @@ describe('web startup route handoff', () => {
           finishWebStartupWhenReady: () => Promise<void>;
         }
       ).finishWebStartupWhenReady.call(context);
-    return { context, events, finish, invoke, run };
+    return { context, events, finish, report, run };
   }
 
   it('keeps the web gate until the async initial route completes', async () => {
@@ -93,14 +94,12 @@ describe('web startup route handoff', () => {
   });
 
   it('first-run setup never waits for a remote login config', async () => {
-    const { context, finish, invoke, run } = setup('/config');
+    const { context, finish, report, run } = setup('/config');
     await run();
     expect(context.config.ensureLoaded).not.toHaveBeenCalled();
     expect(context.startup.setLaunchMode).toHaveBeenLastCalledWith('ready');
     expect(finish).toHaveBeenCalledOnce();
-    expect(invoke).toHaveBeenCalledExactlyOnceWith('launch_update', {
-      update: { kind: 'ready' },
-    });
+    expect(report).toHaveBeenCalledExactlyOnceWith({ kind: 'ready' });
   });
 
   it('does not publish readiness after startup has failed', async () => {

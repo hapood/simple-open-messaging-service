@@ -63,11 +63,6 @@ pub(crate) fn secure_clear_token_internal() -> Result<(), String> {
     crate::credential_storage::clear(delete_credential)
 }
 
-#[tauri::command]
-pub(crate) fn secure_clear_residual_token() -> Result<(), String> {
-    crate::credential_storage::clear(delete_credential)
-}
-
 fn delete_credential() -> Result<(), String> {
     match session_entry()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),

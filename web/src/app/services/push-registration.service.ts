@@ -2,8 +2,8 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpContext } from '@angular/common/http';
 import { firstValueFrom, timeout } from 'rxjs';
 import { apiPrefix } from './constants';
-import { apiOrigin } from './runtime';
-import { AppStateStorage } from './preference-storage';
+import { PLATFORM } from './platform-bridge';
+import { APP_STATE_STORAGE } from './app-state-storage.provider';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { SUPPRESS_HTTP_ERROR_TOAST } from '../request-context';
 
@@ -36,8 +36,9 @@ function checkpointKey(origin: string, prefix: string): string {
  * and platform token changes trigger work; there is no periodic synchronization. */
 @Injectable({ providedIn: 'root' })
 export class PushRegistrationService {
+  private readonly platform = inject(PLATFORM);
   private readonly http = inject(HttpClient);
-  private readonly appState = new AppStateStorage();
+  private readonly appState = inject(APP_STATE_STORAGE);
   private readonly lifecycle = inject(SessionLifecycleService);
   private adapter?: PushRegistrationAdapter;
   private sessionId = 0;
@@ -54,7 +55,7 @@ export class PushRegistrationService {
       this.dirty = false;
       this.failures = 0;
       clearTimeout(this.retry);
-      const key = checkpointKey(apiOrigin(), apiPrefix());
+      const key = checkpointKey(this.platform.origin.apiOrigin(), apiPrefix());
       const clear = () => this.appState.remove(key);
       if (typeof navigator !== 'undefined' && navigator.locks)
         void navigator.locks.request('soms-push-registration', clear);
@@ -124,12 +125,14 @@ export class PushRegistrationService {
         const sessionId = this.sessionId;
         const rev = this.requestedRev;
         const prefix = apiPrefix();
-        const origin = apiOrigin();
+        const capability = this.platform.origin;
+        const origin = capability.apiOrigin();
         const current = () =>
           this.lifecycle.isCurrent(scope) &&
           this.sessionId === sessionId &&
           this.requestedRev === rev &&
-          apiOrigin() === origin;
+          this.platform.origin === capability &&
+          capability.apiOrigin() === origin;
         const reconcile = async () => {
           if (!current() || !this.adapter) return;
           const key = checkpointKey(origin, prefix);

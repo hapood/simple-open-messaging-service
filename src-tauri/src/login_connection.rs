@@ -53,12 +53,12 @@ pub(crate) struct LoginConnection {
     database: Mutex<Option<Connection>>,
     cache_available: AtomicBool,
     credential: Mutex<Option<String>>,
-    /// Serializes notification batches while the first post-fetch reconstruction is pending.
-    /// None means ordinary delivery; Some retains the original candidates across retries.
-    pub(crate) notification_reconstruction: tokio::sync::Mutex<Option<Vec<(crate::native_db::notifications::NotificationTarget, String)>>>,
+    /// Serialize batch projection and receipts without online/offline admission state.
+    pub(crate) notification_batch_lane: tokio::sync::Mutex<()>,
+    /// Successful alert timing only; never stores card identities or handles.
+    pub(crate) notification_last_alert: Mutex<Option<std::time::Instant>>,
     pub(crate) notification_delivery_lane: tokio::sync::Mutex<()>,
     pub(crate) notification_requests: Mutex<Option<crate::native_db::notifications::requests::RequestBaseline>>,
-    pub(crate) notification_delivery: Mutex<crate::native_db::notifications::delivery::DeliveryState>,
 
 }
 
@@ -83,10 +83,10 @@ impl LoginConnection {
             database: Mutex::new(database),
             cache_available,
             credential: Mutex::new(None),
-            notification_reconstruction: tokio::sync::Mutex::new(None),
+            notification_batch_lane: tokio::sync::Mutex::new(()),
+            notification_last_alert: Mutex::new(None),
             notification_delivery_lane: tokio::sync::Mutex::new(()),
             notification_requests: Mutex::new(Default::default()),
-            notification_delivery: Mutex::new(Default::default()),
 
         })
     }

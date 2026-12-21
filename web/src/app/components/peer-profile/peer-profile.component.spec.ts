@@ -24,7 +24,7 @@ import { NavStateMachineService } from '../../services/nav-state.service';
 import { PanelDialogController } from '../../services/panel-dialog.service';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import { UserService } from '../../services/user.service';
-import type { ProfileNamespaceBinding } from '../../services/webdb-storage';
+import type { ProfileNamespaceBinding } from '../../services/client-storage.types';
 import { PeerProfileComponent } from './peer-profile.component';
 
 import { BehaviorSubject, of } from 'rxjs';

@@ -4,11 +4,8 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideTransloco } from '@jsverse/transloco';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
-import {
-  IDLE_CALL,
-  CallAdapterService,
-  CallSnapshot,
-} from '../../services/call-adapter';
+import { CallAdapterService } from '../../services/call-adapter.service';
+import { IDLE_CALL, type CallSnapshot } from '../../services/call-adapter';
 import { CallEventService } from '../../services/call-event.service';
 import { CallRingtoneService } from '../../services/call-ringtone.service';
 import { CallPresentationService } from '../../services/call-presentation.service';
@@ -22,7 +19,8 @@ import {
 } from '../../services/profile-store.service';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import { UserService } from '../../services/user.service';
-import { WebdbService, WebdbStorage } from '../../services/webdb.service';
+import { ClientStorage } from '../../services/client-storage';
+import { BrowserClientStorage } from '../../services/browser-client-storage';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { ConversationListService } from '../../services/conversation-list.service';
 import type {
@@ -101,12 +99,12 @@ describe('CallScreenComponent', () => {
         { provide: CallRingtoneService, useValue: ringtone },
         { provide: CallPresentationService, useValue: presentation },
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useFactory: () =>
-            new WebdbStorage(
+            new BrowserClientStorage(
               () => null,
               new SessionLifecycleService(),
-            ) as WebdbService,
+            ) as ClientStorage,
         },
         {
           provide: UserService,

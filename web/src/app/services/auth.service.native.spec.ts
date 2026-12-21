@@ -1,4 +1,5 @@
 import { provideHttpClient, withXhr } from '@angular/common/http';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import {
   HttpTestingController,
   provideHttpClientTesting,
@@ -27,7 +28,8 @@ import { ThreadSendOutbox } from './thread-send-outbox.service';
 
 import { BROWSER_SESSION } from './browser-session.service';
 import { PushService } from './push.service';
-import { ServerConfigDialogService } from './server-config-dialog.service';
+import { ServerConfigurationWorkService } from './server-configuration-work.service';
+import { LogoutDecisionService } from './logout-decision.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { SessionStartupService } from './session-startup.service';
 import { DatabaseRestorationError } from './session/database-restoration-error';
@@ -64,24 +66,6 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
   let invokeSpy: Mock;
   // Spy on the toast so the keep-only keyring-write-failure test can assert the warn was surfaced.
   let toastWarn: Mock;
-
-  /** Permissive cast target for installing the Tauri/SomsFcm surfaces the runtime layer reads live. */
-  type MockWindow = {
-    __TAURI_INTERNALS__?: unknown;
-    __TAURI__?: {
-      core: {
-        invoke: Mock;
-      };
-    };
-    SomsFcm?: {
-      setSessionToken: Mock;
-      discardResidualToken: Mock;
-      getSessionToken: Mock;
-      getLoginSessionId: Mock;
-      pickActiveOrigin: Mock;
-      clearMessageNotifications: Mock;
-    };
-  };
 
   /** Model the registered IPC commands explicitly; unknown commands must not silently succeed. */
   function makeInvokeSpy(
@@ -183,23 +167,21 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
     } = {},
   ): void {
     invokeSpy = makeInvokeSpy(opts);
-    const w = window as unknown as MockWindow;
-    w.__TAURI_INTERNALS__ = {};
-    w.__TAURI__ = { core: { invoke: invokeSpy } };
+    window.__TAURI_INTERNALS__ = {};
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke: invokeSpy } });
   }
 
   /** Install the Android globals + UA so isAndroidNative()=true and the SomsFcm bridge is reachable. Also
    *  installs `__TAURI__.core.invoke` (Android now reaches `set_session_token` / `clear_session_token`). */
   function androidGlobals(storedToken: string | null): {
     set: Mock;
-    discard: Mock;
     get: Mock;
     pick: Mock;
     clear: Mock;
+    getLoginSessionId: Mock<() => string | null>;
   } {
     invokeSpy = makeInvokeSpy({ keyringToken: storedToken });
     const set = vi.fn().mockName('setSessionToken');
-    const discard = vi.fn().mockName('discardResidualToken');
     const clear = vi.fn().mockName('clearMessageNotifications');
     const get = vi
       .fn()
@@ -213,31 +195,38 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       value: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36',
       configurable: true,
     });
-    const w = window as unknown as MockWindow;
-    w.__TAURI_INTERNALS__ = {}; // isTauri() true; isAndroidNative() = isTauri() && UA has "Android"
-    w.__TAURI__ = { core: { invoke: invokeSpy } };
-    w.SomsFcm = {
+    window.__TAURI_INTERNALS__ = {}; // isTauri() true; isAndroidNative() = isTauri() && UA has "Android"
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke: invokeSpy } });
+    const getLoginSessionId = vi.fn<() => string | null>().mockReturnValue(
+      storedToken ? '22222222-3333-4444-8555-666666666666' : null,
+    );
+    const bridge = {
       setSessionToken: set,
-      discardResidualToken: discard,
       getSessionToken: get,
-      getLoginSessionId: vi
-        .fn()
-        .mockReturnValue(
-          storedToken ? '22222222-3333-4444-8555-666666666666' : null,
-        ),
+      getLoginSessionId,
       pickActiveOrigin: pick,
       clearMessageNotifications: clear,
-    };
-    return { set, discard, get, pick, clear };
+    } satisfies Pick<
+      NonNullable<Window['SomsFcm']>,
+      | 'setSessionToken'
+      | 'getSessionToken'
+      | 'getLoginSessionId'
+      | 'pickActiveOrigin'
+      | 'clearMessageNotifications'
+    >;
+    Object.defineProperty(window, 'SomsFcm', {
+      configurable: true,
+      value: bridge,
+    });
+    return { set, get, pick, clear, getLoginSessionId };
   }
 
   /** Restore the process-wide globals/UA so the browser-path spec keeps seeing isTauri()=false. The test
    *  browser env has none of these surfaces natively, so each is removed unconditionally. */
   function restoreGlobals(): void {
-    const w = window as unknown as MockWindow;
-    delete w.__TAURI_INTERNALS__;
-    delete w.__TAURI__;
-    delete w.SomsFcm;
+    delete window.__TAURI_INTERNALS__;
+    delete window.__TAURI__;
+    delete window.SomsFcm;
     Object.defineProperty(navigator, 'userAgent', {
       value: originalUserAgent,
       configurable: true,
@@ -263,6 +252,14 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
         provideHttpClientTesting(),
         AuthService,
         { provide: RESTART_APP_DOCUMENT, useValue: vi.fn() },
+        {
+          provide: LogoutDecisionService,
+          useValue: {
+            decide: vi.fn<LogoutDecisionService['decide']>(async () => {
+              throw new Error('Unexpected logout decision');
+            }),
+          } satisfies LogoutDecisionService,
+        },
         {
           provide: ThreadSendOutbox,
           useValue: { clear: vi.fn().mockResolvedValue(undefined) },
@@ -367,7 +364,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
 
   it('does not start native authentication while server setup is visible', async () => {
     desktopGlobals();
-    TestBed.inject(ServerConfigDialogService).open();
+    TestBed.inject(ServerConfigurationWorkService).begin();
     const result = await firstValueFrom(
       svc.login({ account: 'old', password: 'pw' }),
       { defaultValue: null },
@@ -385,7 +382,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
     );
     const request = await loginRequest();
     const work = TestBed.inject(SessionLifecycleService).capture();
-    TestBed.inject(ServerConfigDialogService).open();
+    TestBed.inject(ServerConfigurationWorkService).begin();
     expect(await result).toBeNull();
     expect(request.cancelled).toBe(true);
     expect(work.signal.aborted).toBe(true);
@@ -586,6 +583,59 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
         nextId,
       );
       expect(svc.loggedIn()).toBe(true);
+    });
+  });
+
+  describe('unowned native termination', () => {
+    it.each(['desktop', 'android'] as const)(
+      '%s refuses cleanup and restart after a null restoration snapshot',
+      async (host) => {
+        const android =
+          host === 'android' ? androidGlobals('residual-token') : null;
+        if (!android) desktopGlobals({ keyringToken: 'residual-token' });
+        const invoke = invokeSpy.getMockImplementation();
+        if (!invoke) throw new Error('native invoke mock is not installed');
+        invokeSpy.mockImplementation(
+          (command: string, args?: Record<string, unknown>) =>
+            command === 'login_session_for_token'
+              ? Promise.resolve(null)
+              : invoke(command, args),
+        );
+        await svc.restoreSession();
+        invokeSpy.mockClear();
+
+        const first = svc.clearToken();
+        expect(TestBed.inject(AppDataLifetime).signal.aborted).toBe(true);
+        expect(svc.clearToken()).toBe(first);
+        await expect(first).rejects.toThrow('Native session termination requires an owned login UUID');
+        await expect(svc.clearToken()).rejects.toThrow('Native session termination requires an owned login UUID');
+        expect(TestBed.inject(UserService).releaseSession).not.toHaveBeenCalled();
+        expect(TestBed.inject(RESTART_APP_DOCUMENT)).not.toHaveBeenCalled();
+        expect(invokeSpy).not.toHaveBeenCalled();
+        if (android) {
+          expect(window.SomsFcm).not.toHaveProperty('discardResidualToken');
+          expect(android.set).not.toHaveBeenCalled();
+          expect(android.clear).not.toHaveBeenCalled();
+        }
+        await expect(
+          firstValueFrom(svc.login({ account: 'next', password: 'pw' })),
+        ).rejects.toBeInstanceOf(SessionSupersededError);
+      },
+    );
+
+    it('preserves renderer release failure during owned termination', async () => {
+      desktopGlobals();
+      await passwordLogin('old-token');
+      invokeSpy.mockClear();
+      const error = new Error('renderer release failed');
+      vi.mocked(TestBed.inject(UserService).releaseSession).mockRejectedValueOnce(
+        error,
+      );
+      await expect(svc.clearToken()).rejects.toBe(error);
+      await expect(svc.clearToken()).rejects.toBe(error);
+      expect(invokeSpy).toHaveBeenCalledWith('clear_session_token', expect.objectContaining({ sessionUuid: expect.any(String) }));
+      expect(TestBed.inject(RESTART_APP_DOCUMENT)).not.toHaveBeenCalled();
+      expect(TestBed.inject(AppDataLifetime).signal.aborted).toBe(true);
     });
   });
 
@@ -1102,7 +1152,9 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
         'st-android',
         '11111111-2222-4d9e-af01-234567890abc',
       );
-      expect(clear).toHaveBeenCalledExactlyOnceWith();
+      // Native login preparation owns notification cleanup, never the renderer.
+      expect(clear).not.toHaveBeenCalled();
+      expect(invokeSpy).toHaveBeenCalledWith('native_db_begin_login', undefined);
       // Android now ALSO reaches set_session_token (ProxyState.token) — api_request runs on Android too.
       expect(invokeSpy).toHaveBeenCalledWith('set_session_token', {
         account: { userId: 1, account: 'alice', namespaceId: 0 },
@@ -1112,7 +1164,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
     });
 
     it('retains secure credentials when native revocation awaits an explicit decision', async () => {
-      const { set, discard } = androidGlobals('st-revoking');
+      const { set } = androidGlobals('st-revoking');
       invokeSpy.mockImplementation((cmd: string) =>
         cmd === 'login_session_for_token'
           ? Promise.reject(
@@ -1125,7 +1177,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       await expect(svc.restoreSession()).rejects.toThrow(
         'native session revocation requires an explicit decision',
       );
-      expect(discard).not.toHaveBeenCalled();
+      expect(window.SomsFcm).not.toHaveProperty('discardResidualToken');
       expect(set).not.toHaveBeenCalled();
       expect(svc.loggedIn()).toBe(false);
       expect(
@@ -1140,15 +1192,15 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       ).toBe(false);
     });
 
-    it('a residual credential whose login was ended locally is discarded, never restored', async () => {
-      const { set, discard } = androidGlobals('st-dead');
+    it('a residual credential whose login was ended locally is neither restored nor cleared by the renderer', async () => {
+      const { set } = androidGlobals('st-dead');
       invokeSpy.mockImplementation((cmd: string) =>
         cmd === 'login_session_for_token'
           ? Promise.resolve(null)
           : Promise.resolve(undefined),
       );
       await svc.restoreSession();
-      expect(discard).not.toHaveBeenCalled();
+      expect(window.SomsFcm).not.toHaveProperty('discardResidualToken');
       expect(
         invokeSpy.mock.calls.some(
           ([command]) => command === 'native_reset_frontend_storage',
@@ -1177,12 +1229,11 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       expect(svc.isLoggedIn()).toBe(true);
     });
 
-    it('discards a residual Android token without its secure UUID instead of admitting it', async () => {
-      const { discard } = androidGlobals('token-without-uuid');
-      const bridge = (window as unknown as MockWindow).SomsFcm!;
-      bridge.getLoginSessionId.mockReturnValue(null);
+    it('does not admit or clear an unowned Android token without its secure UUID', async () => {
+      const { getLoginSessionId } = androidGlobals('token-without-uuid');
+      getLoginSessionId.mockReturnValue(null);
       await svc.restoreSession();
-      expect(discard).not.toHaveBeenCalled();
+      expect(window.SomsFcm).not.toHaveProperty('discardResidualToken');
       expect(
         invokeSpy.mock.calls.some(
           ([command]) => command === 'native_reset_frontend_storage',
@@ -1210,11 +1261,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       // The existing startup service catches rejection and retains the splash screen.
       // Do not expose login: starting authentication could delete the retained login cache.
       androidGlobals('st'); // sets UA Android + __TAURI_INTERNALS__
-      delete (
-        window as unknown as {
-          SomsFcm?: unknown;
-        }
-      ).SomsFcm; // bridge missing
+      delete window.SomsFcm; // bridge missing
       await expect(svc.restoreSession()).rejects.toThrow();
       expect(svc.loggedIn()).toBe(false);
     });

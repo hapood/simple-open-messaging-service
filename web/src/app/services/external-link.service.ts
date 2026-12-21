@@ -2,7 +2,7 @@ import { Injectable } from '@angular/core';
 import type { DialogService } from './dialog.service';
 import { PopupType } from './dialog-contracts';
 import { AppIconType } from '../components/icon/model';
-import { openExternalUrl } from './runtime';
+import { injectPlatform } from './platform-bridge';
 
 /** Navigation policy is separate from the wire format: arbitrary URI schemes can be shown in messages. */
 export function externalLinkPolicy(url: string): 'open' | 'confirm' | 'block' {
@@ -28,11 +28,12 @@ export function externalLinkPolicy(url: string): 'open' | 'confirm' | 'block' {
 
 @Injectable({ providedIn: 'root' })
 export class ExternalLinkService {
+  private readonly platform = injectPlatform();
   async open(url: string, dialogs: DialogService): Promise<void> {
     const policy = externalLinkPolicy(url);
     if (policy === 'block') return;
     if (policy === 'open') {
-      await openExternalUrl(url);
+      await this.platform.openExternalUrl(url);
       return;
     }
     // The caller supplies its page/Chatbox owner; no root injector lookup and no
@@ -48,7 +49,7 @@ export class ExternalLinkService {
       },
       (result) => {
         if (result?.action === 'confirm')
-          void openExternalUrl(url).catch((error) =>
+          void this.platform.openExternalUrl(url).catch((error) =>
             console.error('[external-link] Failed to open URL', error),
           );
       },

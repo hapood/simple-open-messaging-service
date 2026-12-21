@@ -10,7 +10,7 @@ import {
   guestGuard,
   registrationOpenGuard,
 } from './auth.guard';
-import { isTauri } from './services/runtime';
+import { injectPlatform } from './services/platform-bridge';
 
 export const routes: Routes = [
   // TODO: Replace this transitional Router table with application-owned URL
@@ -69,7 +69,7 @@ export const routes: Routes = [
       import('./pages/server-config-page/server-config-route.component').then(
         (m) => m.ServerConfigRouteComponent,
       ),
-    canMatch: [() => isTauri()],
+    canMatch: [() => injectPlatform().kind !== 'browser'],
   },
   {
     path: 'effects',

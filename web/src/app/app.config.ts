@@ -40,11 +40,12 @@ import { httpTraceInterceptor } from './http-trace.interceptor';
 import { CspSafeIcuTranspiler } from './i18n/csp-safe-icu.transpiler';
 import { InlineTranslocoLoader } from './i18n/transloco.loader';
 import { provideDialogComponents } from './services/dialog-component-registry';
-import { isTauri } from './services/runtime';
+import { provideSessionUi } from './services/session-ui.provider';
+import { bootstrapPlatform } from './services/platform/platform.factory';
 import { ServiceWorkerLifecycleService } from './services/service-worker-lifecycle.service';
 import { SessionStartupService } from './services/session-startup.service';
 import { SseLifecycleService } from './services/sse-lifecycle.service';
-import { provideWebdbService } from './services/webdb.service';
+import { provideClientStorage } from './services/client-storage.provider';
 import { TauriHttpBackend } from './tauri-http.backend';
 
 /**
@@ -71,7 +72,8 @@ function readCspNonce(): string | null {
 export const appConfig: ApplicationConfig = {
   providers: [
     provideDialogComponents(),
-    provideWebdbService(),
+    provideSessionUi(),
+    provideClientStorage(),
     { provide: CSP_NONCE, useValue: readCspNonce() },
     // Native restoration remains awaited. Browser restoration mounts the shared
     // indicator immediately while keeping initial navigation closed until admission settles.
@@ -192,7 +194,7 @@ export const appConfig: ApplicationConfig = {
     // local non-HTTP origin (no network to cache, no deploy hash rotation) and would otherwise
     // intercept /api + /uploads navigation. See services/runtime.ts.
     provideServiceWorker('ngsw-worker.js', {
-      enabled: !isDevMode() && !isTauri(),
+      enabled: !isDevMode() && bootstrapPlatform().kind === 'browser',
       registrationStrategy: 'registerImmediately',
     }),
   ],

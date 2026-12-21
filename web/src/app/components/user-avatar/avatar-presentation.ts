@@ -2,10 +2,7 @@ import { computed, inject, type Signal } from '@angular/core';
 import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { map, switchMap } from 'rxjs';
 import type { AvatarSource } from './avatar-source';
-import {
-  AvatarPresentationService,
-  initialAvatarView,
-} from './avatar-presentation.service';
+import { AvatarPresentationService } from './avatar-presentation.service';
 
 /** Input changes replace stale presentation synchronously; Angular owns teardown.
  * CSS visibility never ends the avatar's subscription. */
@@ -25,6 +22,6 @@ export function avatarPresentation(source: Signal<AvatarSource>) {
     const result = resolved();
     return result?.source === selected
       ? result.view
-      : initialAvatarView(selected);
+      : presentations.initialView(selected);
   });
 }

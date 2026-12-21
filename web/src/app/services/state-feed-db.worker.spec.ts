@@ -1,3 +1,11 @@
+import { TestBed } from '@angular/core/testing';
+import { BrowserFeedCompletions } from './browser-feed-completions.service';
+import { ClientStorage } from './client-storage';
+import { SessionLifecycleService } from './session-lifecycle.service';
+import { AppDataLifetime } from './app-data-lifetime.service';
+import { ConversationFeedCompletions } from './conversation/feed-completions.service';
+import { createSessionCacheDescriptor } from './session/session-identity';
+import { SOMS_NOTIF_MSG, type SwNotifMessage } from './sw-notif-protocol';
 import {
   afterAll,
   beforeAll,
@@ -8,8 +16,11 @@ import {
   vi,
 } from 'vitest';
 import { createGroupConversation } from './model';
-import { WebdbStorage } from './webdb-storage';
-import { PreferenceStorage } from './preference-storage';
+import { BrowserClientStorage } from './browser-client-storage';
+import { BrowserPreferenceStorage } from './preference-storage';
+import type { Request } from './state-feed-db.worker';
+import { syncPushThreads } from './push-thread-sync';
+import { threadNotificationCopy } from './thread-notification-copy';
 
 function page(scannedThrough: string, hasMore: boolean) {
   return {
@@ -25,7 +36,7 @@ function page(scannedThrough: string, hasMore: boolean) {
 }
 
 describe('database worker Group Meta completion', () => {
-  let receive: (event: MessageEvent) => void;
+  let receive: (event: MessageEvent<Request>) => void;
   const post = vi.fn();
   const fetch = vi.fn();
   let apply: ReturnType<typeof vi.spyOn>;
@@ -53,15 +64,15 @@ describe('database worker Group Meta completion', () => {
       publisherNamespaceId: 7,
       profileRev: 1,
     });
-    vi.spyOn(PreferenceStorage.prototype, 'get').mockResolvedValue(undefined);
-    vi.spyOn(WebdbStorage.prototype, 'openForUser').mockResolvedValue(null);
-    vi.spyOn(WebdbStorage.prototype, 'close').mockResolvedValue(undefined);
-    vi.spyOn(WebdbStorage.prototype, 'getThreads').mockImplementation(
+    vi.spyOn(BrowserPreferenceStorage.prototype, 'get').mockResolvedValue(undefined);
+    vi.spyOn(BrowserClientStorage.prototype, 'openForUser').mockResolvedValue(null);
+    vi.spyOn(BrowserClientStorage.prototype, 'close').mockResolvedValue(undefined);
+    vi.spyOn(BrowserClientStorage.prototype, 'getThreads').mockImplementation(
       async () => [structuredClone(thread)],
     );
-    vi.spyOn(WebdbStorage.prototype, 'getThreadStates').mockResolvedValue([]);
+    vi.spyOn(BrowserClientStorage.prototype, 'getThreadStates').mockResolvedValue([]);
     vi.spyOn(
-      WebdbStorage.prototype,
+      BrowserClientStorage.prototype,
       'getThreadResourceHeads',
     ).mockResolvedValue([
       {
@@ -71,20 +82,20 @@ describe('database worker Group Meta completion', () => {
       },
     ]);
     vi.spyOn(
-      WebdbStorage.prototype,
+      BrowserClientStorage.prototype,
       'getPendingThreadResourceWork',
     ).mockImplementation(async () => ({
       tombThreadIds: [],
       metaThreadIds: pendingMeta,
     }));
     vi.spyOn(
-      WebdbStorage.prototype,
+      BrowserClientStorage.prototype,
       'beginGroupMetaRecovery',
     ).mockImplementation(async (_id, through) => {
       thread.meta.groupMetaFeedId = '0';
       thread.meta.recoveryThrough = through;
     });
-    vi.spyOn(WebdbStorage.prototype, 'readAccountState').mockResolvedValue({
+    vi.spyOn(BrowserClientStorage.prototype, 'readAccountState').mockResolvedValue({
       selfProfile: null,
       selfIdentity: null,
       composerDrafts: [],
@@ -97,11 +108,11 @@ describe('database worker Group Meta completion', () => {
       intentRequestReadId: null,
       intentRequestOptimisticReadId: null,
     });
-    vi.spyOn(WebdbStorage.prototype, 'withThreadFeedLock').mockImplementation(
+    vi.spyOn(BrowserClientStorage.prototype, 'withThreadFeedLock').mockImplementation(
       async (run) => run(),
     );
     apply = vi
-      .spyOn(WebdbStorage.prototype, 'applyGroupMetaPage')
+      .spyOn(BrowserClientStorage.prototype, 'applyGroupMetaPage')
       .mockImplementation(async ({ page }) => {
         thread.meta.groupMetaFeedId = page.scannedThrough;
         thread.meta.recoveryThrough = page.hasMore ? '3' : null;
@@ -124,37 +135,96 @@ describe('database worker Group Meta completion', () => {
     vi.restoreAllMocks();
   });
 
-  async function bind(id: number) {
-    const port = {
-      onmessage: null as ((event: { data: { target: number } }) => void) | null,
-      start: vi.fn(),
-      close: vi.fn(),
-    };
-    receive({
-      data: { id, type: 'bind-thread-feed', userId: '42', port },
-    } as unknown as MessageEvent);
+  async function schedule(id: number) {
+    receive(new MessageEvent<Request>('message', {
+      data: { id, type: 'schedule-pending-resources', userId: '42' },
+    }));
     await vi.waitFor(() => expect(post).toHaveBeenCalledWith({ id, ok: true }));
-    return port;
   }
 
   it('posts explicit notification completion for an empty HELLO feed wake', async () => {
-    const port = await bind(100);
-    port.onmessage!({ data: { target: 0 } });
-    await vi.waitFor(() =>
-      expect(post).toHaveBeenCalledWith({
-        type: 'notification-batch',
-        userId: 42,
-        entries: [],
-        syncComplete: true,
-      }),
-    );
-    expect(fetch).not.toHaveBeenCalled();
+    const completed = vi.fn();
+    const storage = new BrowserClientStorage(() => null);
+    try {
+      const result = await syncPushThreads(
+        storage, 42, 0, fetch, new BrowserPreferenceStorage(),
+        threadNotificationCopy('en'), completed,
+      );
+      expect(result).toEqual({
+        states: [], cursor: 0, userId: 42, consumed: false, notifications: [],
+      });
+      expect(completed).toHaveBeenCalledExactlyOnceWith(0);
+      expect(fetch).not.toHaveBeenCalled();
+      const account = await storage.readAccountState();
+      vi.spyOn(storage, 'readAccountState').mockResolvedValue({
+        ...account, threadFeedCursor: 8,
+      });
+      completed.mockClear();
+      const consumed = await syncPushThreads(
+        storage, 42, 5, fetch, new BrowserPreferenceStorage(),
+        threadNotificationCopy('en'), completed,
+      );
+      expect(consumed).toEqual({
+        states: [], cursor: 8, userId: 42, consumed: false, notifications: [],
+      });
+      expect(completed).toHaveBeenCalledExactlyOnceWith(8);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      storage.dispose();
+    }
+  });
+
+  it('schedules resources from session-fenced executor completion messages, not database broadcasts', async () => {
+    const sessions = new SessionLifecycleService(new AppDataLifetime());
+    const cache = createSessionCacheDescriptor();
+    sessions.publishIdentity(cache.id);
+    const storage = new BrowserClientStorage(() => null);
+    const scheduleResources = vi.spyOn(storage, 'schedulePendingResources').mockResolvedValue();
+    const deliver = vi.fn<(commit: { userId: number; feedId: number }) => void>();
+    TestBed.configureTestingModule({ providers: [
+      { provide: SessionLifecycleService, useValue: sessions },
+      { provide: ClientStorage, useValue: storage },
+      { provide: ConversationFeedCompletions, useValue: { deliver } },
+    ] });
+    try {
+      TestBed.inject(BrowserFeedCompletions);
+      const send = (loginSessionId: string) => navigator.serviceWorker.dispatchEvent(
+        new MessageEvent<SwNotifMessage>('message', { data: {
+          type: SOMS_NOTIF_MSG.THREAD_COMMITTED, loginSessionId, userId: 42, feedId: 0,
+        } }),
+      );
+      send('stale-session');
+      expect(scheduleResources).not.toHaveBeenCalled();
+      expect(deliver).not.toHaveBeenCalled();
+      send(cache.id);
+      expect(scheduleResources).toHaveBeenCalledOnce();
+      expect(deliver).toHaveBeenCalledExactlyOnceWith({ userId: 42, feedId: 0 });
+      scheduleResources.mockClear();
+      deliver.mockClear();
+      deliver.mockImplementationOnce(() => sessions.abortSessionWork());
+      send(cache.id);
+      expect(deliver).toHaveBeenCalledOnce();
+      expect(scheduleResources).not.toHaveBeenCalled();
+      deliver.mockClear();
+      send(cache.id);
+      expect(deliver).not.toHaveBeenCalled();
+      expect(scheduleResources).not.toHaveBeenCalled();
+      TestBed.resetTestingModule();
+      sessions.invalidateSession();
+      sessions.publishIdentity(cache.id);
+      send(cache.id);
+      expect(deliver).not.toHaveBeenCalled();
+      expect(scheduleResources).not.toHaveBeenCalled();
+    } finally {
+      TestBed.resetTestingModule();
+      storage.dispose();
+    }
   });
 
   it('schedules pending resource heads and publishes committed facts without member profile requests', async () => {
     pendingMeta = [12];
     fetch.mockResolvedValue(Response.json(page('3', false)));
-    await bind(1);
+    await schedule(1);
     await vi.waitFor(() =>
       expect(post).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -188,8 +258,15 @@ describe('database worker Group Meta completion', () => {
         );
         return Response.json(page('3', false));
       });
-    await bind(2);
-    await vi.waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
+    await schedule(2);
+    await vi.waitFor(() => expect(post).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'group-meta-committed',
+        patches: [expect.objectContaining({ groupMetaFeedId: '3' })],
+      }),
+    ));
+    expect(apply).toHaveBeenCalledTimes(2);
     expect(fetch).toHaveBeenCalledTimes(2);
+    expect(console.warn).not.toHaveBeenCalled();
   });
 });

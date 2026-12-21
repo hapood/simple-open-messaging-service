@@ -1,4 +1,4 @@
-import { WebdbStorage } from './webdb-storage';
+import { BrowserClientStorage } from './browser-client-storage';
 import { prepareTestSessionCache } from './session/session-cache.test-helper';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import {
@@ -10,9 +10,9 @@ import { threadFeedSnapshot } from './thread-feed.test-helper';
 
 describe('resolved thread profile identity', () => {
   const userId = '919201';
-  let storage: WebdbStorage;
+  let storage: BrowserClientStorage;
   beforeEach(async () => {
-    storage = new WebdbStorage(() => null, new SessionLifecycleService());
+    storage = new BrowserClientStorage(() => null, new SessionLifecycleService());
     storage.bindSessionCache(await prepareTestSessionCache());
     await storage.openForUser(userId);
   });

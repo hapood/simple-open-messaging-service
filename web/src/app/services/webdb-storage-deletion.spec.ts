@@ -1,11 +1,12 @@
 import { deleteDB, openDB } from 'idb';
 import type { DeletedMessageItem, Message } from './model';
 import { SessionLifecycleService } from './session-lifecycle.service';
+import { AppDataLifetime } from './app-data-lifetime.service';
 import { prepareTestSessionCache } from './session/session-cache.test-helper';
 import type { SessionCacheDescriptor } from './session/session-identity';
 import { threadFeedSnapshot } from './thread-feed.test-helper';
 import { syncTombstoneThread } from './tombstone-sync';
-import { WebdbStorage } from './webdb-storage';
+import { BrowserClientStorage } from './browser-client-storage';
 
 const snapshot = (threadFeedId = 1) =>
   threadFeedSnapshot(42, {
@@ -44,11 +45,11 @@ const deletion = (messageSeq = 4, deletionSeq = 8): DeletedMessageItem => ({
 
 describe('durable browser deletion state', () => {
   const userId = '9142';
-  let storage: WebdbStorage;
+  let storage: BrowserClientStorage;
   let session: SessionCacheDescriptor;
 
   beforeEach(async () => {
-    storage = new WebdbStorage(() => null, new SessionLifecycleService());
+    storage = new BrowserClientStorage(() => null, new SessionLifecycleService(new AppDataLifetime()));
     session = await prepareTestSessionCache();
     storage.bindSessionCache(session);
     await storage.openForUser(userId);
@@ -134,7 +135,6 @@ describe('durable browser deletion state', () => {
       await applyTarget(15, 3);
       await storage.mergeThreadStates([snapshot(3)], 3);
       await storage.mergeThreadStates([snapshot()], 1);
-      await storage.patchThread(42, { muted: true });
       await storage.advanceThreadRead(42, 5);
       await storage.putMessageHead(42, 6);
       await storage.applyDeletedMessages(42, [], 2);
@@ -147,7 +147,6 @@ describe('durable browser deletion state', () => {
         deletedHwm: 8,
         messageHead: 10,
         localReadSeq: 5,
-        muted: true,
       });
       expect(await reopened.get('threads', 42)).not.toHaveProperty(
         'tombstoneEndSeq',
@@ -252,9 +251,9 @@ describe('durable browser deletion state', () => {
     'serializes %s commits across independent database owners',
     async (order) => {
       await storage.mergeThreadStates([snapshot()]);
-      const background = new WebdbStorage(
+      const background = new BrowserClientStorage(
         () => null,
-        new SessionLifecycleService(),
+        new SessionLifecycleService(new AppDataLifetime()),
       );
       background.bindSessionCache(session);
       await background.openExistingForUser(userId);
@@ -425,7 +424,7 @@ describe('durable browser deletion state', () => {
     expect(await storage.getDeletedHwm(42)).toBe(4);
   });
 
-  it.each(['caller', 'reset', 'close'] as const)(
+  it.each(['caller', 'close'] as const)(
     'cancels a queued cross-context commit on %s without waiting for the external holder',
     async (kind) => {
       await storage.mergeThreadStates([snapshot()]);
@@ -454,7 +453,6 @@ describe('durable browser deletion state', () => {
         const rejected = expect(pending).rejects.toThrow();
         await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
         if (kind === 'caller') caller.abort();
-        else if (kind === 'reset') await storage.recreateMessageCache();
         else await storage.close();
         await rejected;
         if (kind === 'close') await storage.openExistingForUser(userId);
@@ -468,6 +466,35 @@ describe('durable browser deletion state', () => {
       }
     },
   );
+
+  it('evicts committed bodies without retiring a queued account commit', async () => {
+    await storage.mergeThreadStates([snapshot()]);
+    await storage.putCachedMessages([message(6)]);
+    let release!: () => void;
+    let acquired!: () => void;
+    const entered = new Promise<void>((resolve) => (acquired = resolve));
+    const held = navigator.locks.request(`soms-message-commit-${userId}-42`, async () => {
+      acquired();
+      await new Promise<void>((resolve) => (release = resolve));
+    });
+    await entered;
+    const pending = storage.commitBrowserMessagePage({
+      threadId: 42,
+      scan: { left: 3, right: 4 },
+      messages: [message()],
+      gaps: [],
+    });
+    try {
+      await storage.recreateMessageCache();
+      expect(await storage.getMessage(42, 6)).toBeUndefined();
+      expect(storage.ready()).toBe(true);
+    } finally {
+      release();
+      await held;
+      await pending;
+    }
+    expect(await storage.getMessage(42, 4)).toEqual(message());
+  });
 
   it('revalidates cancellation inside the lock callback before any commit', async () => {
     await storage.mergeThreadStates([snapshot()]);

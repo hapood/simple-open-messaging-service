@@ -255,6 +255,9 @@ export function createP2PConversation(
     ...input.profile,
   };
   return {
+    visible: true,
+    threadFeedId: 0,
+    threadOrderId: 0,
     selfMentionNamespaceId: null,
     type: 'P2P',
     groupMetaFeedEndId: null,
@@ -302,6 +305,9 @@ export function createGroupConversation(
     ...input.profile,
   };
   return {
+    visible: true,
+    threadFeedId: 0,
+    threadOrderId: 0,
     selfMentionNamespaceId: input.publisherNamespaceId === 0 ? 0 : null,
     type: 'GROUP',
     groupMetaFeedEndId: '0',

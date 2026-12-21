@@ -157,11 +157,17 @@ pub(crate) fn selected(
 ) -> Vec<NotificationCommand> {
     let mut commands = Vec::new();
     for value in current {
+        // Friend requests are delivered by the state page that changed them.
+        // A later thread batch must not catch up that commit from a stored watermark.
+        if !matches!(value.target, NotificationTarget::GroupJoinRequests { .. }) {
+            continue;
+        }
         let old = previous.get(&value.target);
         let arrival = old.is_some_and(|old| value.end > old.end);
         if reconstruction
             || arrival
-            || (live.contains(&value.target) && (old != Some(value) || !preferences.enabled))
+            || old.is_some_and(|old| old != value)
+            || (live.contains(&value.target) && !preferences.enabled)
         {
             commands.push(command(
                 value,
@@ -172,7 +178,7 @@ pub(crate) fn selected(
         }
     }
     for target in live {
-        if !matches!(target, NotificationTarget::Thread { .. })
+        if matches!(target, NotificationTarget::GroupJoinRequests { .. })
             && !current.iter().any(|value| value.target == *target)
         {
             commands.push(NotificationCommand::Remove { target: *target });

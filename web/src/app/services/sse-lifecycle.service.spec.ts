@@ -10,10 +10,12 @@ import { ThreadRepository } from './thread-store.service';
 import { BROWSER_SESSION } from './browser-session.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { createSessionCacheDescriptor } from './session/session-identity';
-import { apiOrigin } from './runtime';
+import { PLATFORM, type PlatformBridge } from './platform-bridge';
+import { NativeOrigin } from './platform/origin-runtime';
+import { BrowserFeedBridge } from './browser-feed-bridge.service';
 
 describe('SseLifecycleService application orchestration', () => {
-  const originalOrigin = apiOrigin();
+  let origin: NativeOrigin;
   let auth: {
     loggedIn: Signal<boolean>;
     isLoggedIn: () => boolean;
@@ -24,7 +26,10 @@ describe('SseLifecycleService application orchestration', () => {
     connect: ReturnType<typeof vi.fn>;
     disconnect: ReturnType<typeof vi.fn>;
     forcedLogout$: Subject<string | undefined>;
-    eventSubject: Subject<any>;
+    eventSubject: Subject<{
+      event: string;
+      data?: { userId: number; sessionId: number };
+    }>;
   };
   let onEvent: ReturnType<typeof vi.fn>;
   let browserOwner: {
@@ -35,6 +40,14 @@ describe('SseLifecycleService application orchestration', () => {
   let session: SessionStateService;
 
   beforeEach(() => {
+    origin = new NativeOrigin();
+    const base = TestBed.inject(PLATFORM);
+    const platform: PlatformBridge = new Proxy(base, {
+      get(target, key) {
+        return key === 'origin' ? origin : Reflect.get(target, key);
+      },
+    });
+    TestBed.resetTestingModule();
     session = new SessionStateService();
     auth = {
       loggedIn: session.loggedIn,
@@ -56,10 +69,15 @@ describe('SseLifecycleService application orchestration', () => {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
+        { provide: PLATFORM, useValue: platform },
         { provide: BROWSER_SESSION, useValue: browserOwner },
         { provide: AuthService, useValue: auth },
         { provide: SessionStateService, useValue: session },
         { provide: ThreadRepository, useValue: {} },
+        {
+          provide: BrowserFeedBridge,
+          useValue: { wake: vi.fn(async () => {}) },
+        },
         { provide: WebsocketService, useValue: ws },
         { provide: PushRegistrationService, useValue: { onEvent } },
       ],
@@ -70,7 +88,6 @@ describe('SseLifecycleService application orchestration', () => {
 
   afterEach(() => {
     TestBed.resetTestingModule();
-    apiOrigin.set(originalOrigin);
     document.cookie = 'logged_in=; Max-Age=0; Path=/';
   });
 
@@ -78,14 +95,14 @@ describe('SseLifecycleService application orchestration', () => {
     document.cookie = 'logged_in=1; Path=/';
     expect(session.hasBrowserSessionHint()).toBe(true);
     expect(ws.connect).not.toHaveBeenCalled();
-    apiOrigin.set('http://localhost:4101');
+    origin.syncApiOriginSignal('http://localhost:4101');
     TestBed.tick();
     expect(ws.connect).not.toHaveBeenCalled();
     session.admit({ userId: 42, account: 'me', namespaceId: 0 });
     TestBed.tick();
     expect(ws.connect).toHaveBeenCalledOnce();
     ws.disconnect.mockClear();
-    apiOrigin.set('http://localhost:4102');
+    origin.syncApiOriginSignal('http://localhost:4102');
     TestBed.tick();
     expect(ws.disconnect).toHaveBeenCalledOnce();
     expect(ws.connect).toHaveBeenCalledTimes(2);
@@ -93,7 +110,7 @@ describe('SseLifecycleService application orchestration', () => {
     TestBed.tick();
     expect(ws.disconnect).toHaveBeenCalledTimes(2);
     expect(session.hasBrowserSessionHint()).toBe(true);
-    apiOrigin.set('http://localhost:4103');
+    origin.syncApiOriginSignal('http://localhost:4103');
     TestBed.tick();
     expect(ws.connect).toHaveBeenCalledTimes(2);
   });

@@ -1,26 +1,15 @@
 import { provideZonelessChangeDetection } from '@angular/core';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import { TestBed } from '@angular/core/testing';
 import type { ConversationItem, Message } from './model';
-import type { ProfileSnapshot } from './webdb.service';
-import { WebdbService, provideWebdbService } from './webdb.service';
+import type { ProfileSnapshot } from './client-storage.types';
+import { ClientStorage } from './client-storage';
+import { provideClientStorage } from './client-storage.provider';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { AppDataLifetime } from './app-data-lifetime.service';
 
-describe('WebdbService native SQLite routing', () => {
-  type TauriWindow = {
-    __TAURI_INTERNALS__?: unknown;
-    __TAURI__?: {
-      core: {
-        invoke: (
-          cmd: string,
-          args?: Record<string, unknown>,
-        ) => Promise<unknown>;
-      };
-    };
-  };
-  const tauriWindow = (): TauriWindow => window as unknown as TauriWindow;
-
-  let service: WebdbService;
+describe('ClientStorage native SQLite routing', () => {
+  let service: ClientStorage;
   let calls: Array<{
     cmd: string;
     args?: Record<string, unknown>;
@@ -46,29 +35,29 @@ describe('WebdbService native SQLite routing', () => {
   beforeEach(async () => {
     calls = [];
     responses = new Map();
-    tauriWindow().__TAURI_INTERNALS__ = {};
-    tauriWindow().__TAURI__ = {
+    window.__TAURI_INTERNALS__ = {};
+    window.__TAURI__ = nativeTauriFixture({
       core: {
         invoke: async (cmd, args) => {
           calls.push({ cmd, args });
           return responses.get(cmd) ?? null;
         },
       },
-    };
-    TestBed.configureTestingModule({
-      providers: [provideZonelessChangeDetection(), provideWebdbService()],
     });
-    service = TestBed.inject(WebdbService);
+    TestBed.configureTestingModule({
+      providers: [provideZonelessChangeDetection(), provideClientStorage()],
+    });
+    service = TestBed.inject(ClientStorage);
     await service.openExistingForUser('42');
   });
 
   afterEach(async () => {
     await service.close();
-    tauriWindow().__TAURI_INTERNALS__ = undefined;
-    tauriWindow().__TAURI__ = undefined;
+    window.__TAURI_INTERNALS__ = undefined;
+    window.__TAURI__ = undefined;
   });
 
-  it('fences native renderer results and drains IPC without claiming to cancel Rust', async () => {
+  it('closes renderer admission without waiting for Rust-owned IPC', async () => {
     let resolve!: (value: unknown) => void;
     responses.set(
       'native_db_threads',
@@ -77,19 +66,15 @@ describe('WebdbService native SQLite routing', () => {
       }),
     );
     const pending = service.getThreads();
-    const rejected = expect(pending).rejects.toThrow('lifetime ended');
     TestBed.inject(AppDataLifetime).end();
-    const closed = vi.fn();
-    const closing = service.close().then(closed);
-    await Promise.resolve();
-    expect(closed).not.toHaveBeenCalled();
+    await service.close();
+    expect(service.ready()).toBe(false);
     resolve([]);
-    await rejected;
-    await closing;
+    await expect(pending).resolves.toEqual([]);
     calls.length = 0;
-    await expect(service.getThreads()).rejects.toThrow('lifetime ended');
+    await expect(service.getThreads()).rejects.toThrow('account cache binding ended');
     await expect(service.openExistingForUser('42')).rejects.toThrow(
-      'lifetime ended',
+      'account cache binding ended',
     );
     await expect(service.recreateForUser('42')).resolves.toBeNull();
     expect(calls).toEqual([]);
@@ -255,8 +240,6 @@ describe('WebdbService native SQLite routing', () => {
     responses.set('native_db_threads', [thread]);
 
     expect(await service.getThreads()).toEqual([thread]);
-    await service.patchThread(9, { muted: true });
-    await service.deleteThread(9);
 
     expect(calls).toContainEqual(
       expect.objectContaining({
@@ -264,24 +247,12 @@ describe('WebdbService native SQLite routing', () => {
         args: { userId: 42 },
       }),
     );
-    expect(calls).toContainEqual(
-      expect.objectContaining({
-        cmd: 'native_db_patch_thread',
-        args: { userId: 42, threadId: 9, patch: { muted: true } },
-      }),
-    );
-    expect(calls).toContainEqual(
-      expect.objectContaining({
-        cmd: 'native_db_delete_thread',
-        args: { userId: 42, threadId: 9 },
-      }),
-    );
+    expect(service).not.toHaveProperty('patchThread');
+    expect(service).not.toHaveProperty('deleteThread');
   });
 
   it('does not allow a renderer to submit native state-feed pages', async () => {
-    await expect(service.applyStateFeedPage([], 81, 81)).rejects.toThrow(
-      'Rust SSE executor',
-    );
+    expect(service).not.toHaveProperty('applyStateFeedPage');
     expect(calls).not.toContainEqual(
       expect.objectContaining({ cmd: 'native_db_apply_state_feed_page' }),
     );

@@ -2,12 +2,7 @@ import { inject } from '@angular/core';
 import { CanActivateFn, RedirectCommand, Router } from '@angular/router';
 import { AuthService } from './services/auth.service';
 import { ConfigService } from './services/config.service';
-import {
-  apiOriginIsEmpty,
-  isTauri,
-  syncApiOriginSignal,
-  tauriInvoke,
-} from './services/runtime';
+import { PLATFORM } from './services/platform-bridge';
 
 // Ordinary application routes and guard corrections replace the current entry.
 // Replace does not erase earlier history: guards must still reject stale protected
@@ -41,14 +36,16 @@ export const guestGuard: CanActivateFn = () => {
 // drift from a bridge-read failure. The browser build is same-origin (never unconfigured), so this is a
 // Tauri-only no-op. Runs BEFORE guestGuard on the auth routes.
 export const configGuard: CanActivateFn = async () => {
-  if (!isTauri()) return true;
+  const platform = inject(PLATFORM);
+  if (platform.kind === 'browser') return true;
+  const origin = platform.origin;
   const router = inject(Router);
   // Authoritative "has a SOMS backend been configured?" — queries Rust's is_origin_configured (persisted
   // origin vs the non-routable placeholder), independent of the SPA's secureStore-seeded signal which can
   // drift. Browser build is same-origin (never unconfigured) so this is a Tauri-only no-op there.
   let configured = false;
   try {
-    configured = await tauriInvoke<boolean>('is_origin_configured');
+    configured = await origin.isConfigured();
   } catch {
     configured = false;
   }
@@ -57,13 +54,12 @@ export const configGuard: CanActivateFn = async () => {
       replaceUrl: true,
     });
   }
-  // Self-heal (existing installs): if Rust has a configured origin but the SPA signal is empty (secureStore
-  // drifted — e.g. a pre-merge configure wrote Rust but not secureStore), sync it so HttpClient/SSE reach
-  // the backend without a manual reconfigure.
-  if (apiOriginIsEmpty()) {
+  // Restore the stable presentation mirror when Rust has configuration but the
+  // renderer has none (desktop boot or an older Android store). Native API/SSE
+  // routing already belongs to Rust; this does not choose or rewrite its endpoint.
+  if (origin.apiOriginIsEmpty()) {
     try {
-      const origin = await tauriInvoke<string>('get_api_origin');
-      if (origin) syncApiOriginSignal(origin);
+      await origin.restoreConfiguredOrigin();
     } catch {
       /* leave as-is — the user can reconfigure from /config */
     }

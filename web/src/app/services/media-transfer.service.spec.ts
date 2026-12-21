@@ -4,7 +4,7 @@ import { of, from, throwError } from 'rxjs';
 import { MsgService } from './message.service';
 import { MediaTransferService } from './media-transfer.service';
 import { ThreadSendOutbox } from './thread-send-outbox.service';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 
 describe('attachment execution over durable tasks', () => {
   let outbox: ThreadSendOutbox;
@@ -16,7 +16,7 @@ describe('attachment execution over durable tasks', () => {
     TestBed.configureTestingModule({ providers: [
       provideHttpClient(),
       { provide: MsgService, useValue: { cancelUploadBatch: vi.fn(() => of({ code: 0 })), sendCompletedUploadBatch: vi.fn((clientMessageId: string) => of({ code: 0, data: { sent: true, completed: 1, clientMessageId, message: { threadId: 1, seq: 12, clientMessageId } } })) } },
-      { provide: WebdbService, useValue: {
+      { provide: ClientStorage, useValue: {
       pendingSend: vi.fn(async (cid: string) => outbox.get(cid)?.task ?? null),
       enqueuePendingSend: vi.fn().mockResolvedValue(undefined),
       removePendingSend: remove,

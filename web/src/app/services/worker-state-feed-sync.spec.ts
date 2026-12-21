@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { WebdbStorage } from './webdb-storage';
+import { BrowserClientStorage } from './browser-client-storage';
 import { SessionLifecycleService } from './session-lifecycle.service';
+import { AppDataLifetime } from './app-data-lifetime.service';
 import { synchronizeStateFeed } from './worker-state-feed-sync';
 import { prepareTestSessionCache } from './session/session-cache.test-helper';
 import type { AccountState } from '../../../../shared/account-state';
@@ -66,10 +67,13 @@ function page(mode: 'full' | 'delta', scannedThrough: number, through: number) {
 
 describe('database-worker state-feed executor', () => {
   it('commits the full boundary and cursor atomically in IndexedDB', async () => {
-    const db = new WebdbStorage(() => null, new SessionLifecycleService());
+    const lifetime = new SessionLifecycleService(new AppDataLifetime());
+    const db = new BrowserClientStorage(() => null, lifetime);
     const cache = await prepareTestSessionCache();
     db.bindSessionCache(cache);
     await db.openForUser('94082');
+    const committed = vi.fn();
+    const subscription = db.stateFeedCommitted$.subscribe(committed);
     try {
       await db.applyStateFeedPage([], 1, 3, 5);
       expect((await db.readAccountState()).stateFeedFullThrough).toBe(3);
@@ -82,8 +86,12 @@ describe('database-worker state-feed executor', () => {
       expect((await db.readAccountState()).stateFeedFullThrough).toBe(3);
       expect((await db.readAccountState()).stateFeedTarget).toBe(5);
       expect((await db.readAccountState()).stateFeedId).toBe(3);
+      // Direct database writes are not the host executor's event delivery path.
+      expect(committed).not.toHaveBeenCalled();
     } finally {
+      subscription.unsubscribe();
       await db.closeAndDelete('94082');
+      db.dispose();
     }
   });
   it('retains the full boundary after the last page and ignores an already consumed wake', async () => {

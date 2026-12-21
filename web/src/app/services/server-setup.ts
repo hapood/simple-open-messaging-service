@@ -9,33 +9,26 @@ import {
   switchMap,
   tap,
 } from 'rxjs';
-import { syncServerOrigins, tauriInvoke } from './runtime';
-import type { FirebaseClientConfigPayload } from './push.service';
-
-export interface ServerSetupProbe {
-  primaryOrigin?: string | null;
-  lanOrigin?: string | null;
-  firebaseConfig?: FirebaseClientConfigPayload | null;
-}
-
-export interface ServerSetupResult {
-  origins: { primary: string; secondary: string | null };
-  active: string;
-}
+import type {
+  PlatformOrigin,
+  ServerSetupProbe,
+  ServerSetupResult,
+} from './platform/origin';
 
 /** Admission for one signed-out setup operation. */
-export function beginServerSetup(): Observable<string> {
-  return defer(() => tauriInvoke<string>('begin_server_setup'));
+export function beginServerSetup(
+  capability: PlatformOrigin,
+): Observable<string> {
+  return defer(() => capability.beginServerSetup());
 }
 
 /** Cancellable verification (compat + certificate) against one origin. */
 export function checkServerSetup(
+  capability: PlatformOrigin,
   id: string,
   origin: string,
 ): Observable<ServerSetupProbe> {
-  return defer(() =>
-    tauriInvoke<ServerSetupProbe>('check_server_setup', { id, origin }),
-  );
+  return defer(() => capability.checkServerSetup(id, origin));
 }
 
 /**
@@ -47,17 +40,13 @@ export function checkServerSetup(
  * neither stale renderer state nor a detached JS promise may become the authority.
  */
 export function commitServerSetup(
+  capability: PlatformOrigin,
   id: string,
   useAdvertised: boolean,
 ): Observable<ServerSetupResult> {
-  return defer(() =>
-    tauriInvoke<ServerSetupResult>('commit_server_setup', {
-      id,
-      useAdvertised,
-    }),
-  ).pipe(
+  return defer(() => capability.commitServerSetup(id, useAdvertised)).pipe(
     tap((result) =>
-      syncServerOrigins(
+      capability.syncServerOrigins(
         result.origins.primary,
         result.origins.secondary,
         result.active,
@@ -70,6 +59,7 @@ export function commitServerSetup(
  * cancelled even if its observer disappeared before Rust returned the operation ID.
  * Emitting the decision transfers ownership to the non-cancellable commit stage. */
 export function prepareServerSetup(
+  capability: PlatformOrigin,
   origin: string,
   decide: (probe: ServerSetupProbe) => Observable<boolean>,
 ): Observable<{ id: string; probe: ServerSetupProbe; useAdvertised: boolean }> {
@@ -77,9 +67,10 @@ export function prepareServerSetup(
     const work = new Subscription();
     let id: string | undefined;
     let transferred = false;
-    const cancel = (id: string) => cancelServerSetup(id).subscribe();
+    const cancel = (id: string) =>
+      cancelServerSetup(capability, id).subscribe();
     // Do not unsubscribe admission: its eventual ID is needed to cancel native work.
-    void firstValueFrom(beginServerSetup()).then(
+    void firstValueFrom(beginServerSetup(capability)).then(
       (admitted) => {
         id = admitted;
         if (subscriber.closed) {
@@ -87,7 +78,7 @@ export function prepareServerSetup(
           return;
         }
         work.add(
-          checkServerSetup(id, origin)
+          checkServerSetup(capability, id, origin)
             .pipe(
               switchMap((probe) =>
                 decide(probe).pipe(
@@ -119,8 +110,11 @@ export function prepareServerSetup(
 }
 
 /** Best-effort cancellation of a verification that never reached commit. */
-export function cancelServerSetup(id: string): Observable<void> {
-  return defer(() => tauriInvoke<void>('cancel_server_setup', { id })).pipe(
+export function cancelServerSetup(
+  capability: PlatformOrigin,
+  id: string,
+): Observable<void> {
+  return defer(() => capability.cancelServerSetup(id)).pipe(
     catchError(() => of(undefined)),
   );
 }

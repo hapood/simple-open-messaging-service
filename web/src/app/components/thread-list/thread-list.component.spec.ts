@@ -33,7 +33,8 @@ import { SessionStateService } from '../../services/session-state.service';
 import { ConversationLoadStatus } from '../../services/thread-store.service';
 import { UnreadPresentation } from '../../services/unread-presentation.service';
 import { UserService } from '../../services/user.service';
-import { WebdbService, WebdbStorage } from '../../services/webdb.service';
+import { ClientStorage } from '../../services/client-storage';
+import { BrowserClientStorage } from '../../services/browser-client-storage';
 import { AppIconType, IconComponent } from '../icon/icon.component';
 import { SendingTaskIndicatorComponent } from '../message-header/sending-task-indicator.component';
 import { UnreadCountComponent } from '../unread-count/unread-count.component';
@@ -49,7 +50,7 @@ import { ThreadListComponent } from './thread-list.component';
  * boot choreography (IDB cache read + multiple HTTP requests).
  *
  * ConversationListService is stubbed with controllable signals so assertions stay at the component
- * boundary. This also avoids instantiating the real repo → WebdbService → WebsocketService chain: the
+ * boundary. This also avoids instantiating the real repo → ClientStorage → WebsocketService chain: the
  * SSE worker is a `file://` cross-origin Worker that Karma cannot load from its `localhost:9876` origin.
  * Rendering tests cover row semantics and the bounded virtual window with deterministic viewport
  * measurements. Badge exit events release presentation ordering without mutating the shared list.
@@ -122,12 +123,12 @@ describe('ThreadListComponent', () => {
           },
         },
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useFactory: () =>
-            new WebdbStorage(
+            new BrowserClientStorage(
               () => null,
               new SessionLifecycleService(),
-            ) as WebdbService,
+            ) as ClientStorage,
         },
         { provide: DialogService, useValue: { popupDlg: popupSpy } },
       ],

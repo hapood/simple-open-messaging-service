@@ -3,7 +3,7 @@ import { ProfileRepository } from './profile-store.service';
 import { ProfileWatchService } from './profile-watch.service';
 import { Observable, Subject, of } from 'rxjs';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { prepareTestSessionCache } from './session/session-cache.test-helper';
 import { MessageRepository } from './message-repository.service';
@@ -65,7 +65,7 @@ function wirePage(
 
 describe('MessageRepository', () => {
   let repo: MessageRepository;
-  let webdb: WebdbService;
+  let webdb: ClientStorage;
   let eventSubject: Subject<{
     event: string;
     status: number;
@@ -92,7 +92,7 @@ describe('MessageRepository', () => {
         provideZonelessChangeDetection(),
         { provide: SessionStateService, useValue: { account: sessionAccount } },
         MessageRepository,
-        WebdbService,
+        ClientStorage,
         ProfileRepository,
         {
           provide: ProfileWatchService,
@@ -130,7 +130,7 @@ describe('MessageRepository', () => {
       ],
     });
     repo = TestBed.inject(MessageRepository);
-    webdb = TestBed.inject(WebdbService);
+    webdb = TestBed.inject(ClientStorage);
     const session = await prepareTestSessionCache();
     TestBed.inject(SessionLifecycleService).bindSession(session.id);
     webdb.bindSessionCache(session);

@@ -28,7 +28,7 @@ import { PopupType } from '../../services/dialog-contracts';
 import { DialogService } from '../../services/dialog.service';
 import { LanguageService } from '../../services/language.service';
 import { QrScannerService } from '../../services/qr-scanner.service';
-import { isAndroidNative } from '../../services/runtime';
+import { PLATFORM } from '../../services/platform-bridge';
 import { ToastService } from '../../services/toast.service';
 import { AsyncStateComponent } from '../async-state/async-state.component';
 import { AppIconType, IconComponent } from '../icon/icon.component';
@@ -72,7 +72,7 @@ export class SettingsDevicesComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly AppIconType = AppIconType;
-  protected readonly isAndroidNative = isAndroidNative;
+  protected readonly canLinkDevice = inject(PLATFORM).kind === 'android';
   readonly list = signal<SessionInfo[]>([]);
   readonly loading = signal(true);
   readonly loadError = signal(false);
@@ -282,10 +282,10 @@ export class SettingsDevicesComponent implements OnInit {
   /** Android-only: authorize sign-in on another device by scanning its QR (the phone side of QR sign-in).
    *  Two-step, mirroring Telegram's "Link Desktop Device": scan the desktop's QR token → mark it scanned
    *  (the desktop shows "confirm on your phone") → confirm → the desktop's next poll receives its 2-week
-   *  session. isAndroidNative() gates the whole flow; the scanner (plugin + Angular overlay UI) is
+   *  session. The Android host gates the whole flow; the scanner (plugin + Angular overlay UI) is
    *  lazy-loaded by QrScannerService so the browser/desktop bundle never loads it. */
   async linkDevice(): Promise<void> {
-    if (!isAndroidNative() || this.destroyRef.destroyed || this.dialogRef.signal.aborted) return;
+    if (!this.canLinkDevice || this.destroyRef.destroyed || this.dialogRef.signal.aborted) return;
     // TODO: Replace the shared scanner Promise with the native scanner capability's
     // consumer lifetime. Dropping this result does not release its camera resources.
     // The scanner overlay resolves with the decoded QR content, or `null` on a benign cancel (Cancel /

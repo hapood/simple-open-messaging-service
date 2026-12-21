@@ -1,93 +1,11 @@
-import { DestroyRef, Injectable, InjectionToken, inject } from '@angular/core';
+import { DestroyRef, Injectable, inject } from '@angular/core';
 import { Observable, Subject } from 'rxjs';
-import { assetUrl, isTauri, listenEvent, tauriInvoke } from './runtime';
-import { MediaSaveCancelledError, MediaSaveService } from './media-save.service';
+import { MediaSaveCancelledError } from './media-save.service';
+import { DOWNLOAD_ADAPTER } from './download/download-adapter.provider';
+import type { DownloadRequest, DownloadTask, DownloadTaskEvent } from './download/download.contract';
 import { SessionLifecycleService } from './session-lifecycle.service';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 import type { StoredDownloadRecord } from './download-history-storage';
-
-export interface DownloadRequest {
-  threadId: number;
-  path: string;
-  filename: string;
-  mimeType: string;
-}
-
-export interface DownloadTask {
-  readonly id: string;
-  readonly request: DownloadRequest;
-  readonly loaded: number;
-  readonly total: number | null;
-  readonly phase: 'downloading' | 'saving' | 'completed' | 'failed';
-  readonly error: string | null;
-  readonly destination?: string | null;
-}
-
-export type DownloadTaskEvent =
-  | { type: 'snapshot'; tasks: readonly DownloadTask[] }
-  | { type: 'upsert'; task: DownloadTask }
-  | { type: 'remove'; id: string };
-
-export function reduceDownloadTasks(tasks: readonly DownloadTask[], event: DownloadTaskEvent): readonly DownloadTask[] {
-  if (event.type === 'snapshot') return event.tasks;
-  if (event.type === 'remove') return tasks.filter(task => task.id !== event.id);
-  const found = tasks.some(task => task.id === event.task.id);
-  return found ? tasks.map(task => task.id === event.task.id ? event.task : task) : [...tasks, event.task];
-}
-
-type DownloadUpdate = Pick<DownloadTask, 'loaded' | 'total' | 'phase' | 'error'> & { destination?: string | null };
-
-export interface DownloadAdapter {
-  download(request: DownloadRequest, signal: AbortSignal, publish: (update: DownloadUpdate) => void): Promise<void>;
-}
-
-/** Executes synchronously while the originating click still holds browser user activation. */
-export class BrowserDownloadAdapter implements DownloadAdapter {
-  download(request: DownloadRequest): Promise<void> {
-    const anchor = document.createElement('a');
-    anchor.href = assetUrl(request.path);
-    anchor.download = request.filename;
-    anchor.rel = 'noopener';
-    anchor.hidden = true;
-    document.body.appendChild(anchor);
-    try { anchor.click(); } finally { anchor.remove(); }
-    return Promise.resolve();
-  }
-}
-
-@Injectable({ providedIn: 'root' })
-class NativeDownloadAdapter implements DownloadAdapter {
-  private readonly save = inject(MediaSaveService);
-
-  async download(request: DownloadRequest, signal: AbortSignal, publish: (update: DownloadUpdate) => void): Promise<void> {
-    const taskId = crypto.randomUUID();
-    let loaded = 0;
-    let total: number | null = null;
-    publish({ phase: 'downloading', loaded, total, error: null });
-    const unlisten = await listenEvent<{ taskId: string; loaded: number; total: number | null }>('media-download-progress', ({ payload }) => {
-      if (payload.taskId !== taskId || signal.aborted) return;
-      loaded = payload.loaded;
-      total = payload.total;
-      publish({ phase: 'downloading', loaded, total, error: null });
-    });
-    const abort = () => { void tauriInvoke('cancel_media_download', { taskId }).catch(() => undefined); };
-    signal.addEventListener('abort', abort, { once: true });
-    try {
-      if (signal.aborted) throw new MediaSaveCancelledError();
-      const destination = await this.save.save(request, taskId);
-      if (signal.aborted) throw new MediaSaveCancelledError();
-      publish({ phase: 'completed', loaded, total, error: null, destination });
-    } finally {
-      signal.removeEventListener('abort', abort);
-      unlisten?.();
-    }
-  }
-}
-
-export const DOWNLOAD_ADAPTER = new InjectionToken<DownloadAdapter>('DOWNLOAD_ADAPTER', {
-  providedIn: 'root',
-  factory: () => isTauri() ? inject(NativeDownloadAdapter) : new BrowserDownloadAdapter(),
-});
 
 /** Platform-neutral entry point. Only adapters publishing progress create managed tasks. */
 @Injectable({ providedIn: 'root' })
@@ -100,8 +18,9 @@ export class DownloadService {
   // No count-only subscription is needed. Unsubscribing never cancels execution.
   // Keep account isolation, explicit cancellation and file ownership intact.
   private readonly adapter = inject(DOWNLOAD_ADAPTER);
+  readonly managedTasks = this.adapter.managedTasks;
   private readonly lifecycle = inject(SessionLifecycleService);
-  private readonly records = inject(WebdbService, { optional: true });
+  private readonly records = inject(ClientStorage, { optional: true });
   private readonly tasks = new Map<string, DownloadTask>();
   private readonly executions = new Map<string, AbortController>();
   private readonly changes = new Subject<Exclude<DownloadTaskEvent, { type: 'snapshot' }>>();

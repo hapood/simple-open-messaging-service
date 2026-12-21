@@ -2,7 +2,8 @@ import type { Mock } from 'vitest';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Subject } from 'rxjs';
-import { CallAdapterService, IDLE_CALL } from './call-adapter';
+import { CallAdapterService } from './call-adapter.service';
+import { IDLE_CALL } from './call-adapter';
 import { CallEventService } from './call-event.service';
 import { WebsocketService, type StandardMessage } from './websocket.service';
 
@@ -243,18 +244,22 @@ describe('CallEventService web call routing', () => {
       vi.useFakeTimers();
       try {
         const service = TestBed.inject(CallEventService);
-        window.__SOMS_CALL_EVENT__!({
+        // The native runtime reaches the same listener as a renderer-owned adapter; fields it does not
+        // own are omitted and a finished call is followed by an explicit idle snapshot.
+        const listener = vi.mocked(adapter.setSnapshotListener).mock
+          .lastCall![0];
+        listener({
           ...IDLE_CALL,
           phase: 'starting',
           callSid: 'native-call',
         });
-        window.__SOMS_CALL_EVENT__!({
+        listener({
           ...IDLE_CALL,
           phase: 'ended',
           callSid: 'native-call',
           terminalReason,
         });
-        window.__SOMS_CALL_EVENT__!({ ...IDLE_CALL });
+        listener({ ...IDLE_CALL });
         expect(service.callState()).toMatchObject({
           phase: 'ended',
           callSid: 'native-call',

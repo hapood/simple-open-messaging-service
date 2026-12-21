@@ -4,7 +4,7 @@ import {
   type RealtimeSink,
   type StandardMessage,
 } from './realtime-transport';
-import { listenEvent, tauriInvoke } from './runtime';
+import { listenEvent, tauriInvoke } from './platform/internal/native-ipc';
 
 /** Desktop renderer adapter for the shared Rust realtime runtime. Rust owns sockets, cached HELLO,
  * origin selection and retry policy. A renderer owns only listeners and its opaque control lease.
@@ -63,7 +63,7 @@ export class RustChannelSseTransport extends RealtimeTransport {
       let failed = false;
       for (const result of subscriptions) {
         if (result.status === 'fulfilled') {
-          if (result.value) listeners.push(result.value);
+          listeners.push(result.value);
         } else failed = true;
       }
       if (failed || !current()) {

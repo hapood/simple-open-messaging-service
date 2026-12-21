@@ -44,6 +44,7 @@ pub(crate) async fn prepare_batch(
     batch: &NotificationBatch,
     facts: PresentationFacts,
     allow_alert: bool,
+    live: &[super::NotificationTarget],
 ) -> Result<PresentationBatch, String> {
     let (preferences, language) = super::super::spawn_owned_work(work.clone(), || {
         Ok((super::super::preferences::notification_preferences()?,
@@ -55,10 +56,8 @@ pub(crate) async fn prepare_batch(
         .map(|thread| command_with_facts(thread, &preferences, facts, copy))
         .collect();
     let current = &batch.requests;
-    let live: Vec<_> = work.owner().notification_delivery.lock().map_err(|_| "notification state poisoned")?
-        .reconstruction_candidates().into_iter().map(|(target,_)| target).collect();
     let previous = work.owner().notification_requests.lock().map_err(|_| "request notification state poisoned")?.clone().unwrap_or_default();
-    commands.extend(super::requests::selected(&current, &previous, &live, batch.reconstruction, &preferences, &language));
+    commands.extend(super::requests::selected(current, &previous, live, false, &preferences, &language));
     let presentation = package(commands, batch.unread_total, &batch.avatars)?;
     let mut presentation = presentation;
     if !allow_alert {

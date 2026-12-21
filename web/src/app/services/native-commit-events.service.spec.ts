@@ -1,6 +1,8 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import type { Observable } from 'rxjs';
+import { ConversationFeedCompletions } from './conversation/feed-completions.service';
 import { NativeCommitEventsService } from './native-commit-events.service';
 import { NativeEventTransport } from './native-event.transport';
 import { SessionLifecycleService } from './session-lifecycle.service';
@@ -9,25 +11,26 @@ import {
   SessionSupersededError,
   type LoginSessionId,
 } from './session/session-identity';
-import { WebdbService, provideWebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
+import { provideClientStorage } from './client-storage.provider';
 
 const originalId = parseLoginSessionId('11111111-1111-4111-8111-111111111111');
 const successorId = parseLoginSessionId('22222222-2222-4222-8222-222222222222');
 
 /** Native IPC completions are a storage port, not an eager realtime/auth dependency. */
 describe('native database completion port', () => {
-  let storage: WebdbService;
+  let storage: ClientStorage;
   let port: NativeCommitEventsService;
   let lifecycle: SessionLifecycleService;
 
   async function createRuntime(sessionId: LoginSessionId): Promise<void> {
     TestBed.configureTestingModule({
-      providers: [provideZonelessChangeDetection(), provideWebdbService()],
+      providers: [provideZonelessChangeDetection(), provideClientStorage()],
     });
     lifecycle = TestBed.inject(SessionLifecycleService);
     // Mirror the UUID admitted by the mocked native authority.
     lifecycle.bindSession(sessionId);
-    storage = TestBed.inject(WebdbService);
+    storage = TestBed.inject(ClientStorage);
     port = TestBed.inject(NativeCommitEventsService);
     await storage.openExistingForUser('42');
   }
@@ -37,17 +40,15 @@ describe('native database completion port', () => {
       SessionSupersededError,
     );
     lifecycle.invalidateSession();
-    expect(() => lifecycle.bindSession(successorId)).toThrow(
-      SessionSupersededError,
-    );
+    // Invalidation permits a new session; recreate the injector to model a fresh host.
     await storage.close();
     TestBed.resetTestingModule();
     await createRuntime(successorId);
   }
 
   beforeEach(async () => {
-    Reflect.set(window, '__TAURI_INTERNALS__', {});
-    Reflect.set(window, '__TAURI__', {
+    window.__TAURI_INTERNALS__ = {};
+    window.__TAURI__ = nativeTauriFixture({
       core: { invoke: vi.fn(async () => null) },
     });
     await createRuntime(originalId);
@@ -72,7 +73,7 @@ describe('native database completion port', () => {
     [
       'LOCAL_THREAD_FEED_COMMITTED',
       'threadFeedCommitted$',
-      { userId: 42, states: [] },
+      { userId: 42, feedId: 9 },
     ],
     ['LOCAL_STATE_FEED_COMMITTED', 'stateFeedCommitted$', { userId: 42 }],
     [
@@ -91,7 +92,14 @@ describe('native database completion port', () => {
     'maps %s once and rejects other users and ended logins',
     (event, channel, data) => {
       const received = vi.fn();
-      (storage[channel] as Observable<unknown>).subscribe(received);
+      if (channel === 'threadFeedCommitted$')
+        TestBed.inject(ConversationFeedCompletions).committed$.subscribe(
+          received,
+        );
+      else {
+        const events: Observable<unknown> = storage[channel];
+        events.subscribe(received);
+      }
       const publish = (payload: unknown) =>
         port.publish({
           event,
@@ -115,7 +123,14 @@ describe('native database completion port', () => {
     async (event, channel, data) => {
       await recreateForSuccessor();
       const received = vi.fn();
-      (storage[channel] as Observable<unknown>).subscribe(received);
+      if (channel === 'threadFeedCommitted$')
+        TestBed.inject(ConversationFeedCompletions).committed$.subscribe(
+          received,
+        );
+      else {
+        const events: Observable<unknown> = storage[channel];
+        events.subscribe(received);
+      }
       const message = { event, status: 0, message: '', data };
       port.publish(message);
       port.publish({ ...message, loginSessionId: originalId });
@@ -130,8 +145,14 @@ describe('native database completion port', () => {
     async (event, channel, data) => {
       await recreateForSuccessor();
       const received = vi.fn();
-      (storage[channel] as Observable<unknown>).subscribe(received);
-      vi.stubGlobal('SomsFcm', { getConnState: () => 'closed' });
+      if (channel === 'threadFeedCommitted$')
+        TestBed.inject(ConversationFeedCompletions).committed$.subscribe(
+          received,
+        );
+      else {
+        const events: Observable<unknown> = storage[channel];
+        events.subscribe(received);
+      }
       const transport = new NativeEventTransport(
         {
           onEvent: (message) => port.publish(message),
@@ -141,6 +162,12 @@ describe('native database completion port', () => {
           onReconnectIn: vi.fn(),
         },
         successorId,
+        {
+          getConnState: () => 'closed',
+          replayHello: vi.fn(),
+          retryNow: vi.fn(),
+          forceReconnect: vi.fn(),
+        },
       );
       transport.start();
       const queued = {

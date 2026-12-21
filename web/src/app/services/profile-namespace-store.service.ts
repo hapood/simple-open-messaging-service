@@ -1,10 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { Observable, filter, take, timeout } from 'rxjs';
 import { ProfileWatchService } from './profile-watch.service';
-import type {
-  ProfileNamespaceBinding,
-  ProfileNamespacePairKey,
-} from './webdb-storage';
+import type { ProfileNamespaceBinding, ProfileNamespacePairKey } from './client-storage.types';
 
 /** How long a PENDING pair suppresses re-requests before a prefetch gives
  *  up (the shared entry keeps its own wake window). */

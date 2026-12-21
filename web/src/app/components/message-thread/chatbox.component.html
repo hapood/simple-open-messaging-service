@@ -1,7 +1,9 @@
 <div>
   <div
     class="msg-container"
-    [class.msg-container--web-composer]="!nativeComposer.supported"
+    [style.--kbd-compositor-lift]="
+      nativeComposer.supported ? nativeComposer.keyboardHeight() + 'px' : null
+    "
     [class.msg-container--has-floating-composer]="
       !!composerBinding() &&
       !nativeComposerOccluded() &&
@@ -11,6 +13,7 @@
     #container
     appKbdOffset
   >
+    <div #safeArea class="msg-safe-area-measure" aria-hidden="true"></div>
     <app-message-header
       [allowSendIndicator]="!atBottom()"
       #msgHeader
@@ -25,6 +28,11 @@
       class="msg-viewport"
       [class.blocked]="blockedPeer()"
       #viewport
+      (scroll)="onViewportScroll()"
+      (scrollend)="onViewportScrollEnd()"
+      (wheel)="onMotionInterrupt()"
+      (pointerdown)="onMotionInterrupt()"
+      (keydown)="onMotionInterrupt()"
       tabindex="0"
       role="region"
       [attr.aria-busy]="showWindowSkeleton()"
@@ -33,12 +41,80 @@
       <!-- A plain list, deliberately not role="log": virtual-window remounts must not cause assistive
            technology to announce historical messages as if they were newly received. -->
       <div class="msg-content" #content role="list">
-        <div class="msg-sentinel" #topSentinel></div>
-        <!-- TODO: Outer content adds only top/bottom avoidance padding around an inner
-             all-Entry container. One @for tracks renderId for messages, albums, gaps,
-             separators, spinners and 3dot. Tail spinner/3dot are mutually exclusive.
-             Wire spinner results by admission key and request.renderId; never create
-             a second auxiliary renderer. Trim and UUID anchoring use the inner list. -->
+        <div #topPadding aria-hidden="true" style="height: 0px"></div>
+        <div #entries class="msg-entries">
+          @for (entry of entries(); track entry.renderId) {
+            <div
+              class="msg-entry"
+              [attr.data-render-id]="entry.renderId"
+              role="listitem"
+            >
+              @switch (entry.kind) {
+                @case ('message') {
+                  @if (entry.message.contentType === 'PURE_TEXT') {
+                    <app-msg-text-row
+                      [entry]="entry"
+                      [selectionMode]="selectionMode()"
+                      [tombs]="messageTombs()"
+                      [bindingSignal]="renderBindingSignal()"
+                      (entryChange)="
+                        enqueueChange({ kind: 'entry', change: $event })
+                      "
+                    />
+                  } @else {
+                    <span role="status"
+                      >Unsupported message renderer:
+                      {{ entry.message.contentType }}</span
+                    >
+                  }
+                }
+                @case ('album') {
+                  <span role="status"
+                    >Unsupported media renderer ({{
+                      entry.messages.length
+                    }}
+                    messages)</span
+                  >
+                }
+                @case ('gap') {
+                  @if (source; as gapSource) {
+                    <app-gap-row
+                      [entry]="entry"
+                      [source]="gapSource"
+                       [threadId]="userMsgTrd()!.threadId"
+                      [tombs]="messageTombs()"
+                      [bindingSignal]="renderBindingSignal()"
+                      (change)="
+                        enqueueChange({ kind: 'entry', change: $event })
+                      "
+                    />
+                  }
+                }
+                @case ('activity') {
+                  @if (source; as activitySource) {
+                    <app-activity-entry [entry]="entry" [source]="activitySource"
+                      [tombs]="messageTombs()" [bindingSignal]="renderBindingSignal()"
+                      (change)="enqueueChange({ kind: 'activity-result', change: $event })" />
+                  }
+                }
+                @case ('spinner') {
+                  @if (source; as spinnerSource) {
+                    <app-spinner-entry [data]="entry" [source]="spinnerSource"
+                      [tombs]="messageTombs()" [bindingSignal]="renderBindingSignal()"
+                      (change)="enqueueChange({ kind: 'spinner', change: $event })" />
+                  }
+                }
+                @case ('date') {
+                  <app-msg-date-row [entry]="entry" />
+                }
+                @case ('unread') {
+                  <span>{{ 'chat.unread' | transloco }}</span>
+                }
+              }
+            </div>
+          }
+        </div>
+        <div #bottomPadding aria-hidden="true" style="height: 0px"></div>
       </div>
       @if (showWindowSkeleton()) {
         <app-message-window-status status="skeleton" />
@@ -46,7 +122,9 @@
         windowJumpState() === 'failed' || windowJumpState() === 'missing'
       ) {
         <app-message-window-status
-          [status]="windowJumpState() === 'missing' ? 'jump-missing' : 'jump-failed'"
+          [status]="
+            windowJumpState() === 'missing' ? 'jump-missing' : 'jump-failed'
+          "
           (retry)="retryWindowJump()"
           (returnToLatest)="returnToLatest()"
         />
@@ -176,10 +254,7 @@
          external avoidance/resize hookups; do not snapshot transforms or clone editors.
          Chatbox requests composer avoidance while its dialog stack is nonempty. -->
     @if (composerBinding() && !selectionMode()) {
-      <div
-        class="msg-composer-placeholder"
-        aria-hidden="true"
-      >
+      <div class="msg-composer-placeholder" aria-hidden="true">
         <div class="msg-composer-placeholder-controls">
           <div class="msg-composer-placeholder-attach"></div>
           <div class="msg-composer-placeholder-input"></div>
@@ -204,7 +279,7 @@
         [enabled]="!!composerBinding()"
         [attr.inert]="!interactionActive() || !composerBinding() ? '' : null"
         [threadId]="threadId()"
-        (send)="onSendIntent($event)"
+        (composerInput)="onComposerInput($event)"
       >
         <!-- TODO: Composer owns reference intent and preview. -->
       </app-chat-input>

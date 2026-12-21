@@ -1,3 +1,4 @@
+import { injectPlatform } from '../../../services/platform-bridge';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -16,7 +17,6 @@ import {
   MediaFileProgressService,
   type MediaFileProgress,
 } from '../../../services/media-file-progress.service';
-import { chatThumbnailUrl } from '../../../services/runtime';
 import { formatDuration } from '../file-meta.util';
 import { AudioPlayerComponent } from '../audio-player/audio-player.component';
 import { MediaDownloadOverlayComponent } from './media-download-overlay.component';
@@ -162,6 +162,7 @@ const PENDING: MediaFileProgress = {
   },
 })
 export class AlbumMediaCellComponent {
+  private readonly platform = injectPlatform();
   private readonly files = inject(MediaFileProgressService);
   readonly media = input.required<AlbumMedia>();
   readonly rect = input<{
@@ -178,7 +179,7 @@ export class AlbumMediaCellComponent {
   readonly showUnplayed = input(true);
   readonly state = signal<MediaFileProgress>(PENDING);
   readonly kindIcon = computed(() => KIND_ICONS[this.media().kind]);
-  readonly thumbnailUrl = computed(() => chatThumbnailUrl(this.media().src));
+  readonly thumbnailUrl = computed(() => this.platform.mediaUrl.chatThumbnailUrl(this.media().src));
   readonly formatDuration = formatDuration;
 
   constructor() {

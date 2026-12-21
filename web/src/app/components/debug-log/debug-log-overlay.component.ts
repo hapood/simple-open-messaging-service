@@ -12,7 +12,11 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { isAndroidNative, isTauri, tauriInvoke } from '../../services/runtime';
+import { PLATFORM } from '../../services/platform-bridge';
+import type {
+  NativeLogSource,
+  PlatformDiagnostics,
+} from '../../services/platform/diagnostics';
 import { DiagnosticsReportService } from '../../services/diagnostics-report.service';
 import { getConsoleEntries } from '../../services/log-buffer';
 import {
@@ -25,11 +29,6 @@ import {
 } from './debug-log-merge';
 import { DebugLogRowComponent } from './debug-log-row.component';
 import { DebugLogStore } from './debug-log.store';
-
-interface NativeTail {
-  path: string;
-  content: string;
-}
 
 /** A merged line carrying a stable id so `@for … track l.id` recycles DOM nodes across snapshots. */
 type Line = IdentifiedLine;
@@ -668,8 +667,9 @@ export class DebugLogOverlayComponent implements OnDestroy {
   private readonly store = inject(DebugLogStore);
   private readonly reports = inject(DiagnosticsReportService);
 
-  readonly rustAvailable = isTauri();
-  readonly kotlinAvailable = isAndroidNative();
+  private readonly platform = inject(PLATFORM);
+  readonly rustAvailable = this.platform.diagnostics.sources.includes('rust');
+  readonly kotlinAvailable = this.platform.diagnostics.sources.includes('kotlin');
 
   readonly showJs = this.store.showJs;
   readonly showRust = this.store.showRust;
@@ -729,10 +729,11 @@ export class DebugLogOverlayComponent implements OnDestroy {
     if (this.refreshInFlight) return;
     this.refreshInFlight = true;
     try {
+      const diagnostics = this.platform.diagnostics;
       const js = [...getConsoleEntries()].map(fromJsEntry);
       const [rust, kotlin] = await Promise.all([
-        this.readNative('rust'),
-        this.readNative('kotlin'),
+        this.readNative(diagnostics, 'rust'),
+        this.readNative(diagnostics, 'kotlin'),
       ]);
       if (this.destroyed) return;
       const parsed = mergeByTs([
@@ -755,14 +756,13 @@ export class DebugLogOverlayComponent implements OnDestroy {
   }
 
   /** Tail one native log via the Rust command; '' when the source isn't reachable on this platform. */
-  private async readNative(source: 'rust' | 'kotlin'): Promise<string> {
-    if (source === 'rust' && !this.rustAvailable) return '';
-    if (source === 'kotlin' && !this.kotlinAvailable) return '';
+  private async readNative(
+    diagnostics: PlatformDiagnostics,
+    source: NativeLogSource,
+  ): Promise<string> {
+    if (!diagnostics.sources.includes(source)) return '';
     try {
-      const r = await tauriInvoke<NativeTail>('read_native_log', {
-        source,
-        tailLines: this.tailLines,
-      });
+      const r = await diagnostics.readLog(source, this.tailLines);
       return r?.content ?? '';
     } catch {
       // Tauri rejections are already logged by tauriInvoke; treat as empty for the merge.

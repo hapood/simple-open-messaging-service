@@ -1,9 +1,14 @@
 import { failNativeLaunch } from './app/services/native-launch';
 import { runAsActivePage } from './app/services/active-page';
 import { prepareSystemTheme } from './app/services/theme-bootstrap';
-import { installKeyboardInsetBridge } from './app/services/keyboard-inset.service';
 import { installConsoleBuffer } from './app/services/log-buffer';
-import { applySafeInsets, isTauri } from './app/services/runtime';
+import {
+  applySafeInsets,
+  installKeyboardSource,
+} from './app/services/platform-bridge';
+import { bootstrapPlatform } from './app/services/platform/platform.factory';
+
+const platform = bootstrapPlatform();
 
 /**
  * Install window-level listeners that surface errors no local handler caught into the webview console —
@@ -56,14 +61,15 @@ installGlobalErrorReporting();
 // Apply native system-bar insets (Android WebView: status-bar height from the Kotlin SomsShell bridge)
 // to :root BEFORE bootstrap, so the first paint already has --soms-safe-top (FOUC-free). No-op in the
 // browser build (no SomsShell → the CSS default env() applies there).
-applySafeInsets();
+applySafeInsets(platform);
 
-// Install the native→JS keyboard-inset push (Android WebView) before bootstrap so the first native frame
-// is never missed. No-op in the browser build (the global is installed but never called there).
-installKeyboardInsetBridge();
+// Seed native panel geometry before bootstrap. The Android hook is installed when the platform
+// module loads; a reloaded page restores the latest native snapshot. Browser-backed hosts do not
+// monitor the system keyboard and this call is a no-op there.
+installKeyboardSource(platform);
 
 async function startApplication(): Promise<void> {
-  prepareSystemTheme();
+  prepareSystemTheme(platform.shell);
   // Do not evaluate account services or open their databases in a waiting page.
   const [{ bootstrapApplication }, { appConfig }, { AppComponent }] =
     await Promise.all([
@@ -74,6 +80,8 @@ async function startApplication(): Promise<void> {
   await bootstrapApplication(AppComponent, appConfig);
 }
 
-void (isTauri() ? startApplication() : runAsActivePage(startApplication)).catch(
-  failNativeLaunch,
-);
+void (
+  platform.kind !== 'browser'
+    ? startApplication()
+    : runAsActivePage(startApplication)
+).catch(failNativeLaunch);

@@ -7,6 +7,8 @@ import {
   signal,
 } from '@angular/core';
 import { PreferenceStore } from './preference-store.service';
+import { UnsupportedCapabilityError } from './platform/unsupported-capability-error';
+import { injectPlatform } from './platform-bridge';
 import { setLaunchTheme, setSystemBarTheme } from './native-launch';
 
 import {
@@ -41,6 +43,7 @@ const THEME_CYCLE: readonly ThemeMode[] = ['system', 'light', 'dark'];
  */
 @Injectable({ providedIn: 'root' })
 export class ThemeService implements OnDestroy {
+  private readonly platform = injectPlatform();
   private readonly preferences = inject(PreferenceStore);
   private readonly mq: MediaQueryList | null =
     typeof window !== 'undefined' && window.matchMedia
@@ -67,8 +70,12 @@ export class ThemeService implements OnDestroy {
       document.documentElement.setAttribute('data-theme', t);
       const meta = document.querySelector('meta[name="theme-color"]');
       meta?.setAttribute('content', META_THEME_COLOR[t]);
-      void setLaunchTheme(this.mode());
-      setSystemBarTheme(t === 'dark');
+      void setLaunchTheme(this.platform.launch, this.mode());
+      try {
+        setSystemBarTheme(this.platform.shell, t === 'dark');
+      } catch (error) {
+        if (!(error instanceof UnsupportedCapabilityError)) throw error;
+      }
     });
   }
 

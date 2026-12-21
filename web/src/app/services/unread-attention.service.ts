@@ -1,32 +1,19 @@
-import { parseNotificationOpening } from '../../../../shared/notification-opening';
 import {
   Injectable,
   computed,
   effect,
   inject,
-  DestroyRef,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
-import { ConversationListService } from './conversation-list.service';
-import {
-  apiOrigin,
-  isAndroidNative,
-  isTauri,
-  listenEvent,
-  tauriInvoke,
-} from './runtime';
-import { BrowserNotificationAdapter } from './browser-notification.adapter';
-import { TauriNotificationAdapter } from './tauri-notification.adapter';
-import { NavStateMachineService } from './nav-state.service';
-import { SOMS_NOTIF_MSG, parseSwNotifMessage } from './sw-notif-protocol';
+import { ConversationService } from './conversation.service';
+import { PLATFORM } from './platform-bridge';
+import { SOMS_NOTIF_MSG } from './sw-notif-protocol';
 import { SessionLifecycleService } from './session-lifecycle.service';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 import { WebPushService } from './web-push.service';
-import { ThreadNavigationIntentService } from './thread-navigation-intent.service';
-import { uuid } from '../lib/uuid';
-import { notificationTarget } from './notification-routing';
 import { UserService } from './user.service';
+import { BrowserFeedBridge } from './browser-feed-bridge.service';
 import { DesktopBadgeService } from './desktop-badge.service';
 import { ForegroundPresentation } from './foreground-presentation.service';
 
@@ -34,13 +21,11 @@ import { ForegroundPresentation } from './foreground-presentation.service';
  * queries. Android sends only the selected chat to native; Rust projects its notifications. */
 @Injectable({ providedIn: 'root' })
 export class UnreadAttentionService {
-  private readonly convList = inject(ConversationListService);
-  private readonly nav = inject(NavStateMachineService);
-  private readonly navigation = inject(ThreadNavigationIntentService);
+  private readonly convList = inject(ConversationService);
   private readonly lifecycle = inject(SessionLifecycleService);
-  private readonly destroyRef = inject(DestroyRef);
-  private readonly webdb = inject(WebdbService);
+  private readonly webdb = inject(ClientStorage);
   private readonly user = inject(UserService);
+  private readonly feedBridge = inject(BrowserFeedBridge);
   private readonly webPush = inject(WebPushService);
   private readonly baseTitle =
     typeof document !== 'undefined' ? document.title : 'SOMS';
@@ -51,13 +36,12 @@ export class UnreadAttentionService {
   private readonly unreadTotal = computed(() =>
     this.convList.items().reduce((sum, item) => sum + Math.max(0, item.unreadCount), 0),
   );
-  private navigationQueue: Promise<void> = Promise.resolve();
-  private readonly browserAdapter?: BrowserNotificationAdapter;
-  private readonly nativeAdapter?: TauriNotificationAdapter;
 
   constructor() {
+    const platform = inject(PLATFORM);
+    const kind = platform.kind;
     if (typeof document === 'undefined') return;
-    if (isAndroidNative()) {
+    if (kind === 'android') {
       // TODO: Replace route-selected active-thread publication with the unified
       // Web focusedThread projection: Rust app-focus facts + active Chatbox identity.
       // Publish explicit focus loss as well as thread changes through a Rust command.
@@ -67,20 +51,7 @@ export class UnreadAttentionService {
       // New focusedThread publication must own explicit blur/teardown invalidation.
       return;
     }
-    if (isTauri()) {
-      this.nativeAdapter = new TauriNotificationAdapter();
-      inject(DesktopBadgeService);
-    }
-    if (!this.nativeAdapter)
-      this.browserAdapter = new BrowserNotificationAdapter();
-    if (isTauri()) this.installDesktopNavigation();
-    const message = (event: MessageEvent) => this.onSwMessage(event);
-    navigator.serviceWorker?.addEventListener('message', message);
-    this.destroyRef.onDestroy(() => {
-      navigator.serviceWorker?.removeEventListener('message', message);
-      // Closing the app is not logout; retain system notifications and activation receipts.
-      this.nativeAdapter?.dispose();
-    });
+    if (kind === 'desktop') inject(DesktopBadgeService);
     // TODO: Replace route-derived presentation identity with effective focused
     // Chatbox thread identity. Active selection alone does not suppress attention;
     // foreground focus is required, but viewport pinning/atBottom is not. Migrate
@@ -98,11 +69,14 @@ export class UnreadAttentionService {
           ? `(${count}) ${this.baseTitle}`
           : this.baseTitle;
     });
-    this.lifecycle.invalidated$
-      .pipe(takeUntilDestroyed())
-      .subscribe(() => this.dismissActive());
-    if (!isTauri()) {
-      this.webdb.browserNotifications$
+    if (kind === 'browser') {
+      this.feedBridge.stateCommitted$
+        .pipe(takeUntilDestroyed())
+        .subscribe(() => {
+          void this.user.refreshCommittedStateFeed().catch(error =>
+            console.warn('[state-feed] committed projection failed', error));
+        });
+      this.webdb.notificationTargetChanges$
         .pipe(takeUntilDestroyed())
         .subscribe((batch) => {
           const scope = this.lifecycle.capture();
@@ -111,108 +85,15 @@ export class UnreadAttentionService {
             .then((registration) => {
               if (this.lifecycle.isCurrent(scope))
                 registration?.active?.postMessage({
-                  type: SOMS_NOTIF_MSG.PRESENT,
-                  ...batch,
+                  type: SOMS_NOTIF_MSG.TARGET_CHANGED,
+                  loginSessionId: scope.sessionId,
+                  target: batch.target,
                 });
             })
             .catch((error) =>
               console.warn('[notification] worker unavailable', error),
             );
         });
-    }
-  }
-
-  private installDesktopNavigation(): void {
-    let destroyed = false;
-    let unlisten: (() => void) | undefined;
-    this.destroyRef.onDestroy(() => {
-      destroyed = true;
-      unlisten?.();
-    });
-    const consume = () => {
-      const scope = this.lifecycle.capture();
-      this.navigationQueue = this.navigationQueue
-        .then(async () => {
-          if (destroyed || !this.lifecycle.isCurrent(scope)) return;
-          const tap = await tauriInvoke<{
-            id: string;
-            target?: unknown;
-            latestSeq?: unknown;
-          } | null>('desktop_notification_pending');
-          const opening = parseNotificationOpening(tap);
-          if (
-            !tap ||
-            destroyed ||
-            !this.lifecycle.isCurrent(scope) ||
-            typeof tap.id !== 'string' ||
-            !tap.id.trim() ||
-            !opening
-          )
-            return;
-          this.navigation.offer(
-            {
-              source: 'desktop',
-              id: tap.id,
-              ...opening,
-              acknowledge: () =>
-                tauriInvoke<void>('desktop_notification_acknowledge', {
-                  id: tap.id,
-                  ...opening,
-                }),
-            },
-            scope,
-          );
-        })
-        .catch((error) =>
-          console.warn('[notification] desktop navigation failed', error),
-        );
-    };
-    void listenEvent('desktop-notification-open', consume)
-      .then((stop) => {
-        if (destroyed) {
-          stop?.();
-          return;
-        }
-        unlisten = stop;
-        consume();
-      })
-      .catch((error) =>
-        console.warn('[notification] desktop listener failed', error),
-      );
-  }
-
-  private dismissActive(): void {
-    if (this.nativeAdapter) void this.nativeAdapter.clear();
-    else void this.browserAdapter?.clear();
-  }
-
-  private onSwMessage(event: MessageEvent): void {
-    if (event.data?.type === SOMS_NOTIF_MSG.ACTIVE_CHAT_REQUEST) {
-      event.ports[0]?.postMessage({
-        // TODO: Reply with unified focusedThread once its producer is wired.
-        // No confirmed focus is safer than suppressing from stale route selection.
-        threadId: undefined,
-      });
-      return;
-    }
-    const data = parseSwNotifMessage(event.data);
-    if (!data) return;
-    if (
-      data.type === SOMS_NOTIF_MSG.COMMITTED &&
-      typeof data.userId === 'number'
-    ) {
-      void this.convList.refreshBackgroundThreadFeed(data.userId);
-      if (data.stateCommitted) void this.user.refreshCommittedStateFeed();
-    } else if (data.type === SOMS_NOTIF_MSG.OPEN) {
-      const opening = parseNotificationOpening(data);
-      if (!opening) return;
-      window.focus();
-      this.navigation.offer({
-        source: 'web',
-        id: uuid(),
-        ...opening,
-        sessionId: data.sessionId,
-      });
     }
   }
 }

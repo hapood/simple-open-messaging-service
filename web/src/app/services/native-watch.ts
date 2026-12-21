@@ -1,16 +1,13 @@
 import type { ProfileRequest } from '../../../../shared/profile-demand';
-import { tauriInvoke } from './runtime';
+import { requireNativeChannel, tauriInvoke } from './platform/internal/native-ipc';
 import type {
   ProfileWatchEngine,
   ProfileWatchSink,
   NamespaceWatchSink,
   ResolvedProfile,
 } from './profile-watch.service';
-import type {
-  ProfileNamespaceBinding,
-  ProfileNamespacePairKey,
-  WebdbService,
-} from './webdb.service';
+import type { ProfileNamespaceBinding, ProfileNamespacePairKey } from './client-storage.types';
+import type { ClientStorage } from './client-storage';
 /** Push states from `native_watch_profile`. Mirrors the Rust
  *  `ProfileWatchEvent` wire shape. */
 type ProfileWatchIpcEvent =
@@ -52,7 +49,7 @@ interface NativeWatchRegistration {
  *  `ProfileWatchEngine` (no runtime base-class link, keeping the module graph
  *  acyclic). */
 export class NativeProfileWatchEngine {
-  constructor(private readonly webdb: WebdbService) {}
+  constructor(private readonly webdb: ClientStorage) {}
 
   private userId(): number {
     const userId = this.webdb.numericUserId;
@@ -65,8 +62,7 @@ export class NativeProfileWatchEngine {
     args: Record<string, unknown>,
     onEvent: (event: Event) => void,
   ): NativeWatchRegistration {
-    const Channel = window.__TAURI__?.core?.Channel;
-    if (!Channel) throw new Error('native IPC channel unavailable');
+    const Channel = requireNativeChannel();
     const channel = new Channel<Event>(onEvent);
     let watchId: string | null = null;
     let cancelled = false;

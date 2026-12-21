@@ -214,20 +214,14 @@ $app-gray-900: #111827;
   --soms-safe-top: env(safe-area-inset-top, 0px);
   --soms-safe-bottom: env(safe-area-inset-bottom, 0px);
 
-  // Chat bottom geometry stays split by source: composer layout, keyboard surface, and safe area. The
-  // aggregate is consumption-only so no producer can accidentally fold one source into another.
+  // Composer and safe-area measurements remain CSS inputs. Input-panel avoidance is event-driven
+  // and belongs to the message padding producer, not a global CSS reserve.
   --soms-composer-height: 0px;
-  --soms-keyboard-height: 0px;
   // Composer upward flip when it steps aside or returns to the front. Must equal
   // COMPOSER_FLIP_DURATION_MS in the Android NativeComposerController (with the same
   // cubic-bezier(0.2, 0, 0, 1) as --app-ease-standard) so both platforms move identically.
   --im-composer-fade-duration: 180ms;
-  --soms-bottom-occupation: calc(
-    var(--soms-composer-height) + var(--soms-keyboard-height) +
-      var(--soms-safe-bottom)
-  );
-  // Root fallback for native boot; NativeComposerService replaces this with the full occupation once
-  // native owns the keyboard lift. Web chatboxes must compute their reserve locally from their own
+  // Non-panel root fallback for native boot. Web chatboxes compute their reserve locally from their own
   // composer height: inheriting this root-resolved aggregate would couple the two buffered panes.
   --soms-content-bottom-reserve: calc(
     var(--soms-composer-height) + var(--soms-safe-bottom)

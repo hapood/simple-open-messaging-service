@@ -2,10 +2,10 @@ import {
   parseClientStateFeedItem,
   type ClientStateFeedItem,
 } from '../../../../shared/client-state-feed';
-import type { WebdbStorage } from './webdb-storage';
+import type { BrowserClientStorage } from './browser-client-storage';
 
 type Storage = Pick<
-  WebdbStorage,
+  BrowserClientStorage,
   'readAccountState' | 'applyStateFeedPage' | 'advanceStateFeedTarget'
 >;
 type Page = {

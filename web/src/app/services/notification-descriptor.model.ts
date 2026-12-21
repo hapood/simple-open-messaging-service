@@ -1,17 +1,12 @@
 /** Client-owned presentation model assembled from committed message and request attention. */
 
-/** Sent from the database worker through the page to the push service worker. */
-export interface BrowserNotificationBatch {
+import type { NotificationTarget } from '../../../../shared/notification-target';
+import type { NotificationOpening } from '../../../../shared/notification-opening';
+
+/** A committed local change; the executor derives presentation from its database. */
+export interface NotificationTargetChange {
   userId: number;
-  entries: { feedId: number; descriptor: NotificationDescriptor }[];
-  /** Account state and thread feeds have independent coordinate spaces. */
-  stream?: 'thread' | 'state';
-  /** Reconcile an optimistic personal-request read against durable account state. */
-  requestReadChanged?: boolean;
-  /** Reconcile a local group read or deletion using the durable thread state. */
-  groupRequestReadChanged?: number;
-  /** Explicit successful full feed-drain signal, including an empty delta. */
-  syncComplete?: boolean;
+  target: NotificationTarget;
 }
 
 export interface NotificationDescriptor {
@@ -26,17 +21,9 @@ export interface NotificationDescriptor {
   /** Client-selected notification icon; null lets the platform use its default. */
   icon: string | null;
   /** Quiet update (no sound). */
-  silent?: boolean;
-  /** Read/metadata convergence may update an OS instance but cannot recreate a dismissed card. */
-  updateExistingOnly?: boolean;
-  messages?: Array<{
-    seq: number;
-    sender: { account: string; domain: string };
-    senderName: string;
-    text: string;
-    timestamp: number;
-  }>;
-  previewMode?: 'message' | 'private';
-  /** Destination payload; navigation reads only the validated target. */
-  data: { target?: unknown; seq?: number; [k: string]: unknown };
+  silent: boolean;
+  /** Controls whether message content or a private summary is shown. */
+  previewMode: 'message' | 'private';
+  /** Internal destination contract: thread openings require their refresh ceiling. */
+  data: NotificationOpening;
 }

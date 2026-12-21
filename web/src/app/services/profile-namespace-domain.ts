@@ -1,4 +1,4 @@
-import type { ProfileNamespaceBinding } from './webdb-storage';
+import type { ProfileNamespaceBinding } from './client-storage.types';
 
 /** Display domains are derived from bindings, never used as identity keys. */
 export function namespaceDisplayDomain(

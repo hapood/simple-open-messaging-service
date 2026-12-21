@@ -8,11 +8,11 @@ import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { PopupType } from '../../services/dialog-contracts';
 import { DIALOG_REF } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
-import {
-  DownloadService,
-  type DownloadTask,
-  type DownloadTaskEvent,
-} from '../../services/download.service';
+import { DownloadService } from '../../services/download.service';
+import type {
+  DownloadTask,
+  DownloadTaskEvent,
+} from '../../services/download/download.contract';
 import { ToastService } from '../../services/toast.service';
 import { DownloadDetailDialogComponent } from './download-detail-dialog.component';
 

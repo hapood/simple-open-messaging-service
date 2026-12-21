@@ -13,10 +13,8 @@ import {
   AttachmentUploadQueueService,
   UPLOAD_CONCURRENCY_OPTIONS,
 } from '../../services/attachment-upload-queue.service';
-import {
-  MEDIA_CACHE_LIMIT_OPTIONS_MB,
-  NativeMediaCacheService,
-} from '../../services/native-media-cache.service';
+import { NativeMediaCacheService } from '../../services/native-media-cache.service';
+import { MEDIA_CACHE_LIMIT_OPTIONS_MB } from '../../services/media-cache/media-cache';
 
 /** Media settings: upload concurrency and native cache capacity. */
 @Component({

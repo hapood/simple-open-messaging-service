@@ -13,7 +13,8 @@ import {
   HttpResponse,
 } from '@angular/common/http';
 import { Observable } from 'rxjs';
-import { isTauri, tauriInvoke } from './services/runtime';
+import { tauriInvoke } from './services/platform/internal/native-ipc';
+import { injectPlatform } from './services/platform-bridge';
 import { withFetchApiDeadline } from './fetch-api-deadline';
 import { withXhrUploadDeadline } from './xhr-upload-deadline';
 import { REPLAY_SAFE, REQUEST_SCOPE } from './request-context';
@@ -82,13 +83,14 @@ function mediaProxyPath(url: string): string | null {
 
 @Injectable()
 export class TauriHttpBackend implements HttpBackend {
+  private readonly platform = injectPlatform();
   /** Stock fetch backend for the browser path + non-routed requests under Tauri. */
   private readonly fetchBackend = inject(FetchBackend);
   private readonly xhrBackend = inject(HttpXhrBackend);
   private readonly maxResponseSize = inject(HTTP_FETCH_MAX_RESPONSE_SIZE);
 
   handle(req: HttpRequest<any>): Observable<HttpEvent<any>> {
-    if (!isTauri()) {
+    if (this.platform.kind === 'browser') {
       if (isShortApiRequest(req)) {
         return browserShortRequestScheduler.schedule<HttpEvent<unknown>>(
           (signal, emit) => this.fetchShortRequest(req, signal, emit),

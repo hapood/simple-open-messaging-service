@@ -133,16 +133,28 @@ pub(crate) async fn login_session_for_token(
 }
 
 #[tauri::command]
-pub(crate) async fn clear_session_token(session_uuid: String) -> Result<(), String> {
+pub(crate) async fn clear_session_token(
+    session_uuid: String,
+    state: tauri::State<'_, ServerSessionState>,
+) -> Result<(), String> {
     let expected = crate::login_session_store::LoginSessionId::try_from(session_uuid)?;
+    let guard = state.auth_lifecycle.enter(crate::auth_lifecycle::Phase::Logout)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_db::end_current_login_if_matching(&expected)
+        // The worker retains admission even if its IPC waiter disappears.
+        // A stale end request owns no presentation cleanup.
+        let owner = crate::native_db::current_login()?;
+        if owner.as_ref().is_some_and(|owner| owner.id() == &expected) {
+            crate::native_db::end_current_login_if_matching(&expected)?;
+            crate::notification_platform::clear()?;
+        }
+        drop(guard);
+        Ok(())
     })
     .await
     .map_err(|e| format!("join native local end: {e}"))?
 }
 
-/// Stop native business work while the Rust coordinator retains revocation credentials.
+/// Capture the logout credential. The login stays admitted until revocation succeeds or the user forces local cleanup.
 #[tauri::command]
 pub(crate) async fn begin_logout(
     state: tauri::State<'_, ServerSessionState>,
@@ -150,7 +162,7 @@ pub(crate) async fn begin_logout(
     state.logout.begin_login_logout(&state).await
 }
 
-/// Complete native logout after confirmed revocation or an explicit local-only decision.
+/// End the captured login, clear notifications, and delete local data after confirmed revocation or an explicit local-only decision.
 /// Rust owns the descriptor and OS cleanup; the renderer never supplies deletion identity.
 #[tauri::command]
 pub(crate) async fn finish_logout(

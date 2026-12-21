@@ -19,37 +19,18 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_notificationPresen
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_validateNotificationOpening(
+pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_offerNotificationClick(
     mut env: JNIEnv, _receiver: JObject, value: JString,
-) -> jstring {
-    let result = (|| {
-        crate::native_db::active_login().ok()?;
-        let raw: String = env.get_string(&value).ok()?.into();
-        let opening = crate::native_db::notifications::opening::NotificationOpening::parse(&raw)?;
-        env.new_string(serde_json::to_string(&opening).ok()?).ok().map(|value| value.into_raw())
-    })();
-    result.unwrap_or(std::ptr::null_mut())
-}
-
-/// A dismissal is an OS observation, not a read receipt or a removal request.
-#[no_mangle]
-pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_notificationDismissed(
-    mut env: JNIEnv,
-    _receiver: JObject,
-    target: JString,
-    notification_id: JString,
-) {
-    let Ok(raw) = env.get_string(&target) else { return };
-    let raw: String = raw.into();
-    let target = serde_json::from_str::<crate::native_db::notifications::NotificationTarget>(&raw)
-        .ok();
-    let Some(target) = target.filter(|target| target.valid()) else { return };
-    let Ok(id) = env.get_string(&notification_id) else { return };
-    let id: String = id.into();
-    if let Ok(owner) = crate::native_db::active_login() {
-        if let Ok(mut state) = owner.notification_delivery.lock() {
-            state.dismissed(target, &id);
-        }
+) -> jni::sys::jboolean {
+    let admitted = env.get_string(&value).ok().and_then(|raw| {
+        let raw: String = raw.into();
+        crate::native_db::notifications::opening::NotificationClickIntent::parse(&raw)
+    });
+    if let Some(intent) = admitted {
+        crate::notification_click::offer(intent);
+        1
+    } else {
+        0
     }
 }
 
@@ -58,30 +39,24 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_queryNotifications
     mut env: JNIEnv,
     _receiver: JObject,
     user_id: jni::sys::jint,
-    target: jni::sys::jint,
+    request: JString,
     allow_alert: jni::sys::jboolean,
-    state_target: jni::sys::jlong,
-) -> jni::sys::jobject {
-    let result = (|| -> Result<jni::sys::jobject, String> {
+) {
+    let result = (|| -> Result<(), String> {
         let proxy = proxy_state()?;
-        let Some(batch) = tauri::async_runtime::block_on(crate::native_db::notifications::synchronize_heads(
-            proxy,
-            i64::from(user_id),
-            target,
-            if state_target == 0 { -1 } else { state_target },
-        ))? else {
-            return Ok(std::ptr::null_mut());
-        };
-        let metadata = batch.metadata.clone();
-        tauri::async_runtime::block_on(crate::android_notifications::deliver_batch(batch, allow_alert != 0))?;
-        env.new_string(metadata).map(|value| value.into_raw()).map_err(|e| e.to_string())
-    })();
-    match result {
-        Ok(result) => result,
-        Err(error) => {
-            let _ = env.throw_new("java/lang/IllegalStateException", error);
-            std::ptr::null_mut()
+        let raw: String = env.get_string(&request).map_err(|e| e.to_string())?.into();
+        let request = serde_json::from_str::<crate::native_db::notifications::FeedSyncRequest>(&raw)
+            .map_err(|e| e.to_string())?;
+        let batch = tauri::async_runtime::block_on(crate::native_db::notifications::synchronize_request(
+            proxy, i64::from(user_id), request,
+        ))?;
+        if let Some(batch) = batch {
+            tauri::async_runtime::block_on(crate::android_notifications::deliver_batch(batch, allow_alert != 0))?;
         }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = env.throw_new("java/lang/IllegalStateException", error);
     }
 }
 
@@ -95,7 +70,7 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_syncStateFeed(
     let result = (|| -> Result<String, String> {
         let proxy = proxy_state()?;
         let cursor = tauri::async_runtime::block_on(
-            crate::native_db::state_feed_sync::synchronize(proxy, i64::from(user_id), target),
+            crate::native_db::state_feed_sync::synchronize(proxy, i64::from(user_id), crate::native_db::attention::FeedBoundary::Through(target)),
         )?;
         Ok(serde_json::json!({ "userId": user_id, "cursor": cursor }).to_string())
     })();
@@ -244,12 +219,9 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_initializeRuntime(
         let state = crate::ServerSessionState::new();
         // Eagerly start the same async runtime Tauri uses later; this performs no network I/O.
         let _ = tauri::async_runtime::handle();
-        // Only a credential-activated owner may inherit platform notification state.
-        if let Some(owner) = crate::native_db::reconcile_cold_start_credential(
+        crate::native_db::reconcile_cold_start_credential(
             token.as_deref().zip(session_uuid.as_deref()),
-        )? {
-            crate::native_db::notifications::restoration::restore(&owner, None)?;
-        }
+        )?;
         crate::server_setup::restore(&state)?;
         PROXY
             .set(state)
@@ -312,24 +284,6 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_persistSessionToke
             }
         }
     })();
-    if let Err(error) = result {
-        if !env.exception_check().unwrap_or(true) {
-            let _ = env.throw_new("java/lang/IllegalStateException", error);
-        }
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_clearResidualToken(
-    mut env: JNIEnv,
-    _receiver: JObject,
-    storage: JObject,
-) {
-    let result = crate::credential_storage::clear(|| {
-        env.call_method(&storage, "run", "()V", &[])
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    });
     if let Err(error) = result {
         if !env.exception_check().unwrap_or(true) {
             let _ = env.throw_new("java/lang/IllegalStateException", error);

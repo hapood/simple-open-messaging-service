@@ -33,7 +33,6 @@ pub(crate) struct LogoutOperation {
     phase: LogoutPhase,
     session: Option<crate::login_session_store::LoginSessionId>,
     preparation_owner: Option<Arc<crate::login_connection::LoginConnection>>,
-    preparation_task: Option<JoinHandle<Result<(), String>>>,
     cleanup_task: Option<JoinHandle<Result<(), String>>>,
 }
 
@@ -45,25 +44,7 @@ impl LogoutOperation {
         transition: crate::auth_lifecycle::TransitionGuard,
     ) -> Self {
         Self { client, origin, token, transition: Some(transition), phase: LogoutPhase::AwaitingRevocation,
-            session: None, preparation_owner: None, preparation_task: None, cleanup_task: None }
-    }
-
-    async fn prepare(&mut self) -> Result<(), String> {
-        let Some(owner) = self.preparation_owner.clone() else { return Ok(()) };
-        if self.preparation_task.is_none() {
-            self.preparation_task = Some(tokio::task::spawn_blocking(move || {
-                end_and_drain_notifications(&owner)?;
-                // Nothing is recorded until the user's decision, so a process that dies here
-                // next starts still logged in. Keep the owner available for a failed release.
-                crate::native_db::release_login_connection(&owner)
-            }));
-        }
-        // Borrow the handle: cancelling this waiter does not detach it from the operation.
-        let result = self.preparation_task.as_mut().unwrap().await;
-        self.preparation_task = None;
-        result.map_err(|e| format!("join logout preparation: {e}"))??;
-        self.preparation_owner = None;
-        Ok(())
+            session: None, preparation_owner: None, cleanup_task: None }
     }
 
     pub(crate) async fn revoke(&mut self) -> LogoutOutcome {
@@ -140,7 +121,8 @@ pub(crate) enum LogoutStatus {
 #[derive(Default)]
 pub(crate) struct LogoutCoordinator(tokio::sync::Mutex<Option<LogoutOperation>>);
 
-/// Called from the retained blocking preparation task, never from the event loop.
+/// End admission and drain in-flight notification delivery. Called from the
+/// post-decision cleanup task, never before the logout API.
 fn end_and_drain_notifications(owner: &crate::login_connection::LoginConnection) -> Result<(), String> {
     owner.end().map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
@@ -151,15 +133,15 @@ fn end_and_drain_notifications(owner: &crate::login_connection::LoginConnection)
 }
 
 impl LogoutCoordinator {
-    /// Capture credentials before cancelling business work. Retain the operation even
-    /// if durable marking or handle release fails; callers must retry preparation.
+    /// Capture the credential and hold the logout transition. The login stays
+    /// admitted until revocation succeeds or the user forces local cleanup.
     pub(crate) async fn begin_login_logout(
         &self,
         state: &crate::ServerSessionState,
     ) -> Result<(), String> {
         let mut current = self.0.lock().await;
-        if let Some(operation) = current.as_mut() {
-            return operation.prepare().await;
+        if current.is_some() {
+            return Ok(());
         }
         let transition = state.auth_lifecycle.enter(crate::auth_lifecycle::Phase::Logout)?;
         let owner = crate::native_db::active_login()?;
@@ -168,20 +150,16 @@ impl LogoutCoordinator {
         let origin = crate::validate_origin(&origin).ok_or("invalid logout origin")?;
         let mut operation = LogoutOperation::new(state.api_client(&origin), origin, token, transition);
         operation.session = Some(owner.id().clone());
-        operation.preparation_owner = Some(owner.clone());
+        operation.preparation_owner = Some(owner);
         *current = Some(operation);
-        owner.end().map_err(|e| e.to_string())?;
-        #[cfg(target_os = "macos")]
-        crate::native_db::desktop_badge::reset();
-        current.as_mut().unwrap().prepare().await
+        Ok(())
     }
 
-    /// Cleanup belongs to Rust; OS adapters execute only the captured session's cleanup.
-    /// The renderer supplies a decision, never a deletion identity.
+    /// End admission, clear every notification, and delete local data after revocation
+    /// or an explicit local-only decision. The renderer supplies the decision, never a deletion identity.
     pub(crate) async fn finish_native(&self, app: tauri::AppHandle, local_only: bool) -> Result<(), String> {
         let mut current = self.0.lock().await;
         let operation = current.as_mut().ok_or("no logout is in progress")?;
-        operation.prepare().await?;
         let id = operation.session.clone().ok_or("logout session is missing")?;
         // Record the decision before scheduling OS work. The task handle stays in
         // the operation so a cancelled IPC waiter cannot start overlapping cleanup.
@@ -192,9 +170,10 @@ impl LogoutCoordinator {
             operation.phase = LogoutPhase::CleanupLocalOnly;
         }
         if operation.cleanup_task.is_none() {
+            let owner = operation.preparation_owner.clone();
             operation.cleanup_task = Some(tokio::task::spawn_blocking(move || {
-                // Keep notification removal inside the retained task: an abandoned IPC
-                // must not allow delayed removal to erase a successor login's cards.
+                // Keep admission end and notification removal inside the retained task.
+                // An abandoned IPC must not let delayed removal erase a successor login's cards.
                 let preferences = crate::native_db::preferences_connection()?;
                 // Record the decision before any deletion, so a process that dies next resumes
                 // the local cleanup instead of restoring the ended login.
@@ -202,6 +181,12 @@ impl LogoutCoordinator {
                     crate::login_session_store::SessionStore::begin_cleaning(conn, &id)?;
                     Ok(())
                 })?;
+                if let Some(owner) = owner {
+                    end_and_drain_notifications(&owner)?;
+                    crate::native_db::release_login_connection(&owner)?;
+                }
+                #[cfg(target_os = "macos")]
+                crate::desktop_badge::reset();
                 crate::logout_platform::cleanup(&app, &String::from(id.clone()))?;
                 crate::media_cache::clear_owned_upload_cache(&app)?;
                 crate::native_db::delete_login_cache_files(&id)?;
@@ -214,6 +199,7 @@ impl LogoutCoordinator {
         let result = operation.cleanup_task.as_mut().unwrap().await;
         operation.cleanup_task = None;
         result.map_err(|e| format!("join logout cleanup: {e}"))??;
+        operation.preparation_owner = None;
         operation.finish(false, async { Ok(()) }).await?;
         *current = None;
         Ok(())
@@ -240,7 +226,6 @@ impl LogoutCoordinator {
     pub(crate) async fn revoke(&self) -> Result<LogoutOutcome, String> {
         let mut current = self.0.lock().await;
         let operation = current.as_mut().ok_or("no logout is in progress")?;
-        operation.prepare().await?;
         Ok(operation.revoke().await)
     }
 
@@ -251,7 +236,6 @@ impl LogoutCoordinator {
     {
         let mut current = self.0.lock().await;
         let operation = current.as_mut().ok_or("no logout is in progress")?;
-        operation.prepare().await?;
         operation.finish(local_only, cleanup).await?;
         *current = None;
         Ok(())
@@ -476,23 +460,6 @@ mod tests {
         assert!(lifecycle.enter(crate::auth_lifecycle::Phase::Login).is_ok());
     }
 
-    fn operation_with_pending_preparation(
-        lifecycle: &Arc<crate::auth_lifecycle::AuthLifecycle>,
-        task: JoinHandle<Result<(), String>>,
-    ) -> LogoutOperation {
-        let id = crate::login_session_store::LoginSessionId::try_from(uuid::Uuid::new_v4().to_string()).unwrap();
-        let owner = crate::login_connection::LoginConnection::preparing(
-            id, rusqlite::Connection::open_in_memory().unwrap(),
-        );
-        let mut operation = LogoutOperation::new(
-            reqwest::Client::new(), "http://127.0.0.1".into(), "token".into(),
-            lifecycle.enter(crate::auth_lifecycle::Phase::Logout).unwrap(),
-        );
-        operation.preparation_owner = Some(owner);
-        operation.preparation_task = Some(task);
-        operation
-    }
-
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn logout_ends_admission_before_waiting_for_notification_delivery() {
@@ -509,40 +476,6 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(20), &mut preparation).await.is_err());
         drop(in_flight);
         tokio::time::timeout(Duration::from_secs(2), preparation).await.unwrap().unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn cancelling_preparation_wait_preserves_the_same_task_for_resumption() {
-        let lifecycle = Arc::new(crate::auth_lifecycle::AuthLifecycle::default());
-        let (finish, waiting) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move { waiting.await.unwrap(); Ok(()) });
-        let task_id = task.id();
-        let mut operation = operation_with_pending_preparation(&lifecycle, task);
-        assert!(tokio::time::timeout(Duration::from_millis(20), operation.prepare()).await.is_err());
-        assert_eq!(operation.preparation_task.as_ref().unwrap().id(), task_id);
-        assert!(operation.preparation_owner.is_some());
-        assert!(lifecycle.enter(crate::auth_lifecycle::Phase::Login).is_err());
-        finish.send(()).unwrap();
-        operation.prepare().await.unwrap();
-        assert!(operation.preparation_task.is_none());
-        assert!(operation.preparation_owner.is_none());
-        assert!(lifecycle.enter(crate::auth_lifecycle::Phase::Login).is_err());
-    }
-
-    #[tokio::test]
-    async fn failed_preparation_retains_owner_and_credential_for_retry() {
-        let lifecycle = Arc::new(crate::auth_lifecycle::AuthLifecycle::default());
-        let task = tokio::spawn(async { Err("database busy".into()) });
-        let mut operation = operation_with_pending_preparation(&lifecycle, task);
-        assert_eq!(operation.prepare().await.unwrap_err(), "database busy");
-        assert!(operation.preparation_task.is_none());
-        assert!(operation.preparation_owner.is_some());
-        assert_eq!(operation.token, "token");
-        assert!(lifecycle.enter(crate::auth_lifecycle::Phase::Login).is_err());
-        // Simulate the retry's successful worker result without touching global cache fixtures.
-        operation.preparation_task = Some(tokio::spawn(async { Ok(()) }));
-        operation.prepare().await.unwrap();
-        assert!(operation.preparation_owner.is_none());
     }
 
     #[tokio::test]

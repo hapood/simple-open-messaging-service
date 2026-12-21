@@ -45,15 +45,10 @@ import {
   RoutePage,
 } from '../../services/app-navigation.service';
 import { ConfigService } from '../../services/config.service';
-import {
-  PushService,
-  type FirebaseClientConfigPayload,
-} from '../../services/push.service';
-import {
-  apiOrigin,
-  canonicalOrigin,
-  tauriInvoke,
-} from '../../services/runtime';
+import { PushService } from '../../services/push.service';
+import type { FirebaseClientConfigPayload } from '../../services/push/firebase-client-config';
+import { PLATFORM } from '../../services/platform-bridge';
+import { canonicalOrigin } from '../../services/origin/server-origin';
 import {
   commitServerSetup,
   prepareServerSetup,
@@ -152,6 +147,7 @@ export function isExplicitHttp(origin: string): boolean {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ServerConfigPageComponent implements OnInit {
+  private readonly platform = inject(PLATFORM);
   /** Dialog mode is used when editing an existing configuration from an auth page. */
   readonly dialog = input(false);
   /** Dialog-only dismissal event. First-run route mode never emits it. */
@@ -174,7 +170,7 @@ export class ServerConfigPageComponent implements OnInit {
   readonly saving = signal(false);
   @ViewChild('serverInput') private serverInput?: ElementRef<HTMLInputElement>;
 
-  readonly url = new FormControl(canonicalOrigin(apiOrigin()), {
+  readonly url = new FormControl(canonicalOrigin(this.platform.origin.apiOrigin()), {
     nonNullable: true,
     // Schemeless input (e.g. "soms.example.com") is accepted and normalized to https:// on submit.
     validators: [Validators.required],
@@ -191,7 +187,7 @@ export class ServerConfigPageComponent implements OnInit {
   readonly phase = signal<Phase>('form');
   /** The live origin value the insecure-warning reacts to (separate from the control so the warning can
    *  show before the control is considered touched). */
-  readonly origin = signal(canonicalOrigin(apiOrigin()));
+  readonly origin = signal(canonicalOrigin(this.platform.origin.apiOrigin()));
   /** Whether the visible top-left back button shows (reconfigure only — a backend is already configured,
    *  so there is a login page to return to). First-run hides it (system Back exits the Activity).
    *  Authoritative: queries Rust's `is_origin_configured` (the persisted file), NOT the secureStore-seeded
@@ -281,9 +277,8 @@ export class ServerConfigPageComponent implements OnInit {
     if (this.dialog()) {
       this.isReconfigure.set(true);
     } else {
-      // Teardown releases this consumer; the current Promise IPC adapter cannot
-      // cancel native execution. TODO: Use the typed configuration query capability.
-      defer(() => tauriInvoke<boolean>('is_origin_configured')).pipe(
+      // Teardown releases this consumer; the native query itself is read-only.
+      defer(() => this.platform.origin.isConfigured()).pipe(
         takeUntilDestroyed(this.destroyRef),
       ).subscribe({
         next: configured => this.isReconfigure.set(configured),
@@ -350,7 +345,8 @@ export class ServerConfigPageComponent implements OnInit {
   /** verify → (pair confirmation) → commit. Verification is cancellable; commit is not. */
   private flow(origin: string): Observable<unknown> {
     this.phase.set('compat');
-    return prepareServerSetup(origin, (probe) => {
+    const capability = this.platform.origin;
+    return prepareServerSetup(capability, origin, (probe) => {
       // The new server may publish a different Firebase project; apply it after commit.
       this.firebaseConfig = probe.firebaseConfig ?? null;
       const selection = resolveOriginSelection(
@@ -373,7 +369,7 @@ export class ServerConfigPageComponent implements OnInit {
       // ── commit point: from here the save runs to completion and cannot be dismissed ──
       switchMap(({ id, useAdvertised }) => {
         this.saving.set(true);
-        return commitServerSetup(id, useAdvertised);
+        return commitServerSetup(capability, id, useAdvertised);
       }),
       finalize(() => this.saving.set(false)),
       switchMap((result) => {

@@ -140,6 +140,32 @@ pub(crate) fn native_message_history_interval_start(
 }
 
 #[tauri::command]
+pub(crate) fn native_message_history_interval_observe(
+    app: tauri::AppHandle,
+    proxy: tauri::State<'_, ServerSessionState>,
+    user_id: i64,
+    thread_id: i64,
+    left: i64,
+    right: i64,
+    events: tauri::ipc::Channel<HistoryIntervalEvent>,
+) -> Result<String, String> {
+    let mut intent = NativeHistoryIntent::capture(Some(&app), &proxy, user_id, thread_id)?;
+    let token = intent.isolate_consumer();
+    let id = tasks().register_token(token.clone());
+    let registration = Registration(id.clone());
+    tauri::async_runtime::spawn(async move {
+        let _registration = registration;
+        if let Some(Err(reason)) = run_until_cancelled(
+            &token, intent.observe_interval(left, right, events.clone()),
+        ).await {
+            let _ = events.send(HistoryIntervalEvent::Failed { reason });
+        }
+        token.cancel();
+    });
+    Ok(id)
+}
+
+#[tauri::command]
 pub(crate) async fn native_project_local_interval(
     user_id: i64,
     thread_id: i64,

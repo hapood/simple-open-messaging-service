@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { nativeTauriFixture } from '../../services/platform/internal/native-ipc.test-helper';
 import { AppBackDispatcherService } from '../../services/app-back-dispatcher.service';
 import { AppNavigationService } from '../../services/app-navigation.service';
 import { ConfigService } from '../../services/config.service';
@@ -48,7 +49,7 @@ describe('ServerConfigPage flow', () => {
       }
     });
     window.__TAURI_INTERNALS__ = {};
-    window.__TAURI__ = { core: { invoke } };
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     await TestBed.configureTestingModule({
       imports: [ServerConfigPageComponent],
       providers: [

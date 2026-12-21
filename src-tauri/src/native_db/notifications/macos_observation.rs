@@ -5,15 +5,17 @@ pub(crate) fn decode(json: &str) -> Result<Vec<ObservedCard>, String> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Card {
-        #[serde(default)]
-        target: Option<crate::native_db::notifications::NotificationTarget>,
+        login_session_id: String,
+        target: crate::native_db::notifications::NotificationTarget,
         identifier: String,
+        #[serde(rename = "postedAt")]
+        posted_at_ms: i64,
     }
     serde_json::from_str::<Vec<Card>>(json)
         .map_err(|error| error.to_string())?
         .into_iter()
         .map(|card| {
-            let target = card.target.filter(|t| t.valid()).ok_or("invalid notification target")?;
+            let target = card.target.valid().then_some(card.target).ok_or("invalid notification target")?;
             let instance = card
                 .identifier
                 .strip_prefix("soms-thread-")
@@ -23,11 +25,13 @@ pub(crate) fn decode(json: &str) -> Result<Vec<ObservedCard>, String> {
                 return Err("invalid macOS notification coordinates".into());
             }
             Ok(ObservedCard {
+                login_session_id: card.login_session_id,
                 target,
                 notification_id: instance.to_owned(),
                 handle: PlatformHandle::Macos {
                     identifier: card.identifier,
                 },
+                posted_at_ms: card.posted_at_ms,
             })
         })
         .collect()

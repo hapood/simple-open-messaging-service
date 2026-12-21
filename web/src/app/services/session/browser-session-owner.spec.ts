@@ -7,6 +7,9 @@ import { SessionStore } from './session-store';
 import { MemorySessionStorage as MemoryStorage } from './session-store.test-helper';
 import { DatabaseRestorationError } from './database-restoration-error';
 import { SessionSupersededError } from './session-identity';
+import { AppDataLifetime } from '../app-data-lifetime.service';
+import { SessionLifecycleService } from '../session-lifecycle.service';
+import { from } from 'rxjs';
 
 const account = { userId: 1, account: 'me', namespaceId: 0 };
 
@@ -26,16 +29,27 @@ function setup(storage = new MemoryStorage()) {
     resetState: vi.fn(),
   } satisfies BrowserSessionResources;
   const sessionStore = new SessionStore(storage);
-  const invalidate = vi.fn();
-  const publish = vi.fn();
+  const appData = new AppDataLifetime();
+  const lifecycle = new SessionLifecycleService(appData);
+  const invalidate = vi.fn(() => lifecycle.invalidateSession());
+  const publish = vi.fn((session: import('./session-identity').SessionCacheDescriptor) =>
+    lifecycle.publishIdentity(session.id),
+  );
+  const assertAdmission = () => lifecycle.assertCanAuthenticate();
+  const signals = {
+    current: () => lifecycle.capture().signal,
+    abort: () => lifecycle.abortSessionWork(),
+  };
   const owner = new BrowserSessionOwner(
     sessionStore,
     resources,
     invalidate,
     publish,
     { primary: 'https://chat.test' },
+    assertAdmission,
+    signals,
   );
-  return { owner, sessionStore, resources, invalidate, publish, storage };
+  return { owner, sessionStore, resources, invalidate, publish, storage, appData, lifecycle, assertAdmission, signals };
 }
 function deferred() {
   let resolve!: () => void;
@@ -53,7 +67,7 @@ afterEach(() => vi.useRealTimers());
 describe('browser app-state owner', () => {
   it('rejects login without confirmed identity before initializing or publishing', async () => {
     const { owner, resources, publish } = setup();
-    await expect(owner.authenticate((signal) => owner.activate(signal, undefined as never)))
+    await expect(owner.authenticate((signal) => owner.activate(signal, { ...account, userId: 0 })))
       .rejects.toThrow('Invalid session account');
     expect(resources.initialize).not.toHaveBeenCalled();
     expect(publish).not.toHaveBeenCalled();
@@ -259,7 +273,7 @@ describe('browser app-state owner', () => {
   it('cancels restoration waiting on notification drain before logout publishes stale resources', async () => {
     const original = setup();
     await login(original.owner);
-    const { sessionStore, resources, invalidate, publish } = setup(
+    const { sessionStore, resources, invalidate, publish, assertAdmission, signals } = setup(
       original.storage,
     );
     const entered = deferred();
@@ -278,6 +292,9 @@ describe('browser app-state owner', () => {
       resources,
       invalidate,
       publish,
+      { primary: 'https://chat.test' },
+      assertAdmission,
+      signals,
     );
     const rejected = expect(owner.restore(true)).rejects.toBeInstanceOf(
       SessionSupersededError,
@@ -327,9 +344,84 @@ describe('browser app-state owner', () => {
     );
   });
 
-  it('joins logout and retains the authentication lane until revocation and cleanup finish', async () => {
-    const { owner } = setup();
+  it('owns interactive termination after root end even when the caller unsubscribes', async () => {
+    const { owner, appData, lifecycle, resources, sessionStore, publish } = setup();
     await login(owner);
+    const business = lifecycle.capture();
+    resources.delete.mockClear();
+    publish.mockClear();
+    appData.end();
+    expect(business.signal.aborted).toBe(true);
+    const deletion = deferred();
+    resources.delete.mockReturnValueOnce(deletion.promise);
+    const revoke = vi.fn(async (signal: AbortSignal) => {
+      expect(signal.aborted).toBe(false);
+      expect(lifecycle.capture().signal.aborted).toBe(true);
+    });
+    const finalize = vi.fn(async () => {});
+    const exiting = owner.logoutWithDecision(revoke, vi.fn(), finalize);
+    const observer = vi.fn();
+    const subscription = from(exiting).subscribe({ next: observer, error: observer });
+    subscription.unsubscribe();
+    expect(owner.logoutWithDecision(revoke, vi.fn(), finalize)).toBe(exiting);
+    const ending = owner.end();
+    const request = vi.fn(async () => {});
+    const rejected = expect(owner.authenticate(request)).rejects.toBeInstanceOf(SessionSupersededError);
+    let completed = false;
+    const completion = exiting.then(() => { completed = true; });
+    await vi.waitFor(() => expect(resources.delete).toHaveBeenCalledOnce());
+    expect(completed).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+    expect(() => owner.restore(true)).toThrow(SessionSupersededError);
+    expect(() => lifecycle.assertCurrent(business)).toThrow(SessionSupersededError);
+    deletion.resolve();
+    expect(await exiting).toBe('revoked');
+    await Promise.all([completion, ending, rejected]);
+    expect(revoke).toHaveBeenCalledOnce();
+    expect(finalize).toHaveBeenCalledOnce();
+    expect(observer).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    expect(lifecycle.capture().signal.aborted).toBe(true);
+    expect((await sessionStore.read()).lifecycleState).toBe('signed-out');
+  });
+
+  it('awaits an explicit decision after revocation fails with the root already ended', async () => {
+    const { owner, appData, lifecycle, resources, sessionStore } = setup();
+    const session = await login(owner);
+    resources.delete.mockClear();
+    appData.end();
+    const answer = deferred();
+    const revoke = vi.fn(async () => { throw new Error('Offline'); });
+    const decide = vi.fn(async () => {
+      await answer.promise;
+      return 'localOnly' as const;
+    });
+    const finalize = vi.fn(async () => {});
+    const exiting = owner.logoutWithDecision(revoke, decide, finalize);
+    const result = expect(exiting).resolves.toBe('localOnly');
+    await vi.waitFor(() => expect(decide).toHaveBeenCalledOnce());
+    expect(await sessionStore.read()).toMatchObject({
+      lifecycleState: 'active', session: { id: session.id },
+    });
+    expect(revoke).toHaveBeenCalledOnce();
+    expect(finalize).not.toHaveBeenCalled();
+    expect(resources.delete).not.toHaveBeenCalled();
+    expect(lifecycle.capture().signal.aborted).toBe(true);
+    answer.resolve();
+    await result;
+    expect(revoke).toHaveBeenCalledOnce();
+    expect(finalize).toHaveBeenCalledOnce();
+    expect(resources.delete).toHaveBeenCalledOnce();
+    expect((await sessionStore.read()).lifecycleState).toBe('signed-out');
+  });
+
+  it('joins logout and retains the authentication lane until revocation and cleanup finish', async () => {
+    const { owner, resources, sessionStore } = setup();
+    await login(owner);
+    resources.delete.mockClear();
+    const deletion = deferred();
+    resources.delete.mockReturnValueOnce(deletion.promise);
     const release = deferred();
     const entered = deferred();
     const revoke = vi.fn(async () => {
@@ -347,6 +439,10 @@ describe('browser app-state owner', () => {
     const signingIn = owner.authenticate(request);
     expect(request).not.toHaveBeenCalled();
     release.resolve();
+    await vi.waitFor(() => expect(resources.delete).toHaveBeenCalledOnce());
+    expect((await sessionStore.read()).lifecycleState).toBe('cleaning');
+    expect(request).not.toHaveBeenCalled();
+    deletion.resolve();
     await Promise.all([exiting, ending, signingIn]);
     expect(revoke).toHaveBeenCalledOnce();
     expect(finalize).toHaveBeenCalledOnce();

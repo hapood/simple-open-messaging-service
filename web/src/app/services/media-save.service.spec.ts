@@ -1,4 +1,5 @@
 import type { Mock } from 'vitest';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
@@ -7,18 +8,6 @@ import {
 } from './media-save.service';
 
 describe('MediaSaveService', () => {
-  type MockWindow = {
-    __TAURI_INTERNALS__?: unknown;
-    __TAURI__?: {
-      core: {
-        invoke: Mock;
-      };
-    };
-    SomsMedia?: {
-      save: Mock;
-    };
-  };
-
   const originalUserAgent = navigator.userAgent;
   let service: MediaSaveService;
   let invoke: Mock;
@@ -32,10 +21,9 @@ describe('MediaSaveService', () => {
   });
 
   afterEach(() => {
-    const windowMock = window as unknown as MockWindow;
-    delete windowMock.__TAURI_INTERNALS__;
-    delete windowMock.__TAURI__;
-    delete windowMock.SomsMedia;
+    delete window.__TAURI_INTERNALS__;
+    delete window.__TAURI__;
+    delete window.SomsMedia;
     Object.defineProperty(navigator, 'userAgent', {
       value: originalUserAgent,
       configurable: true,
@@ -68,10 +56,9 @@ describe('MediaSaveService', () => {
       }));
       return 'pending';
     });
-    const windowMock = window as unknown as MockWindow;
-    windowMock.__TAURI_INTERNALS__ = {};
-    windowMock.__TAURI__ = { core: { invoke } };
-    windowMock.SomsMedia = { save };
+    window.__TAURI_INTERNALS__ = {};
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
+    window.SomsMedia = { save };
 
     await service.save({
       path: '/uploads/photo.jpg',
@@ -90,9 +77,8 @@ describe('MediaSaveService', () => {
   });
 
   it('uses the native desktop save command without a JS blob download', async () => {
-    const windowMock = window as unknown as MockWindow;
-    windowMock.__TAURI_INTERNALS__ = {};
-    windowMock.__TAURI__ = { core: { invoke } };
+    window.__TAURI_INTERNALS__ = {};
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     invoke.mockResolvedValue('/Downloads/photo.jpg');
 
     await service.save({
@@ -109,9 +95,8 @@ describe('MediaSaveService', () => {
   });
 
   it('treats a closed desktop Save As dialog as cancellation', async () => {
-    const windowMock = window as unknown as MockWindow;
-    windowMock.__TAURI_INTERNALS__ = {};
-    windowMock.__TAURI__ = { core: { invoke } };
+    window.__TAURI_INTERNALS__ = {};
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     invoke.mockRejectedValue('media save cancelled');
 
     await expect(service.save({
@@ -126,10 +111,9 @@ describe('MediaSaveService', () => {
       configurable: true,
     });
     const save = vi.fn().mockName('save').mockReturnValue('pending');
-    const windowMock = window as unknown as MockWindow;
-    windowMock.__TAURI_INTERNALS__ = {};
-    windowMock.__TAURI__ = { core: { invoke } };
-    windowMock.SomsMedia = { save };
+    window.__TAURI_INTERNALS__ = {};
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
+    window.SomsMedia = { save };
     invoke.mockResolvedValue({ path: '/private/cache/media/hash.bin' });
 
     let completed = false;
@@ -152,11 +136,10 @@ describe('MediaSaveService', () => {
 
   it('propagates Android bridge failure rather than claiming the file was saved', async () => {
     Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (Linux; Android 14)', configurable: true });
-    const windowMock = window as unknown as MockWindow;
-    windowMock.__TAURI_INTERNALS__ = {};
-    windowMock.__TAURI__ = { core: { invoke } };
+    window.__TAURI_INTERNALS__ = {};
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     const save = vi.fn().mockImplementation(() => { throw new Error('bridge unavailable'); });
-    windowMock.SomsMedia = { save };
+    window.SomsMedia = { save };
     invoke.mockResolvedValue({ path: '/private/cache/media/hash.bin' });
     await expect(service.save({ path: '/uploads/file.bin', filename: 'file.bin' })).rejects.toThrow('bridge unavailable');
     const requestId = save.mock.calls[0][0] as string;
@@ -169,10 +152,9 @@ describe('MediaSaveService', () => {
       configurable: true,
     });
     const save = vi.fn().mockName('save').mockReturnValue('pending');
-    const windowMock = window as unknown as MockWindow;
-    windowMock.__TAURI_INTERNALS__ = {};
-    windowMock.__TAURI__ = { core: { invoke } };
-    windowMock.SomsMedia = { save };
+    window.__TAURI_INTERNALS__ = {};
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
+    window.SomsMedia = { save };
     invoke.mockResolvedValue({ path: '/private/cache/media/hash.bin' });
 
     const saving = service.save({

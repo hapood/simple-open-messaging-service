@@ -30,6 +30,9 @@ import {
 import { AppNavigationService } from './app-navigation.service';
 import { AuthService } from './auth.service';
 import { BusinessCode } from './biz-code';
+import { BusinessHttp } from './business-http';
+import { abortWork } from './session/abort-work';
+import { sessionRequest } from './session/session-request';
 import { BROWSER_SESSION } from './browser-session.service';
 import { apiPrefix } from './constants';
 import { LogoutDecisionService } from './logout-decision.service';
@@ -54,11 +57,9 @@ import { resetTestAppState } from './session/session-store.test-helper';
 import { ToastService } from './toast.service';
 import { UserService } from './user.service';
 import { WebPushService } from './web-push.service';
-import {
-  provideWebdbService,
-  STATE_FEED_WORKER_FACTORY,
-  WebdbService,
-} from './webdb.service';
+import { provideClientStorage } from './client-storage.provider';
+import { STATE_FEED_WORKER_FACTORY } from './platform/browser-storage-worker.provider';
+import { ClientStorage } from './client-storage';
 
 /**
  * AuthService session-token contract — BROWSER (pure-httpOnly) path.
@@ -118,7 +119,7 @@ describe('AuthService (session-token contract, browser path)', () => {
           provide: LogoutDecisionService,
           useValue: { decide: vi.fn().mockResolvedValue('localOnly') },
         },
-        provideWebdbService(),
+        provideClientStorage(),
         { provide: STATE_FEED_WORKER_FACTORY, useValue: () => null },
         // AuthService resolves i18n keys for its rare keyring-failure toasts; stub the translator (returns
         // the key) so the spec has no transloco-config dependency. The browser path never reaches those
@@ -175,7 +176,7 @@ describe('AuthService (session-token contract, browser path)', () => {
   });
   afterEach(async () => {
     try {
-      await TestBed.inject(WebdbService).close();
+      await TestBed.inject(ClientStorage).close();
       for (const { name } of await indexedDB.databases()) {
         if (name?.startsWith('soms-session')) await deleteDB(name);
       }
@@ -239,8 +240,8 @@ describe('AuthService (session-token contract, browser path)', () => {
     const complete = vi.fn();
     const next = vi.fn();
     const bounce = vi.spyOn(svc, 'redoLoginAuth');
-    TestBed.inject(HttpClient)
-      .get('/api/v1/data')
+    TestBed.inject(BusinessHttp)
+      .withWork((http) => http.get('/api/v1/data'))
       .subscribe({ error, complete, next });
     const request = httpMock.expectOne('/api/v1/data');
     TestBed.inject(AppDataLifetime).end();
@@ -258,7 +259,9 @@ describe('AuthService (session-token contract, browser path)', () => {
       new Observable(() => stopped),
     );
     const error = vi.fn();
-    TestBed.inject(HttpClient).get('/api/v1/data').subscribe({ error });
+    TestBed.inject(BusinessHttp)
+      .withWork((http) => http.get('/api/v1/data'))
+      .subscribe({ error });
     httpMock
       .expectOne('/api/v1/data')
       .flush(
@@ -283,6 +286,7 @@ describe('AuthService (session-token contract, browser path)', () => {
     const complete = vi.fn();
     TestBed.inject(HttpClient)
       .post(`${apiPrefix()}/auth/logout`, {}, { context })
+      .pipe(abortWork(authority.signal))
       .subscribe({ error, complete });
     const request = httpMock.expectOne(`${apiPrefix()}/auth/logout`);
     expect(request.cancelled).toBe(false);
@@ -292,35 +296,34 @@ describe('AuthService (session-token contract, browser path)', () => {
     expect(complete).not.toHaveBeenCalled();
   });
 
-  it('permits only bounded logout cleanup, not ordinary authentication after runtime end', async () => {
+  it('permits owned logout cleanup but rejects authentication and business commands after runtime end', async () => {
+    const browser = TestBed.inject(BROWSER_SESSION)!;
+    await browser.authenticate((signal) => browser.activate(signal, {
+      userId: 1, account: 'alice', namespaceId: 0,
+    }));
     TestBed.inject(AppDataLifetime).end();
-    const owner = new AbortController();
-    const authority = new LogoutRequestAuthority(owner.signal);
-    const context = new HttpContext()
-      .set(REQUEST_SCOPE, RequestScope.Authentication)
-      .set(LOGOUT_REQUEST_AUTHORITY, authority);
-    const http = TestBed.inject(HttpClient);
     await expect(
-      firstValueFrom(http.post(`${apiPrefix()}/auth/login`, {}, { context })),
+      firstValueFrom(svc.login({ account: 'alice', password: 'pw' })),
     ).rejects.toBeInstanceOf(SessionSupersededError);
-    await expect(
-      firstValueFrom(
-        http.post(
-          `${apiPrefix()}/auth/logout`,
-          {},
-          {
-            context: new HttpContext().set(
-              REQUEST_SCOPE,
-              RequestScope.Authentication,
-            ),
-          },
-        ),
-      ),
-    ).rejects.toBeInstanceOf(SessionSupersededError);
-    owner.abort();
-    await expect(
-      firstValueFrom(http.post(`${apiPrefix()}/auth/logout`, {}, { context })),
-    ).rejects.toBeInstanceOf(SessionSupersededError);
+    await expect(firstValueFrom(svc.getSessions())).rejects.toBeInstanceOf(SessionSupersededError);
+    httpMock.expectNone(() => true);
+
+    const logout = firstValueFrom(svc.logout());
+    const request = await vi.waitFor(() => httpMock.expectOne(`${apiPrefix()}/auth/logout`));
+    const authority = request.request.context.get(LOGOUT_REQUEST_AUTHORITY);
+    expect(authority).toBeInstanceOf(LogoutRequestAuthority);
+    if (!authority) throw new Error('Logout must carry an independent authority');
+    expect(authority.signal.aborted).toBe(false);
+    request.flush({ code: 0, message: 'ok' });
+    await logout;
+    expect(TestBed.inject(RESTART_APP_DOCUMENT)).toHaveBeenCalledOnce();
+
+    const ended = new AbortController();
+    ended.abort();
+    await expect(sessionRequest(
+      TestBed.inject(HttpClient).post(`${apiPrefix()}/auth/logout`, {}),
+      ended.signal,
+    )).rejects.toBeInstanceOf(SessionSupersededError);
     httpMock.expectNone(() => true);
   });
 
@@ -438,7 +441,7 @@ describe('AuthService (session-token contract, browser path)', () => {
     const cacheClear = new Promise<void>((resolve) => {
       finishCacheClear = resolve;
     });
-    vi.spyOn(TestBed.inject(WebdbService), 'close').mockReturnValueOnce(
+    vi.spyOn(TestBed.inject(ClientStorage), 'close').mockReturnValueOnce(
       cacheClear,
     );
     const exited = vi.fn().mockName('exited');
@@ -466,7 +469,7 @@ describe('AuthService (session-token contract, browser path)', () => {
         namespaceId: 0,
       }),
     );
-    vi.spyOn(TestBed.inject(WebdbService), 'close').mockRejectedValueOnce(
+    vi.spyOn(TestBed.inject(ClientStorage), 'close').mockRejectedValueOnce(
       new Error('cache busy'),
     );
 
@@ -483,10 +486,7 @@ describe('AuthService (session-token contract, browser path)', () => {
   it('clears local databases and stays signed out when local-cache initialization fails', async () => {
     await prepareTestSessionCache();
     document.cookie = 'logged_in=1; Path=/';
-    const user = TestBed.inject(UserService) as unknown as {
-      restoreWebdb: Mock;
-    };
-    user.restoreWebdb.mockRejectedValue(
+    vi.mocked(TestBed.inject(UserService).restoreWebdb).mockRejectedValue(
       new DatabaseRestorationError(new Error('missing cache')),
     );
     const startup = TestBed.inject(SessionStartupService);
@@ -563,6 +563,34 @@ describe('AuthService (session-token contract, browser path)', () => {
     expect(TestBed.inject(UserService).restoreWebdb).toHaveBeenCalledTimes(1);
     expect(closeNotification).not.toHaveBeenCalled();
     expect(svc.isLoggedIn()).toBe(true);
+  });
+
+  it('finishes fresh-login notification cleanup before publishing admission', async () => {
+    let finish!: () => void;
+    const getNotifications = vi.fn<ServiceWorkerRegistration['getNotifications']>()
+      .mockImplementation(() => new Promise((resolve) => {
+        finish = () => resolve([notificationDouble('soms-thread-7', closeNotification)]);
+      }));
+    vi.mocked(navigator.serviceWorker.getRegistration).mockResolvedValue(
+      registrationDouble({ getNotifications }),
+    );
+    const login = firstValueFrom(svc.login({ account: 'alice', password: 'pw' }));
+    const request = await vi.waitFor(() =>
+      httpMock.expectOne((r) => /auth\/login$/.test(r.url)),
+    );
+    request.flush({ code: 0, data: {
+      session_token: 'token',
+      account: { userId: 1, account: 'alice', namespaceId: 0 },
+    } });
+    await vi.waitFor(() => expect(getNotifications).toHaveBeenCalledOnce());
+    expect(svc.isLoggedIn()).toBe(false);
+    expect(closeNotification).not.toHaveBeenCalled();
+    expect(TestBed.inject(PushService).onLogin).not.toHaveBeenCalled();
+    finish();
+    await login;
+    expect(svc.isLoggedIn()).toBe(true);
+    expect(getNotifications).toHaveBeenCalledOnce();
+    expect(closeNotification).toHaveBeenCalledOnce();
   });
 
   it('clears notifications when explicitly clearing the session', async () => {

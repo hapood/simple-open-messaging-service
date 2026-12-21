@@ -1,8 +1,80 @@
 import type { Mock } from 'vitest';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { PLATFORM } from '../../services/platform-bridge';
+import type { PlatformDiagnostics } from '../../services/platform/diagnostics';
 import { DiagnosticsReportService } from '../../services/diagnostics-report.service';
 import { DebugLogOverlayComponent } from './debug-log-overlay.component';
+
+describe('DebugLogOverlayComponent native tails', () => {
+  afterEach(() => TestBed.resetTestingModule());
+
+  it('captures one capability for both sources even if the host changes during a read', async () => {
+    const successorRead = vi.fn();
+    const successor: PlatformDiagnostics = {
+      sources: ['rust', 'kotlin'],
+      readLog: successorRead,
+      upload: vi.fn(),
+    };
+    const readLog = vi.fn(async () => {
+      diagnostics = successor;
+      return { path: '', content: '' };
+    });
+    let diagnostics: PlatformDiagnostics = {
+      sources: ['rust', 'kotlin'],
+      readLog,
+      upload: vi.fn(),
+    };
+    TestBed.configureTestingModule({
+      imports: [DebugLogOverlayComponent],
+      providers: [
+        {
+          provide: PLATFORM,
+          useValue: {
+            get diagnostics() {
+              return diagnostics;
+            },
+          },
+        },
+        { provide: DiagnosticsReportService, useValue: { upload: vi.fn() } },
+      ],
+    });
+    const fixture = TestBed.createComponent(DebugLogOverlayComponent);
+    await fixture.whenStable();
+    expect(readLog.mock.calls).toHaveLength(2);
+    expect(successorRead).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it.each([
+    { sources: [] },
+    { sources: ['rust'] },
+    { sources: ['rust', 'kotlin'] },
+  ] satisfies { sources: PlatformDiagnostics['sources'] }[])(
+    'reads only supported sources $sources through the injected capability',
+    async ({ sources }) => {
+      const readLog = vi.fn().mockResolvedValue({ path: '', content: '' });
+      const diagnostics: PlatformDiagnostics = {
+        sources,
+        readLog,
+        upload: vi.fn(),
+      };
+      TestBed.configureTestingModule({
+        imports: [DebugLogOverlayComponent],
+        providers: [
+          { provide: PLATFORM, useValue: { diagnostics } },
+          { provide: DiagnosticsReportService, useValue: { upload: vi.fn() } },
+        ],
+      });
+      const fixture = TestBed.createComponent(DebugLogOverlayComponent);
+      await fixture.whenStable();
+      expect(readLog.mock.calls).toEqual(
+        sources.map((source) => [source, 2000]),
+      );
+      fixture.destroy();
+    },
+  );
+});
 
 describe('DebugLogOverlayComponent diagnostics upload', () => {
   let fixture: ComponentFixture<DebugLogOverlayComponent>;

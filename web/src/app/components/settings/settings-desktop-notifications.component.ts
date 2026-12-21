@@ -12,15 +12,8 @@ import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { MatSelectModule } from '@angular/material/select';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { NotificationPrefsService } from '../../services/notification-prefs.service';
-import { tauriInvoke } from '../../services/runtime';
-
-type Permission =
-  | 'unsupported'
-  | 'notDetermined'
-  | 'denied'
-  | 'authorized'
-  | 'provisional'
-  | 'unknown';
+import { PLATFORM } from '../../services/platform-bridge';
+import type { DesktopNotificationPermission } from '../../services/platform/desktop-notifications';
 
 /** Native desktop settings never use browser notification permissions or Web Push. */
 @Component({
@@ -143,7 +136,8 @@ type Permission =
 })
 export class SettingsDesktopNotificationsComponent {
   readonly prefs = inject(NotificationPrefsService);
-  readonly permission = signal<Permission | null>(null);
+  private readonly platform = inject(PLATFORM);
+  readonly permission = signal<DesktopNotificationPermission | null>(null);
   readonly busy = signal(false);
   readonly failed = signal(false);
   private destroyed = false;
@@ -169,18 +163,21 @@ export class SettingsDesktopNotificationsComponent {
 
   async refresh(): Promise<void> {
     if (this.busy() || this.destroyed) return;
-    await this.run('desktop_notification_permission', true);
+    const notifications = this.platform.desktopNotifications;
+    await this.run(() => notifications.permission(), true);
   }
 
   async requestPermission(): Promise<void> {
     if (this.busy() || this.destroyed || this.permission() !== 'notDetermined')
       return;
-    await this.run('desktop_notification_request_permission', true);
+    const notifications = this.platform.desktopNotifications;
+    await this.run(() => notifications.requestPermission(), true);
   }
 
   async openSettings(): Promise<void> {
     if (this.busy() || this.destroyed) return;
-    await this.run('desktop_notification_open_settings', false);
+    const notifications = this.platform.desktopNotifications;
+    await this.run(() => notifications.openSettings(), false);
   }
 
   setPreviewMode(mode: unknown): void {
@@ -188,26 +185,17 @@ export class SettingsDesktopNotificationsComponent {
       this.prefs.setPreviewMode(mode);
   }
 
-  private async run(command: string, readsPermission: boolean): Promise<void> {
+  private async run(
+    operation: () => Promise<DesktopNotificationPermission | void>,
+    readsPermission: boolean,
+  ): Promise<void> {
     const revision = ++this.revision;
     this.busy.set(true);
     this.failed.set(false);
     try {
-      const result = await tauriInvoke<Permission | void>(command);
+      const result = await operation();
       if (this.destroyed || revision !== this.revision) return;
-      if (readsPermission) {
-        const known: Permission[] = [
-          'unsupported',
-          'notDetermined',
-          'denied',
-          'authorized',
-          'provisional',
-          'unknown',
-        ];
-        this.permission.set(
-          result && known.includes(result) ? result : 'unknown',
-        );
-      }
+      if (readsPermission) this.permission.set(result ?? 'unknown');
     } catch {
       if (!this.destroyed && revision === this.revision) {
         this.failed.set(true);

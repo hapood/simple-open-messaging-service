@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { DesktopBadgeService } from './desktop-badge.service';
 import { ConversationListService } from './conversation-list.service';
@@ -19,7 +20,7 @@ describe('desktop Dock badge wake bridge', () => {
 
   beforeEach(() => {
     window.__TAURI_INTERNALS__ = {};
-    window.__TAURI__ = { core: { invoke } };
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh');
     items.set([]);
     userId.set(1);

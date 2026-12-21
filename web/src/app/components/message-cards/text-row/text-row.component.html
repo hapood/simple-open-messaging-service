@@ -1,69 +1,49 @@
-
 <div
-  class="msg-row msg-{{ side() }}{{ showAvatar() ? ' msg-has-avatar' : '' }}{{
-    isGroupStart() ? ' msg-group-start' : ''
-  }} msg-grp-{{ isShowHead() ? 'head' : 'body' }}"
+  class="msg-row msg-{{ side() }} msg-grp-{{ entry().view.groupPosition }}"
+  [class.msg-has-avatar]="entry().view.isShowHead"
+  [class.msg-avatar-column]="
+    entry().view.hasAvatarColumn ?? entry().view.isShowHead
+  "
+  [class.msg-group-start]="entry().view.isGroupStart"
+  [class.msg-selected]="selected()"
 >
-  <span class="msg-highlight-layer" aria-hidden="true"></span>
-  @if (showAvatar() && side() === 'other') {
+  @if (entry().view.isShowHead) {
     <div class="msg-avatar">
-      <app-avatar [view]="sender.avatar()" />
+      <app-demand-avatar
+        [profile]="profile()"
+        [account]="entry().message.creator.account"
+        [type]="avatarType()"
+      />
     </div>
   }
-
   <div class="msg-col msg-{{ side() }}">
-    @if (showName()) {
-      <div class="msg-name msg-{{ side() }}">
-        {{ sender.name() || ('common.unknown' | transloco) }}
-      </div>
-    }
-    <div class="msg-bubble msg-{{ side() }} msg-{{ pos() }}">
-      @if (data().quote; as quote) {
-        <app-msg-quote-block
-          [quote]="quote"
-          [isSelf]="data().isSelf"
-          (quoteJump)="quoteJump.emit($event)"
-        />
-      }
+    <div
+      class="msg-bubble msg-{{ side() }} msg-{{ entry().view.groupPosition }}"
+    >
       <p class="msg-bubble-text">
-        @if (linkTextParts(); as parts) {
-          {{ parts.before
-          }}<a
-            class="msg-preview-url"
-            [href]="parts.url"
-            target="_blank"
-            rel="noopener noreferrer"
-            (click)="openLink($event)"
-            >{{ parts.url }}</a
-          >{{ parts.after }}
-        } @else if (data().textSegments?.length) {
-          @for (segment of data().textSegments; track $index) {
-            @if (segment.kind === 'mention') {
-              <span
-                class="msg-mention msg-mention--{{ segment.target }}"
-                [attr.data-account]="segment.account ?? null"
-                >{{ segment.text }}</span
-              >
-            } @else {
-              {{ segment.text }}
-            }
+        @for (segment of segments(); track $index) {
+          @if (segment.kind === 'entity') {
+            <span class="msg-mention">{{ '@' + segment.label }}</span>
+          } @else {
+            {{ segment.text }}
           }
-        } @else if (data().rich) {
-          <span class="msg-richtext" [innerHTML]="data().text"></span>
-        } @else {
-          {{ data().text }}
         }
         <span class="msg-time-shadow" aria-hidden="true">{{
-          data().time
+          entry().message.createdAt | date: 'HH:mm'
         }}</span>
       </p>
-      <span class="msg-time">{{ data().time }}</span>
+      <span class="msg-time">{{
+        entry().message.createdAt | date: 'HH:mm'
+      }}</span>
     </div>
+    @if (link(); as card) {
+      <a
+        class="msg-preview-url"
+        [href]="card.url"
+        (click)="openLink($event)"
+        rel="noopener noreferrer"
+        >{{ card.url }}</a
+      >
+    }
   </div>
-
-  @if (showAvatar() && side() === 'self') {
-    <div class="msg-avatar">
-      <app-avatar [view]="sender.avatar()" />
-    </div>
-  }
 </div>

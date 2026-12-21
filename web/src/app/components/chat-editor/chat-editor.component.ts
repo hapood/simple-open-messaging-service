@@ -25,7 +25,6 @@ import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
 import { Subscription } from 'rxjs';
 import {
   AvatarPresentationService,
-  initialAvatarView,
 } from '../user-avatar/avatar-presentation.service';
 import { avatarBackground, avatarInitial } from '../user-avatar/avatar-view';
 
@@ -86,6 +85,19 @@ export class ChatEditorComponent {
 
   /** Fires on every keystroke with the current inline-HTML content (the value to store/send). */
   readonly html = output<string>();
+  readonly draftChange = output<import('../../services/composer-input.contract').ComposerDraftChange>();
+
+  private emitDraftChange(composition?: 'composing' | 'idle'): void {
+    const editor = this.editor;
+    if (!editor) return;
+    const { anchor, head } = editor.state.selection;
+    this.draftChange.emit({
+      kind: 'draft',
+      text: editor.getText(),
+      composition: composition ?? (editor.view.composing ? 'composing' : 'idle'),
+      selection: { kind: 'known', unit: 'prosemirror', anchor, head },
+    });
+  }
   /** Scheme-based candidates, independent of Tiptap's whitespace-triggered autolink marks. */
   readonly linkMarkers = output<readonly ComposerLinkMarker[]>();
   /** Fires on Enter (desktop, non-empty) — the parent sends the last html it received, then clear()s. */
@@ -150,6 +162,16 @@ export class ChatEditorComponent {
         }),
       ],
       editorProps: {
+        handleDOMEvents: {
+          compositionstart: () => {
+            this.emitDraftChange('composing');
+            return false;
+          },
+          compositionend: () => {
+            this.emitDraftChange('idle');
+            return false;
+          },
+        },
         handlePaste: (_view, event) => {
           if (!event.clipboardData || event.clipboardData.files.length === 0)
             return false;
@@ -167,7 +189,9 @@ export class ChatEditorComponent {
       this.isEmpty.set(editor.isEmpty);
       this.html.emit(this.toInlineHtml(editor.getHTML()));
       this.linkMarkers.emit(this.getLinkMarkers());
+      this.emitDraftChange();
     });
+    editor.on('selectionUpdate', () => this.emitDraftChange());
     editor.on('focus', () => this.focusChange.emit(true));
     editor.on('blur', () => this.focusChange.emit(false));
     this.editor = editor;
@@ -350,7 +374,7 @@ function SendKeymapExtension(opts: {
  * to document.body so it escapes any overflow/transform on the host; keyboard-nav + click both call the
  * mention command with { id, label } (the atom node attrs). Returns the render() handlers Tiptap expects.
  */
-export function suggestionPopup(presentations: AvatarPresentationService) {
+export function suggestionPopup(presentations: Pick<AvatarPresentationService, 'resolve' | 'initialView'>) {
   let subscriptions = new Subscription();
   let popup: HTMLDivElement | null = null;
   let items: ChatMember[] = [];
@@ -400,7 +424,7 @@ export function suggestionPopup(presentations: AvatarPresentationService) {
             }
           : { account: m.id, domainSource: undefined };
         avatar.style.background = avatarBackground(
-          initialAvatarView({
+          presentations.initialView({
             kind: 'snapshot',
             name: m.label,
             imageUrl: null,

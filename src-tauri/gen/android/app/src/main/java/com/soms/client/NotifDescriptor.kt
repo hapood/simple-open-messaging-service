@@ -13,6 +13,7 @@ data class NotifMessage(
 
 data class NotifDescriptor(
     val tag: String,
+    val loginSessionId: String,
     /** Explicit Rust operation; a zero badge count is still a show while syncing. */
     val remove: Boolean,
     val title: String,

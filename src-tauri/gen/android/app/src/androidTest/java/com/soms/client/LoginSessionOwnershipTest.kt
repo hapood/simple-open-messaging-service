@@ -81,25 +81,10 @@ class LoginSessionOwnershipTest {
     }
 
     @Test
-    fun residualTokenClearFailsClosedExactlyWhileALoginIsAdmitted() {
-        val stored = SomsSecureStore.getLoginSessionId(context)
-        val admitted = stored != null && RustRuntimeBridge.isLoginSessionCurrent(stored)
-        // Counting storage only: this test must never destructively clear real device credentials.
-        val storageRuns = java.util.concurrent.atomic.AtomicInteger()
-        val storage = Runnable { storageRuns.incrementAndGet() }
-        if (admitted) {
-            try {
-                RustRuntimeBridge.discardResidualToken(storage)
-                fail("residual clear must fail while a login is admitted")
-            } catch (expected: IllegalStateException) {
-                // Rust refused: the admitted credential is not residual.
-            }
-            assertEquals("refusal must run no storage callback", 0, storageRuns.get())
-        } else {
-            // No admitted login: the residual credential is unowned and must clear without error.
-            RustRuntimeBridge.discardResidualToken(storage)
-            assertEquals("an unowned residual credential clears exactly once", 1, storageRuns.get())
-        }
+    fun bridgeDoesNotExposeUnownedCredentialCleanup() {
+        val names = RustRuntimeBridge::class.java.declaredMethods.map { it.name }
+        assertEquals(false, names.contains("discardResidualToken"))
+        assertEquals(false, names.contains("clearResidualToken"))
     }
 
     private fun expectIllegalArgument(action: () -> Unit) {

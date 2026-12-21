@@ -58,8 +58,6 @@ object SomsBridge {
         var lastError: String? = null
     }
 
-    val DeepLink = PendingThreadNavigation()
-
     data class SharedText(val id: String, val text: String)
 
     /** Latest Android ACTION_SEND text. It remains native-owned until the web flow explicitly acknowledges

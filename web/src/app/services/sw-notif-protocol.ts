@@ -1,26 +1,65 @@
-import { parseNotificationOpening, type NotificationOpening } from '../../../../shared/notification-opening';
+import { parseNotificationTarget, type NotificationTarget } from '../../../../shared/notification-target';
+import { parseNotificationIntent, type NotificationIntent } from '../../../../shared/notification-opening';
 
 /** Shared, validated Push Service Worker -> page protocol. */
 export const SOMS_NOTIF_MSG = {
-  ACTIVE_CHAT_REQUEST: 'soms-active-chat-request',
-  PRESENTATION_CHANGED: 'soms-notification-presentation-changed',
-  PRESENT: 'soms-notification-present',
-  RESTORE: 'soms-notification-restore',
+  SYNC: 'soms-feed-sync',
+  TARGET_CHANGED: 'soms-notification-target-changed',
+  HOME_INITIALIZE: 'soms-notification-home-initialize',
   RESET: 'soms-notification-reset',
   OPEN: 'soms-notif-open',
-  COMMITTED: 'soms-thread-feed-committed',
+  THREAD_COMMITTED: 'soms-thread-feed-committed',
+  STATE_COMMITTED: 'soms-state-feed-committed',
 } as const;
 
+export type FeedTarget =
+  | { stream: 'thread'; feedId: number }
+  | { stream: 'state'; feedId: number };
+
+export type NotificationCommand =
+  | { type: typeof SOMS_NOTIF_MSG.RESET }
+  | { type: typeof SOMS_NOTIF_MSG.HOME_INITIALIZE; loginSessionId: string }
+  | { type: typeof SOMS_NOTIF_MSG.TARGET_CHANGED; loginSessionId: string; target: NotificationTarget }
+  | { type: typeof SOMS_NOTIF_MSG.SYNC; loginSessionId: string;
+      targets: FeedTarget[] };
+
+/** Validate external messages once; business branches consume required fields. */
+export function parseNotificationCommand(value: unknown): NotificationCommand | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const message = value as Record<string, unknown>;
+  const type = message['type'];
+  if (type === SOMS_NOTIF_MSG.RESET) return { type };
+  const loginSessionId = message['loginSessionId'];
+  if (typeof loginSessionId !== 'string' || !loginSessionId) return null;
+  if (type === SOMS_NOTIF_MSG.HOME_INITIALIZE) return { type, loginSessionId };
+  if (type === SOMS_NOTIF_MSG.TARGET_CHANGED) {
+    const target = parseNotificationTarget(message['target']);
+    return target ? { type, loginSessionId, target } : null;
+  }
+  if (type === SOMS_NOTIF_MSG.SYNC) {
+    const values = message['targets'];
+    if (!Array.isArray(values) || values.length === 0) return null;
+    const targets: FeedTarget[] = [];
+    for (const value of values) {
+      if (!value || typeof value !== 'object') return null;
+      const { stream, feedId } = value;
+      if ((stream !== 'thread' && stream !== 'state') || !coordinate(feedId, 0)) return null;
+      targets.push({ stream, feedId });
+    }
+    return { type, loginSessionId, targets };
+  }
+  return null;
+}
+
 export type SwNotifMessage =
-  | (NotificationOpening & {
+  | (NotificationIntent & {
       type: typeof SOMS_NOTIF_MSG.OPEN;
-      sessionId: number;
     })
   | {
-      type: typeof SOMS_NOTIF_MSG.COMMITTED;
+      type: typeof SOMS_NOTIF_MSG.THREAD_COMMITTED | typeof SOMS_NOTIF_MSG.STATE_COMMITTED;
+      loginSessionId: string;
       userId: number;
-      cursor: number;
-      stateCommitted?: boolean;
+      feedId: number;
     };
 
 const coordinate = (value: unknown, minimum: number): value is number =>
@@ -32,27 +71,22 @@ const coordinate = (value: unknown, minimum: number): value is number =>
 export function parseSwNotifMessage(value: unknown): SwNotifMessage | null {
   if (!value || typeof value !== 'object') return null;
   const message = value as Record<string, unknown>;
-  const opening = parseNotificationOpening(message);
+  if (message['type'] === SOMS_NOTIF_MSG.OPEN) {
+    const intent = parseNotificationIntent(message);
+    return intent ? { type: SOMS_NOTIF_MSG.OPEN, ...intent } : null;
+  }
   if (
-    message['type'] === SOMS_NOTIF_MSG.OPEN &&
-    opening &&
-    coordinate(message['sessionId'], 1)
-  )
-    return {
-      type: SOMS_NOTIF_MSG.OPEN,
-      ...opening,
-      sessionId: message['sessionId'],
-    };
-  if (
-    message['type'] === SOMS_NOTIF_MSG.COMMITTED &&
+    (message['type'] === SOMS_NOTIF_MSG.THREAD_COMMITTED ||
+      message['type'] === SOMS_NOTIF_MSG.STATE_COMMITTED) &&
+    typeof message['loginSessionId'] === 'string' &&
     coordinate(message['userId'], 1) &&
-    coordinate(message['cursor'], 0)
+    coordinate(message['feedId'], 0)
   )
     return {
-      type: SOMS_NOTIF_MSG.COMMITTED,
+      type: message['type'],
+      loginSessionId: message['loginSessionId'],
       userId: message['userId'],
-      cursor: message['cursor'],
-      ...(message['stateCommitted'] === true ? { stateCommitted: true } : {}),
+      feedId: message['feedId'],
     };
   return null;
 }

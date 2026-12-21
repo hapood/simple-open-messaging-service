@@ -1,204 +1,179 @@
 import {
-  HttpRequest,
+  HTTP_INTERCEPTORS,
+  HttpClient,
   HttpContext,
-  HttpHandler,
   HttpErrorResponse,
-  HttpEvent,
+  provideHttpClient,
+  withInterceptorsFromDi,
 } from '@angular/common/http';
-import { Observable, Subject, of, throwError } from 'rxjs';
+import {
+  HttpTestingController,
+  provideHttpClientTesting,
+} from '@angular/common/http/testing';
+import { TestBed } from '@angular/core/testing';
 import { AuthInterceptor } from './auth.interceptor';
+import { REQUEST_SCOPE, RequestScope } from './request-context';
+import { AppDataLifetime } from './services/app-data-lifetime.service';
 import { AuthService } from './services/auth.service';
+import { BusinessHttp, BusinessHttpRequest } from './services/business-http';
 import { SessionLifecycleService } from './services/session-lifecycle.service';
 import { SessionSupersededError } from './services/session/session-identity';
-import { REQUEST_SCOPE, RequestScope } from './request-context';
 
-/**
- * AuthInterceptor — the session-auth ERROR handler (401 → re-login).
- *
- * The session credential is NO LONGER attached here: under the Tauri shell the Rust `api_request`
- * transport injects `Authorization: Bearer` from its held `ProxyState.token` (JS never touches the token),
- * and in the browser the httpOnly session cookie auto-attaches same-origin. Responses are bound to
- * their originating login lifetime. Only a current 401 can trigger re-login; obsolete responses
- * produce a typed session-superseded error.
- *
- * Pure unit (AuthInterceptor + a stub AuthService, no TestBed):
- *  - a protected request passes through UNCHANGED (no header added by the interceptor — auth is the
- *    transport's job, not this layer's);
- *  - a 401 fires redoLoginAuth and DROPS the request (EMPTY), not retried;
- *  - a non-401 error propagates unchanged.
- */
-describe('AuthInterceptor (401 → re-login)', () => {
-  /** Build an interceptor around a stub AuthService (only redoLoginAuth is exercised). */
-  function makeInterceptor() {
-    const auth = {
-      redoLoginAuth: vi.fn().mockName('redoLoginAuth'),
-    } as unknown as AuthService;
-    const lifecycle = new SessionLifecycleService();
-    return { ic: new AuthInterceptor(auth, lifecycle), auth, lifecycle };
-  }
+/** Response policy belongs to the interceptor; cancellation and subscription-time
+ * admission belong to BusinessHttp and the session binding, not the interceptor. */
+describe('AuthInterceptor with business request admission', () => {
+  let http: HttpClient;
+  let requests: HttpTestingController;
+  let business: BusinessHttp;
+  let lifecycle: SessionLifecycleService;
+  const auth = { redoLoginAuth: vi.fn() };
 
-  /** Run the interceptor against `req` and capture the request handed to the handler. */
-  function captureHandled(
-    ic: AuthInterceptor,
-    req: HttpRequest<unknown>,
-  ): HttpRequest<unknown> {
-    let captured: HttpRequest<unknown> | null = null;
-    const next: HttpHandler = {
-      handle: (r: HttpRequest<unknown>): Observable<HttpEvent<unknown>> => {
-        captured = r;
-        return of({} as HttpEvent<unknown>);
-      },
-    };
-    ic.intercept(req, next).subscribe();
-    return captured!;
-  }
-
-  it("passes a request through UNCHANGED (auth is the transport layer's job, not this interceptor's)", () => {
-    const { ic } = makeInterceptor();
-    const req = new HttpRequest('GET', '/api/v1/messages', {});
-    const handled = captureHandled(ic, req);
-    // No Authorization header is added here — under Tauri the Rust `api_request` IPC injects the Bearer;
-    // in the browser the httpOnly cookie auto-attaches. The interceptor must not duplicate that.
-    expect(handled.headers.has('Authorization')).toBe(false);
-    expect(handled.url).toBe('/api/v1/messages');
-  });
-
-  it('a 401 fires redoLoginAuth and DROPS the request (no renew-retry)', () => {
-    const { ic, auth } = makeInterceptor();
-    const req = new HttpRequest('GET', '/api/v1/messages', {});
-    const next: HttpHandler = {
-      handle: () => throwError(() => new HttpErrorResponse({ status: 401 })),
-    };
-    let nexted = false,
-      errored = false,
-      completed = false;
-    ic.intercept(req, next).subscribe({
-      next: () => (nexted = true),
-      error: () => (errored = true),
-      complete: () => (completed = true),
+  beforeEach(() => {
+    auth.redoLoginAuth.mockReset();
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(withInterceptorsFromDi()),
+        provideHttpClientTesting(),
+        { provide: HTTP_INTERCEPTORS, useClass: AuthInterceptor, multi: true },
+        { provide: AuthService, useValue: auth },
+      ],
     });
-    expect(auth.redoLoginAuth).toHaveBeenCalledTimes(1);
-    expect(nexted).toBe(false);
-    expect(errored).toBe(false); // EMPTY → complete, not propagated
-    expect(completed).toBe(true);
+    http = TestBed.inject(HttpClient);
+    requests = TestBed.inject(HttpTestingController);
+    business = TestBed.inject(BusinessHttp);
+    lifecycle = TestBed.inject(SessionLifecycleService);
   });
 
-  it.each([401, 500])(
-    'rejects an old %i without logging out the successor',
-    (status) => {
-      const { ic, auth, lifecycle } = makeInterceptor();
-      const response = new Subject<HttpEvent<unknown>>();
+  afterEach(() => {
+    requests.verify();
+    TestBed.resetTestingModule();
+  });
+
+  it('leaves credentials to the transport', () => {
+    business.withWork((client) => client.get('/messages')).subscribe();
+    const request = requests.expectOne('/messages');
+    expect(request.request.headers.has('Authorization')).toBe(false);
+    request.flush({});
+  });
+
+  it('terminates authentication on a current Session 401 without retrying', () => {
+    const next = vi.fn();
+    const error = vi.fn();
+    const complete = vi.fn();
+    business
+      .withWork((client) => client.get('/messages'))
+      .subscribe({ next, error, complete });
+    requests
+      .expectOne('/messages')
+      .flush(null, { status: 401, statusText: 'Unauthorized' });
+    expect(auth.redoLoginAuth).toHaveBeenCalledExactlyOnceWith();
+    expect(next).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledOnce();
+    requests.expectNone('/messages');
+  });
+
+  it.each([RequestScope.Authentication, RequestScope.Server])(
+    'leaves %s 401 failures to their owner',
+    (scope) => {
       const error = vi.fn();
-      ic.intercept(new HttpRequest('GET', '/api/v1/messages'), {
-        handle: () => response,
-      }).subscribe({ error });
-      lifecycle.invalidateSession();
-      response.error(new HttpErrorResponse({ status }));
-      expect(error).toHaveBeenCalledWith(expect.any(SessionSupersededError));
+      http
+        .get('/independent', {
+          context: new HttpContext().set(REQUEST_SCOPE, scope),
+        })
+        .subscribe({ error });
+      requests
+        .expectOne('/independent')
+        .flush(null, { status: 401, statusText: 'Unauthorized' });
+      expect(error).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 401 }),
+      );
       expect(auth.redoLoginAuth).not.toHaveBeenCalled();
     },
   );
 
-  it('rejects old successful responses before delivering them downstream', () => {
-    const { ic, lifecycle } = makeInterceptor();
-    const response = new Subject<HttpEvent<unknown>>();
-    const next = vi.fn();
-    const error = vi.fn();
-    ic.intercept(new HttpRequest('GET', '/api/v1/messages'), {
-      handle: () => response,
-    }).subscribe({ next, error });
-    lifecycle.invalidateSession();
-    response.next({} as HttpEvent<unknown>);
-    expect(next).not.toHaveBeenCalled();
-    expect(error).toHaveBeenCalledWith(expect.any(SessionSupersededError));
+  it.each([200, 401, 500])(
+    'cancels obsolete work before a late %i can affect its successor',
+    (status) => {
+      const next = vi.fn();
+      const error = vi.fn();
+      const complete = vi.fn();
+      business
+        .withWork((client) => client.get('/old'))
+        .subscribe({ next, error, complete });
+      const old = requests.expectOne('/old');
+      lifecycle.invalidateSession();
+      expect(old.cancelled).toBe(true);
+      expect(error).toHaveBeenCalledWith(expect.any(SessionSupersededError));
+      expect(next).not.toHaveBeenCalled();
+      expect(complete).not.toHaveBeenCalled();
+
+      business.withWork((client) => client.get('/successor')).subscribe();
+      const successor = requests.expectOne('/successor');
+      expect(() =>
+        old.flush({}, { status, statusText: 'Late response' }),
+      ).toThrow();
+      expect(auth.redoLoginAuth).not.toHaveBeenCalled();
+      expect(successor.cancelled).toBe(false);
+      successor.flush({});
+    },
+  );
+
+  it('unsubscribes canceled requests without triggering authentication policy', () => {
+    const subscription = business
+      .withWork((client) => client.get('/messages'))
+      .subscribe();
+    const request = requests.expectOne('/messages');
+    subscription.unsubscribe();
+    expect(request.cancelled).toBe(true);
+    expect(() =>
+      request.flush(null, { status: 401, statusText: 'Unauthorized' }),
+    ).toThrow();
+    expect(auth.redoLoginAuth).not.toHaveBeenCalled();
   });
 
-  it('binds the lifetime at subscription rather than observable construction', () => {
-    const { ic, lifecycle } = makeInterceptor();
-    const handled = vi.fn(() => of({} as HttpEvent<unknown>));
-    const request = ic.intercept(new HttpRequest('GET', '/api/v1/messages'), {
-      handle: handled,
-    });
+  it('admits business work at subscription rather than observable construction', () => {
+    const command = vi.fn((client: BusinessHttpRequest) =>
+      client.get('/messages'),
+    );
+    const request = business.withWork(command);
     lifecycle.invalidateSession();
     const next = vi.fn();
     request.subscribe(next);
-    expect(handled).toHaveBeenCalledTimes(1);
-    expect(next).toHaveBeenCalledTimes(1);
+    requests.expectOne('/messages').flush({ ok: true });
+    expect(command).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledWith({ ok: true });
   });
 
-  it('lets authentication own a current 401 without global re-login', () => {
-    const { ic, auth } = makeInterceptor();
-    const failure = new HttpErrorResponse({ status: 401 });
-    const error = vi.fn();
-    const context = new HttpContext().set(
-      REQUEST_SCOPE,
-      RequestScope.Authentication,
-    );
-    ic.intercept(
-      new HttpRequest('POST', '/api/v1/auth/login', {}, { context }),
-      {
-        handle: () => throwError(() => failure),
-      },
-    ).subscribe({ error });
-    expect(error).toHaveBeenCalledWith(failure);
-    expect(auth.redoLoginAuth).not.toHaveBeenCalled();
-  });
-
-  it('still rejects obsolete authentication responses', () => {
-    const { ic, auth, lifecycle } = makeInterceptor();
-    const response = new Subject<HttpEvent<unknown>>();
-    const error = vi.fn();
-    const context = new HttpContext().set(
-      REQUEST_SCOPE,
-      RequestScope.Authentication,
-    );
-    ic.intercept(
-      new HttpRequest('POST', '/api/v1/auth/login', {}, { context }),
-      {
-        handle: () => response,
-      },
-    ).subscribe({ error });
+  it('never reopens root business admission after termination', () => {
+    const command = vi.fn(() => http.get('/messages'));
+    const request = business.withWork(command);
+    TestBed.inject(AppDataLifetime).end();
     lifecycle.invalidateSession();
-    response.error(new HttpErrorResponse({ status: 401 }));
+    const error = vi.fn();
+    request.subscribe({ error });
     expect(error).toHaveBeenCalledWith(expect.any(SessionSupersededError));
+    expect(command).not.toHaveBeenCalled();
+    requests.expectNone('/messages');
     expect(auth.redoLoginAuth).not.toHaveBeenCalled();
   });
 
-  it.each([200, 401, 500])(
-    'delivers an independent response (%i) across session transitions without re-login',
-    (status) => {
-      const { ic, auth, lifecycle } = makeInterceptor();
-      const response = new Subject<HttpEvent<unknown>>();
-      const next = vi.fn();
-      const error = vi.fn();
-      const context = new HttpContext().set(REQUEST_SCOPE, RequestScope.Server);
-      ic.intercept(new HttpRequest('GET', '/api/v1/config', { context }), {
-        handle: () => response,
-      }).subscribe({ next, error });
-      lifecycle.invalidateSession();
-      if (status === 200) {
-        const event = {} as HttpEvent<unknown>;
-        response.next(event);
-        expect(next).toHaveBeenCalledWith(event);
-        expect(error).not.toHaveBeenCalled();
-      } else {
-        const failure = new HttpErrorResponse({ status });
-        response.error(failure);
-        expect(error).toHaveBeenCalledWith(failure);
-      }
-      expect(auth.redoLoginAuth).not.toHaveBeenCalled();
-    },
-  );
-
-  it('a non-401 error propagates unchanged (no re-login)', () => {
-    const { ic, auth } = makeInterceptor();
-    const req = new HttpRequest('GET', '/api/v1/messages', {});
-    const next: HttpHandler = {
-      handle: () => throwError(() => new HttpErrorResponse({ status: 500 })),
-    };
-    let errored = false;
-    ic.intercept(req, next).subscribe({ error: () => (errored = true) });
+  it('propagates non-401 Session errors unchanged', () => {
+    const error = vi.fn();
+    business.withWork((client) => client.get('/messages')).subscribe({ error });
+    requests
+      .expectOne('/messages')
+      .flush(
+        { reason: 'unavailable' },
+        { status: 500, statusText: 'Unavailable' },
+      );
+    expect(error).toHaveBeenCalledWith(expect.any(HttpErrorResponse));
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 500,
+        error: { reason: 'unavailable' },
+      }),
+    );
     expect(auth.redoLoginAuth).not.toHaveBeenCalled();
-    expect(errored).toBe(true);
   });
 });

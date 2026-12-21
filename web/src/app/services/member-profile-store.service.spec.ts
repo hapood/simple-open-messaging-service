@@ -6,8 +6,9 @@ import {
 } from '@angular/common/http/testing';
 import { Subject } from 'rxjs';
 import { MemberProfileRepository } from './member-profile-store.service';
-import { WebdbService, type ProfileWake } from './webdb.service';
-import { WebdbStorage } from './webdb-storage';
+import { ClientStorage } from './client-storage';
+import { type ProfileWake } from './client-storage.types';
+import { BrowserClientStorage } from './browser-client-storage';
 import { prepareTestSessionCache } from './session/session-cache.test-helper';
 import { SessionLifecycleService } from './session-lifecycle.service';
 
@@ -20,7 +21,7 @@ describe('MemberProfileRepository invalidation', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useValue: { profileWake$: wakes },
         },
         { provide: SessionLifecycleService, useValue: { ended$: ended } },
@@ -72,7 +73,7 @@ describe('MemberProfileRepository invalidation', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useValue: { profileWake$: new Subject(), getProfile },
         },
         {
@@ -180,7 +181,7 @@ describe('MemberProfileRepository invalidation', () => {
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
-        { provide: WebdbService, useValue: { profileWake$: new Subject() } },
+        { provide: ClientStorage, useValue: { profileWake$: new Subject() } },
         {
           provide: SessionLifecycleService,
           useValue: { ended$: new Subject() },
@@ -244,7 +245,7 @@ describe('MemberProfileRepository invalidation', () => {
       },
       terminate() {},
     };
-    const db = new WebdbStorage(
+    const db = new BrowserClientStorage(
       () => worker as unknown as Worker,
       new SessionLifecycleService(),
     );
@@ -274,7 +275,7 @@ describe('MemberProfileRepository invalidation', () => {
   });
 
   it('announces a committed snapshot only after readers can see it', async () => {
-    const db = new WebdbStorage(() => null, new SessionLifecycleService());
+    const db = new BrowserClientStorage(() => null, new SessionLifecycleService());
     db.bindSessionCache(await prepareTestSessionCache());
     await db.openForUser('994201');
     const reads: Promise<unknown>[] = [];

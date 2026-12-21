@@ -8,12 +8,11 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { scan } from 'rxjs';
 import { DialogService } from '../../services/dialog.service';
+import { DownloadService } from '../../services/download.service';
 import {
-  DownloadService,
   reduceDownloadTasks,
   type DownloadTask,
-} from '../../services/download.service';
-import { isTauri } from '../../services/runtime';
+} from '../../services/download/download.contract';
 
 @Component({
   selector: 'app-download-button',
@@ -21,7 +20,7 @@ import { isTauri } from '../../services/runtime';
   imports: [TranslocoPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (native) {
+    @if (managedTasks) {
       <button
         type="button"
         (click)="open()"
@@ -90,9 +89,9 @@ import { isTauri } from '../../services/runtime';
   ],
 })
 export class DownloadButtonComponent {
-  readonly native = isTauri();
   private readonly route = inject(DialogService);
   private readonly downloads = inject(DownloadService);
+  readonly managedTasks = this.downloads.managedTasks;
   private readonly tasks = toSignal(
     this.downloads
       .watchAll()
@@ -103,6 +102,6 @@ export class DownloadButtonComponent {
     this.tasks().some((task) => task.phase === 'downloading'),
   );
   open(): void {
-    if (this.native) this.route.openDownloads();
+    if (this.managedTasks) this.route.openDownloads();
   }
 }

@@ -1,3 +1,5 @@
+import { KeyboardInsetService } from '../../services/keyboard-inset.service';
+import { NativeComposerService } from '../../services/native-composer.service';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -6,7 +8,7 @@ import {
   signal,
 } from '@angular/core';
 import { TranslocoModule, TranslocoService } from '@jsverse/transloco';
-import { CallAdapterService } from '../../services/call-adapter';
+import { CallAdapterService } from '../../services/call-adapter.service';
 import { CallEventService } from '../../services/call-event.service';
 import { CallPresentationService } from '../../services/call-presentation.service';
 import { AppIconType, IconComponent } from '../icon/icon.component';
@@ -22,6 +24,7 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
     @if (visible()) {
       <div
         class="call-banner"
+        [style.bottom]="floatingBottom()"
         role="status"
         [style.transform]="dragTransform()"
         (pointerdown)="onDragStart($event)"
@@ -98,7 +101,7 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
         display: block;
         position: fixed;
         z-index: 40;
-        bottom: calc(var(--soms-bottom-occupation, 72px) + 16px);
+        bottom: calc(var(--soms-composer-height, 0px) + var(--soms-safe-bottom, 0px) + 16px);
         width: max-content;
         max-width: 240px;
         pointer-events: none;
@@ -182,6 +185,15 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class CallBannerComponent {
+  readonly panelGeometry = inject(KeyboardInsetService);
+  readonly composerGeometry = inject(NativeComposerService);
+  readonly floatingBottom = computed(() => {
+    const composer = this.composerGeometry.active()
+      ? this.composerGeometry.composerHeight()
+      : 0;
+    if (composer === null) return null;
+    return `calc(${this.panelGeometry.inset() + composer + 16}px + var(--soms-safe-bottom, 0px))`;
+  });
   readonly events = inject(CallEventService);
   readonly adapter = inject(CallAdapterService);
   readonly presentation = inject(CallPresentationService);

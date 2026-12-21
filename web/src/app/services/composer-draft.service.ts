@@ -1,18 +1,19 @@
 import { computed, effect, inject, Injectable, signal } from '@angular/core';
-import { WebdbService } from './webdb.service';
-import { isAndroidNative, isTauri } from './runtime';
+import { ClientStorage } from './client-storage';
+import { PLATFORM } from './platform-bridge';
 
 import type { AccountComposerDraft } from '../../../../shared/account-state';
 
 @Injectable({ providedIn: 'root' })
 export class ComposerDraftService {
-  private readonly webdb = inject(WebdbService);
+  private readonly webdb = inject(ClientStorage);
   private readonly draftsState = signal<
     ReadonlyMap<number, AccountComposerDraft>
   >(new Map());
   private hydrated = false;
   private writeRevision = 0;
   private persistTail: Promise<void> = Promise.resolve();
+  private readonly persistDrafts = inject(PLATFORM).kind !== 'desktop';
 
   readonly drafts = this.draftsState.asReadonly();
   readonly threadIds = computed(
@@ -21,11 +22,7 @@ export class ComposerDraftService {
 
   constructor() {
     effect(() => {
-      if (
-        (!isTauri() || isAndroidNative()) &&
-        this.webdb.ready() &&
-        !this.hydrated
-      ) {
+      if (this.persistDrafts && this.webdb.ready() && !this.hydrated) {
         this.hydrated = true;
         void this.restore();
       }
@@ -49,7 +46,7 @@ export class ComposerDraftService {
   // Preview rereads must reject stale account/results and use the existing preview
   // refresh/descending cube transition, not a separate draft display event chain.
   save(draft: AccountComposerDraft): void {
-    if (isTauri() && !isAndroidNative()) return;
+    if (!this.persistDrafts) return;
     this.writeRevision++;
     const next = new Map(this.draftsState());
     if (draft.plainText.trim()) next.set(draft.threadId, draft);
@@ -59,7 +56,7 @@ export class ComposerDraftService {
   }
 
   clear(threadId: number): void {
-    if ((isTauri() && !isAndroidNative()) || !this.draftsState().has(threadId))
+    if (!this.persistDrafts || !this.draftsState().has(threadId))
       return;
     this.writeRevision++;
     const next = new Map(this.draftsState());

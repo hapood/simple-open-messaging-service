@@ -44,13 +44,9 @@ export class LayoutService {
   );
 
   // ── Immunity frame ──────────────────────────────────────────────────────────
-  // During a route-transition animation (the mobile chat-slot slide-in/out) the OS
-  // frequently fires visualViewport resize/scroll (address-bar collapse, layout
-  // viewport settling) and the chat-slot's own ResizeObserver. Letting those reach
-  // the virtual-scroll kernel mid-slide causes a re-pin/balance that visibly jumps
-  // the message list UNDER the sliding overlay. freezeReflow() / thawReflow() bracket
-  // the animation; while frozen, reactors (kernel.onViewportResize, the input-bar
-  // keyboardOffset effect) hold their state and flush exactly once on thaw.
+  // Route transitions can overlap layout measurements. freezeReflow() / thawReflow()
+  // bracket the animation so participating layout consumers can defer reflow until it ends.
+  // This gate is independent of keyboard observation; browser hosts do not monitor keyboards.
   // Counter-based so overlapping start/done callbacks (interrupted transitions) stay
   // balanced — every freeze has a matching thaw, and thaw floors at 0.
   private readonly freezeCount = signal(0);

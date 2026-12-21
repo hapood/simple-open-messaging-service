@@ -1,7 +1,7 @@
 import { BrowserSendFiles } from './browser-send-files.service';
 import { TestBed } from '@angular/core/testing';
 import { failedMatchingIntentIds, ThreadSendOutbox, type PendingSendTask, type SendingTask } from './thread-send-outbox.service';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 import { SessionLifecycleService } from './session-lifecycle.service';
 
 function deferred<T>() {
@@ -35,7 +35,7 @@ describe('durable sending task projection', () => {
       removePendingSend: vi.fn().mockResolvedValue(undefined),
       clearPendingSends: vi.fn().mockResolvedValue(undefined),
     };
-    TestBed.configureTestingModule({ providers: [{ provide: WebdbService, useValue: database }] });
+    TestBed.configureTestingModule({ providers: [{ provide: ClientStorage, useValue: database }] });
     lifecycle = TestBed.inject(SessionLifecycleService);
     outbox = TestBed.inject(ThreadSendOutbox);
   });
@@ -404,7 +404,7 @@ describe('durable sending task projection', () => {
     database.removePendingSend.mockRejectedValueOnce(new Error('busy'));
     await outbox.confirmPublished({ threadId: 7, seq: 12, clientMessageId: 'cid' });
     TestBed.resetTestingModule();
-    TestBed.configureTestingModule({ providers: [{ provide: WebdbService, useValue: database }] });
+    TestBed.configureTestingModule({ providers: [{ provide: ClientStorage, useValue: database }] });
     const restored = TestBed.inject(ThreadSendOutbox);
     await restored.restore();
     expect(await restored.retry('cid')).toEqual(task);

@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComposerDraftService } from './composer-draft.service';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 
 describe('ComposerDraftService', () => {
   it('conditionally clears only the exact saved snapshot, not an identical newer revision', async () => {
@@ -11,7 +11,7 @@ describe('ComposerDraftService', () => {
         provideZonelessChangeDetection(),
         ComposerDraftService,
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useValue: { ready: signal(false), writeComposerDrafts },
         },
       ],
@@ -51,7 +51,7 @@ describe('ComposerDraftService', () => {
         provideZonelessChangeDetection(),
         ComposerDraftService,
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useValue: { ready: signal(false), writeComposerDrafts },
         },
       ],

@@ -644,7 +644,7 @@ class DemoUploadTransferState {
               .filter((row) => row.task.clientMessageId !== clientMessageId),
           );
         },
-        executeWeb: async (task: SendingTask['task']) =>
+        execute: async (task: SendingTask['task']) =>
           state.execute(task.clientMessageId),
         latestRequest: () => undefined,
         uploadTaskEvents: () => state.events.asObservable(),

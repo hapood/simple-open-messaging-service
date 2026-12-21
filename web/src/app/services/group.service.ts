@@ -1,6 +1,6 @@
+import { injectPlatform } from './platform-bridge';
 import { parseRequestSnapshot } from '../../../../shared/request-snapshot';
 import { avatarBlobDataUrl } from './profile-avatar-bytes';
-import { assetUrl } from './runtime';
 import type {
   GroupRequestPage,
   RequestDecisionResult,
@@ -27,6 +27,7 @@ type GroupRosterRoleResult =
   providedIn: 'root',
 })
 export class GroupService {
+  private readonly platform = injectPlatform();
   private readonly http = inject(BusinessHttp);
 
   /** Group editing owns this upload; the form retains only its preview resource.
@@ -77,7 +78,7 @@ export class GroupService {
           !avatar || avatar.startsWith('data:')
             ? of(avatar || null)
             : http
-                .blob(assetUrl(avatar))
+                .blob(this.platform.mediaUrl.assetUrl(avatar))
                 .pipe(
                   switchMap((blob) => defer(() => avatarBlobDataUrl(blob))),
                 );

@@ -1,6 +1,10 @@
 import { HttpClient, HttpContext } from '@angular/common/http';
 import { of, Subject, throwError } from 'rxjs';
-import { IDLE_CALL, type CallSnapshot } from './call-adapter';
+import {
+  IDLE_CALL,
+  type CallSnapshot,
+  type CallSnapshotUpdate,
+} from './call-adapter';
 import { BusinessCode } from './biz-code';
 import {
   WebCallAdapter,
@@ -856,7 +860,7 @@ describe('WebCallAdapter multi-device ownership', () => {
           IDLE_CALL,
           mediaError,
         );
-        const snapshots: CallSnapshot[] = [];
+        const snapshots: CallSnapshotUpdate[] = [];
         adapter.setSnapshotListener((snapshot) => snapshots.push(snapshot));
 
         adapter.initiate(12, 'busy-call', 'AUDIO', 'b', 0);
@@ -922,7 +926,7 @@ describe('WebCallAdapter multi-device ownership', () => {
           IDLE_CALL,
           notify,
         );
-        const snapshots: CallSnapshot[] = [];
+        const snapshots: CallSnapshotUpdate[] = [];
         adapter.setSnapshotListener((snapshot) => snapshots.push(snapshot));
 
         adapter.initiate(12, 'failed-call', 'AUDIO', 'b', 0);
@@ -984,7 +988,7 @@ describe('WebCallAdapter multi-device ownership', () => {
         { post } as unknown as HttpClient,
         IDLE_CALL,
       );
-      const snapshots: CallSnapshot[] = [];
+      const snapshots: CallSnapshotUpdate[] = [];
       adapter.setSnapshotListener((snapshot) => snapshots.push(snapshot));
       const pc = {
         signalingState: 'stable',
@@ -1101,7 +1105,7 @@ describe('WebCallAdapter multi-device ownership', () => {
       post: () => of({ code: 0, message: '' }),
     } as unknown as HttpClient;
     const adapter = new WebCallAdapter(http, IDLE_CALL);
-    const snapshots: CallSnapshot[] = [];
+    const snapshots: CallSnapshotUpdate[] = [];
     adapter.setSnapshotListener((snapshot) => snapshots.push(snapshot));
     const incoming: CallSnapshot = {
       ...IDLE_CALL,

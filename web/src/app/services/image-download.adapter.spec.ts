@@ -1,21 +1,10 @@
 import type { Mock } from 'vitest';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { NativeImageDownloadAdapter } from './image-download.adapter';
 
 describe('NativeImageDownloadAdapter', () => {
-  type NativeWindow = {
-    __TAURI_INTERNALS__?: unknown;
-    __TAURI__?: {
-      core: {
-        invoke: Mock;
-      };
-      event: {
-        listen: Mock;
-      };
-    };
-  };
-
   let invoke: Mock;
   let eventHandler: ((event: { payload: unknown }) => void) | undefined;
   let unlisten: Mock;
@@ -25,9 +14,8 @@ describe('NativeImageDownloadAdapter', () => {
     invoke = vi.fn().mockName('invoke');
     unlisten = vi.fn().mockName('unlisten');
     eventHandler = undefined;
-    const nativeWindow = window as unknown as NativeWindow;
-    nativeWindow.__TAURI_INTERNALS__ = {};
-    nativeWindow.__TAURI__ = {
+    window.__TAURI_INTERNALS__ = {};
+    window.__TAURI__ = nativeTauriFixture({
       core: { invoke },
       event: {
         listen: vi
@@ -43,7 +31,7 @@ describe('NativeImageDownloadAdapter', () => {
             },
           ),
       },
-    };
+    });
     TestBed.configureTestingModule({
       providers: [provideZonelessChangeDetection()],
     });
@@ -51,9 +39,8 @@ describe('NativeImageDownloadAdapter', () => {
   });
 
   afterEach(() => {
-    const nativeWindow = window as unknown as NativeWindow;
-    delete nativeWindow.__TAURI_INTERNALS__;
-    delete nativeWindow.__TAURI__;
+    delete window.__TAURI_INTERNALS__;
+    delete window.__TAURI__;
   });
 
   it('maps native progress and returns the media:// display URL', async () => {

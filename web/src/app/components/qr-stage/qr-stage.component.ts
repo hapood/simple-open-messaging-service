@@ -16,7 +16,7 @@ import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { takeUntil, timeout } from 'rxjs';
 import { AuthService } from '../../services/auth.service';
-import { sessionClient } from '../../services/runtime';
+import { injectPlatform } from '../../services/platform-bridge';
 import { ServerConfigurationWorkService } from '../../services/server-configuration-work.service';
 import { AppIconType, IconComponent } from '../icon/icon.component';
 import { QrCodeComponent } from '../qr-code/qr-code.component';
@@ -51,6 +51,7 @@ export class QrStageComponent implements OnInit, OnDestroy {
   private static readonly CREATE_RETRY_BASE_MS = 1000;
   private static readonly MAX_CREATE_RETRIES = 3;
 
+  private readonly platform = injectPlatform();
   private readonly auth = inject(AuthService);
   private readonly serverConfigurationWork = inject(ServerConfigurationWorkService);
   private readonly destroyRef = inject(DestroyRef);
@@ -106,7 +107,7 @@ export class QrStageComponent implements OnInit, OnDestroy {
     this.stopRefresh();
     this.view.set('loading');
     this.auth
-      .qrCreate(sessionClient())
+      .qrCreate(this.platform.sessionClient())
       .pipe(
         timeout(QrStageComponent.REQUEST_TIMEOUT_MS),
         takeUntilDestroyed(this.destroyRef),

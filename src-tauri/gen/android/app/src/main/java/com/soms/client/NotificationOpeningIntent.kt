@@ -7,7 +7,12 @@ import org.json.JSONObject
 internal fun Intent.notificationOpeningPayload(): String? {
     val thread = getStringExtra(SomsMessagingService.EXTRA_TARGET) ?: return null
     val target = runCatching { JSONObject(thread) }.getOrNull() ?: return null
-    val opening = JSONObject().put("target", target)
+    val loginSessionId = getStringExtra("loginSessionId") ?: return null
+    val notificationId = getStringExtra("notificationId") ?: return null
+    val opening = JSONObject()
+        .put("loginSessionId", loginSessionId)
+        .put("notificationId", notificationId)
+        .put("target", target)
     // Preserve absence. The sender stores an Int; a present null or wrong-typed value must not
     // become zero (a valid ceiling). Forward -1 in that case so Rust rejects the opening.
     extras

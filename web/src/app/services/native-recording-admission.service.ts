@@ -1,23 +1,12 @@
 import { Injectable, inject } from '@angular/core';
-import { isAndroidNative, listenEvent } from './runtime';
+import { PLATFORM } from './platform-bridge';
+import type { NativeVoiceReady } from './platform/recording';
+export type { NativeVoiceReady } from './platform/recording';
 import { MediaTransferService } from './media-transfer.service';
 import { ThreadSendOutbox } from './thread-send-outbox.service';
 import { ToastService } from './toast.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { SessionSupersededError } from './session/session-identity';
-
-export interface NativeVoiceReady {
-  sessionId: string;
-  contextId: number;
-  threadId: number;
-  clientMessageId: string;
-  path: string;
-  partId: string;
-  mimeType: string;
-  name: string;
-  durationMs: number;
-  size: number;
-}
 
 /** Persists recorder output before handing execution to the application upload service. */
 export class RecordingAdmission {
@@ -45,7 +34,7 @@ export class RecordingAdmission {
     };
     await this.outbox.enqueue(task);
     this.lifecycle.assertCurrent(scope);
-    await this.transfers.executeNative(task);
+    await this.transfers.execute(task);
   }
 }
 
@@ -56,8 +45,9 @@ export class NativeRecordingAdmissionService {
   private readonly toast = inject(ToastService);
 
   constructor() {
-    if (!isAndroidNative()) return;
-    void listenEvent<NativeVoiceReady>('native-voice-ready', ({ payload }) => {
+    const platform = inject(PLATFORM);
+    if (platform.kind !== 'android') return;
+    void platform.recording.listen((payload) => {
       void this.admission.handle(payload).catch(error => {
         if (!(error instanceof SessionSupersededError)) this.toast.warn(String(error));
       });

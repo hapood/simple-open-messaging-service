@@ -1,10 +1,10 @@
+import { injectPlatform } from './platform-bridge';
 import { Injectable, InjectionToken, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 import {
-  assetUrl,
   listenEvent,
   tauriInvoke,
-} from './runtime';
+} from './platform/internal/native-ipc';
 
 export interface ImageDownloadArtifact {
   /** URL used by <img>/PhotoSwipe after the transfer completes. */
@@ -31,8 +31,10 @@ export interface ImageDownloadAdapter {
 /** Rust-owned media cache download transport. Browser image loading never uses this adapter. */
 @Injectable({ providedIn: 'root' })
 export class NativeImageDownloadAdapter implements ImageDownloadAdapter {
+  private readonly platform = injectPlatform();
   download(path: string): Observable<ImageDownloadEvent> {
     return new Observable<ImageDownloadEvent>((subscriber) => {
+      const mediaUrl = this.platform.mediaUrl;
       const taskId =
         typeof crypto !== 'undefined' && crypto.randomUUID
           ? crypto.randomUUID()
@@ -75,7 +77,7 @@ export class NativeImageDownloadAdapter implements ImageDownloadAdapter {
             artifact: {
               // assetUrl canonicalizes the authenticated /uploads path to media:// under Tauri. Rust
               // has completed the same cache entry, so the scheme handler serves local bytes.
-              displayUrl: assetUrl(path),
+              displayUrl: mediaUrl.assetUrl(path),
               // Existing save commands deliberately accept the canonical remote path and resolve its
               // private cache identity internally; no raw file:// path is exposed to the WebView.
               savePath: path,

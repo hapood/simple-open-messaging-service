@@ -1,7 +1,7 @@
+import { injectPlatform } from './platform-bridge';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import type { Subscription } from 'rxjs';
 import type { AlbumMedia } from '../components/message-cards/chat-item';
-import { assetUrl, chatThumbnailUrl, isTauri } from './runtime';
 import {
   IMAGE_DOWNLOAD_ADAPTER,
   type ImageDownloadArtifact,
@@ -32,6 +32,7 @@ export interface ImageDownloadTask {
  */
 @Injectable({ providedIn: 'root' })
 export class ImageDownloadService {
+  private readonly platform = injectPlatform();
   private static readonly PROGRESS_PAINT_INTERVAL_MS = 100;
   private readonly adapter = inject(IMAGE_DOWNLOAD_ADAPTER);
   private readonly taskMap = signal<ReadonlyMap<string, ImageDownloadTask>>(
@@ -70,13 +71,13 @@ export class ImageDownloadService {
   }
 
   displayUrl(media: Pick<AlbumMedia, 'msgId' | 'src'>): string {
-    return this.task(media)?.blobUrl ?? assetUrl(media.src);
+    return this.task(media)?.blobUrl ?? this.platform.mediaUrl.assetUrl(media.src);
   }
 
   /** Lightweight list-card representation. Detail/gallery/save callers deliberately keep displayUrl(),
    * whose contract is the original media. Optimistic blob/data URLs pass through unchanged. */
   thumbnailUrl(media: { src: string }): string {
-    return chatThumbnailUrl(media.src);
+    return this.platform.mediaUrl.chatThumbnailUrl(media.src);
   }
 
   isLoaded(media: Pick<AlbumMedia, 'msgId' | 'src'>): boolean {
@@ -85,7 +86,7 @@ export class ImageDownloadService {
 
   /** Load an original image into the native preview cache. Saving is a separate download task. */
   start(media: AlbumMedia, threadId: number): void {
-    if (!isTauri()) throw new Error('Browser images are loaded by the browser, not a download task');
+    if (this.platform.kind === 'browser') throw new Error('Browser images are loaded by the browser, not a download task');
     const key = this.key(media);
     const current = this.taskMap().get(key);
     if (current) {

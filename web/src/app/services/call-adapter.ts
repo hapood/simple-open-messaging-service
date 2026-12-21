@@ -1,9 +1,5 @@
-import { HttpClient } from '@angular/common/http';
-import { Injectable } from '@angular/core';
-import { TranslocoService } from '@jsverse/transloco';
-import { isAndroidNative } from './runtime';
-import { WebCallAdapter } from './web-call.adapter';
-import { ToastService } from './toast.service';
+import type { PlatformCall } from './platform-bridge';
+import { UnsupportedCapabilityError } from './platform/unsupported-capability-error';
 
 /** The UI phase of a 1:1 call, combining lifecycle and media state. `idle` = no live call. */
 export type CallPhase =
@@ -89,7 +85,11 @@ export const IDLE_CALL: CallSnapshot = {
   terminalReason: null,
 };
 
-export type CallSnapshotListener = (snapshot: CallSnapshot) => void;
+/** A call state update. A renderer-owned snapshot is complete; the native runtime may omit fields it does
+ *  not own, which then keep their current value. Every host delivers through the same listener. */
+export type CallSnapshotUpdate = Partial<CallSnapshot> &
+  Pick<CallSnapshot, 'phase'>;
+export type CallSnapshotListener = (snapshot: CallSnapshotUpdate) => void;
 export type CallSignalPayload = {
   id: string;
   callSid: string;
@@ -102,12 +102,13 @@ export type CallSignalPayload = {
 
 /**
  * The call command adapter hides platform differences. Android delegates commands through
- * `window.SomsCall` to the Rust-owned lifecycle; Kotlin adapts platform media and OS capabilities.
+ * the injected call bridge to the Rust-owned lifecycle; Kotlin adapts platform media and OS capabilities.
  * Capable browser/desktop hosts use {@link WebCallAdapter}. Hosts without either implementation
  * use {@link UnsupportedCallAdapter}, and the UI hides the call controls.
  *
  * The EVENT direction is separate: CALL_EVENT/CALL_SIGNAL ride the existing `window.__SOMS_EVENT__` SSE
- * channel + the native `window.__SOMS_CALL_EVENT__` snapshot push, consumed by {@link CallEventService}.
+ * channel, and call state snapshots reach {@link CallEventService} through the selected adapter's snapshot
+ * listener on every host.
  */
 export abstract class CallAdapter {
   abstract setSnapshotListener(listener?: CallSnapshotListener): void;
@@ -153,10 +154,21 @@ export abstract class CallAdapter {
   abstract applyLifecycle(snapshot: CallSnapshot): void;
 }
 
-/** Android: delegates to the Kotlin `window.SomsCall` bridge. Per the native-bridge rule, runs only on
- *  Android so `window.SomsCall` is guaranteed present — call with `!`. */
-class AndroidCallAdapter extends CallAdapter {
-  setSnapshotListener(): void {}
+/** Android: delegates to the injected call bridge. A missing bridge throws; it is not optional. */
+export class AndroidCallAdapter extends CallAdapter {
+  private listener?: CallSnapshotListener;
+
+  constructor(private readonly call: PlatformCall) {
+    super();
+  }
+  setSnapshotListener(listener?: CallSnapshotListener): void {
+    // The native runtime pushes Rust-owned snapshots through this page hook. It forwards to the listener
+    // every host shares and is never removed: Kotlin calls it for the WebView's whole lifetime.
+    this.listener = listener;
+    if (listener || !window.__SOMS_CALL_EVENT__) {
+      window.__SOMS_CALL_EVENT__ = (snapshot) => this.listener?.(snapshot);
+    }
+  }
   initiate(
     threadId: number,
     callSid: string,
@@ -164,7 +176,7 @@ class AndroidCallAdapter extends CallAdapter {
     peerAccount: string,
     peerNamespaceId: number,
   ): void {
-    window.SomsCall!.initiate(
+    this.call.initiate(
       threadId,
       callSid,
       callType,
@@ -173,42 +185,42 @@ class AndroidCallAdapter extends CallAdapter {
     );
   }
   accept(callSid: string): void {
-    window.SomsCall!.accept(callSid);
+    this.call.accept(callSid);
   }
   decline(callSid: string): void {
-    window.SomsCall!.decline(callSid);
+    this.call.decline(callSid);
   }
   cancel(callSid: string): void {
-    window.SomsCall!.cancel(callSid);
+    this.call.cancel(callSid);
   }
   end(callSid: string, reason?: string): void {
-    window.SomsCall!.end(callSid, reason);
+    this.call.end(callSid, reason);
   }
   setMuted(muted: boolean): void {
-    window.SomsCall!.setMuted(muted);
+    this.call.setMuted(muted);
   }
   upgradeToVideo(): void {
-    window.SomsCall!.upgradeToVideo?.();
+    this.call.upgradeToVideo();
   }
   switchCamera(): void {
-    window.SomsCall!.switchCamera();
+    this.call.switchCamera();
   }
   setCameraEnabled(enabled: boolean): void {
-    window.SomsCall!.setCameraEnabled(enabled);
+    this.call.setCameraEnabled(enabled);
   }
   setVideoRect(remote: string | null, self: string | null): void {
-    window.SomsCall!.setVideoRect(remote, self);
+    this.call.setVideoRect(remote, self);
   }
   setVideoElements(): void {}
   setSelfVideoPosition(x: number, y: number): void {
-    window.SomsCall!.setSelfVideoPosition(x, y);
+    this.call.setSelfVideoPosition(x, y);
   }
   swapVideo(): void {
-    window.SomsCall!.swapVideo();
+    this.call.swapVideo();
   }
   snapshot(): CallSnapshot {
     // Merge the native JSON over the idle defaults so a partial/older snapshot can't drop required fields.
-    const raw = window.SomsCall!.getSnapshot();
+    const raw = this.call.getSnapshot();
     try {
       const parsed = JSON.parse(raw) as Partial<CallSnapshot>;
       return {
@@ -224,23 +236,51 @@ class AndroidCallAdapter extends CallAdapter {
   applyLifecycle(): void {}
 }
 
-/** Fallback for hosts without native calling or renderer WebRTC support. Commands are no-ops;
- *  `snapshot()` returns idle. The UI gates the call button on `CallAdapterService.supported`. */
-class UnsupportedCallAdapter extends CallAdapter {
+/** Hosts without calling expose an idle snapshot but reject explicit commands. */
+export class UnsupportedCallAdapter extends CallAdapter {
+  private unsupported(command: string): never {
+    throw new UnsupportedCapabilityError(`call.${command}`);
+  }
   setSnapshotListener(): void {}
-  initiate(): void {}
-  accept(): void {}
-  decline(): void {}
-  cancel(): void {}
-  end(): void {}
-  setMuted(): void {}
-  upgradeToVideo(): void {}
-  switchCamera(): void {}
-  setCameraEnabled(): void {}
-  setVideoRect(): void {}
-  setVideoElements(): void {}
-  setSelfVideoPosition(): void {}
-  swapVideo(): void {}
+  initiate(): void {
+    this.unsupported('initiate');
+  }
+  accept(): void {
+    this.unsupported('accept');
+  }
+  decline(): void {
+    this.unsupported('decline');
+  }
+  cancel(): void {
+    this.unsupported('cancel');
+  }
+  end(): void {
+    this.unsupported('end');
+  }
+  setMuted(): void {
+    this.unsupported('setMuted');
+  }
+  upgradeToVideo(): void {
+    this.unsupported('upgradeToVideo');
+  }
+  switchCamera(): void {
+    this.unsupported('switchCamera');
+  }
+  setCameraEnabled(): void {
+    this.unsupported('setCameraEnabled');
+  }
+  setVideoRect(): void {
+    this.unsupported('setVideoRect');
+  }
+  setVideoElements(): void {
+    this.unsupported('setVideoElements');
+  }
+  setSelfVideoPosition(): void {
+    this.unsupported('setSelfVideoPosition');
+  }
+  swapVideo(): void {
+    this.unsupported('swapVideo');
+  }
   snapshot(): CallSnapshot {
     return { ...IDLE_CALL };
   }
@@ -249,116 +289,9 @@ class UnsupportedCallAdapter extends CallAdapter {
   applyLifecycle(): void {}
 }
 
-/**
- * The single app-wide call-command surface. Selects ONE adapter by platform at construction (mirrors how
- * WebsocketService selects its transport) and delegates. Call sites inject this, never a concrete adapter.
- *
- * `supported` enables call controls on Android and WebRTC-capable browser/desktop hosts.
- * The unsupported adapter is a defensive no-op for other environments.
- */
-@Injectable({ providedIn: 'root' })
-export class CallAdapterService {
-  private readonly adapter: CallAdapter;
-
-  /** WebRTC is native-owned on Android and renderer-owned in capable browser/desktop builds. */
-  readonly supported: boolean;
-  /** Both native and renderer-owned adapters support video when calling is available. */
-  readonly videoSupported: boolean;
-  /** Browser/desktop video needs an HTMLVideoElement first-frame gate; Android renders into native surfaces. */
-  readonly rendererOwnsVideo: boolean;
-
-  constructor(
-    http: HttpClient,
-    toast: ToastService,
-    transloco: TranslocoService,
-  ) {
-    const webRtcSupported =
-      typeof RTCPeerConnection !== 'undefined' &&
-      typeof navigator !== 'undefined' &&
-      !!navigator.mediaDevices?.getUserMedia;
-    this.adapter = isAndroidNative()
-      ? new AndroidCallAdapter()
-      : webRtcSupported
-        ? new WebCallAdapter(http, IDLE_CALL, (step) =>
-            toast.warn(transloco.translate(`call.${step}`)),
-          )
-        : new UnsupportedCallAdapter();
-    this.supported = isAndroidNative() || webRtcSupported;
-    this.videoSupported = this.supported;
-    this.rendererOwnsVideo = !isAndroidNative() && webRtcSupported;
-  }
-
-  setSnapshotListener(listener?: CallSnapshotListener): void {
-    this.adapter.setSnapshotListener(listener);
-  }
-
-  initiate(
-    threadId: number,
-    callSid: string,
-    callType: 'AUDIO' | 'VIDEO',
-    peerAccount: string,
-    peerNamespaceId: number,
-  ): void {
-    this.adapter.initiate(
-      threadId,
-      callSid,
-      callType,
-      peerAccount,
-      peerNamespaceId,
-    );
-  }
-  accept(callSid: string): void {
-    this.adapter.accept(callSid);
-  }
-  decline(callSid: string): void {
-    this.adapter.decline(callSid);
-  }
-  cancel(callSid: string): void {
-    this.adapter.cancel(callSid);
-  }
-  end(callSid: string, reason?: string): void {
-    this.adapter.end(callSid, reason);
-  }
-  setMuted(muted: boolean): void {
-    this.adapter.setMuted(muted);
-  }
-  setSpeakerEnabled(enabled: boolean): void {
-    if (isAndroidNative()) window.SomsCall!.setSpeakerEnabled(enabled);
-  }
-  upgradeToVideo(): void {
-    this.adapter.upgradeToVideo();
-  }
-  switchCamera(): void {
-    this.adapter.switchCamera();
-  }
-  setCameraEnabled(enabled: boolean): void {
-    this.adapter.setCameraEnabled(enabled);
-  }
-  setVideoRect(remote: string | null, self: string | null): void {
-    this.adapter.setVideoRect(remote, self);
-  }
-  setVideoElements(
-    remote: HTMLVideoElement | null,
-    self: HTMLVideoElement | null,
-  ): void {
-    this.adapter.setVideoElements(remote, self);
-  }
-  setSelfVideoPosition(x: number, y: number): void {
-    this.adapter.setSelfVideoPosition(x, y);
-  }
-  swapVideo(): void {
-    this.adapter.swapVideo();
-  }
-  snapshot(): CallSnapshot {
-    return this.adapter.snapshot();
-  }
-  onIncoming(snapshot: CallSnapshot): void {
-    void this.adapter.onIncoming(snapshot);
-  }
-  handleSignal(signal: CallSignalPayload): void {
-    void this.adapter.handleSignal(signal);
-  }
-  applyLifecycle(snapshot: CallSnapshot): void {
-    this.adapter.applyLifecycle(snapshot);
-  }
+export interface CallAdapterChoice {
+  adapter: CallAdapter;
+  supported: boolean;
+  videoSupported: boolean;
+  rendererOwnsVideo: boolean;
 }

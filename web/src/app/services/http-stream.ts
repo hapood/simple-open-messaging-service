@@ -1,8 +1,7 @@
 import {
-  consumeHttpStream,
   type HttpStreamTransport,
 } from '../../../../shared/http-stream';
-import { isTauri, tauriInvoke } from './runtime';
+import { requireNativeChannel, tauriInvoke } from './platform/internal/native-ipc';
 
 type StreamEvent =
   | { type: 'started' }
@@ -17,14 +16,9 @@ type StreamEvent =
   | { type: 'error'; error: { kind: string; message?: string } };
 
 /** Browser and native SSE consumers share one interface; Rust owns native deadlines. */
-export const appHttpStream: HttpStreamTransport = (url, options) => {
-  if (!isTauri()) return consumeHttpStream(url, options);
+export const nativeHttpStream: HttpStreamTransport = (url, options) => {
   return new Promise<void>((resolve, reject) => {
-    const Channel = window.__TAURI__?.core?.Channel;
-    if (!Channel) {
-      reject(new Error('Native streaming channel unavailable'));
-      return;
-    }
+    const Channel = requireNativeChannel();
     if (options.signal.aborted) {
       reject(options.signal.reason);
       return;

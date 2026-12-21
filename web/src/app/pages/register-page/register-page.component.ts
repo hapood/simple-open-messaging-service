@@ -1,3 +1,4 @@
+import { injectPlatform } from '../../services/platform-bridge';
 import { RootPopupComponent } from '../../components/root-popup/root-popup.component';
 import { PageDialogScopeDirective } from '../../services/page-dialog-scope.directive';
 import { ChangeDetectionStrategy, Component } from '@angular/core';
@@ -16,7 +17,7 @@ import {
   RoutePage,
 } from '../../services/app-navigation.service';
 import { AuthService } from '../../services/auth.service';
-import { isTauri } from '../../services/runtime';
+
 import { ServerConfigDialogService } from '../../services/server-config-dialog.service';
 
 @Component({
@@ -37,10 +38,11 @@ import { ServerConfigDialogService } from '../../services/server-config-dialog.s
   styleUrl: './register-page.component.scss',
 })
 export class RegisterPageComponent {
+  private readonly platform = injectPlatform();
   // Exposed for the template so the "Server settings" entry renders only inside the Tauri shell —
   // same gate + link as the login page (an unconfigured user who reaches register needs an escape to
   // /config, since guestGuard no longer hard-redirects after the first-run nudge).
-  protected readonly isTauri = isTauri;
+  protected readonly isTauri = () => this.platform.kind !== 'browser';
   protected readonly AppIcon = AppIconType;
 
   constructor(

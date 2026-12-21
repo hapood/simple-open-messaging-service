@@ -5,7 +5,7 @@ pub(crate) fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent
         use tauri::Manager;
         let app = window.app_handle().clone();
         tauri::async_runtime::spawn(async move {
-            if let Err(error) = crate::native_db::desktop_notifications::desktop_notification_presentation_changed(app).await {
+            if let Err(error) = crate::desktop_notifications::desktop_notification_presentation_changed(app).await {
                 log::warn!("window notification observation failed: {error}");
             }
         });

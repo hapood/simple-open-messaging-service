@@ -6,15 +6,10 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { parseNotificationOpening } from '../../../../shared/notification-opening';
-import {
-  notificationTargetKey,
-  parseNotificationTarget,
-} from '../../../../shared/notification-target';
+
 import { SessionLifecycleService } from './session-lifecycle.service';
 import {
   validThreadNavigationId,
-  type ThreadNavigationIntent,
 } from './thread-navigation-intent';
 import { UserService } from './user.service';
 import {
@@ -70,10 +65,6 @@ export class NavStateMachineService {
   >(undefined);
   private readonly _navigationRevision = signal(0);
   readonly navigationRevision = this._navigationRevision.asReadonly();
-  /** A notification cold URL is scoped, unlike an ordinary user-entered deep link.
-   * Capture it before mirroring strips the query; the coordinator validates the
-   * session before selecting its thread. */
-  readonly bootstrapNotificationIntent: ThreadNavigationIntent | null;
   private readonly pendingChatTransition = signal<
     { readonly threadId: number; readonly kind: ChatOpenTransition } | undefined
   >(undefined);
@@ -84,44 +75,13 @@ export class NavStateMachineService {
    *  back to `'chats'` before exit. */
   readonly topSection = signal<TopSection>('chats');
   constructor() {
-    // Capture the cold-load target before any asynchronous session initializer
-    // can flush the URL mirror. This service can exist before AppComponent.
-    this.bootstrapNotificationIntent = null;
+    // Ordinary user-entered deep links are independent of notification delivery.
+    // Notification activation opens the app root and uses the platform bridge.
     if (typeof location !== 'undefined') {
       const match = location.pathname.match(/^\/chat\/([1-9]\d*)$/);
       const threadId = match ? Number(match[1]) : undefined;
-      const query = new URLSearchParams(location.search);
-      if (
-        query.has('notificationSessionId') ||
-        query.has('notificationTarget')
-      ) {
-        const raw = query.get('notificationSessionId') ?? '';
-        const sessionId = /^[1-9]\d*$/.test(raw) ? Number(raw) : undefined;
-        const rawThread = query.get('threadId');
-        const target = parseNotificationTarget({
-          kind: query.get('notificationTarget') ?? 'thread',
-          threadId:
-            rawThread === null
-              ? threadId
-              : /^[1-9]\d*$/.test(rawThread)
-                ? Number(rawThread)
-                : undefined,
-        });
-        const rawSeq = query.get('latestSeq') ?? '';
-        const opening = parseNotificationOpening({
-          target,
-          latestSeq: /^(0|[1-9]\d*)$/.test(rawSeq) ? Number(rawSeq) : undefined,
-        });
-        if (opening && validThreadNavigationId(sessionId))
-          this.bootstrapNotificationIntent = {
-            source: 'web',
-            id: `bootstrap:${sessionId}:${notificationTargetKey(opening.target)}`,
-            sessionId,
-            ...opening,
-          };
-      } else if (validThreadNavigationId(threadId)) {
+      if (validThreadNavigationId(threadId))
         this.workspacePage.set({ kind: 'chat', threadId });
-      }
     }
 
     // TODO: Move URL replacement into the shared history scheduler so it cannot

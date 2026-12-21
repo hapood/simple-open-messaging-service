@@ -1,3 +1,4 @@
+import { bootstrapPlatform } from '../../services/platform/platform.factory';
 import {
   buildSettingsCategories,
   type SettingsCategoryDeps,
@@ -52,7 +53,7 @@ describe('notification settings platform boundaries', () => {
   ] as const) {
     it(`selects appropriate categories for ${name}`, () => {
       platform(tauri, android);
-      const categories = buildSettingsCategories(deps);
+      const categories = buildSettingsCategories({ ...deps, platform: bootstrapPlatform() });
       expect(categories.find((entry) => entry.id === 'push')!.visible()).toBe(
         push,
       );

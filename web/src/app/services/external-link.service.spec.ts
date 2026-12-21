@@ -29,10 +29,11 @@ describe('external link navigation policy', () => {
     TestBed.configureTestingModule({
       providers: [{ provide: DialogService, useValue: { popupDlg } }],
     });
+    const dialogs = TestBed.inject(DialogService);
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     try {
       const service = TestBed.inject(ExternalLinkService);
-      await service.open('https://example.com');
+      await service.open('https://example.com', dialogs);
       expect(open).toHaveBeenCalledWith(
         'https://example.com',
         '_blank',
@@ -40,7 +41,7 @@ describe('external link navigation policy', () => {
       );
       open.mockClear();
 
-      await service.open('mailto:alice@example.com');
+      await service.open('mailto:alice@example.com', dialogs);
       expect(open).not.toHaveBeenCalled();
       expect(popupDlg).toHaveBeenCalledWith(
         PopupType.CONFIRM,
@@ -64,7 +65,7 @@ describe('external link navigation policy', () => {
 
       popupDlg.mockClear();
       open.mockClear();
-      await service.open('javascript:alert(1)');
+      await service.open('javascript:alert(1)', dialogs);
       expect(popupDlg).not.toHaveBeenCalled();
       expect(open).not.toHaveBeenCalled();
     } finally {

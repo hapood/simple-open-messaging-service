@@ -61,7 +61,8 @@
   &.msg-group-start {
     padding-top: var(--chat-timeline-gap-group);
   }
-  &.msg-grp-body {
+  &.msg-grp-body,
+  &.msg-grp-tail {
     padding-top: var(--chat-timeline-gap-compact);
   }
 }
@@ -87,7 +88,8 @@
   --msg-highlight-top: var(--chat-timeline-gap-group);
 }
 
-.msg-row.msg-grp-body {
+.msg-row.msg-grp-body,
+.msg-row.msg-grp-tail {
   --msg-highlight-top: var(--chat-timeline-gap-compact);
 }
 
@@ -103,13 +105,10 @@
   height: 40px;
   flex: 0 0 auto;
   align-self: flex-start;
-  position: sticky;
-  top: var(--chat-avatar-sticky-top, 0px);
-  // TODO: The Angular Entry layout must give the real avatar its intended sender-
-  // group containing block. A single message row only permits row-local sticking.
-  // Preserve the one-Entry-list contract; do not create overlay clones, geometry
-  // registries or a copied grouping list to extend the sticky range.
-  // Supply an integer-pixel applied top reserve and verify overflow ancestors.
+  // This slot belongs to one measured Entry, not the entire sender group.
+  // Keep it in normal flow until the host supplies a genuine group-spanning
+  // containing block for the real avatar. Row-local sticky is not group sticky;
+  // do not simulate that range with clones or scroll-driven positioning.
 }
 
 .msg-col {
@@ -135,22 +134,16 @@
 .msg-row.msg-self .msg-col {
   margin-right: 0;
 }
-.msg-row.msg-self:not(.msg-has-avatar) .msg-col {
-  margin-right: 0;
+// Visibility and continuation spacing come from the applied Entry, never a
+// global preference selector that could change measured layout before a check.
+.msg-row.msg-self.msg-avatar-column .msg-col {
+  margin-right: 8px;
+}
+.msg-row.msg-self.msg-avatar-column:not(.msg-has-avatar) .msg-col {
+  margin-right: 48px;
 }
 .msg-row.msg-self .msg-avatar {
-  display: none;
-}
-:host-context([data-show-self-avatar='true']) {
-  .msg-row.msg-self .msg-col {
-    margin-right: 8px;
-  }
-  .msg-row.msg-self:not(.msg-has-avatar) .msg-col {
-    margin-right: 48px;
-  }
-  .msg-row.msg-self .msg-avatar {
-    display: block;
-  }
+  order: 1;
 }
 
 .msg-name {

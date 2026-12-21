@@ -1,6 +1,6 @@
 import { firstValueFrom } from 'rxjs';
 import { NativeUploadTransport } from './native-upload-transport.service';
-import type { tauriInvoke } from './runtime';
+import type { tauriInvoke } from './platform/internal/native-ipc';
 
 const resource = { path: '/original/file', name: 'file.bin', mimeType: 'application/octet-stream', size: 100 };
 const identity = { clientMessageId: 'cid', partId: 'part', position: 0, intent: 'FILE' as const };

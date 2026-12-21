@@ -1,16 +1,32 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PreferenceStorage } from './preference-storage';
-import { prepareTheme } from './theme-bootstrap';
+import { BrowserPreferenceStorage } from './preference-storage';
 import { ThemeService } from './theme.service';
+import {
+  PLATFORM,
+  type PlatformBridge,
+  type PlatformLaunch,
+} from './platform-bridge';
+import { bootstrapPlatform } from './platform/platform.factory';
 
 describe('ThemeService startup handoff', () => {
+  const report = vi.fn<PlatformLaunch['report']>();
   beforeEach(() => {
-    TestBed.configureTestingModule({
-      providers: [provideZonelessChangeDetection()],
+    report.mockReset().mockResolvedValue();
+    const platform: PlatformBridge = new Proxy(bootstrapPlatform(), {
+      get(target, property, receiver) {
+        if (property === 'launch') return { report } satisfies PlatformLaunch;
+        return Reflect.get(target, property, receiver);
+      },
     });
-    vi.spyOn(PreferenceStorage.prototype, 'close').mockResolvedValue();
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: PLATFORM, useValue: platform },
+      ],
+    });
+    vi.spyOn(BrowserPreferenceStorage.prototype, 'close').mockResolvedValue();
   });
 
   afterEach(() => {
@@ -18,60 +34,38 @@ describe('ThemeService startup handoff', () => {
     vi.restoreAllMocks();
   });
 
-  it.each([
-    ['dark', false],
-    ['light', true],
-  ] as const)(
-    'starts with stored %s rather than the opposing OS theme',
-    async (mode, osDark) => {
-      const get = vi
-        .spyOn(PreferenceStorage.prototype, 'get')
-        .mockResolvedValue(mode);
-      vi.spyOn(window, 'matchMedia').mockReturnValue({
-        matches: osDark,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      } as unknown as MediaQueryList);
-      await prepareTheme();
-      const writes = vi.spyOn(document.documentElement, 'setAttribute');
-      const service = TestBed.inject(ThemeService);
-      TestBed.flushEffects();
-      expect(service.mode()).toBe(mode);
-      expect(service.effective()).toBe(mode);
-      expect(document.documentElement.getAttribute('data-theme')).toBe(mode);
-      expect(
-        writes.mock.calls
-          .filter(([name]) => name === 'data-theme')
-          .every(([, value]) => value === mode),
-      ).toBe(true);
-      expect(get).toHaveBeenCalledExactlyOnceWith('theme');
-    },
-  );
-
-  it('follows later OS changes only in system mode without restoring preferences again', async () => {
-    const get = vi
-      .spyOn(PreferenceStorage.prototype, 'get')
-      .mockResolvedValue('system');
+  it('reports the initial system theme and later user selection through the injected capability', () => {
+    const get = vi.spyOn(BrowserPreferenceStorage.prototype, 'get');
     const set = vi
-      .spyOn(PreferenceStorage.prototype, 'set')
+      .spyOn(BrowserPreferenceStorage.prototype, 'set')
       .mockResolvedValue();
-    let onChange!: (event: MediaQueryListEvent) => void;
-    vi.spyOn(window, 'matchMedia').mockReturnValue({
-      matches: true,
-      addEventListener: (_type: string, listener: typeof onChange) => {
-        onChange = listener;
-      },
-      removeEventListener: vi.fn(),
-    } as unknown as MediaQueryList);
-    await prepareTheme();
     const service = TestBed.inject(ThemeService);
+    TestBed.flushEffects();
+    expect(service.mode()).toBe('system');
+    expect(report).toHaveBeenCalledExactlyOnceWith({
+      kind: 'theme',
+      mode: 'system',
+    });
+    expect(get).not.toHaveBeenCalled();
+    service.setMode('dark');
+    TestBed.flushEffects();
     expect(service.effective()).toBe('dark');
-    onChange({ matches: false } as MediaQueryListEvent);
-    expect(service.effective()).toBe('light');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(report).toHaveBeenLastCalledWith({ kind: 'theme', mode: 'dark' });
+    expect(set).toHaveBeenCalledExactlyOnceWith('theme', 'dark');
+  });
+
+  it('still applies the web theme when the injected launch reporter rejects', async () => {
+    report.mockRejectedValue(new Error('native unavailable'));
+    vi.spyOn(BrowserPreferenceStorage.prototype, 'set').mockResolvedValue();
+    const service = TestBed.inject(ThemeService);
     service.setMode('light');
-    onChange({ matches: true } as MediaQueryListEvent);
-    expect(service.effective()).toBe('light');
-    expect(set).toHaveBeenCalledExactlyOnceWith('theme', 'light');
-    expect(get).toHaveBeenCalledTimes(1);
+    TestBed.flushEffects();
+    await Promise.resolve();
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(report).toHaveBeenCalledExactlyOnceWith({
+      kind: 'theme',
+      mode: 'light',
+    });
   });
 });

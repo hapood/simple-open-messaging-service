@@ -1,4 +1,5 @@
 import { nativeProfileRequest } from './native-profile-request';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import type { ProfileRequest } from '../../../../shared/profile-demand';
 
 class TestChannel<T> {
@@ -16,7 +17,7 @@ describe('native profile request cancellation', () => {
   let original: Window['__TAURI__'];
   beforeEach(() => {
     original = window.__TAURI__;
-    window.__TAURI__ = { core: { Channel: TestChannel, invoke } };
+    window.__TAURI__ = nativeTauriFixture({ core: { Channel: TestChannel, invoke } });
     invoke.mockReset();
   });
   afterEach(() => {

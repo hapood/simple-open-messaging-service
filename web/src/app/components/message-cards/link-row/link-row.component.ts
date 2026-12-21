@@ -1,3 +1,4 @@
+import { injectPlatform } from '../../../services/platform-bridge';
 import {
   Component,
   computed,
@@ -15,7 +16,6 @@ import type { HistoryAnchor } from '../../../services/history-anchor';
 import { AvatarComponent } from '../../user-avatar/avatar.component';
 import type { AvatarView } from '../../user-avatar/avatar-view';
 import { messageSenderPresentation } from '../message-sender';
-import { assetUrl } from '../../../services/runtime';
 import { ExternalLinkService } from '../../../services/external-link.service';
 import { DialogService } from '../../../services/dialog.service';
 import { linkCardHost, linkCardSource } from '../../../lib/link-card-display';
@@ -61,6 +61,7 @@ interface LinkCard {
   styleUrl: './link-row.component.scss',
 })
 export class LinkRowComponent {
+  private readonly platform = injectPlatform();
   readonly entry = input.required<MessageEntry>();
   readonly selectionMode = input(false);
   readonly selected = computed(() => this.entry().selections.has(this.data().msgId));
@@ -111,7 +112,7 @@ export class LinkRowComponent {
       return { url: this.data().text, title: '', description: '' };
     }
   });
-  readonly faviconSrc = computed(() => assetUrl(this.link().favicon));
+  readonly faviconSrc = computed(() => this.platform.mediaUrl.assetUrl(this.link().favicon));
   /** The host or non-web scheme shown as the card source. */
   readonly host = computed(() => {
     return linkCardHost(this.link().url);

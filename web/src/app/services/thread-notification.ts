@@ -6,12 +6,12 @@ import {
 } from '../../../../shared/thread-attention';
 import type { MessagePreviewKind } from '../../../../shared/message-preview';
 import type { NotificationDescriptor } from './notification-descriptor.model';
-import type { WebdbStorage } from './webdb-storage';
+import type { ClientStorage } from './client-storage';
 import { avatarBlobDataUrl } from './profile-avatar-bytes';
 import { homeProfileDemand } from './profile-demand';
 
 export async function threadNotificationIcon(
-  storage: Pick<WebdbStorage, 'getProfile' | 'getProfileAvatarBlob'>,
+  storage: Pick<ClientStorage, 'getProfile' | 'getProfileAvatarBlob'>,
   item: ConversationItem,
 ): Promise<string> {
   if (item.profileRev < 1) return '/icons/icon-192.png';
@@ -91,7 +91,6 @@ export function threadNotificationDescriptor(
     data: {
       target: { kind: 'thread', threadId: item.threadId },
       latestSeq: item.messageEndSeq,
-      seq: preview?.seq,
     },
   };
 }

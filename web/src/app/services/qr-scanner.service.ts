@@ -22,7 +22,7 @@ type ScannerOutcome =
  * the dialog stack: the scan returns a value and is not part of chat navigation.
  *
  * Android-only in practice: reached solely from Settings → Devices → Link a device, which is gated by
- * `isAndroidNative()`, and the scanner component (which imports the plugin) is lazy-loaded here so browser /
+ * the Android host, and the scanner component (which imports the plugin) is lazy-loaded here so browser /
  * desktop bundles never load it.
  */
 @Injectable({ providedIn: 'root' })

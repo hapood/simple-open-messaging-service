@@ -1,4 +1,5 @@
 import { RustChannelSseTransport } from './rust-channel-sse.transport';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import type {
   ConnectionState,
   RealtimeSink,
@@ -46,12 +47,8 @@ function installFakeTauri(
   const invokes: { cmd: string; args?: Record<string, unknown> }[] = [];
   const released: string[] = [];
   let sequence = 0;
-  const root = window as unknown as {
-    __TAURI_INTERNALS__?: unknown;
-    __TAURI__?: unknown;
-  };
-  root.__TAURI_INTERNALS__ = {};
-  root.__TAURI__ = {
+  window.__TAURI_INTERNALS__ = {};
+  window.__TAURI__ = nativeTauriFixture({
     core: {
       invoke: async (cmd: string, args?: Record<string, unknown>) => {
         invokes.push({ cmd, args });
@@ -76,9 +73,8 @@ function installFakeTauri(
           if (listeners.get(name) === callback) listeners.delete(name);
         };
       },
-      emit: async () => {},
     },
-  };
+  });
   return {
     invokes,
     released,
@@ -105,12 +101,19 @@ describe('RustChannelSseTransport', () => {
   afterEach(() => {
     for (const transport of active) transport.stop();
     active = [];
-    const root = window as unknown as {
-      __TAURI__?: unknown;
-      __TAURI_INTERNALS__?: unknown;
-    };
-    delete root.__TAURI__;
-    delete root.__TAURI_INTERNALS__;
+    delete window.__TAURI__;
+    delete window.__TAURI_INTERNALS__;
+  });
+
+  it('reports closed without starting Rust when event registration is unavailable', async () => {
+    const platform = installFakeTauri();
+    const bridge = window.__TAURI__;
+    if (!bridge) throw new Error('test Tauri bridge is missing');
+    Reflect.deleteProperty(bridge.event, 'listen');
+    const output = recordingSink();
+    make(output.sink).start();
+    await vi.waitFor(() => expect(output.states).toContain('closed'));
+    expect(platform.invokes).toEqual([]);
   });
 
   it('starts the supervisor and seeds the banner from the owned state', async () => {

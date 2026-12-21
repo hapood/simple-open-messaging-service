@@ -1,3 +1,4 @@
+import { injectPlatform } from '../../services/platform-bridge';
 import {
   afterNextRender,
   Component,
@@ -8,7 +9,7 @@ import {
 } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { isTauri } from '../../services/runtime';
+
 import { ClientCompatService } from '../../services/client-compat.service';
 import { DebugToolsService } from '../../services/debug-tools.service';
 import { appVersion } from '../../version';
@@ -128,6 +129,7 @@ import { personalQuotaStatus } from '../profile-editor/personal-quota-status';
   styleUrl: './settings-about.component.scss',
 })
 export class SettingsAboutComponent {
+  private readonly platform = injectPlatform();
   private readonly clientCompat = inject(ClientCompatService);
   private readonly transloco = inject(TranslocoService);
   private readonly userService = inject(UserService);
@@ -136,7 +138,7 @@ export class SettingsAboutComponent {
 
   readonly appVersion = appVersion;
   /** Server identity is meaningful under Tauri, where the server is configured. */
-  readonly showBackend = isTauri();
+  readonly showBackend = (this.platform.kind !== 'browser');
   private readonly status = this.clientCompat.status;
   readonly quota = signal<PersonalQuotaState | null>(null);
   readonly quotaLoading = signal(true);

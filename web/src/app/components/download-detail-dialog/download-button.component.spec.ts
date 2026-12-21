@@ -3,18 +3,13 @@ import { provideTransloco } from '@jsverse/transloco';
 import { Subject } from 'rxjs';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { DialogService } from '../../services/dialog.service';
-import {
-  DownloadService,
-  type DownloadTaskEvent,
-} from '../../services/download.service';
+import { DownloadService } from '../../services/download.service';
+import type { DownloadTaskEvent } from '../../services/download/download.contract';
 
 import { DownloadButtonComponent } from './download-button.component';
 
-describe('native download entry', () => {
-  afterEach(() => {
-    delete window.__TAURI_INTERNALS__;
-  });
-  function setup() {
+describe('managed download entry', () => {
+  function setup(managedTasks = false) {
     const events = new Subject<DownloadTaskEvent>();
     const openDownloads = vi.fn();
     TestBed.configureTestingModule({
@@ -24,7 +19,7 @@ describe('native download entry', () => {
           config: { availableLangs: ['en'], defaultLang: 'en' },
           loader: InlineTranslocoLoader,
         }),
-        { provide: DownloadService, useValue: { watchAll: () => events } },
+        { provide: DownloadService, useValue: { managedTasks, watchAll: () => events } },
         { provide: DialogService, useValue: { openDownloads } },
       ],
     });
@@ -33,8 +28,7 @@ describe('native download entry', () => {
     return { fixture, events, openDownloads };
   }
 
-  it('does not render an entry in the browser', () => {
-    delete window.__TAURI_INTERNALS__;
+  it('does not render an entry when the adapter does not manage tasks', () => {
     const { fixture, openDownloads } = setup();
     expect(fixture.nativeElement.querySelector('button')).toBeNull();
     fixture.componentInstance.open();
@@ -42,8 +36,7 @@ describe('native download entry', () => {
   });
 
   it('animates only active downloads and opens the account-wide panel', () => {
-    window.__TAURI_INTERNALS__ = {};
-    const { fixture, events, openDownloads } = setup();
+    const { fixture, events, openDownloads } = setup(true);
     const task = {
       id: 'download',
       request: {

@@ -1,3 +1,4 @@
+import { injectPlatform } from '../../../services/platform-bridge';
 import {
   Component,
   computed,
@@ -6,7 +7,6 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import type { LinkCardContent } from '../../../services/link-card-generation.service';
-import { assetUrl } from '../../../services/runtime';
 
 /** Shared production rendering for the body of a delivered LINK card and its generation preview. */
 @Component({
@@ -17,11 +17,12 @@ import { assetUrl } from '../../../services/runtime';
   styleUrl: './link-card-content.component.scss',
 })
 export class LinkCardContentComponent {
+  private readonly platform = injectPlatform();
   readonly content = input<LinkCardContent>();
   readonly loading = input(false);
 
   readonly imageFailed = signal(false);
-  readonly imageSrc = computed(() => assetUrl(this.content()?.image));
+  readonly imageSrc = computed(() => this.platform.mediaUrl.assetUrl(this.content()?.image));
 
   onImageError(): void {
     this.imageFailed.set(true);

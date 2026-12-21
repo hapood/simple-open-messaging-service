@@ -1,3 +1,5 @@
+import { injectPlatform } from '../../services/platform-bridge';
+import type { LocalVideoStream } from '../../services/platform-bridge';
 import {
   AfterViewInit,
   Component,
@@ -22,7 +24,7 @@ import { firstValueFrom } from 'rxjs';
 import { MsgService } from '../../services/message.service';
 import { mediaSource } from '../message-cards/media-source';
 import { FileIconComponent } from '../message-cards/file-icon.component';
-import { WebdbService } from '../../services/webdb.service';
+import { ClientStorage } from '../../services/client-storage';
 import {
   MediaFileProgressService,
   type MediaFileProgress,
@@ -34,18 +36,11 @@ import { DownloadService } from '../../services/download.service';
 import { ToastService } from '../../services/toast.service';
 import { ImageDownloadService } from '../../services/image-download.service';
 import { formatBytes } from '../message-cards/file-meta.util';
-import { NativeVideoService } from '../../services/native-video.service';
+import { ANDROID_MEDIA3_ENABLED, NativeVideoService } from '../../services/native-video.service';
 import { AlbumMediaCellComponent } from '../message-cards/media-row/album-media-cell.component';
 import { AttachmentMetadataComponent } from './attachment-metadata.component';
 import { AudioPlayerComponent } from '../message-cards/audio-player/audio-player.component';
-import {
-  assetUrl,
-  ANDROID_MEDIA3_ENABLED,
-  type LocalVideoStream,
-  isAndroid,
-  tauriInvoke,
-  isTauri,
-} from '../../services/runtime';
+
 
 /** Business metadata kept alongside PhotoSwipe's image data. */
 interface GallerySlideData extends SlideData {
@@ -79,6 +74,7 @@ type VideoPlaybackError = 'network' | 'unsupported';
   styleUrl: './gallery-viewer.component.scss',
 })
 export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
+  private readonly platform = injectPlatform();
   readonly images = input.required<AlbumMedia[]>();
   readonly startIndex = input<number>(0);
   readonly threadId = input<number>(0);
@@ -191,13 +187,13 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
 
   private readonly messageApi = inject(MsgService);
   private readonly fileProgress = inject(MediaFileProgressService);
-  private readonly database = inject(WebdbService);
+  private readonly database = inject(ClientStorage);
   private readonly i18n = inject(TranslocoService);
   private readonly downloadService = inject(DownloadService);
   private readonly toast = inject(ToastService);
   readonly downloads = inject(ImageDownloadService);
   private readonly nativeVideo = inject(NativeVideoService);
-  readonly isAndroidApp = isTauri() && isAndroid();
+  readonly isAndroidApp = this.platform.kind === 'android';
   readonly useNativeVideo = this.isAndroidApp && ANDROID_MEDIA3_ENABLED;
   readonly compactVideoControls =
     typeof window !== 'undefined' &&
@@ -338,9 +334,10 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
     this.pswp = pswp;
     pswp.init();
     this.activateVideo(initialIndex);
-    if (isTauri()) {
+    const mediaCache = this.platform.mediaCache;
+    if (mediaCache.supported) {
       for (const media of images.filter((item) => item.kind === 'image')) {
-        void tauriInvoke<boolean>('has_cached_media', { path: media.src })
+        void mediaCache.hasCached(media.src)
           .then((cached) => {
             if (!cached || this.destroying) return;
             this.cachedOriginals.update(
@@ -349,7 +346,7 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
             const i = images.indexOf(media);
             if (!this.isSlideReady(i)) return;
             delete this.slides[i].html;
-            this.slides[i].src = assetUrl(media.src);
+            this.slides[i].src = this.platform.mediaUrl.assetUrl(media.src);
             this.slides[i].msrc = this.downloads.thumbnailUrl(media);
             this.pswp?.refreshSlideContent(i);
           })
@@ -401,7 +398,7 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
   loadCurrent(): void {
     const media = this.current();
     if (!media || media.kind !== 'image') return;
-    if (!isTauri()) {
+    if (this.platform.kind === 'browser') {
       const key = this.downloads.key(media);
       this.requestedOriginals.update((current) => new Set([...current, key]));
       const i = this.index();
@@ -412,7 +409,7 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
           );
         }
         delete this.slides[i].html;
-        this.slides[i].src = assetUrl(media.src);
+        this.slides[i].src = this.platform.mediaUrl.assetUrl(media.src);
         this.slides[i].msrc = this.downloads.thumbnailUrl(media);
         this.pswp?.refreshSlideContent(i);
       }
@@ -449,7 +446,7 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
     delete this.slides[i].html;
     this.slides[i].src = this.imageUrl(image, i);
     this.slides[i].msrc = this.downloads.thumbnailUrl(image);
-    if (!isTauri() && !this.shouldGate(image) && this.pswp) {
+    if (this.platform.kind === 'browser' && !this.shouldGate(image) && this.pswp) {
       this.webLoadingOriginals.update(
         (current) => new Set([...current, this.downloads.key(image)]),
       );
@@ -569,9 +566,9 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
   private imageUrl(image: AlbumMedia, index: number): string {
     const base = this.shouldGate(image)
       ? this.downloads.thumbnailUrl(image)
-      : isTauri()
+      : (this.platform.kind !== 'browser')
         ? this.downloads.displayUrl(image)
-        : assetUrl(image.src);
+        : this.platform.mediaUrl.assetUrl(image.src);
     const retryKey = this.retryKeys.get(index) ?? 0;
     if (retryKey === 0 || /^(blob:|data:)/.test(base)) return base;
     return `${base}${base.includes('?') ? '&' : '?'}_r=${retryKey}`;
@@ -579,14 +576,14 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
 
   private shouldGate(media: AlbumMedia): boolean {
     if (/^(blob:|data:)/.test(media.src)) return false;
-    return isTauri()
+    return (this.platform.kind !== 'browser')
       ? !this.downloads.isLoaded(media) &&
           !this.cachedOriginals().has(this.downloads.key(media))
       : !this.requestedOriginals().has(this.downloads.key(media));
   }
 
   private refreshDownloadedSlides(): void {
-    if (!this.pswp || !isTauri()) return;
+    if (!this.pswp || this.platform.kind === 'browser') return;
     this.images().forEach((media, i) => {
       if (
         media.kind !== 'image' ||
@@ -948,7 +945,7 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
       this.pswp?.close();
       this.openDownloads.emit();
     };
-    const watchSub = isTauri()
+    const watchSub = (this.platform.kind !== 'browser')
       ? this.downloadService.watchThread(this.threadId()).subscribe((event) => {
           if (
             event.type === 'upsert' &&
@@ -977,7 +974,7 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
         filename: media.name,
         mimeType: media.mimeType,
       });
-      if (isTauri()) {
+      if ((this.platform.kind !== 'browser')) {
         if (completed && !notifiedProgress) {
           this.toast.info(this.i18n.translate('gallery.saved'), {
             action: this.i18n.translate('gallery.viewDownloads'),

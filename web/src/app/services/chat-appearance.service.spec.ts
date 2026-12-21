@@ -13,13 +13,13 @@ describe('ChatAppearanceService', () => {
     await preferences.remove('soms.chat.showSelfAvatar');
   });
 
-  it('defaults on, persists changes, and exposes them to mounted message rows', async () => {
+  it('defaults on and persists changes without bypassing the Entry transaction via CSS', async () => {
     const service = TestBed.inject(ChatAppearanceService);
     const preferences = TestBed.inject(PreferenceStore);
 
     expect(service.showSelfAvatar()).toBe(true);
-    expect(document.documentElement.getAttribute('data-show-self-avatar')).toBe(
-      'true',
+    expect(document.documentElement.hasAttribute('data-show-self-avatar')).toBe(
+      false,
     );
 
     service.setShowSelfAvatar(false);
@@ -27,9 +27,8 @@ describe('ChatAppearanceService', () => {
 
     expect(service.showSelfAvatar()).toBe(false);
     expect(await preferences.get('soms.chat.showSelfAvatar')).toBe(false);
-    expect(document.documentElement.getAttribute('data-show-self-avatar')).toBe(
-      'false',
+    expect(document.documentElement.hasAttribute('data-show-self-avatar')).toBe(
+      false,
     );
   });
-
 });

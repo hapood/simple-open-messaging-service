@@ -50,6 +50,40 @@ fn with_env<T>(
     result
 }
 
+pub(crate) fn inject_click(script: &str) {
+    let _ = with_env(|env, class| {
+        let script = env.new_string(script).map_err(|error| error.to_string())?;
+        env.call_static_method(
+            class,
+            "injectNotificationOpen",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&JObject::from(script))],
+        ).map_err(|error| error.to_string())?;
+        Ok(())
+    });
+}
+
+pub(crate) fn clear() -> Result<(), String> {
+    with_env(|env, class| {
+        env.call_static_method(class, "clearAllMessageNotifications", "()V", &[])
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })
+}
+
+pub(crate) fn close_card(notification_id: &str) -> Result<(), String> {
+    with_env(|env, class| {
+        let tag = env.new_string(notification_id).map_err(|error| error.to_string())?;
+        env.call_static_method(
+            class,
+            "cancelMessageNotification",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&JObject::from(tag))],
+        ).map_err(|error| error.to_string())?;
+        Ok(())
+    })
+}
+
 pub(crate) fn current_cards() -> Result<Vec<delivery::ObservedCard>, String> {
     with_env(|env, class| {
         let response = env
@@ -65,35 +99,6 @@ pub(crate) fn current_cards() -> Result<Vec<delivery::ObservedCard>, String> {
         let text: String = env.get_string(&response).map_err(|e| e.to_string())?.into();
         crate::android_notification_receipt::decode_cards(&text)
     })
-}
-
-/// Called before notification admission. Use the existing command/result adapter
-/// to remove only surplus handles; never clear the selected card or navigation.
-pub(crate) fn restore_cards() -> Result<Vec<delivery::ObservedCard>, String> {
-    let (retained, duplicates) = delivery::select_restored_cards(current_cards()?);
-    for card in duplicates {
-        let prepared = PreparedDelivery {
-            operation_id: uuid::Uuid::new_v4().to_string(),
-            notification_id: Some(card.notification_id),
-            command: NotificationCommand::Remove {
-                target: card.target,
-            },
-            previous_handle: Some(card.handle),
-        };
-        match execute(prepared, vec![])? {
-            DeliveryResult::Accepted { .. } => {}
-            DeliveryResult::Rejected => {
-                return Err("duplicate notification removal rejected".into())
-            }
-            DeliveryResult::NotExecuted => {
-                return Err("duplicate notification removal not executed".into())
-            }
-            DeliveryResult::Uncertain => {
-                return Err("duplicate notification removal uncertain".into())
-            }
-        }
-    }
-    Ok(retained)
 }
 
 fn facts() -> Result<PresentationFacts, String> {
@@ -116,7 +121,7 @@ fn facts() -> Result<PresentationFacts, String> {
     })
 }
 
-fn execute(prepared: PreparedDelivery, avatars: Vec<Vec<u8>>) -> Result<DeliveryResult, String> {
+fn execute(prepared: PreparedDelivery, avatars: Vec<Vec<u8>>, login_session_id: &str) -> Result<DeliveryResult, String> {
     let mut invoked = false;
     let result = with_env(|env, class| {
         let (tag, platform_id) = match &prepared.previous_handle {
@@ -129,7 +134,7 @@ fn execute(prepared: PreparedDelivery, avatars: Vec<Vec<u8>>) -> Result<Delivery
         }
         let mut command = serde_json::to_value(&prepared.command).map_err(|e| e.to_string())?;
         command["notification"]["notificationId"] = serde_json::json!(tag);
-        let metadata = serde_json::json!({ "operationId": prepared.operation_id, "platformId": platform_id, "commands": [command] });
+        let metadata = serde_json::json!({ "operationId": prepared.operation_id, "platformId": platform_id, "loginSessionId": login_session_id, "commands": [command] });
         let metadata = JObject::from(
             env.new_string(metadata.to_string())
                 .map_err(|e| e.to_string())?,
@@ -184,30 +189,34 @@ fn execute(prepared: PreparedDelivery, avatars: Vec<Vec<u8>>) -> Result<Delivery
     }
 }
 
-pub(crate) async fn deliver_command(
+pub(crate) async fn deliver_commands(
     work: crate::login_connection::DatabaseWork,
-    command: NotificationCommand,
-    avatars: Vec<Vec<u8>>,
+    commands: Vec<crate::native_db::notifications::content::NotificationCommand>,
     allow_alert: bool,
 ) -> Result<(), String> {
-    crate::native_db::notifications::runtime::deliver_command(
-        work,
-        command,
-        avatars,
+    let login_session_id = String::from(work.owner().id().clone());
+    crate::native_db::notifications::runtime::deliver_batch(
+        crate::native_db::notifications::runtime::BatchInput::Commands { work, commands, avatars: vec![] },
         allow_alert,
-        crate::native_db::notifications::runtime::Platform { facts, execute },
-    )
-    .await
+        crate::native_db::notifications::runtime::Platform {
+            facts,
+            execute: move |prepared, avatars| execute(prepared, avatars, &login_session_id),
+        },
+    ).await
 }
 
 pub(crate) async fn deliver_batch(
     batch: crate::native_db::notifications::NotificationBatch,
     allow_alert: bool,
 ) -> Result<(), String> {
+    let login_session_id = String::from(batch.work.owner().id().clone());
     crate::native_db::notifications::runtime::deliver_batch(
-        batch,
+        crate::native_db::notifications::runtime::BatchInput::Projection(batch),
         allow_alert,
-        crate::native_db::notifications::runtime::Platform { facts, execute },
+        crate::native_db::notifications::runtime::Platform {
+            facts,
+            execute: move |prepared, avatars| execute(prepared, avatars, &login_session_id),
+        },
     )
     .await
 }
@@ -219,13 +228,19 @@ pub(crate) fn presentation_changed() {
             if let Some(thread_id) =
                 crate::native_db::notifications::content::visible_thread(facts()?)
             {
-                deliver_command(
-                    work,
-                    NotificationCommand::Remove { target: thread_id.into() },
-                    vec![],
+                let login_session_id = String::from(work.owner().id().clone());
+                crate::native_db::notifications::runtime::deliver_batch(
+                    crate::native_db::notifications::runtime::BatchInput::Commands {
+                        work,
+                        commands: vec![NotificationCommand::Remove { target: thread_id.into() }],
+                        avatars: vec![],
+                    },
                     false,
-                )
-                .await?;
+                    crate::native_db::notifications::runtime::Platform {
+                        facts,
+                        execute: move |prepared, avatars| execute(prepared, avatars, &login_session_id),
+                    },
+                ).await?;
             }
             Ok::<_, String>(())
         }

@@ -1,4 +1,4 @@
-import { AppStateStorage } from '../preference-storage';
+import { BrowserAppStateStorage } from '../browser-app-state-storage';
 import { DatabaseRestorationError } from './database-restoration-error';
 import {
   sessionCacheDescriptor,
@@ -131,7 +131,7 @@ export function parseSessionState(
 /** Browser-only durable lifecycle. Preparation and revocation decisions are not persisted. */
 export class SessionStore {
   constructor(
-    private readonly storage: SessionStoreStorage = new AppStateStorage(),
+    private readonly storage: SessionStoreStorage = new BrowserAppStateStorage(),
   ) {}
 
   initialize(): Promise<SessionStoreRecord> {

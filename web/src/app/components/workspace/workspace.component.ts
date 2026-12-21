@@ -10,6 +10,7 @@ import { prefersReducedMotion } from '../../lib/motion-utils';
 import { WorkspacePool } from '../../services/workspace-pool';
 import type { TabId, WorkspaceTab } from '../../services/workspace-tab';
 import { ChatboxActivationService } from '../../services/chatbox-activation.service';
+import { NavigationDepth } from '../../services/navigation-depth.service';
 
 /** Owns workspace instances/presentation and workspace-relative composer hosting. */
 @Component({
@@ -69,12 +70,8 @@ export class WorkspaceComponent {
   private readonly motionTarget = signal<'shown' | 'hidden'>('hidden');
   readonly target = this.motionTarget.asReadonly();
   readonly animating = computed(() => this.motion()?.animating() ?? false);
-  // TODO: Submit presentation-depth changes to the shared history scheduler:
-  // compact + shown contributes one layer, wide/hidden contributes none. Coordinate
-  // mode-driven dialog closures and tab switches without direct history calls.
-  // Active Chatboxes own their internal-dialog contribution; deactivation withdraws
-  // it without closing windows. Destruction must also release it if deactivation
-  // was skipped. Animation completion must not add/remove a second contribution.
+  private depthContribution = 0;
+  private readonly depth = inject(NavigationDepth);
   // TODO: Derive tab labels from conversation/search/forward metadata without
   // copying that metadata into restoration records.
 
@@ -146,6 +143,13 @@ export class WorkspaceComponent {
     }
   }
 
+  private submitPresentationDepth(contribution: number): void {
+    const delta = contribution - this.depthContribution;
+    if (delta === 0) return;
+    this.depth.adjust(delta);
+    this.depthContribution = contribution;
+  }
+
   handleBack(): boolean {
     if (this.target() === 'hidden') return false;
     const activeInfo = this.activation.active();
@@ -167,6 +171,11 @@ export class WorkspaceComponent {
       this.pool.destroyAll();
     });
     this.destroyRef.onDestroy(() => this.motion()?.destroy());
+    this.destroyRef.onDestroy(() => this.submitPresentationDepth(0));
+    effect(() => {
+      const contribution = this.layout.mode() === 'compact' && this.target() === 'shown' ? 1 : 0;
+      untracked(() => this.submitPresentationDepth(contribution));
+    });
     this.destroyRef.onDestroy(() => this.pool.destroyAll());
     effect(() => {
       const page = this.nav.workspacePage();

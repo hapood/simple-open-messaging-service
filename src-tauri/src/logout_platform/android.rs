@@ -14,6 +14,8 @@ pub(crate) fn initialize(env: &mut JNIEnv) -> Result<(), String> {
 }
 
 pub(crate) fn cleanup(_: &tauri::AppHandle, session: &str) -> Result<(), String> {
+    crate::notification_click::clear();
+    crate::android_notifications::clear()?;
     let adapter = ADAPTER.get().ok_or("logout adapter not initialized")?;
     let mut env = adapter.vm.attach_current_thread().map_err(|e| e.to_string())?;
     env.push_local_frame(8).map_err(|e| e.to_string())?;

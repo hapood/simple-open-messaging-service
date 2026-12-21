@@ -1,9 +1,9 @@
+import { injectPlatform } from './platform-bridge';
 import { Injectable, inject, signal } from '@angular/core';
 import { TranslocoService } from '@jsverse/transloco';
 import { apiPrefix } from './constants';
-import { isTauri } from './runtime';
 import { ToastService } from './toast.service';
-import { AppStateStorage } from './preference-storage';
+import { BrowserAppStateStorage } from './browser-app-state-storage';
 import { SessionStore } from './session/session-store';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { uuid } from '../lib/uuid';
@@ -16,9 +16,10 @@ import {
 /** Browser adapter. The shared session coordinator owns registration and recovery. */
 @Injectable({ providedIn: 'root' })
 export class WebPushService {
+  private readonly platform = injectPlatform();
   private readonly transloco = inject(TranslocoService);
   private readonly toast = inject(ToastService);
-  private readonly appState = new AppStateStorage();
+  private readonly appState = new BrowserAppStateStorage();
   private readonly registration = inject(PushRegistrationService);
   private readonly lifecycle = inject(SessionLifecycleService);
   private readonly sessionStore = new SessionStore(this.appState);
@@ -32,7 +33,7 @@ export class WebPushService {
   );
 
   async init(): Promise<void> {
-    if (isTauri() || this.initialized) return;
+    if ((this.platform.kind !== 'browser') || this.initialized) return;
     this.initialized = true;
     this.refreshPermission();
     window.addEventListener('focus', () => this.refreshPermission(), {
@@ -81,7 +82,7 @@ export class WebPushService {
 
   /** Ensure the notification renderer is active before forwarding a projected worker batch. */
   async worker(): Promise<ServiceWorkerRegistration | null> {
-    if (isTauri()) return null;
+    if ((this.platform.kind !== 'browser')) return null;
     const scope = this.lifecycle.capture();
     if (!scope.sessionId || !this.lifecycle.isCurrent(scope)) return null;
     const saved = await this.sessionStore.read();
@@ -131,7 +132,7 @@ export class WebPushService {
 
   /** Release an existing subscription only. Logout must never register a new worker. */
   async unsubscribe(): Promise<void> {
-    if (isTauri() || !('serviceWorker' in navigator)) return;
+    if ((this.platform.kind !== 'browser') || !('serviceWorker' in navigator)) return;
     const release = async () => {
       const reg = await getPushWorkerRegistration();
       const subscription = await reg?.pushManager.getSubscription();

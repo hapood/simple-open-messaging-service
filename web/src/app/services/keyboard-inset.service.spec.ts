@@ -1,57 +1,65 @@
+import { ChatboxKeyboardPadding } from '../components/message-thread/chatbox-keyboard-padding';
+import { ChatboxPadding } from '../components/message-thread/chatbox-padding';
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import {
   KeyboardInsetService,
-  browserKbdInset,
-  installKeyboardInsetBridge,
-  uncompensatedKbdInset,
 } from './keyboard-inset.service';
 
 // Zoneless: no fakeAsync/tick. Signal-driven updates are flushed via TestBed/ApplicationRef tick.
-// The module-scoped `inset` signal is shared with the eager native bridge; each test sets an explicit
-// value (the bridge call or the visualViewport source's initial read) rather than relying on a clean
-// starting state.
-
-describe('browserKbdInset (pure)', () => {
-  /** A minimal VisualViewport double — only height/offsetTop are read by the helper. */
-  const vv = (height: number, offsetTop = 0): VisualViewport =>
-    ({ height, offsetTop }) as unknown as VisualViewport;
-
-  it('keyboard open → occlusion = layoutHeight − height − offsetTop', () => {
-    expect(browserKbdInset(vv(700), 1000)).toBe(300);
-  });
-
-  it('no keyboard (vv fills the layout viewport) → 0', () => {
-    expect(browserKbdInset(vv(1000), 1000)).toBe(0);
-  });
-
-  it('clamps a negative occlusion (vv taller than layout, e.g. an address-bar) → 0', () => {
-    expect(browserKbdInset(vv(1100), 1000)).toBe(0);
-  });
-
-  it('offsetTop contributes to the occlusion', () => {
-    expect(browserKbdInset(vv(700, 50), 1000)).toBe(250);
-  });
-
-  it('truncates fractional values to integer px', () => {
-    expect(browserKbdInset(vv(700.7), 1000)).toBe(299); // 1000 − 700.7 − 0 = 299.3 → 299
-  });
-});
-
-describe('uncompensatedKbdInset', () => {
-  it('keeps only the IME pixels not already handled by a viewport resize', () => {
-    expect(uncompensatedKbdInset(320, 280)).toBe(40);
-  });
-
-  it('clamps a fully compensated inset to zero', () => {
-    expect(uncompensatedKbdInset(320, 320)).toBe(0);
-    expect(uncompensatedKbdInset(320, 400)).toBe(0);
-  });
-});
+// The platform keyboard is a module singleton per host, so each test sets explicit values instead of
+// relying on a clean starting state.
 
 describe('KeyboardInsetService', () => {
+  const originalUserAgent = navigator.userAgent;
   let realVv: VisualViewport | null;
   let realClientHeight: PropertyDescriptor | undefined;
+  let layoutHeight: number;
+  const setImeVisible = vi.fn().mockName('setImeVisible');
+
+  function native(
+    height: number,
+    layout: number,
+    extra: Partial<
+      import('./keyboard-observation').NativeKeyboardObservation
+    > = {},
+  ): void {
+    window.__SOMS_VIEWPORT__!({
+      source: 'android-insets',
+      bottomOcclusion: Math.max(0, layout - height),
+      targetBottomOcclusion: Math.max(0, layout - height),
+      timestamp: performance.now(),
+      phase: 'settled',
+      duration: null,
+      animationId: null,
+      rawWindowIme: Math.max(0, layout - height),
+      viewport: { height, layoutHeight: layout, offsetTop: 0 },
+      ...extra,
+    });
+  }
+
+  /** The Android host: the Tauri shell, an Android UA and the Kotlin shell bridge. */
+  function asAndroid(): void {
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Android test WebView',
+    });
+    window.__TAURI_INTERNALS__ = {};
+    window.SomsShell = {
+      getViewportSnapshot: () => 'null',
+      setImeVisible,
+      getSafeInsets: () => '{"top":0,"bottom":0}',
+      setSystemBarTheme: vi.fn(),
+      setDebugLogging: vi.fn(),
+      showComposer: vi.fn(),
+      setComposerBounds: vi.fn(),
+      updateComposer: vi.fn(),
+      acknowledgeComposerAction: vi.fn(),
+      hideComposer: vi.fn(),
+      clearWebViewCache: vi.fn(),
+      backgroundTask: vi.fn(),
+    } satisfies NonNullable<Window['SomsShell']>;
+  }
 
   beforeEach(() => {
     TestBed.resetTestingModule();
@@ -59,6 +67,19 @@ describe('KeyboardInsetService', () => {
       providers: [provideZonelessChangeDetection()],
     });
     realVv = window.visualViewport;
+    // Pin the layout height so the occlusion is deterministic regardless of the test iframe size.
+    layoutHeight = 1000;
+    if (!realClientHeight) {
+      realClientHeight = Object.getOwnPropertyDescriptor(
+        document.documentElement,
+        'clientHeight',
+      );
+      Object.defineProperty(document.documentElement, 'clientHeight', {
+        get: () => layoutHeight,
+        configurable: true,
+      });
+    }
+    setImeVisible.mockClear();
   });
 
   afterEach(() => {
@@ -77,13 +98,28 @@ describe('KeyboardInsetService', () => {
       );
       realClientHeight = undefined;
     }
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: originalUserAgent,
+    });
+    delete window.__TAURI_INTERNALS__;
+    delete window.SomsShell;
   });
 
-  it('available is false in the browser (no Tauri shell)', () => {
-    expect(TestBed.inject(KeyboardInsetService).available).toBe(false);
+  it('rejects missing native facts rather than converting them into measured zeros', () => {
+    asAndroid();
+    const svc = TestBed.inject(KeyboardInsetService);
+    const received: unknown[] = [];
+    svc.observations.subscribe((value) => received.push(value));
+    native(700, 1000, { duration: undefined });
+    native(700, 1000, { rawWindowIme: undefined });
+    expect(received).toEqual([]);
+    expect(svc.inset()).toBe(0);
+    native(700, 1000, { duration: null, rawWindowIme: null });
+    expect(received).toHaveLength(1);
   });
 
-  it('layout override is owner-scoped and clearable only by its owner', () => {
+  it('scopes the layout override to its owner', () => {
     const svc = TestBed.inject(KeyboardInsetService);
     const owner = {};
     const stranger = {};
@@ -98,198 +134,176 @@ describe('KeyboardInsetService', () => {
     expect(svc.layoutOverride()).toBeNull();
   });
 
-  it('the native bridge (Android push) feeds inset, clamped + integerized, and drives open', () => {
-    installKeyboardInsetBridge();
-    // Injecting the service on the browser path also installs the (real) visualViewport source, which
-    // seeds `inset` at ~0 in a headless browser — the bridge call below then overwrites it.
+  it('derives a native visible viewport height exactly like a browser visual viewport', () => {
+    asAndroid();
     const svc = TestBed.inject(KeyboardInsetService);
+    expect(svc.inset()).toBe(0);
 
-    window.__SOMS_IME_EVENT__!({
-      phase: 'change',
-      currentPx: 300,
-      targetPx: 300,
-      durationMs: 0,
-      animationId: 0,
-      requestId: null,
-      visible: true,
-      isFinal: true,
-    });
+    // Kotlin reports the visible part of the 1000px WebView: the keyboard covers 300px.
+    native(700, 1000);
     expect(svc.inset()).toBe(300);
     expect(svc.open()).toBe(true);
 
-    window.__SOMS_IME_EVENT__!({
-      phase: 'change',
-      currentPx: 0,
-      targetPx: 0,
-      durationMs: 0,
-      animationId: 0,
-      requestId: null,
-      visible: false,
-      isFinal: true,
-    });
+    native(1000, 1000);
     expect(svc.inset()).toBe(0);
     expect(svc.open()).toBe(false);
 
-    window.__SOMS_IME_EVENT__!({
-      phase: 'change',
-      currentPx: -50,
-      targetPx: 0,
-      durationMs: 0,
-      animationId: 0,
-      requestId: null,
-      visible: false,
-      isFinal: true,
-    }); // negative → clamped to 0
+    native(1050, 1000); // taller than the layout → negative occlusion clamps to 0
     expect(svc.inset()).toBe(0);
 
-    window.__SOMS_IME_EVENT__!({
-      phase: 'change',
-      currentPx: 123.9,
-      targetPx: 123.9,
-      durationMs: 0,
-      animationId: 0,
-      requestId: null,
-      visible: true,
-      isFinal: true,
-    }); // fractional → truncated
+    native(876.1, 1000); // fractional → truncated
     expect(svc.inset()).toBe(123);
   });
 
-  it('the native bridge publishes and clears an endpoint-driven animation', () => {
-    installKeyboardInsetBridge();
+  it('does not interpret an asynchronous page resize as native keyboard compensation', () => {
+    asAndroid();
     const svc = TestBed.inject(KeyboardInsetService);
 
-    window.__SOMS_IME_EVENT__!({
-      phase: 'start',
-      currentPx: 0,
-      targetPx: 321.9,
-      durationMs: 249.8,
-      animationId: 1,
-      requestId: 7,
-      visible: false,
-      isFinal: false,
-    });
-    expect(svc.animation()).toEqual({ target: 321, durationMs: 249 });
-
-    window.__SOMS_IME_EVENT__!({
-      phase: 'end',
-      currentPx: 321,
-      targetPx: null,
-      durationMs: 0,
-      animationId: 1,
-      requestId: 7,
-      visible: true,
-      isFinal: true,
-    });
-    expect(svc.animation()).toBeNull();
-  });
-
-  it('moves to the Android 11 endpoint once and ignores progress layout churn', () => {
-    installKeyboardInsetBridge();
-    const svc = TestBed.inject(KeyboardInsetService);
-    const settledVisibility = svc.visible();
-
-    window.__SOMS_IME_EVENT__!({
-      phase: 'start',
-      currentPx: 0,
-      targetPx: 320,
-      durationMs: 250,
-      animationId: 2,
-      requestId: 8,
-      visible: false,
-      isFinal: false,
-    });
-    expect(svc.inset()).toBe(320);
-
-    window.__SOMS_IME_EVENT__!({
-      phase: 'progress',
-      currentPx: 91,
-      targetPx: 320,
-      durationMs: 250,
-      animationId: 2,
-      requestId: 8,
-      visible: true,
-      isFinal: false,
-    });
-    expect(svc.inset()).toBe(320);
-    expect(svc.visible()).toBe(settledVisibility);
-
-    window.__SOMS_IME_EVENT__!({
-      phase: 'end',
-      currentPx: 318,
-      targetPx: 318,
-      durationMs: 0,
-      animationId: 2,
-      requestId: 8,
-      visible: true,
-      isFinal: true,
-    });
-    expect(svc.inset()).toBe(318);
-    expect(svc.visible()).toBe(true);
-  });
-
-  it('treats a visible floating IME with zero bottom inset as open', () => {
-    installKeyboardInsetBridge();
-    const svc = TestBed.inject(KeyboardInsetService);
-
-    window.__SOMS_IME_EVENT__!({
-      phase: 'change',
-      currentPx: 0,
-      targetPx: 0,
-      durationMs: 0,
-      animationId: 3,
-      requestId: 9,
-      visible: true,
-      isFinal: true,
-    });
-
-    expect(svc.inset()).toBe(0);
-    expect(svc.visible()).toBe(true);
-    // The browser test environment is not Android-native, so `open` follows browser occlusion here;
-    // native state-machine consumers use `visible()` directly for the floating-IME distinction.
-    expect(svc.open()).toBe(false);
-  });
-
-  it('visualViewport resize (browser) feeds inset and drives the open event', () => {
-    // Pin the layout height so the occlusion is deterministic regardless of the test iframe size.
-    realClientHeight = Object.getOwnPropertyDescriptor(
-      document.documentElement,
-      'clientHeight',
-    );
-    Object.defineProperty(document.documentElement, 'clientHeight', {
-      get: () => 1000,
-      configurable: true,
-    });
-
-    // A minimal VisualViewport double with a dispatcher for the resize/scroll listeners.
-    const listeners: Array<() => void> = [];
-    const fakeVv = {
-      height: 1000,
-      offsetTop: 0,
-      addEventListener: (_t: string, cb: () => void) => listeners.push(cb),
-      removeEventListener: (_t: string, cb: () => void) => {
-        const i = listeners.indexOf(cb);
-        if (i >= 0) listeners.splice(i, 1);
-      },
-    };
-    Object.defineProperty(window, 'visualViewport', {
-      value: fakeVv,
-      configurable: true,
-      writable: true,
-    });
-
-    const svc = TestBed.inject(KeyboardInsetService);
-    expect(svc.inset()).toBe(0); // vv fills the layout viewport → no keyboard
-    expect(svc.open()).toBe(false);
-
-    fakeVv.height = 700; // keyboard opens → occludes 300px
-    for (const cb of listeners) cb();
+    native(700, 1000);
     expect(svc.inset()).toBe(300);
-    expect(svc.open()).toBe(true);
 
-    fakeVv.height = 1000; // keyboard closes
-    for (const cb of listeners) cb();
+    layoutHeight = 700;
+    window.dispatchEvent(new Event('resize'));
+    expect(svc.inset()).toBe(300);
+    // Only a new host measurement establishes changed coverage.
+    native(700, 700);
     expect(svc.inset()).toBe(0);
-    expect(svc.open()).toBe(false);
+  });
+
+  it('reports a rotation correctly while the page lags behind the WebView', () => {
+    asAndroid();
+    const svc = TestBed.inject(KeyboardInsetService);
+
+    // Kotlin has laid the WebView out at 360px while the page still reports its previous 1000px: using
+    // the page's height would invent a 640px keyboard.
+    native(360, 360);
+    expect(svc.inset()).toBe(0);
+
+    // A keyboard covering 200px of the shorter WebView.
+    native(160, 360);
+    expect(svc.inset()).toBe(200);
+
+    // The page catches up with the rotation: the same occlusion, no jump.
+    layoutHeight = 360;
+    window.dispatchEvent(new Event('resize'));
+    expect(svc.inset()).toBe(200);
+  });
+
+  it('delivers rapid observations and equal-height phases without coalescing', () => {
+    asAndroid();
+    const svc = TestBed.inject(KeyboardInsetService);
+    const values: import('./keyboard-observation').KeyboardObservation[] = [];
+    const subscription = svc.observations.subscribe((value) =>
+      values.push(value),
+    );
+    native(1000, 1000, {
+      timestamp: 10,
+      phase: 'animating',
+      targetBottomOcclusion: 300,
+      animationId: 1,
+      duration: 200,
+    });
+    native(900, 1000, {
+      timestamp: 20,
+      phase: 'animating',
+      targetBottomOcclusion: 300,
+      animationId: 1,
+    });
+    native(900, 1000, { timestamp: 21, phase: 'settled', animationId: 1 });
+    native(900, 1000, {
+      timestamp: 22,
+      phase: 'animating',
+      targetBottomOcclusion: 0,
+      animationId: 2,
+    });
+    expect(values.map((v) => v.phase)).toEqual([
+      'animating',
+      'animating',
+      'settled',
+      'animating',
+    ]);
+    expect(values[1].estimatedVelocity).toBe(10);
+    expect(values[0].duration).toBe(200);
+    TestBed.resetTestingModule();
+    native(1000, 1000, { timestamp: 30, phase: 'settled' });
+    expect(values.length).toBe(5); // native hook survives Angular teardown
+    subscription.unsubscribe();
+  });
+
+  it('attaches once to an already-open panel, buffers inactive updates and rebinds only latest fact', () => {
+    asAndroid();
+    const svc = TestBed.inject(KeyboardInsetService);
+    native(800, 1000, { timestamp: 10, phase: 'animating', targetBottomOcclusion: 300, animationId: 4 });
+    const padding = new ChatboxPadding();
+    const request = vi.fn((change: import('../components/message-thread/chatbox-padding.contract').PaddingChange) => padding.request(change));
+    const producer = new ChatboxKeyboardPadding(request);
+    const subscription = svc.observations.subscribe(value => producer.observe(value));
+    expect(request.mock.calls.map(([change]) => change.deltaPx)).toEqual([300]);
+    padding.check(false, vi.fn());
+    native(750, 1000, { timestamp: 20, phase: 'animating', targetBottomOcclusion: 300, animationId: 4 });
+    expect(request).toHaveBeenCalledTimes(1);
+    const apply = vi.fn();
+    padding.check(true, apply);
+    padding.check(false, apply);
+    padding.check(true, apply);
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(padding.current.bottom).toBe(300);
+    subscription.unsubscribe();
+    native(720, 1000, { timestamp: 30, phase: 'settled', targetBottomOcclusion: 280 });
+    expect(request).toHaveBeenCalledTimes(1);
+    const rebound: import('./keyboard-observation').KeyboardObservation[] = [];
+    const next = svc.observations.subscribe(value => rebound.push(value));
+    expect(rebound).toHaveLength(1);
+    expect(rebound[0]).toMatchObject({ bottomOcclusion: 280, targetBottomOcclusion: 280,
+      phase: 'settled', duration: null, animationId: null, estimatedVelocity: null });
+    const reboundRequest = vi.fn();
+    const reboundProducer = new ChatboxKeyboardPadding(reboundRequest);
+    reboundProducer.observe(rebound[0]);
+    reboundProducer.observe(rebound[0]);
+    expect(reboundRequest.mock.calls.map(([change]) => change.deltaPx)).toEqual([280]);
+    next.unsubscribe();
+  });
+
+  it('forwards a visibility request to the native shell and rejects it on other hosts', () => {
+    asAndroid();
+    const android = TestBed.inject(KeyboardInsetService);
+    const requestId = android.setVisible(true);
+    expect(typeof requestId).toBe('number');
+    expect(setImeVisible).toHaveBeenCalledWith(true, requestId);
+    TestBed.resetTestingModule();
+
+    delete window.__TAURI_INTERNALS__;
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: originalUserAgent,
+    });
+    TestBed.configureTestingModule({
+      providers: [provideZonelessChangeDetection()],
+    });
+    const browser = TestBed.inject(KeyboardInsetService);
+    expect(browser.setVisible(false)).toBeNull();
+    expect(setImeVisible).toHaveBeenCalledTimes(1);
+  });
+
+  it('browser installs no viewport listeners and never requests keyboard padding', () => {
+    const addEventListener = vi.fn();
+    const removeEventListener = vi.fn();
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: { height: 700, offsetTop: 0, addEventListener, removeEventListener },
+    });
+    const svc = TestBed.inject(KeyboardInsetService);
+    const request = vi.fn();
+    const producer = new ChatboxKeyboardPadding(request);
+    const subscription = svc.observations.subscribe(value => producer.observe(value));
+    window.dispatchEvent(new Event('resize'));
+    window.dispatchEvent(new Event('scroll'));
+    expect(addEventListener).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    expect(svc.inset()).toBe(0);
+    expect(svc.setVisible(true)).toBeNull();
+    subscription.unsubscribe();
+    TestBed.resetTestingModule();
+    expect(removeEventListener).not.toHaveBeenCalled();
   });
 });

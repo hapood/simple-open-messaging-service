@@ -55,8 +55,6 @@ let aborter: AbortController | undefined;
 let receipts: SseReceiptCoalescer | undefined;
 /** Resolver for the current `sleep`, so an `online` event can wake the backoff loop to retry at once. */
 let sleepResolver: (() => void) | undefined;
-let threadFeedPort: MessagePort | undefined;
-let threadFeedUserId: number | undefined;
 let helloUserId: number | undefined;
 let threadFeedTarget = 0;
 let stateFeedTarget = 0;
@@ -154,14 +152,6 @@ function dispatch(event: string, rawData: string | undefined): void {
     post({ type: 'replaced' });
     return;
   }
-  if (
-    (event === 'PROFILE_AVAILABLE' || event === 'PROFILE_UNAVAILABLE') &&
-    threadFeedPort &&
-    threadFeedUserId === helloUserId
-  ) {
-    threadFeedPort.postMessage({ event, data });
-    return;
-  }
   if (event === 'HELLO') {
     const userId = (data as { userId?: number } | undefined)?.userId;
     if (helloUserId !== userId) {
@@ -174,10 +164,6 @@ function dispatch(event: string, rawData: string | undefined): void {
     const target = event === 'HELLO' ? data?.stateFeedEndId : data?.feedId;
     if (Number.isSafeInteger(target) && target >= 0) {
       stateFeedTarget = Math.max(stateFeedTarget, target);
-      if (threadFeedPort && threadFeedUserId === helloUserId) {
-        threadFeedPort.postMessage({ stateTarget: stateFeedTarget });
-        if (event === 'STATE_FEED_UPDATED') return;
-      }
     }
   }
   if (event === 'HELLO' || event === 'THREAD_FEED_UPDATED') {
@@ -193,10 +179,6 @@ function dispatch(event: string, rawData: string | undefined): void {
         threadFeedTarget,
         Number(head!.threadFeedEndId),
       );
-      if (threadFeedPort && threadFeedUserId === helloUserId) {
-        threadFeedPort.postMessage({ target: threadFeedTarget });
-        if (event === 'THREAD_FEED_UPDATED') return;
-      }
     }
   }
   post({
@@ -244,21 +226,6 @@ sw.addEventListener('online', () => {
 sw.addEventListener('message', (e: MessageEvent) => {
   const m = e.data as ToWorker;
   switch (m.type) {
-    case 'thread-feed-port': {
-      threadFeedPort?.close();
-      const port = m.port;
-      threadFeedPort = port;
-      threadFeedUserId = m.userId;
-      // The port is now unidirectional: SSE → DB worker wakes only. The DB
-      // worker reports drain completions directly to the main thread via
-      // postMessage (thread-feed-committed / state-feed-committed), no longer
-      // echoing back through this port.
-      if (!manualClose && threadFeedUserId === helloUserId) {
-        port.postMessage({ stateTarget: stateFeedTarget });
-        port.postMessage({ target: threadFeedTarget });
-      }
-      break;
-    }
     case 'start':
       if (running) return;
       url = m.url;
@@ -288,9 +255,6 @@ sw.addEventListener('message', (e: MessageEvent) => {
       void run();
       break;
     case 'stop':
-      threadFeedPort?.close();
-      threadFeedPort = undefined;
-      threadFeedUserId = undefined;
       helloUserId = undefined;
       threadFeedTarget = 0;
       stateFeedTarget = 0;

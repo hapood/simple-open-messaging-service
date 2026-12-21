@@ -18,7 +18,7 @@ import { LanguageService } from '../../../services/language.service';
 import { MemberProfileRepository } from '../../../services/member-profile-store.service';
 import { ProfileRepository } from '../../../services/profile-store.service';
 import { ProfileNamespaceRepository } from '../../../services/profile-namespace-store.service';
-import { WebdbService } from '../../../services/webdb.service';
+import { ClientStorage } from '../../../services/client-storage';
 import { ConversationListService } from '../../../services/conversation-list.service';
 import { SessionStateService } from '../../../services/session-state.service';
 import type { SystemMessageItem } from '../chat-item';
@@ -100,7 +100,7 @@ describe('SystemRowComponent', () => {
           provide: ProfileRepository,
           useValue: { getProfile, resolve: resolveProfile },
         },
-        { provide: WebdbService, useValue: { correctSystemMessageProfile } },
+        { provide: ClientStorage, useValue: { correctSystemMessageProfile } },
         {
           provide: ProfileNamespaceRepository,
           useValue: {

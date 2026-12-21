@@ -1,7 +1,11 @@
-import { Injectable } from '@angular/core';
+import { DestroyRef, inject, Injectable } from '@angular/core';
 import { Subject, firstValueFrom, takeUntil } from 'rxjs';
-import { isAndroidNative } from './runtime';
-import { NativeUploadTransport, type NativeUploadResource } from './native-upload-transport.service';
+import { injectPlatform } from './platform-bridge';
+import { UnsupportedCapabilityError } from './platform/unsupported-capability-error';
+import {
+  NativeUploadTransport,
+  type NativeUploadResource,
+} from './native-upload-transport.service';
 import type { UploadPartIdentity } from './upload-transport';
 import { uuid } from '../lib/uuid';
 
@@ -23,6 +27,7 @@ export const NATIVE_PICK_INSPECTION_TIMEOUT_MS = 30_000;
 /** OS selection metadata and native transport subscriptions, never authoritative task state. */
 @Injectable({ providedIn: 'root' })
 export class NativeUploadService {
+  private readonly platform = injectPlatform();
   private pendingPick?: {
     requestId: string;
     resolve: (items: NativeUploadSelection[]) => void;
@@ -30,9 +35,22 @@ export class NativeUploadService {
     timer?: ReturnType<typeof setTimeout>;
   };
   private readonly transport = new NativeUploadTransport();
-  private readonly active = new Map<string, { partId: string; cancel: Subject<void> }>();
+  private readonly active = new Map<
+    string,
+    { partId: string; cancel: Subject<void> }
+  >();
 
   constructor() {
+    inject(DestroyRef).onDestroy(() => {
+      const pending = this.pendingPick;
+      this.pendingPick = undefined;
+      if (pending?.timer) clearTimeout(pending.timer);
+      pending?.reject(new Error('Upload owner disposed'));
+      for (const entry of this.active.values()) {
+        entry.cancel.next();
+        entry.cancel.complete();
+      }
+    });
     window.__SOMS_UPLOAD_PICKED__ = ({ requestId, items }) => {
       const pending = this.pendingPick;
       if (!pending || pending.requestId !== requestId) return;
@@ -51,16 +69,21 @@ export class NativeUploadService {
     };
   }
 
-  supported(): boolean { return isAndroidNative() && !!window.SomsUpload; }
+  supported(): boolean {
+    return this.platform.kind === 'android';
+  }
 
   pick(kind: 'image' | 'file'): Promise<NativeUploadSelection[]> {
-    if (!this.supported() || this.pendingPick) return Promise.resolve([]);
+    if (!this.supported())
+      return Promise.reject(new UnsupportedCapabilityError('upload.pick'));
+    if (this.pendingPick) return Promise.resolve([]);
     return new Promise((resolve, reject) => {
       const requestId = uuid();
       this.pendingPick = { requestId, resolve, reject };
       try {
-        if (kind === 'image') window.SomsUpload!.pickPhotos(requestId);
-        else window.SomsUpload!.pickFile(requestId);
+        const upload = this.platform.upload;
+        if (kind === 'image') upload.pickPhotos(requestId);
+        else upload.pickFile(requestId);
       } catch (error) {
         this.pendingPick = undefined;
         reject(error instanceof Error ? error : new Error(String(error)));
@@ -68,14 +91,25 @@ export class NativeUploadService {
     });
   }
 
-  upload<T>(resource: NativeUploadResource, identity: UploadPartIdentity, progress?: (loaded: number, total: number) => void): Promise<T> {
+  upload<T>(
+    resource: NativeUploadResource,
+    identity: UploadPartIdentity,
+    progress?: (loaded: number, total: number) => void,
+  ): Promise<T> {
     const key = JSON.stringify([identity.clientMessageId, identity.partId]);
-    if (this.active.has(key)) return Promise.reject(new Error('upload already in progress'));
+    if (this.active.has(key))
+      return Promise.reject(new Error('upload already in progress'));
     const entry = { partId: identity.partId, cancel: new Subject<void>() };
     this.active.set(key, entry);
-    return firstValueFrom(this.transport.upload(resource, identity, progress).pipe(takeUntil(entry.cancel)))
-      .then(result => result as T)
-      .finally(() => { if (this.active.get(key) === entry) this.active.delete(key); });
+    return firstValueFrom(
+      this.transport
+        .upload(resource, identity, progress)
+        .pipe(takeUntil(entry.cancel)),
+    )
+      .then((result) => result as T)
+      .finally(() => {
+        if (this.active.get(key) === entry) this.active.delete(key);
+      });
   }
 
   cancel(clientMessageId: string, partId: string): void {

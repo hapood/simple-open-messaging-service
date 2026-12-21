@@ -1,5 +1,4 @@
 import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import { isTauri, tauriInvoke } from './runtime';
 
 interface SettingRecord {
   key: string;
@@ -22,7 +21,7 @@ const DB_VERSION = 2;
 
 let sharedDbPromise: Promise<IDBPDatabase<ClientStorageSchema>> | null = null;
 
-function openClientDb(): Promise<IDBPDatabase<ClientStorageSchema>> {
+export function openClientDb(): Promise<IDBPDatabase<ClientStorageSchema>> {
   if (sharedDbPromise) return sharedDbPromise;
   sharedDbPromise = openClientDbAttempt(true).catch((error: unknown) => {
     sharedDbPromise = null;
@@ -92,7 +91,7 @@ function openClientDbAttempt(
  * Persistence API for user settings. Browser/PWA writes IndexedDB `settings`;
  * Tauri writes the shared native SQLite `settings` table.
  */
-export class PreferenceStorage {
+export abstract class PreferenceStorage {
   async get<T>(key: string): Promise<T | undefined> {
     try {
       return await this.getStrict<T>(key);
@@ -101,24 +100,21 @@ export class PreferenceStorage {
     }
   }
 
-  /** Safety-critical metadata must distinguish a missing record from failed storage. */
+  abstract getStrict<T>(key: string): Promise<T | undefined>;
+  abstract set<T>(key: string, value: T): Promise<void>;
+  abstract remove(key: string): Promise<void>;
+  abstract close(): Promise<void>;
+}
+
+/** Browser persistence is also used explicitly by browser workers. */
+export class BrowserPreferenceStorage extends PreferenceStorage {
   async getStrict<T>(key: string): Promise<T | undefined> {
-    if (isTauri()) {
-      return (
-        (await tauriInvoke<T | null>('native_db_get_preference', { key })) ??
-        undefined
-      );
-    }
     return (await (await openClientDb()).get('settings', key))?.value as
       | T
       | undefined;
   }
 
   async set<T>(key: string, value: T): Promise<void> {
-    if (isTauri()) {
-      await tauriInvoke('native_db_put_preference', { key, value });
-      return;
-    }
     await (
       await openClientDb()
     ).put('settings', {
@@ -129,10 +125,6 @@ export class PreferenceStorage {
   }
 
   async remove(key: string): Promise<void> {
-    if (isTauri()) {
-      await tauriInvoke('native_db_delete_preference', { key });
-      return;
-    }
     await (await openClientDb()).delete('settings', key);
   }
 
@@ -140,79 +132,5 @@ export class PreferenceStorage {
     const db = sharedDbPromise;
     sharedDbPromise = null;
     if (db) (await db).close();
-  }
-}
-
-/**
- * Persistence API for installation and lifecycle state (`app_state`).
- */
-export class AppStateStorage {
-  /** One coherent browser snapshot, including lifecycle and its bound identity. */
-  async readSnapshot(): Promise<ReadonlyMap<string, unknown>> {
-    if (isTauri())
-      throw new Error(
-        'Browser app-state transactions require the browser host',
-      );
-    const db = await openClientDb();
-    const tx = db.transaction('app_state', 'readonly');
-    const rows = await tx.store.getAll();
-    await tx.done;
-    return new Map(rows.map(({ key, value }) => [key, value]));
-  }
-
-  /** Synchronous mutation inside one IDB transaction; never perform external work here. */
-  async update<T>(change: (state: Map<string, unknown>) => T): Promise<T> {
-    if (isTauri())
-      throw new Error(
-        'Browser app-state transactions require the browser host',
-      );
-    const db = await openClientDb();
-    const tx = db.transaction('app_state', 'readwrite');
-    try {
-      const rows = await tx.store.getAll();
-      const state = new Map(rows.map(({ key, value }) => [key, value]));
-      const result = change(state);
-      for (const { key } of rows)
-        if (!state.has(key)) await tx.store.delete(key);
-      for (const [key, value] of state) await tx.store.put({ key, value });
-      await tx.done;
-      return result;
-    } catch (error) {
-      try {
-        tx.abort();
-      } catch {
-        /* Already aborted. */
-      }
-      await tx.done.catch(() => undefined);
-      throw error;
-    }
-  }
-
-  async get<T>(key: string): Promise<T | undefined> {
-    if (isTauri()) {
-      return (
-        (await tauriInvoke<T | null>('native_db_get_app_state', { key })) ??
-        undefined
-      );
-    }
-    return (await (await openClientDb()).get('app_state', key))?.value as
-      | T
-      | undefined;
-  }
-
-  async set<T>(key: string, value: T): Promise<void> {
-    if (isTauri()) {
-      await tauriInvoke('native_db_put_app_state', { key, value });
-      return;
-    }
-    await (await openClientDb()).put('app_state', { key, value });
-  }
-
-  async remove(key: string): Promise<void> {
-    if (isTauri()) {
-      await tauriInvoke('native_db_delete_app_state', { key });
-      return;
-    }
-    await (await openClientDb()).delete('app_state', key);
   }
 }

@@ -4,7 +4,7 @@ import {
 } from '../../../../../../shared/system-message-content';
 import { MessageEntryDirective } from '../message-entry.directive';
 import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chatbox-entry.contract';
-import { WebdbService } from '../../../services/webdb.service';
+import { ClientStorage } from '../../../services/client-storage';
 import { ConversationListService } from '../../../services/conversation-list.service';
 
 import {
@@ -102,7 +102,7 @@ export class SystemRowComponent {
   readonly data = input.required<SystemMessageItem>();
   readonly isShowHead = input(false);
   readonly isGroupStart = input(false);
-  private readonly webdb = inject(WebdbService);
+  private readonly webdb = inject(ClientStorage);
   private readonly conversations = inject(ConversationListService);
   private readonly sessionState = inject(SessionStateService);
   readonly isDeletion = computed(() => {

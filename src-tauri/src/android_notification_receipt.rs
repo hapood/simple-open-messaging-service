@@ -43,9 +43,13 @@ pub(crate) fn decode_cards(text: &str) -> Result<Vec<ObservedCard>, String> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Card {
+        #[serde(rename = "loginSessionId")]
+        login_session_id: String,
         target: crate::native_db::notifications::NotificationTarget,
         tag: String,
         id: i32,
+        #[serde(rename = "postedAt")]
+        posted_at_ms: i64,
     }
     let cards: Vec<Card> =
         serde_json::from_str(text).map_err(|e| format!("notification enumeration: {e}"))?;
@@ -67,12 +71,14 @@ pub(crate) fn decode_cards(text: &str) -> Result<Vec<ObservedCard>, String> {
                 return Err("duplicate notification handle".into());
             }
             Ok(ObservedCard {
+                login_session_id: card.login_session_id,
                 target,
                 notification_id: card.tag.clone(),
                 handle: PlatformHandle::Android {
                     tag: card.tag,
                     id: card.id,
                 },
+                posted_at_ms: card.posted_at_ms,
             })
         })
         .collect()

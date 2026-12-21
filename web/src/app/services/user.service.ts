@@ -1,3 +1,4 @@
+import { injectPlatform } from './platform-bridge';
 import { restoringDatabase } from './session/database-restoration-error';
 import type { SseFrame } from '../../../../shared/sse-client';
 import { consumeAppSse } from './sse-client';
@@ -24,7 +25,7 @@ import {
   StandardResponse,
   PersonalQuotaState,
 } from './model';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 import { PersonalRequestQueryService } from './personal-request-query.service';
 import {
   ProfileRepository,
@@ -79,6 +80,7 @@ export type SelfProfileView = SelfAccount &
   providedIn: 'root',
 })
 export class UserService {
+  private readonly platform = injectPlatform();
   /** Self display hydrated from the revision-keyed profile store, never a persisted display copy. */
   sessionProfile = signal<SelfProfileView | undefined>(undefined);
   private readonly sessionState = inject(SessionStateService);
@@ -118,7 +120,7 @@ export class UserService {
         : read;
     return BigInt(head.requestEndId) > covered;
   });
-  private readonly webdb = inject(WebdbService);
+  private readonly webdb = inject(ClientStorage);
   private readonly requestQueries = inject(PersonalRequestQueryService);
   private readonly sendOutbox = inject(ThreadSendOutbox);
   private readonly profileRepo = inject(ProfileRepository);
@@ -533,7 +535,7 @@ export class UserService {
     return new Observable<FederatedResolveResult>((subscriber) => {
       const aborter = new AbortController();
       void (async () => {
-        await consumeAppSse(
+        await consumeAppSse(this.platform.httpStream,
           `${apiPrefix()}/user/resolve-federated-stream?${query.toString()}`,
           {
             signal: aborter.signal,

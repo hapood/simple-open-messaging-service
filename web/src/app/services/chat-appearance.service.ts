@@ -1,11 +1,11 @@
-import { effect, inject, Injectable, signal } from '@angular/core';
+import { inject, Injectable, signal } from '@angular/core';
 import { PreferenceStore } from './preference-store.service';
 
 const SHOW_SELF_AVATAR_KEY = 'soms.chat.showSelfAvatar';
 
 /**
- * Device-local chat appearance preferences. Message rows are mounted outside the normal Angular view tree,
- * so preferences are also reflected onto `<html>` and existing rows can update through CSS without rebuilding.
+ * Device-local preferences. Chatbox admits changes through its render transaction;
+ * only applied Entry flags may change row visibility and measured spacing.
  */
 @Injectable({ providedIn: 'root' })
 export class ChatAppearanceService {
@@ -18,8 +18,6 @@ export class ChatAppearanceService {
   readonly showSelfAvatar = this._showSelfAvatar.asReadonly();
 
   constructor() {
-    this.applySelfAvatar(this._showSelfAvatar());
-    effect(() => this.applySelfAvatar(this._showSelfAvatar()));
     void this.restore();
   }
 
@@ -27,10 +25,6 @@ export class ChatAppearanceService {
     this.writeRevision++;
     this._showSelfAvatar.set(show);
     void this.preferences.set(SHOW_SELF_AVATAR_KEY, show).catch(() => {});
-  }
-
-  private applySelfAvatar(show: boolean): void {
-    document.documentElement.setAttribute('data-show-self-avatar', String(show));
   }
 
   private async restore(): Promise<void> {

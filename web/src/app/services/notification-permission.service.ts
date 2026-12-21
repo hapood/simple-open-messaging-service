@@ -1,7 +1,8 @@
 import { Injectable, effect, inject, signal } from '@angular/core';
 import { AuthService } from './auth.service';
 import { BackgroundSyncService } from './background-sync.service';
-import { isAndroidNative } from './runtime';
+import { UnsupportedCapabilityError } from './platform/unsupported-capability-error';
+import { PLATFORM } from './platform-bridge';
 
 /**
  * Coordinates the one-time automatic Android POST_NOTIFICATIONS prompt independently from
@@ -14,6 +15,7 @@ import { isAndroidNative } from './runtime';
  */
 @Injectable({ providedIn: 'root' })
 export class NotificationPermissionService {
+  private readonly fcm = inject(PLATFORM).fcm;
   private readonly auth = inject(AuthService);
   private readonly bgSync = inject(BackgroundSyncService);
   private readonly launchReady = signal(false);
@@ -32,8 +34,15 @@ export class NotificationPermissionService {
   }
 
   private maybePromptOnce(): void {
-    if (this.promptedThisSession || !isAndroidNative()) return;
-    if (window.SomsFcm?.getNotifPermRequested?.()) {
+    if (this.promptedThisSession) return;
+    let requested = false;
+    try {
+      requested = this.fcm.getNotifPermRequested();
+    } catch (error) {
+      if (error instanceof UnsupportedCapabilityError) return;
+      throw error;
+    }
+    if (requested) {
       this.promptedThisSession = true;
       return;
     }

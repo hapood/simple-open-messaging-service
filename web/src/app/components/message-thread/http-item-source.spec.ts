@@ -25,6 +25,7 @@ const msgData = (data: ChatItemData): ChatMsgData => data as ChatMsgData;
  * boundary, remounting, and optimistic-pending reconcile.
  */
 import { TestBed } from '@angular/core/testing';
+import { nativeTauriFixture } from '../../services/platform/internal/native-ipc.test-helper';
 import { Observable, firstValueFrom, Subject, of, throwError } from 'rxjs';
 import { HttpItemSource } from './http-item-source';
 import { StableReadTracker } from './stable-read-tracker';
@@ -39,7 +40,7 @@ import type {
 } from '../../services/model';
 import type { MediaStatus } from '../message-cards/chat-item';
 import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
-import { WebdbService } from '../../services/webdb.service';
+import { ClientStorage } from '../../services/client-storage';
 import { BrowserSendFiles } from '../../services/browser-send-files.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { NEVER } from 'rxjs';
@@ -131,7 +132,7 @@ describe('HttpItemSource (source-owned live demand over MessageRepository)', () 
         ThreadSendOutbox,
         ProfileRepository,
         { provide: ProfileWatchService, useValue: { watchProfile: vi.fn() } },
-        { provide: WebdbService, useValue: {} },
+        { provide: ClientStorage, useValue: {} },
         { provide: BrowserSendFiles, useValue: { release: vi.fn() } },
         {
           provide: SessionLifecycleService,
@@ -2177,21 +2178,14 @@ describe('HttpItemSource (source-owned live demand over MessageRepository)', () 
   });
 
   describe('native source-level history boundary', () => {
-    type NativeWindow = Window & {
-      __TAURI_INTERNALS__?: unknown;
-      __TAURI__?: { core: { invoke: Mock } };
-    };
-
     beforeEach(() => {
-      const nativeWindow = window as NativeWindow;
-      nativeWindow.__TAURI_INTERNALS__ = {};
-      nativeWindow.__TAURI__ = { core: { invoke: vi.fn() } };
+      window.__TAURI_INTERNALS__ = {};
+      window.__TAURI__ = nativeTauriFixture({ core: { invoke: vi.fn() } });
     });
 
     afterEach(() => {
-      const nativeWindow = window as NativeWindow;
-      delete nativeWindow.__TAURI_INTERNALS__;
-      delete nativeWindow.__TAURI__;
+      delete window.__TAURI_INTERNALS__;
+      delete window.__TAURI__;
     });
 
     it('uses one native source call for an around demand', async () => {

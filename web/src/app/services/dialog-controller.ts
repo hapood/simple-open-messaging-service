@@ -1,6 +1,6 @@
 import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { DialogRef, type DialogReleaseReason } from './dialog-lifecycle';
-import { AppDataLifetime } from './app-data-lifetime.service';
+import { SessionLifecycleService } from './session-lifecycle.service';
 import type { DlgInfo } from './dialog-contracts';
 
 export interface DialogEntry {
@@ -86,7 +86,7 @@ export class DialogController<T extends DialogEntry> {
 
 @Injectable()
 export class GlobalDialogController extends DialogController<DlgInfo & DialogEntry> {
-  private readonly appData = inject(AppDataLifetime);
+  private readonly sessions = inject(SessionLifecycleService);
 
   protected override captureDialogSignal(): AbortSignal {
     // Capture the page's current bootstrap/authenticated work at open time.
@@ -94,7 +94,7 @@ export class GlobalDialogController extends DialogController<DlgInfo & DialogEnt
     // suppresses business results without pretending the window was closed.
     // TODO: Submit remaining history contribution on teardown exactly once,
     // including page replacement; the router must not perform a second decrement.
-    return this.appData.workSignal;
+    return this.sessions.capture().signal;
   }
 
 }

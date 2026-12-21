@@ -1,9 +1,9 @@
 /// <reference lib="webworker" />
 import { threadNotificationCopy } from './thread-notification-copy';
 import { installPushWorker } from '../../push/push-worker';
-import { WebdbStorage } from './webdb-storage';
+import { BrowserClientStorage } from './browser-client-storage';
 import { SessionLifecycleService } from './session-lifecycle.service';
-import { PreferenceStorage } from './preference-storage';
+import { BrowserPreferenceStorage } from './preference-storage';
 import {
   projectNotificationReconstruction,
   syncPushThreads,
@@ -22,8 +22,8 @@ import {
 describe('Push Service Worker entry', () => {
   const userId = 9407;
   const sessionId = 72;
-  const preferences = new PreferenceStorage();
-  let storage: WebdbStorage;
+  const preferences = new BrowserPreferenceStorage();
+  let storage: BrowserClientStorage;
   let handlers: Map<string, (event: unknown) => void>;
   let show: ReturnType<typeof vi.fn>;
   let focus: ReturnType<typeof vi.fn>;
@@ -36,7 +36,7 @@ describe('Push Service Worker entry', () => {
 
   beforeEach(async () => {
     await resetNotificationSince();
-    storage = new WebdbStorage(() => null, new SessionLifecycleService());
+    storage = new BrowserClientStorage(() => null, new SessionLifecycleService());
     await resetTestAppState();
     const cache = createSessionCacheDescriptor();
     const sessionStore = new SessionStore();

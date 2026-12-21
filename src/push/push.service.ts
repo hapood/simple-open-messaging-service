@@ -1,3 +1,4 @@
+import type { FeedWakePayload, PushWakePayload } from '../../shared/push-wake.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { configDirectory } from '../common/data-directory.js';
@@ -45,7 +46,7 @@ import {
 } from '../dto/device.dto.js';
 import { BusinessException } from '../common/business.exception.js';
 import { BusinessCode } from '../common/business-code.js';
-import { sendFcmMessages } from './fcm-transport.js';
+import { encodeFcmData, sendFcmMessages } from './fcm-transport.js';
 import { RequestAttentionService } from '../relationship/request/request-attention.service.js';
 
 export type PushProbeStatus = PushProbeStatusDto;
@@ -223,15 +224,15 @@ export class PushService implements OnModuleDestroy {
     }
     await this.sendFeedWakes(eligible, (userId) => {
       const target = heads.get(userId)!;
-      return {
-        type: 'REQUEST_ATTENTION',
-        ...(target.stateFeedEndId === undefined
-          ? {}
-          : { stateFeedEndId: String(target.stateFeedEndId) }),
-        ...(target.threadFeedEndId === undefined
-          ? {}
-          : { threadFeedEndId: String(target.threadFeedEndId) }),
-      };
+      if (target.stateFeedEndId !== undefined) {
+        return target.threadFeedEndId === undefined
+          ? { type: 'REQUEST_ATTENTION', stateFeedEndId: target.stateFeedEndId }
+          : { type: 'REQUEST_ATTENTION', stateFeedEndId: target.stateFeedEndId,
+              threadFeedEndId: target.threadFeedEndId };
+      }
+      if (target.threadFeedEndId === undefined)
+        throw new Error('Request attention wake requires a feed head');
+      return { type: 'REQUEST_ATTENTION', threadFeedEndId: target.threadFeedEndId };
     });
   }
 
@@ -543,7 +544,7 @@ export class PushService implements OnModuleDestroy {
     this.pushProbes.set(probeId, entry);
 
     try {
-      const data = { type: 'PUSH_HEALTH_PROBE', probeId, ts: String(now) };
+      const data: PushWakePayload = { type: 'PUSH_HEALTH_PROBE', probeId, ts: now };
       if (row.platform === 'WEB') {
         if (!this.settings.isWebPushConfigured)
           throw new Error('WEB_PUSH_NOT_CONFIGURED');
@@ -559,7 +560,7 @@ export class PushService implements OnModuleDestroy {
         if (!this.messaging) throw new Error('FCM_NOT_CONFIGURED');
         await this.messaging.send({
           token: row.token,
-          data,
+          data: encodeFcmData(data),
           android: { priority: 'high', ttl: 30_000 },
         });
       }
@@ -747,9 +748,9 @@ export class PushService implements OnModuleDestroy {
       // pulls the body. FCM requires string values; Web Push carries the JSON-stringified form. No
       // `notification` field for FCM — its presence would make the OS show it itself and bypass
       // onMessageReceived on background.
-      const dataFor = (userId: number): Record<string, string> => ({
+      const dataFor = (userId: number): FeedWakePayload => ({
         type: 'NEW_MESSAGE',
-        threadFeedEndId: String(heads.get(userId)!),
+        threadFeedEndId: heads.get(userId)!,
       });
 
       await this.sendFeedWakes(deliverableTokens, dataFor);
@@ -764,7 +765,7 @@ export class PushService implements OnModuleDestroy {
   /** Shared identity-only transport retains exact-registration invalidation. */
   private async sendFeedWakes(
     deliverableTokens: Awaited<ReturnType<PushService['registrations']>>,
-    dataFor: (userId: number) => Record<string, string>,
+    dataFor: (userId: number) => FeedWakePayload,
   ): Promise<void> {
     const dead: SessionPushRegistration[] = [];
     // Branch by SUBSCRIPTION SHAPE, not the platform label: a Web Push subscription is identified by
@@ -783,7 +784,7 @@ export class PushService implements OnModuleDestroy {
     if (fcmTokens.length > 0 && this.messaging) {
       const messages: Message[] = fcmTokens.map((t) => ({
         token: t.token,
-        data: dataFor(t.userId),
+        data: encodeFcmData(dataFor(t.userId)),
         android: { priority: 'high', ttl: 2_419_200 }, // 28 days — the FCM max retention window
       }));
       const res = await sendFcmMessages(

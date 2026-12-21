@@ -1,6 +1,7 @@
 import { inject, Injectable, signal } from '@angular/core';
 import { setFullConsoleLogging } from './log-buffer';
-import { isTauri, tauriInvoke } from './runtime';
+import { UnsupportedCapabilityError } from './platform/unsupported-capability-error';
+import { PLATFORM } from './platform-bridge';
 import { PreferenceStore } from './preference-store.service';
 
 const STORAGE_KEY = 'soms-debug';
@@ -23,6 +24,7 @@ const GESTURE_WINDOW_MS = 2000;
  */
 @Injectable({ providedIn: 'root' })
 export class DebugToolsService {
+  private readonly platform = inject(PLATFORM);
   private readonly preferences = inject(PreferenceStore);
   private persisted = false;
   private writeRevision = 0;
@@ -85,9 +87,13 @@ export class DebugToolsService {
   /** Keep the web console sink and Tauri's native log facade on the same runtime tier. */
   private applyLogging(enabled: boolean): void {
     setFullConsoleLogging(enabled);
-    window.SomsShell?.setDebugLogging?.(enabled);
-    if (isTauri()) {
-      void tauriInvoke('set_debug_logging', { enabled }).catch(() => undefined);
+    try {
+      this.platform.shell.setDebugLogging(enabled);
+    } catch (error) {
+      if (!(error instanceof UnsupportedCapabilityError)) throw error;
+    }
+    if (this.platform.kind !== 'browser') {
+      void this.platform.diagnostics.setLogging(enabled).catch(() => undefined);
     }
   }
 

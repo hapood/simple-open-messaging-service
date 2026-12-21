@@ -1,5 +1,5 @@
 import { threadNotificationCopy } from './thread-notification-copy';
-import { WebdbStorage } from './webdb-storage';
+import { BrowserClientStorage } from './browser-client-storage';
 import { prepareTestSessionCache } from './session/session-cache.test-helper';
 import type { SessionCacheDescriptor } from './session/session-identity';
 import { SessionLifecycleService } from './session-lifecycle.service';
@@ -16,7 +16,7 @@ import {
 import { threadStructure } from './thread-feed.test-helper';
 
 describe('Push thread-feed synchronization', () => {
-  let storage: WebdbStorage;
+  let storage: BrowserClientStorage;
   let session: SessionCacheDescriptor;
   const userId = 9307;
   const copy = threadNotificationCopy('en');
@@ -69,7 +69,7 @@ describe('Push thread-feed synchronization', () => {
     },
   });
   beforeEach(async () => {
-    storage = new WebdbStorage(() => null, new SessionLifecycleService());
+    storage = new BrowserClientStorage(() => null, new SessionLifecycleService());
     session = await prepareTestSessionCache();
     storage.bindSessionCache(session);
     await storage.openForUser(String(userId));
@@ -152,7 +152,7 @@ describe('Push thread-feed synchronization', () => {
       copy,
     );
     await storage.close();
-    storage = new WebdbStorage(() => null, new SessionLifecycleService());
+    storage = new BrowserClientStorage(() => null, new SessionLifecycleService());
     storage.bindSessionCache(session);
     await storage.openExistingForUser(String(userId));
     const next = {

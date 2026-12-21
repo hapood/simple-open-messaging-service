@@ -250,6 +250,7 @@
         [placeholder]="placeholder()"
         (attachmentPaste)="onAttachmentPaste($event)"
         (html)="onHtml($event)"
+        (draftChange)="onDraftChange($event)"
         (linkMarkers)="onLinkMarkers($event)"
         (send)="onEditorSend()"
       ></app-chat-editor>

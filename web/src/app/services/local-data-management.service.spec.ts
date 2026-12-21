@@ -5,7 +5,7 @@ import { TestBed } from '@angular/core/testing';
 import { LocalDataManagementService } from './local-data-management.service';
 import { NativeMediaCacheService } from './native-media-cache.service';
 import { NavStateMachineService } from './nav-state.service';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 
 describe('LocalDataManagementService', () => {
   let service: LocalDataManagementService;
@@ -28,10 +28,10 @@ describe('LocalDataManagementService', () => {
       returnToThreadList: vi.fn().mockName('NavState.returnToThreadList'),
     };
     webdb = {
-      countCachedMessages: vi.fn().mockName('WebdbService.countCachedMessages'),
+      countCachedMessages: vi.fn().mockName('ClientStorage.countCachedMessages'),
       recreateMessageCache: vi
         .fn()
-        .mockName('WebdbService.recreateMessageCache'),
+        .mockName('ClientStorage.recreateMessageCache'),
     };
     media = Object.assign(
       {
@@ -53,7 +53,7 @@ describe('LocalDataManagementService', () => {
         LocalDataManagementService,
         { provide: BrowserSendFiles, useValue: { bytes: () => 17 } },
         { provide: NavStateMachineService, useValue: nav },
-        { provide: WebdbService, useValue: webdb },
+        { provide: ClientStorage, useValue: webdb },
         { provide: NativeMediaCacheService, useValue: media },
       ],
     });

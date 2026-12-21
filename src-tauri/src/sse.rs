@@ -640,7 +640,7 @@ async fn open_one_stream(
                 feed_app.app(),
                 &feed_proxy,
                 user_id,
-                target,
+                crate::native_db::attention::FeedBoundary::Through(target),
             ) {
                 Ok(intent) => intent,
                 Err(error) => {
@@ -653,7 +653,7 @@ async fn open_one_stream(
             let state_target = feed_state_target.load(Ordering::Acquire);
             let state_result = tokio::select! {
                 _ = feed_cancel.cancelled() => break,
-                result = intent.state_barrier(state_target) => result,
+                result = intent.state_barrier(crate::native_db::attention::FeedBoundary::Through(state_target)) => result,
             };
             if let Err(error) = state_result {
                 warn!("state feed barrier before thread feed failed: {error}");
@@ -670,7 +670,7 @@ async fn open_one_stream(
                 Ok(result) => {
                     #[cfg(target_os = "macos")]
                     if let Some(handle) = feed_app.app() {
-                        if let Err(error) = crate::native_db::desktop_badge::refresh_owned(
+                        if let Err(error) = crate::desktop_badge::refresh_owned(
                             handle.clone(), feed_work.clone(), user_id,
                         ).await {
                             warn!("native unread badge refresh failed: {error}");
@@ -697,7 +697,7 @@ async fn open_one_stream(
                             Ok(batch) => {
                                 let delivery = tokio::select! { biased;
                                     _ = feed_cancel.cancelled() => break,
-                                    result = crate::native_db::desktop_notifications::deliver_batch(handle.clone(), batch) => result,
+                                    result = crate::desktop_notifications::deliver_batch(handle.clone(), batch) => result,
                                 };
                                 if let Err(error) = delivery {
                                     warn!("native notification delivery failed: {error}");
@@ -718,7 +718,6 @@ async fn open_one_stream(
     let state_app = app.clone();
     let state_events = crate::realtime::NativeEvents::capture(app.app());
     let state_proxy = proxy.clone();
-    let state_feed_wakes = feed_wakes.clone();
     let state_cancel = cancel.child_token();
     let _state_guard = state_cancel.clone().drop_guard();
     crate::realtime::spawn(app.clone(), async move {
@@ -735,15 +734,16 @@ async fn open_one_stream(
             }
             let result = tokio::select! {
                 _ = state_cancel.cancelled() => break,
-                result = crate::native_db::state_feed_sync::synchronize(&state_proxy, user_id, target) => result,
+                result = crate::native_db::state_feed_sync::synchronize(&state_proxy, user_id, crate::native_db::attention::FeedBoundary::Through(target)) => result,
             };
             if !state_app.authenticated() || state_cancel.is_cancelled() {
                 break;
             }
             match result {
-                Ok(cursor) => {
-                    // State-only request changes still enter the shared notification lane.
-                    state_feed_wakes.send_replace(Some((user_id, -1)));
+                Ok(_) => {
+                    // State commits publish UI events inside the state executor.
+                    // Only resource scheduling remains here; no notification projection
+                    // or unrelated thread-feed wake follows a state-only commit.
                     if let Ok((work, request)) = crate::realtime::WORK_RUN.try_with(|run| run.login_request())
                         .unwrap_or_else(|_| {
                             let work = crate::native_db::capture_database_work()?;
@@ -758,15 +758,6 @@ async fn open_one_stream(
                             state_events.clone(),
                         );
                     }
-                    let _ = state_events.emit(
-                        "soms-sse-event",
-                        SseEventPayload {
-                            event: "LOCAL_STATE_FEED_COMMITTED".into(),
-                            status: 0,
-                            message: "local state committed".into(),
-                            data: serde_json::json!({ "userId": user_id, "cursor": cursor }),
-                        },
-                    );
                 }
                 Err(error) => warn!("state feed wake failed; next wake retries: {error}"),
             }

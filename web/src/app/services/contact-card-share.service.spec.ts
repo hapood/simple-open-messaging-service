@@ -13,7 +13,7 @@ import { ProfileNamespaceRepository } from './profile-namespace-store.service';
 import { SessionStateService } from './session-state.service';
 import { ToastService } from './toast.service';
 import { UserService } from './user.service';
-import type { ProfileNamespaceBinding } from './webdb-storage';
+import type { ProfileNamespaceBinding } from './client-storage.types';
 
 describe('ContactCardShareService', () => {
   let complete: ((result: ForwardDialogResult) => void) | undefined;

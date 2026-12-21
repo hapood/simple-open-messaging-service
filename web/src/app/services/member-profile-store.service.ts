@@ -3,7 +3,8 @@ import { HttpClient } from '@angular/common/http';
 import { firstValueFrom, Subject } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { SessionLifecycleService } from './session-lifecycle.service';
-import { WebdbService, type ProfileSnapshot } from './webdb.service';
+import { ClientStorage } from './client-storage';
+import { type ProfileSnapshot } from './client-storage.types';
 import { messageCreatorKey, type StandardResponse } from './model';
 import { apiPrefix } from './constants';
 import type { ProfiledAddress } from '../../../../shared/profiled-address';
@@ -80,7 +81,7 @@ export function resolvedMemberProfile(
 @Injectable({ providedIn: 'root' })
 export class MemberProfileRepository {
   private readonly http = inject(HttpClient);
-  private readonly webdb = inject(WebdbService);
+  private readonly webdb = inject(ClientStorage);
   readonly changed$ = new Subject<readonly number[]>();
   private readonly queriedThreads = new Set<number>();
 

@@ -32,7 +32,6 @@ mod send_outbox;
 mod send_outbox_commands;
 mod download_history;
 mod download_history_commands;
-#[cfg(desktop)]
 mod launch;
 mod login_connection;
 mod login_request;
@@ -41,7 +40,13 @@ mod login_session_store;
 mod forward_recent_targets;
 mod media_cache;
 mod http_stream;
+#[cfg(any(target_os = "macos", test))]
+mod desktop_badge;
+#[cfg(desktop)]
+mod desktop_notifications;
+mod notification_platform;
 mod native_db;
+mod notification_click;
 mod native_logout;
 mod logout_platform;
 mod native_video;
@@ -432,19 +437,21 @@ pub fn run() {
                     download_history_commands::native_download_open,
                     launch::launch_update,
                     exit_app,
-                    native_db::desktop_notifications::desktop_badge_refresh,
-                    native_db::desktop_notifications::desktop_notification_permission,
-                    native_db::desktop_notifications::desktop_notification_request_permission,
-                    native_db::desktop_notifications::desktop_notification_open_settings,
-                    native_db::desktop_notifications::desktop_notification_presentation_changed,
+                    desktop_notifications::desktop_badge_refresh,
+                    desktop_notifications::desktop_notification_permission,
+                    desktop_notifications::desktop_notification_request_permission,
+                    desktop_notifications::desktop_notification_open_settings,
+                    desktop_notifications::desktop_notification_presentation_changed,
                     native_db::profile_namespaces::native_db_profile_namespace_bindings,
                     native_db::profile_namespaces::native_db_commit_profile_namespace_bindings,
                     native_db::profile_namespaces::native_db_apply_profile_namespace_changes,
                     native_db::profile_namespaces::native_db_write_profile_namespace_tomb,
                     native_db::profile_namespaces::native_db_write_profile_tomb,
-                    native_db::desktop_notifications::desktop_notifications_clear,
-                    native_db::desktop_notifications::desktop_notification_pending,
-                    native_db::desktop_notifications::desktop_notification_acknowledge,
+                    desktop_notifications::desktop_notifications_clear,
+                    notification_click::notification_click_attached,
+                    notification_click::notification_click_consumed,
+                    notification_click::notification_home_ready,
+                    notification_click::notification_home_released,
                     origin_commands::get_api_origin,
                     origin_commands::get_active_api_origin,
                     origin_commands::is_origin_configured,
@@ -462,7 +469,6 @@ pub fn run() {
                     secure_storage::secure_get_login,
                     secure_storage::secure_set_token,
                     secure_storage::secure_clear_token,
-                    secure_storage::secure_clear_residual_token,
                     server_setup::begin_server_setup,
                     server_setup::cancel_server_setup,
                     server_setup::check_server_setup,
@@ -532,6 +538,7 @@ pub fn run() {
                     native_db::messages::native_db_count_unread_message_slots,
                     native_db::history_ipc::native_message_history_start,
                     native_db::history_ipc::native_message_history_interval_start,
+                    native_db::history_ipc::native_message_history_interval_observe,
                     native_db::history_ipc::native_evaluate_entry_seam,
                     native_db::history_ipc::native_project_local_interval,
                     native_db::history_ipc::native_message_history_cancel,
@@ -552,6 +559,10 @@ pub fn run() {
             {
                 tauri::generate_handler![
                     launch::launch_update,
+                    notification_click::notification_click_attached,
+                    notification_click::notification_click_consumed,
+                    notification_click::notification_home_ready,
+                    notification_click::notification_home_released,
                     native_db::messages::native_db_set_message_media_status,
                     send_outbox_commands::native_send_enqueue,
                     send_outbox_commands::native_send_list,
@@ -645,6 +656,7 @@ pub fn run() {
                     native_db::messages::native_db_count_unread_message_slots,
                     native_db::history_ipc::native_message_history_start,
                     native_db::history_ipc::native_message_history_interval_start,
+                    native_db::history_ipc::native_message_history_interval_observe,
                     native_db::history_ipc::native_evaluate_entry_seam,
                     native_db::history_ipc::native_project_local_interval,
                     native_db::history_ipc::native_message_history_cancel,
@@ -664,14 +676,14 @@ pub fn run() {
         })
         .on_window_event(window_lifecycle::on_window_event)
         .setup(move |app| {
-            native_db::notifications::initialize(app.handle().clone());
+            notification_platform::initialize(app.handle().clone());
             // Show native artwork before database/keychain work or WebView creation.
             #[cfg(desktop)]
             let launch_window = launch::create_window(app)?;
             #[cfg(target_os = "windows")]
-            native_db::desktop_notifications::initialize_windows_links(app.handle())?;
+            desktop_notifications::initialize_windows_links(app.handle())?;
             #[cfg(target_os = "macos")]
-            native_db::desktop_notifications::macos_platform::initialize(app.handle().clone());
+            desktop_notifications::macos_platform::initialize(app.handle().clone());
             // Release stays on the cheapest useful diagnostic tier until the user explicitly unlocks
             // debug tools. Debug builds remain verbose. The web app re-enables Debug after every launch
             // when its persisted debug flag is set.
@@ -777,11 +789,6 @@ fn initialize_client_storage(
     }
     if let Err(error) = native_db::resume_local_cleanup() {
         warn!("login cleanup will be retried: {error}");
-    }
-    // Android restores during Application startup, before the Tauri host exists.
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    if let Some(owner) = native_db::current_login()? {
-        native_db::notifications::restoration::restore(&owner, Some(app))?;
     }
     fs::create_dir_all(&data_dir).map_err(|error| error.to_string())?;
     // Android resources were restored by Application; do not overwrite live background state.

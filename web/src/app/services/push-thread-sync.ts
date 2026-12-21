@@ -1,5 +1,6 @@
-import { WebdbStorage } from './webdb-storage';
+import { BrowserClientStorage } from './browser-client-storage';
 import {
+  friendRequestNotification,
   groupRequestNotification,
   groupRequestNotificationChanged,
   requestNotificationSettings,
@@ -30,7 +31,7 @@ export interface PushThreadResult extends ThreadFeedSyncResult {
 
 /** Background projection shares the normal feed drain, storage and server-owned unread projection. */
 export async function syncPushThreads(
-  storage: WebdbStorage,
+  storage: BrowserClientStorage,
   userId: number,
   target: number,
   request: Parameters<typeof syncThreadFeed>[2],
@@ -65,7 +66,7 @@ export async function syncPushThreads(
 
 /** Delta selection is explicit and never falls back to a complete reconstruction. */
 async function projectNotificationDelta(
-  storage: WebdbStorage,
+  storage: BrowserClientStorage,
   userId: number,
   preferences: Pick<PreferenceStorage, 'get'>,
   copy: Parameters<typeof threadNotificationDescriptor>[2],
@@ -111,9 +112,8 @@ async function projectNotificationDelta(
       row.muted,
     );
     const before = previous.get(state.threadId);
-    descriptor.updateExistingOnly =
+    descriptor.silent ||=
       !before || state.joinRequestEndFeedId <= before.joinRequestEndFeedId;
-    descriptor.silent ||= descriptor.updateExistingOnly;
     return [descriptor];
   });
   const messages = await projectNotificationThreads(
@@ -126,59 +126,45 @@ async function projectNotificationDelta(
   for (const descriptor of messages) {
     const threadId = (descriptor.data.target as { threadId: number }).threadId;
     const state = current.get(threadId)!;
-    descriptor.updateExistingOnly =
+    descriptor.silent ||=
       !threadNotificationAlerts(previous.get(threadId), state, 'live') ||
       (selectedThreadPreview(state)?.seq ?? 0) <= state.localReadSeq;
-    descriptor.silent ||= descriptor.updateExistingOnly;
   }
   return [...messages, ...requestDescriptors];
 }
 
-/** Call only with the complete state read after a successful fetch/merge, under
- * restoration exclusion. An incremental page is not a complete reconstruction. */
-export async function projectNotificationReconstruction(
-  storage: WebdbStorage,
+/** Project the current local target for a silent upsert or removal. */
+export async function projectNotificationTarget(
+  storage: BrowserClientStorage,
   userId: number,
+  target: import('../../../../shared/notification-target').NotificationTarget,
   preferences: Pick<PreferenceStorage, 'get'>,
   copy: Parameters<typeof threadNotificationDescriptor>[2],
-  mergedStates: readonly LocalThreadAttention[],
-): Promise<NotificationDescriptor[]> {
-  const [settings, rows] = await Promise.all([
-    requestNotificationSettings(preferences, copy.lang),
-    storage.getThreads(),
-  ]);
-  const requests = mergedStates.flatMap((state) => {
-    const row = rows.find((item) => item.threadId === state.threadId);
-    return row && state.joinRequestReadFeedId >= 0
-      ? [
-          groupRequestNotification(
-            state,
-            state.alias || row.profile.name || row.account,
-            settings,
-            row.muted,
-          ),
-        ]
-      : [];
-  });
-  return [
-    ...(await projectNotificationThreads(
-      storage,
-      userId,
-      preferences,
-      copy,
-      mergedStates,
-    )),
-    ...requests,
-  ].map((descriptor) => ({
-    ...descriptor,
-    silent: true,
-    updateExistingOnly: true,
-  }));
+): Promise<NotificationDescriptor | null> {
+  let descriptor: NotificationDescriptor | undefined;
+  if (target.kind === 'friend-requests') {
+    descriptor = friendRequestNotification(
+      await storage.readAccountState(),
+      await requestNotificationSettings(preferences, copy.lang),
+    );
+  } else {
+    const state = (await storage.getThreadStates()).find(row => row.threadId === target.threadId);
+    if (!state) return null;
+    if (target.kind === 'thread') {
+      [descriptor] = await projectNotificationThreads(storage, userId, preferences, copy, [state]);
+    } else {
+      const row = (await storage.getThreads()).find(row => row.threadId === target.threadId);
+      if (!row) return null;
+      descriptor = groupRequestNotification(state, state.alias || row.profile.name || row.account,
+        await requestNotificationSettings(preferences, copy.lang), row.muted);
+    }
+  }
+  return descriptor ? { ...descriptor, silent: true } : null;
 }
 
 /** Shared content projection; selection belongs to the explicit callers above. */
 async function projectNotificationThreads(
-  storage: WebdbStorage,
+  storage: BrowserClientStorage,
   userId: number,
   preferences: Pick<PreferenceStorage, 'get'>,
   copy: Parameters<typeof threadNotificationDescriptor>[2],

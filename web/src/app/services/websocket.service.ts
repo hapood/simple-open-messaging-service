@@ -10,16 +10,13 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { BehaviorSubject, Subject } from 'rxjs';
 import { SessionStateService } from './session-state.service';
 import { NativeCommitEventsService } from './native-commit-events.service';
-import { isAndroidNative, isTauri } from './runtime';
+import { REALTIME_TRANSPORT_FACTORY } from './realtime-transport.provider';
 import {
   RealtimeTransport,
   type ConnectionState,
   type RealtimeSink,
   type StandardMessage,
 } from './realtime-transport';
-import { WorkerSseTransport } from './worker-sse.transport';
-import { NativeEventTransport } from './native-event.transport';
-import { RustChannelSseTransport } from './rust-channel-sse.transport';
 import { isFullConsoleLoggingEnabled } from './log-buffer';
 
 // Re-exported for downstream consumers (HttpItemSource, ConnectionBanner, …) that
@@ -31,17 +28,13 @@ export type { StandardMessage, ConnectionState } from './realtime-transport';
 /**
  * Realtime downlink facade — the single public surface every consumer already depends on
  * (`eventSubject`, `reconnect$`, `state`, `connect()`, `disconnect()`, `retryNow()`). The actual
- * transport is a pluggable {@link RealtimeTransport} selected by platform for each login work scope:
- *  - Android (Tauri shell): {@link NativeEventTransport} — consumes Kotlin's `/events` bridge
- *    (`window.__SOMS_EVENT__`); the native RealtimeService owns the connection.
- *  - Tauri desktop (pc/mac/linux): {@link RustChannelSseTransport} — consumes the Rust-side `sse_*`
- *    supervisor; Rust owns the /events connection (survives renderer reclaim, no plugin-http).
- *  - browser: {@link WorkerSseTransport} — spawns `sse.worker.ts` (same-origin, no plugin-http).
+ * transport is a pluggable {@link RealtimeTransport} created by the injected platform composition
+ * for each login work scope.
  *
  * The facade owns the public subjects/signal and reports FORCE_LOGOUT to session orchestration; the transport
- * is a pure producer that pushes into them via a {@link RealtimeSink}. Because all three transports
- * speak the same sink contract, downstream consumers are byte-identical across platforms — this class
- * carries no platform branching, only the one-time selection.
+ * is a pure producer that pushes into them via a {@link RealtimeSink}. All transports speak the same
+ * sink contract, so downstream consumers are identical across platforms. This class owns callback
+ * fencing and transport lifecycle, not platform selection.
  */
 @Injectable({
   providedIn: 'root',
@@ -69,6 +62,7 @@ export class WebsocketService implements OnDestroy {
   private readonly lifecycle = inject(SessionLifecycleService);
   private readonly sessionState = inject(SessionStateService);
   private readonly nativeCommits = inject(NativeCommitEventsService);
+  private readonly transportFactory = inject(REALTIME_TRANSPORT_FACTORY);
   private readonly forcedLogout = new Subject<string | undefined>();
   readonly forcedLogout$ = this.forcedLogout.asObservable();
   private transportScope = this.lifecycle.capture();
@@ -160,14 +154,8 @@ export class WebsocketService implements OnDestroy {
       onForceLogout: (reason?: string) => this.onForceLogout(reason),
       onReconnectIn: (ms) => this.onReconnectIn(ms),
     };
-    // Bind callbacks to their originating login scope, never the scope at delivery time:
-    //  - Android (Tauri shell): NativeEventTransport — consumes Kotlin's /events bridge; the native
-    //    RealtimeService owns the connection.
-    //  - Tauri desktop (pc/mac/linux): RustChannelSseTransport — consumes the Rust-side `sse_*`
-    //    supervisor (src-tauri/src/lib.rs), which owns the /events connection natively. Replaces the
-    //    Web-Worker path under Tauri (the worker's cross-origin plugin-http fetch was the source of the
-    //    "resource id is invalid" churn).
-    //  - browser: WorkerSseTransport — spawns sse.worker.ts (same-origin, no plugin-http).
+    // Bind callbacks to their originating login scope, never the scope at delivery time.
+    // Platform composition owns transport selection and captures host capabilities.
     this.createTransport = () => {
       const scope = this.lifecycle.capture();
       const guard =
@@ -182,11 +170,7 @@ export class WebsocketService implements OnDestroy {
         onForceLogout: guard(sink.onForceLogout),
         onReconnectIn: guard(sink.onReconnectIn),
       };
-      return isAndroidNative()
-        ? new NativeEventTransport(guarded, scope.sessionId)
-        : isTauri()
-          ? new RustChannelSseTransport(guarded)
-          : new WorkerSseTransport(guarded);
+      return this.transportFactory(guarded, scope.sessionId);
     };
     this.transport = this.createTransport();
     this.lifecycle.invalidated$.pipe(takeUntilDestroyed()).subscribe(() => {
@@ -218,14 +202,6 @@ export class WebsocketService implements OnDestroy {
       this.transport = this.createTransport();
     }
     this.transport.start();
-  }
-
-  attachThreadFeed(port: MessagePort, userId: number): void {
-    if (!(this.transport instanceof WorkerSseTransport)) {
-      port.close();
-      return;
-    }
-    this.transport.attachThreadFeed(port, userId);
   }
 
   /** Logout / force-login / origin swap: stop the transport and let it clear its state. */

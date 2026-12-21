@@ -1,17 +1,16 @@
 import type { MessagePublicationReceipt } from '../../../../shared/message-publication';
 import { assertPublicationReceipt } from './message-publication';
 import { SessionLifecycleService, type SessionWorkScope } from './session-lifecycle.service';
-import { NativeUploadTransport } from './native-upload-transport.service';
-import { WebUploadTransport } from './web-upload-transport';
+import { UPLOAD_EXECUTION_ADAPTER } from './upload-execution.provider';
 import { HttpClient } from '@angular/common/http';
-import { BrowserSendFiles, SendAttachmentUnavailableError } from './browser-send-files.service';
+import { SendAttachmentUnavailableError } from './browser-send-files.service';
 import type { StoredSendContent, StoredSendFile, StoredNonMediaSendContent } from './send-outbox-storage';
 import { Injectable, computed, signal, inject } from '@angular/core';
 import { toObservable } from '@angular/core/rxjs-interop';
 import { ReplaySubject, firstValueFrom, map, distinctUntilChanged, takeUntil, fromEvent, merge, Observable } from 'rxjs';
 import { MsgService } from './message.service';
 import { apiPrefix } from './constants';
-import { isTauri, tauriInvoke } from './runtime';
+
 
 import { ThreadSendOutbox, type UploadFailure, type SendingTask } from './thread-send-outbox.service';
 
@@ -48,32 +47,28 @@ class UploadSizeLimitError extends Error {
 @Injectable({ providedIn: 'root' })
 export class MediaTransferService {
   private readonly lifecycle = inject(SessionLifecycleService);
-  private readonly files = inject(BrowserSendFiles);
   private readonly http = inject(HttpClient);
-  private readonly webTransport = new WebUploadTransport(this.http);
-  private readonly nativeTransport = new NativeUploadTransport();
+  private readonly transport = inject(UPLOAD_EXECUTION_ADAPTER);
 
   private readonly executions = new Map<string, { scope: SessionWorkScope; promise: Promise<void> }>();
 
-  executeWeb(task: UploadTask): Promise<void> { return this.execute(task, false); }
-
-  executeNative(task: UploadTask): Promise<void> { return this.execute(task, true); }
-
-  private execute(task: UploadTask, native: boolean): Promise<void> {
+  execute(task: UploadTask): Promise<void> {
     const cid = task.clientMessageId;
     const active = this.executions.get(cid);
     if (active && this.lifecycle.isCurrent(active.scope)) return active.promise;
     const scope = this.lifecycle.capture();
-    const execution = this.run(task, native).finally(() => {
+    let resolve!: () => void;
+    let reject!: (error: unknown) => void;
+    const execution = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
+    this.executions.set(cid, { scope, promise: execution });
+    void this.run(task, scope).then(resolve, reject).finally(() => {
       if (this.executions.get(cid)?.promise === execution) this.executions.delete(cid);
     });
-    this.executions.set(cid, { scope, promise: execution });
     return execution;
   }
 
-  private async run(task: UploadTask, native: boolean): Promise<void> {
+  private async run(task: UploadTask, scope: SessionWorkScope): Promise<void> {
     const { clientMessageId: cid, threadId, item } = task;
-    const scope = this.lifecycle.capture();
     const localAbort = new AbortController();
     const stopped = merge(fromEvent(scope.signal, 'abort'), fromEvent(localAbort.signal, 'abort'));
     let cancelSubscription: import('rxjs').Subscription | undefined;
@@ -107,12 +102,9 @@ export class MediaTransferService {
         return;
       }
       if (staged.data.status !== 'STAGED') throw new Error('Invalid media stage response');
-      const parts = descriptors.map(part => ({ ...part, upload: native
-        ? (progress: (loaded: number, total: number) => void) => this.nativeTransport.upload(part.file, {
-            clientMessageId: cid, partId: part.partId, position: part.position, intent: part.intent,
-          }, progress)
-        : this.prepareWebPart(cid, part),
-      }));
+      const parts = descriptors.map(part => ({ ...part, upload: this.transport.part(part.file, {
+        clientMessageId: cid, partId: part.partId, position: part.position, intent: part.intent,
+      }) }));
       let limit: number | undefined;
       try {
         const quota = await firstValueFrom(this.http.post<{ code: number; data?: { breaker: { maxFileBytes: number } } }>(`${apiPrefix()}/user/my-quota`, {}).pipe(takeUntil(stopped)));
@@ -122,15 +114,7 @@ export class MediaTransferService {
       if (!this.isUploading(cid)) return;
       if (limit !== undefined && parts.some(part => limit <= 0 || part.file.size > limit))
         throw new UploadSizeLimitError(limit);
-      if (native) {
-        try {
-          await this.nativeTransport.prepare(cid, descriptors.map(part => ({ partId: part.partId, path: part.file.path, size: part.file.size })));
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          if (message.includes('Attachment unavailable')) throw new SendAttachmentUnavailableError();
-          throw error;
-        }
-      }
+      await this.transport.prepare(cid, descriptors.map(part => part.file));
       assertActive();
       const receipts: MessagePublicationReceipt[] = [];
       const loaded = new Map<number, number>();
@@ -187,16 +171,9 @@ export class MediaTransferService {
       cancelSubscription?.unsubscribe();
       // A late completion must never retire a replacement execution's controls.
       if (published && control && this.cancelSignals.get(cid) === control) this.releaseTask(cid);
-      if (native && this.lifecycle.isCurrent(scope) && this.executions.get(cid)?.scope === scope)
-        await this.nativeTransport.release(cid).catch(() => undefined);
+      if (this.lifecycle.isCurrent(scope) && this.executions.get(cid)?.scope === scope)
+        await this.transport.release(cid).catch(() => undefined);
     }
-  }
-
-  private prepareWebPart(cid: string, part: { file: StoredSendFile; partId: string; position: number; intent: 'IMAGE' | 'VIDEO' | 'AUDIO' | 'FILE' }) {
-    const file = this.files.resolve(part.file);
-    return (progress: (loaded: number, total: number) => void) => this.webTransport.upload(file, {
-      clientMessageId: cid, partId: part.partId, position: part.position, intent: part.intent,
-    }, progress);
   }
 
   private readonly cancelSignals = new Map<string, ReplaySubject<void>>();
@@ -286,12 +263,19 @@ export class MediaTransferService {
   }
 
   private async stop(clientMessageId: string): Promise<void> {
+    const scope = this.lifecycle.capture();
+    const execution = this.executions.get(clientMessageId);
+    const localStop = this.localStopActions.get(clientMessageId);
     const subject = this.cancelSignals.get(clientMessageId);
     subject?.next();
     subject?.complete();
     this.cancelSignals.delete(clientMessageId);
-    await this.localStopActions.get(clientMessageId)?.();
-    if (isTauri()) await tauriInvoke('cancel_upload', { clientMessageId });
+    await localStop?.();
+    this.lifecycle.assertCurrent(scope);
+    if (this.executions.get(clientMessageId) && this.executions.get(clientMessageId) !== execution)
+      throw new Error('Upload execution superseded');
+    await this.transport.stopLocal(clientMessageId);
+    this.lifecycle.assertCurrent(scope);
     const response = await firstValueFrom(this.messages.cancelUploadBatch(clientMessageId));
     if (response.code !== 0) throw new Error(response.message);
   }
@@ -325,6 +309,13 @@ export class MediaTransferService {
     if (!this.canSendCompleted(clientMessageId)) return;
     const scope = this.lifecycle.capture();
     const threadId = this.outbox.get(clientMessageId)!.task.threadId;
+    const execution = this.executions.get(clientMessageId);
+    const localStop = this.localStopActions.get(clientMessageId);
+    const assertOwner = () => {
+      this.lifecycle.assertCurrent(scope);
+      const current = this.executions.get(clientMessageId);
+      if (current && current !== execution) throw new Error('Upload execution superseded');
+    };
     // Mark stopped before cancellation wakes upload observers. They must not cancel the server batch.
     this.outbox.setPhase(clientMessageId, 'failed');
     const subject = this.cancelSignals.get(clientMessageId);
@@ -332,11 +323,12 @@ export class MediaTransferService {
     subject?.complete();
     this.cancelSignals.delete(clientMessageId);
     // Preserve the server batch and stop only local transmissions.
-    await this.localStopActions.get(clientMessageId)?.();
-    if (isTauri()) await tauriInvoke('cancel_upload', { clientMessageId });
-    this.lifecycle.assertCurrent(scope);
+    await localStop?.();
+    assertOwner();
+    await this.transport.stopLocal(clientMessageId);
+    assertOwner();
     const response = await firstValueFrom(this.messages.sendCompletedUploadBatch(clientMessageId));
-    this.lifecycle.assertCurrent(scope);
+    assertOwner();
     if (response.code !== 0 || !response.data) throw new Error(response.message || 'Missing completed batch response');
     if (response.data.clientMessageId !== clientMessageId) throw new Error('Completed batch identity mismatch');
     if (response.data.sent) {

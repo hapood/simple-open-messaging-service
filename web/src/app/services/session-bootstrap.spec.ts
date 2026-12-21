@@ -2,8 +2,8 @@ import { APP_INITIALIZER, ApplicationInitStatus } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { appConfig } from '../app.config';
 import { AuthService } from './auth.service';
-import { WebdbService } from './webdb.service';
-import { TauriWebdbStorage } from './tauri-webdb-storage';
+import { ClientStorage } from './client-storage';
+import { NativeClientStorage } from './native-client-storage';
 import { SseLifecycleService } from './sse-lifecycle.service';
 import { WebsocketService } from './websocket.service';
 import { SessionStateService } from './session-state.service';
@@ -85,7 +85,7 @@ describe.each(['browser', 'desktop', 'android'] as const)(
 
     it('constructs auth first and completes the real initializer without a DI cycle', async () => {
       const auth = TestBed.inject(AuthService);
-      expect(TestBed.inject(WebdbService) instanceof TauriWebdbStorage).toBe(
+      expect(TestBed.inject(ClientStorage) instanceof NativeClientStorage).toBe(
         platform !== 'browser',
       );
       expect(TestBed.inject(SseLifecycleService)).toBeDefined();
@@ -98,7 +98,7 @@ describe.each(['browser', 'desktop', 'android'] as const)(
     if (platform === 'android') {
       it('receives synchronous cached HELLO after login before any home route mounts', async () => {
         await waitForStartup();
-        const storage = TestBed.inject(WebdbService);
+        const storage = TestBed.inject(ClientStorage);
         const establish = vi
           .spyOn(TestBed.inject(UserService), 'establishSession')
           .mockResolvedValue(undefined);
@@ -140,7 +140,7 @@ describe.each(['browser', 'desktop', 'android'] as const)(
 
     it('constructs storage first without depending on auth or transport', () => {
       TestBed.overrideProvider(APP_INITIALIZER, { useValue: [] });
-      expect(TestBed.inject(WebdbService)).toBeDefined();
+      expect(TestBed.inject(ClientStorage)).toBeDefined();
       expect(TestBed.inject(AuthService)).toBeDefined();
     });
 

@@ -9,7 +9,7 @@ import {
 } from '@angular/core';
 import { TranslocoModule } from '@jsverse/transloco';
 import { uuid } from '../../lib/uuid';
-import { CallAdapterService } from '../../services/call-adapter';
+import { CallAdapterService } from '../../services/call-adapter.service';
 import { CallEventService } from '../../services/call-event.service';
 import { ConversationListService } from '../../services/conversation-list.service';
 import { PopupType } from '../../services/dialog-contracts';

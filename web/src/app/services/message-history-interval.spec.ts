@@ -5,7 +5,7 @@ import {
   MessageRepository,
   type MessageHistoryIntervalPage,
 } from './message-repository.service';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 import { WebsocketService } from './websocket.service';
 import { MsgService } from './message.service';
 import { SessionStateService } from './session-state.service';
@@ -65,7 +65,7 @@ describe('mounted history intervals', () => {
         provideZonelessChangeDetection(),
         MessageRepository,
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useValue: {
             captureMessageLifetime: () => new AbortController().signal,
             messageDbCommitted$: new Subject(),

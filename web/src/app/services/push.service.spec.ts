@@ -1,37 +1,35 @@
 import { TestBed } from '@angular/core/testing';
+import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import { PushService } from './push.service';
 import { PushRegistrationService } from './push-registration.service';
 import { ThreadNavigationIntentService } from './thread-navigation-intent.service';
-import type { ThreadNavigationIntent } from './thread-navigation-intent';
 
-describe('PushService native navigation receipt', () => {
-  const offer = vi.fn<(intent: ThreadNavigationIntent) => void>();
-  const acknowledgeThreadId = vi.fn();
-  let pending: string | null;
+const invoke = vi.fn().mockResolvedValue(undefined);
+
+describe('PushService native click delivery', () => {
+  const offer = vi.fn<ThreadNavigationIntentService['offer']>();
+  const loginSessionId = '11111111-1111-4111-8111-111111111111';
+  const receipt = (notificationId: string) => ({
+    loginSessionId,
+    notificationId,
+    target: { kind: 'thread', threadId: 7 },
+    latestSeq: 8,
+  });
   let service: PushService;
-  const receipt = (id: string) =>
-    JSON.stringify({
-      id,
-      target: { kind: 'thread', threadId: 7 },
-      latestSeq: 8,
-    });
+
   beforeEach(() => {
     Object.defineProperty(window, '__TAURI_INTERNALS__', {
       configurable: true,
       value: {},
     });
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android');
-    pending = receipt('tap-1');
     offer.mockClear();
-    acknowledgeThreadId.mockClear();
+    invoke.mockClear();
+    window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
+    // No pending-navigation methods: boot must only attach the Rust click hook.
     Object.defineProperty(window, 'SomsFcm', {
       configurable: true,
-      value: {
-        getPendingThreadId: () => pending,
-        acknowledgeThreadId,
-        getToken: () => null,
-        requestToken: vi.fn(),
-      },
+      value: { getToken: () => null, requestToken: vi.fn() },
     });
     TestBed.configureTestingModule({
       providers: [
@@ -44,73 +42,56 @@ describe('PushService native navigation receipt', () => {
     });
     service = TestBed.inject(PushService);
   });
+
   afterEach(() => {
     TestBed.resetTestingModule();
     vi.restoreAllMocks();
     delete window.__TAURI_INTERNALS__;
+    delete window.__TAURI__;
     delete window.SomsFcm;
-    delete window.__SOMS_DEEP_LINK__;
+    delete window.__SOMS_NOTIFICATION_OPEN__;
     delete window.__SOMS_FCM_TOKEN__;
   });
-  it('resolves navigation lazily and acknowledges the exact receipt', () => {
-    expect(offer).not.toHaveBeenCalled();
+
+  it('attaches without polling and consumes the injected OS card identity', async () => {
     service.init();
-    expect(offer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        source: 'android',
-        id: 'tap-1',
-        target: { kind: 'thread', threadId: 7 },
-        latestSeq: 8,
-      }),
-    );
-    expect(acknowledgeThreadId).not.toHaveBeenCalled();
-    const intent = offer.mock.calls[0][0];
-    const old = pending;
-    pending = receipt('tap-2');
-    intent.acknowledge!();
-    expect(acknowledgeThreadId).toHaveBeenCalledExactlyOnceWith(old);
-    window.__SOMS_DEEP_LINK__!();
-    expect(offer).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        source: 'android',
-        id: 'tap-2',
-        target: { kind: 'thread', threadId: 7 },
-        latestSeq: 8,
-      }),
-    );
+    expect(offer).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('notification_click_attached', undefined);
+    window.__SOMS_NOTIFICATION_OPEN__!(JSON.stringify(receipt('card-1')));
+    expect(offer).toHaveBeenCalledWith(receipt('card-1'), expect.any(Object));
+    const reply = offer.mock.calls[0][1];
+    expect(reply.isAvailable()).toBe(true);
+    await reply.consumed();
+    expect(reply.isAvailable()).toBe(false);
+    expect(invoke).toHaveBeenLastCalledWith('notification_click_consumed', {
+      loginSessionId,
+      notificationId: 'card-1',
+    });
   });
-  it('rejects malformed receipts, missing IDs and invalid thread coordinates', () => {
-    for (const value of [
-      '7',
-      '{',
-      'null',
-      JSON.stringify({ threadId: 7 }),
-      ...[undefined, null, 0, -1, '7', 1.5].map((threadId) =>
-        JSON.stringify({
-          id: 'tap',
-          target: { kind: 'thread', threadId },
-          latestSeq: 8,
-        }),
-      ),
-      ...[undefined, null, -1, '8', 1.5, 2147483648].map((latestSeq) =>
-        JSON.stringify({
-          id: 'tap',
-          target: { kind: 'thread', threadId: 7 },
-          latestSeq,
-        }),
-      ),
-      ...['', ' ', 123].map((id) =>
-        JSON.stringify({
-          id,
-          target: { kind: 'thread', threadId: 7 },
-          latestSeq: 8,
-        }),
-      ),
+
+  it('replaces the available click without acknowledging either on arrival', () => {
+    service.init();
+    window.__SOMS_NOTIFICATION_OPEN__!(JSON.stringify(receipt('card-1')));
+    const first = offer.mock.calls[0][1];
+    window.__SOMS_NOTIFICATION_OPEN__!(JSON.stringify(receipt('card-2')));
+    expect(first.isAvailable()).toBe(false);
+    expect(offer.mock.calls[1][1].isAvailable()).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects malformed and historical payloads without raw navigation', () => {
+    service.init();
+    for (const raw of [
+      '7', '{', 'null',
+      JSON.stringify({ id: 'old-tap', target: { kind: 'thread', threadId: 7 }, latestSeq: 8 }),
+      JSON.stringify({ ...receipt('card'), loginSessionId: '' }),
+      JSON.stringify({ ...receipt('card'), notificationId: '' }),
+      JSON.stringify({ ...receipt('card'), latestSeq: -1 }),
+      JSON.stringify({ ...receipt('card'), target: { kind: 'thread', threadId: 0 } }),
     ]) {
-      pending = value;
-      service.init();
+      window.__SOMS_NOTIFICATION_OPEN__!(raw);
     }
     expect(offer).not.toHaveBeenCalled();
-    expect(acknowledgeThreadId).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 });

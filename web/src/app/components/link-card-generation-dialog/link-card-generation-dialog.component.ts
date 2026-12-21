@@ -1,3 +1,4 @@
+import { injectPlatform } from '../../services/platform-bridge';
 import {
 ChangeDetectionStrategy,
 Component,
@@ -17,7 +18,6 @@ type LinkCardGenerationStatus,
 } from '../../services/link-card-generation.service';
 
 import { linkCardSource } from '../../lib/link-card-display';
-import { assetUrl } from '../../services/runtime';
 import { LinkCardContentComponent } from '../message-cards/link-card-content/link-card-content.component';
 
 export type LinkCardGenerationMode = 'composer' | 'share';
@@ -36,6 +36,7 @@ export type LinkCardGenerationDialogResult =
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class LinkCardGenerationDialogComponent implements OnInit, DialogLifecycle {
+  private readonly platform = injectPlatform();
   private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void { this.dialogRef.close(); }
@@ -56,7 +57,7 @@ export class LinkCardGenerationDialogComponent implements OnInit, DialogLifecycl
   readonly displayStatus = computed<LinkCardGenerationStatus>(() =>
     this.content() ? 'succeeded' : this.status(),
   );
-  readonly faviconSrc = computed(() => assetUrl(this.content()?.favicon));
+  readonly faviconSrc = computed(() => this.platform.mediaUrl.assetUrl(this.content()?.favicon));
   readonly source = computed(() =>
     linkCardSource(this.content()?.url ?? '', this.content()?.siteName),
   );

@@ -1,4 +1,7 @@
 import { DestroyRef, Injectable, inject } from '@angular/core';
+import { HomeLifetime } from './home-lifetime.service';
+import { NavigationDepth } from './navigation-depth.service';
+import { PLATFORM, type PlatformBridge } from './platform-bridge';
 
 export type AppBackHandler = () => boolean;
 
@@ -10,18 +13,16 @@ export class AppBackDispatcherService {
   private workspace?: { handle: AppBackHandler };
   private fallback?: AppBackHandler;
 
+  private busy = false;
+
   constructor() {
-    // Native commits request a history traversal, never direct UI dismissal.
-    // TODO: Connect the serial history scheduler here: queue while synchronizing,
-    // then invoke history.back(). Browser navigation events dispatch UI Back.
-    // A ready root without a traversal target uses Rust root policy; missing
-    // readiness or a timeout never grants permission to background.
-    const ingress = () => {
-      console.error('TODO: connect native Back ingress to the history scheduler');
-    };
-    window.__SOMS_BACK__ = ingress;
+    const home = inject(HomeLifetime);
+    const depth = inject(NavigationDepth);
+    const platform = inject(PLATFORM);
+    const commit = () => this.commit(home, platform);
+    depth.install(commit);
+    window.__SOMS_BACK__ = commit;
     inject(DestroyRef).onDestroy(() => {
-      if (window.__SOMS_BACK__ === ingress) delete window.__SOMS_BACK__;
       this.handlers.length = 0;
       this.workspace = undefined;
       this.pageDialogs = undefined;
@@ -54,6 +55,18 @@ export class AppBackDispatcherService {
       const index = this.handlers.indexOf(registration);
       if (index !== -1) this.handlers.splice(index, 1);
     };
+  }
+
+  /** Native and browser back share this synchronous entry. A re-entrant call is dropped. */
+  private commit(home: HomeLifetime, platform: PlatformBridge): void {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      if (this.handleBack() || !home.isReady()) return;
+      platform.rootBack();
+    } finally {
+      this.busy = false;
+    }
   }
 
   handleBack(): boolean {

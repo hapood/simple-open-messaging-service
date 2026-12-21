@@ -1,0 +1,118 @@
+import type { ActivityFacts } from './activity-entry';
+import type { EntryChange } from '../../lib/chat-box/chatbox-entry.contract';
+import type { SpinnerChange, SpinnerSlot } from './chatbox-auxiliary.contract';
+import type {
+  ChatboxChange,
+  LatestMessageNotification,
+} from './chatbox-change.contract';
+
+/** Next records only. Applied presentation and traversal belong to Chatbox. */
+export class ChatboxPendingChanges {
+  readonly entries = new Map<string, EntryChange>();
+  readonly auxiliary = new Map<
+    SpinnerSlot | 'activity',
+    SpinnerChange | ActivityFacts
+  >();
+  readonly latest: LatestMessageNotification[] = [];
+  readonly highlights: Extract<ChatboxChange, { kind: 'highlight' }>[] = [];
+  unread?: Extract<ChatboxChange, { kind: 'unread' }>;
+  avatar?: Extract<ChatboxChange, { kind: 'avatar-preference' }>;
+
+  enqueue(change: ChatboxChange): void {
+    switch (change.kind) {
+      case 'entry':
+        this.entries.set(change.change.renderId, change.change);
+        break;
+      case 'spinner':
+        this.auxiliary.set(change.change.request.slot, change.change);
+        break;
+      case 'activity-result':
+      case 'activity': {
+        const previous = this.auxiliary.get('activity');
+        this.auxiliary.set('activity', {
+          kind: 'activity-facts',
+          facts: [
+            ...(previous?.kind === 'activity-facts' ? previous.facts : []),
+            ...(change.kind === 'activity' ? [change.change] : []),
+          ],
+          results: [
+            ...(previous?.kind === 'activity-facts' ? previous.results : []),
+            ...(change.kind === 'activity-result' ? [change.change] : []),
+          ],
+        });
+        break;
+      }
+      case 'unread':
+        this.unread = change;
+        break;
+      case 'avatar-preference':
+        this.avatar = change;
+        break;
+      case 'latest-seq':
+        this.latest.push(change.notification);
+        break;
+      case 'highlight':
+        this.highlights.push(change);
+        break;
+    }
+  }
+
+  /** Capture only this transform's structural admission group, before traversal.
+   * Unmounting and UUID matching never acknowledge records. */
+  captureStructural(ordinary: boolean, slot?: SpinnerSlot, admitActivity = !slot) {
+    const entries = ordinary
+      ? new Map(this.entries)
+      : new Map<string, EntryChange>();
+    const auxiliary = new Map<SpinnerSlot | 'activity', SpinnerChange | ActivityFacts>();
+    const activity = admitActivity ? this.auxiliary.get('activity') : undefined;
+    if (activity) auxiliary.set('activity', activity);
+    const latest = admitActivity ? this.latest.slice() : [];
+    const spinner = slot ? this.auxiliary.get(slot) : undefined;
+    if (slot && spinner?.kind === 'spinner-result') auxiliary.set(slot, spinner);
+    return {
+      entries,
+      auxiliary,
+      latest,
+      // One completion point for all structural maps selected in this round.
+      // Call only after successful rendering/positioning, including unmatched UUIDs.
+      consume: () => {
+        consumeRecords(this.entries, entries);
+        const newer = this.auxiliary.get('activity');
+        if (activity?.kind === 'activity-facts' && newer?.kind === 'activity-facts' && newer !== activity) {
+          this.auxiliary.set('activity', {
+            kind: 'activity-facts',
+            facts: newer.facts.slice(activity.facts.length),
+            results: newer.results.slice(activity.results.length),
+          });
+        }
+        consumeRecords(this.auxiliary, auxiliary);
+        this.latest.splice(0, latest.length);
+      },
+    };
+  }
+
+  get hasPending(): boolean {
+    return this.ordinaryPending || this.auxiliary.size > 0;
+  }
+
+  get ordinaryPending(): boolean {
+    return !!(
+      this.entries.size ||
+      this.unread ||
+      this.avatar ||
+      this.latest.length ||
+      this.highlights.length ||
+      this.auxiliary.has('activity')
+    );
+  }
+}
+
+/** Delete captured identities only; synchronous rendering can run producers. */
+export function consumeRecords<K, V>(
+  pending: Map<K, V>,
+  captured: ReadonlyMap<K, V>,
+): void {
+  for (const [key, value] of captured) {
+    if (pending.get(key) === value) pending.delete(key);
+  }
+}

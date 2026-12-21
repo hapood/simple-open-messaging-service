@@ -43,17 +43,6 @@ export class WorkerSseTransport extends RealtimeTransport {
     super(sink);
   }
 
-  attachThreadFeed(port: MessagePort, userId: number): void {
-    if (!this.worker) {
-      port.close();
-      return;
-    }
-    this.worker.postMessage(
-      { type: 'thread-feed-port', port, userId } satisfies ToWorker,
-      [port],
-    );
-  }
-
   start(): void {
     if (this.worker) return; // idempotent — the worker owns the single connection
     this.replaced = false;

@@ -6,12 +6,9 @@ import {
   BrowserProfileWatchEngine,
   PROFILE_WATCH_ENGINE,
 } from './profile-watch.service';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 import { SessionLifecycleService } from './session-lifecycle.service';
-import type {
-  ProfileNamespaceBinding,
-  ProfileNamespacePairKey,
-} from './webdb-storage';
+import type { ProfileNamespaceBinding, ProfileNamespacePairKey } from './client-storage.types';
 
 function pairKey(pair: ProfileNamespacePairKey): string {
   return `${pair.publisherNamespaceId}:${pair.profileNamespaceId}`;
@@ -114,7 +111,7 @@ function setUp() {
   const ended = new Subject<void>();
   TestBed.configureTestingModule({
     providers: [
-      { provide: WebdbService, useValue: webdb },
+      { provide: ClientStorage, useValue: webdb },
       {
         provide: SessionLifecycleService,
         useValue: { ended$: ended.asObservable() },

@@ -1214,11 +1214,17 @@ pub(crate) async fn native_thread_feed_changes(
     }).await.map_err(|e| format!("join thread feed changes: {e}"))?
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum FeedBoundary<T> {
+    Poll,
+    Through(T),
+}
+
 /// A wake's structural barrier, thread pages and notification assembly share this exact binding.
 pub(crate) struct NativeThreadFeedIntent {
     feed: FeedIntent,
     events: crate::realtime::NativeEvents,
-    target: i32,
+    target: FeedBoundary<i32>,
 }
 
 impl NativeThreadFeedIntent {
@@ -1226,9 +1232,9 @@ impl NativeThreadFeedIntent {
         app: Option<&tauri::AppHandle>,
         proxy: &ServerSessionState,
         user_id: i64,
-        target: i32,
+        target: FeedBoundary<i32>,
     ) -> Result<Self, String> {
-        if target < -1 {
+        if matches!(target, FeedBoundary::Through(value) if value < 0) {
             return Err("invalid thread feed owner or target".into());
         }
         let feed = FeedIntent::capture_for_run(proxy, user_id)?;
@@ -1246,7 +1252,7 @@ impl NativeThreadFeedIntent {
 
     pub(crate) fn state_barrier(
         &self,
-        target: i64,
+        target: FeedBoundary<i64>,
     ) -> impl std::future::Future<Output = Result<i64, String>> + Send + 'static {
         super::state_feed_sync::synchronize_owned(
             self.database_work(),
@@ -1264,7 +1270,7 @@ impl NativeThreadFeedIntent {
 async fn sync_thread_feed_intent(
     mut intent: FeedIntent,
     events: crate::realtime::NativeEvents,
-    target: i32,
+    target: FeedBoundary<i32>,
 ) -> Result<ThreadFeedSyncResult, String> {
     let user_id = intent.user_id;
     super::notifications::requests::capture_baseline(intent.work.clone(), user_id).await?;
@@ -1281,7 +1287,10 @@ async fn sync_thread_feed_intent(
     let mut cursor = intent.db(move |conn| read_cursor(conn, user_id)).await?;
     let mut states: BTreeMap<i32, LocalThreadAttention> = BTreeMap::new();
     // Only scheduled polling lacks a wake head. Its first page discovers the server boundary.
-    let mut target = (target >= 0).then_some(target);
+    let mut target = match target {
+        FeedBoundary::Poll => None,
+        FeedBoundary::Through(value) => Some(value),
+    };
     let outcome: Result<(), String> = async {
         while target.is_none_or(|target| cursor < target) {
             intent.work.assert_current().map_err(|e| e.to_string())?;

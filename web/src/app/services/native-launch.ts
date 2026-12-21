@@ -1,32 +1,37 @@
-import { isAndroidNative, isTauri, tauriInvoke } from './runtime';
+import type {
+  LaunchThemeMode,
+  PlatformLaunch,
+  PlatformShell,
+} from './platform-bridge';
+export type { LaunchThemeMode } from './platform-bridge';
 
-export type LaunchThemeMode = 'system' | 'light' | 'dark';
-type LaunchUpdate =
-  | { kind: 'theme'; mode: LaunchThemeMode }
-  | { kind: 'ready' };
-
-async function report(update: LaunchUpdate): Promise<void> {
-  if (!isTauri()) return;
-  // Native code associates the calling WebView with its initialization lifetime.
-  await tauriInvoke('launch_update', { update });
-}
-
-export async function setLaunchTheme(mode: LaunchThemeMode): Promise<void> {
-  // Theme presentation must not prevent application bootstrap if a native adapter fails.
-  await report({ kind: 'theme', mode }).catch(() => {});
+export async function setLaunchTheme(
+  launch: PlatformLaunch,
+  mode: LaunchThemeMode,
+): Promise<void> {
+  try {
+    await launch.report({ kind: 'theme', mode });
+  } catch {
+    // Theme presentation must not prevent application bootstrap if a native adapter fails.
+  }
 }
 
 /** Local configuration is applied. Native removes its static cover; web motion starts afterwards. */
-export async function notifyNativeLaunchReady(): Promise<void> {
-  await report({ kind: 'ready' }).catch(() => {});
+export async function notifyNativeLaunchReady(
+  launch: PlatformLaunch,
+): Promise<void> {
+  try {
+    await launch.report({ kind: 'ready' });
+  } catch {
+    // Preserve the startup policy: an optional native report cannot block web readiness.
+  }
 }
 
-export function setSystemBarTheme(dark: boolean): void {
-  if (!isAndroidNative()) {
-    console.warn('[native-launch] setSystemBarTheme is a no-op on this platform');
-    return;
-  }
-  window.SomsShell!.setSystemBarTheme(dark);
+export function setSystemBarTheme(
+  shell: Pick<PlatformShell, 'setSystemBarTheme'>,
+  dark: boolean,
+): void {
+  shell.setSystemBarTheme(dark);
 }
 
 export function failNativeLaunch(error: unknown): void {

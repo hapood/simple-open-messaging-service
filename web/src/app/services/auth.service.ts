@@ -10,14 +10,6 @@ import {
 } from '../request-context';
 import { apiPrefix } from './constants';
 import { PushService } from './push.service';
-import {
-  exitApplication,
-  isAndroidNative,
-  isTauri,
-  pickLoginOrigin,
-  sessionClient,
-  tauriInvoke,
-} from './runtime';
 import { ServerConfigurationWorkService } from './server-configuration-work.service';
 import { ToastService } from './toast.service';
 import { UserService } from './user.service';
@@ -25,9 +17,10 @@ import { CALL_SESSION_ENDING_EVENT } from './web-call.adapter';
 import { WebPushService } from './web-push.service';
 
 import { BROWSER_SESSION } from './browser-session.service';
+import { injectPlatform } from './platform-bridge';
 import { LogoutDecisionService } from './logout-decision.service';
 import { BusinessHttp } from './business-http';
-import { PreferenceStorage } from './preference-storage';
+import { BrowserPreferenceStorage } from './preference-storage';
 import {
   SessionLifecycleService,
   type SessionWorkScope,
@@ -37,7 +30,6 @@ import { SessionStateService } from './session-state.service';
 import { deleteBrowserSessionCache } from './session/browser-session-cache';
 import { classifyDatabaseInitFailure } from './session/database-init-failure';
 import { DatabaseRestorationError } from './session/database-restoration-error';
-import type { LogoutOutcome } from './session/logout-outcome';
 import {
   LOGOUT_REQUEST_AUTHORITY,
   LogoutRequestAuthority,
@@ -63,7 +55,6 @@ import {
   AppDataLifetime,
   RESTART_APP_DOCUMENT,
 } from './app-data-lifetime.service';
-import { clearSessionNotifications } from './notification-session';
 
 type LoginRes = {
   code: number;
@@ -134,6 +125,7 @@ export class AuthService {
    *  non-httpOnly `logged_in` presence cookie (the session credential itself is JS-unreadable). Initialized
    *  from the cookie on browser so a page refresh while signed in starts `true`; native starts `false` and
    *  {@link restoreSession} flips it after re-establishing the session from secure storage. */
+  private readonly platform = injectPlatform();
   private readonly sessionState = inject(SessionStateService);
   private readonly logoutDecision = inject(LogoutDecisionService);
   private readonly businessHttp = inject(BusinessHttp);
@@ -154,7 +146,7 @@ export class AuthService {
     private toast: ToastService,
   ) {
     this.serverConfigurationWork.started$.subscribe(() => {
-      if (isTauri() && !this.isLoggedIn()) this.lifecycle.invalidateSession();
+      if (this.platform.kind !== 'browser' && !this.isLoggedIn()) this.lifecycle.invalidateSession();
     });
   }
 
@@ -189,7 +181,7 @@ export class AuthService {
     console.error('[session] local database initialization failed', error);
     const choice = await this.startup.decideDatabase(kind);
     if (choice === 'exit') {
-      await exitApplication();
+      await this.platform.exitApplication();
       // Keep the logo screen up. A resolved restore would mount routed UI before the process exits.
       return new Promise(() => {});
     }
@@ -198,7 +190,7 @@ export class AuthService {
 
   private async resetBrowserFrontend(): Promise<void> {
     this.clearPresenceCookie();
-    await new PreferenceStorage().close();
+    await new BrowserPreferenceStorage().close();
     await deleteBrowserSessionCache();
     await deleteDB('soms-client-preferences');
   }
@@ -209,9 +201,7 @@ export class AuthService {
   }): Promise<boolean> {
     if (!this.lifecycle.isCurrent(recovery.work)) return false;
     try {
-      await tauriInvoke('native_reset_frontend_storage', {
-        sessionUuid: recovery.sessionUuid,
-      });
+      await this.platform.nativeSession.resetFrontend(recovery.sessionUuid);
       // Rust held admission through deletion. A successor may start before the IPC reply arrives.
       if (!this.lifecycle.isCurrent(recovery.work)) return false;
       this.nativeLoginUuid = null;
@@ -238,15 +228,16 @@ export class AuthService {
   private pickThen<T>(
     request: (context: Authentication) => Observable<T>,
   ): Observable<T> {
-    if (isTauri()) {
+    if (this.platform.kind !== 'browser') {
       return defer(() => {
-        this.appData.assertCanAuthenticate();
+        this.lifecycle.assertCanAuthenticate();
         if (this.serverConfigurationWork.active()) return EMPTY;
+        const origin = this.platform.origin;
         return from(this.prepareNativeLogin()).pipe(
           mergeMap(async (context) => {
-            await pickLoginOrigin();
+            await origin.pickLoginOrigin();
             this.lifecycle.assertCurrent(context.work);
-            this.appData.assertCanAuthenticate();
+            this.lifecycle.assertCanAuthenticate();
             return context;
           }),
           mergeMap(request),
@@ -255,9 +246,10 @@ export class AuthService {
     }
     const browser = this.requireBrowserSession();
     return defer(() => {
-      this.appData.assertCanAuthenticate();
+      this.lifecycle.assertCanAuthenticate();
+      const origin = this.platform.origin;
       return browser.authenticate(async (signal) => {
-        await pickLoginOrigin();
+        await origin.pickLoginOrigin();
         return sessionRequest(
           request({ host: 'browser', signal }),
           signal,
@@ -288,9 +280,9 @@ export class AuthService {
     const work = this.lifecycle.capture();
     await released;
     this.lifecycle.assertCurrent(work);
-    this.appData.assertCanAuthenticate();
+    this.lifecycle.assertCanAuthenticate();
     const id = parseLoginSessionId(
-      await tauriInvoke<string>('native_db_begin_login'),
+      await this.platform.nativeSession.beginLogin(),
     );
     this.lifecycle.assertCurrent(work);
     this.nativeLoginUuid = id;
@@ -341,7 +333,7 @@ export class AuthService {
    *  native client (app/desktop) keeps a permanent session (token in OS secure storage); the browser gets a
    *  14-day sliding one. `client` is sent so the backend issues the matching session kind. */
   otpLogin(params: { account: string; code: string; device?: string }) {
-    const client = sessionClient();
+    const client = this.platform.sessionClient();
     return this.pickThen((context) =>
       this.http
         .post<LoginRes>(
@@ -375,7 +367,7 @@ export class AuthService {
   }
 
   /** QR-login: a client mints a sign-in token to render as a QR. `client` is the real platform
-   *  ('app'/'web'/'desktop' — see {@link sessionClient}); `trusted` opts a desktop into a permanent session
+   *  ('app'/'web'/'desktop' — see PlatformBridge.sessionClient); `trusted` opts a desktop into a permanent session
    *  (its token kept in OS keyring), is implicit-true for 'app', and ignored for 'web' (never trusted). */
   qrCreate(client: 'app' | 'web' | 'desktop'): Observable<{
     code: number;
@@ -473,7 +465,7 @@ export class AuthService {
     account: SessionAccount,
   ): Promise<void> {
     let admitted: SessionWorkScope;
-    if (!isTauri()) {
+    if (this.platform.kind === 'browser') {
       if (context.host !== 'browser') throw new SessionSupersededError();
       await this.requireBrowserSession().activate(context.signal, account);
       admitted = this.lifecycle.capture();
@@ -481,9 +473,6 @@ export class AuthService {
       if (context.host !== 'native') throw new SessionSupersededError();
       admitted = await this.setSessionToken(token, context, account);
     }
-    await clearSessionNotifications().catch((error) =>
-      console.warn('[notification] login cleanup failed', error),
-    );
     this.lifecycle.assertCurrent(admitted);
     // Browser credentials remain in the httpOnly cookie; this is only an admission mirror.
     if (!this.sessionState.loggedIn())
@@ -518,19 +507,12 @@ export class AuthService {
     onAdmitted?: (work: SessionWorkScope) => void,
     onRustActivated?: () => void,
   ): Promise<SessionWorkScope> {
-    if (!isTauri())
+    if (this.platform.kind === 'browser')
       throw new Error('Native token installation requires the native host');
     this.lifecycle.assertCurrent(context.work);
-    this.appData.assertCanAuthenticate();
+    this.lifecycle.assertCanAuthenticate();
     // The original operation supplies the UUID, never the mutable current-login mirror.
-    const snapshot = await tauriInvoke<{
-      sessionUuid: string;
-      account: SessionAccount;
-    }>('set_session_token', {
-      token,
-      sessionUuid: context.id,
-      account,
-    });
+    const snapshot = await this.platform.nativeSession.activate(token, context.id, account);
     this.lifecycle.assertCurrent(context.work);
     if (snapshot.sessionUuid !== context.id) throw new SessionSupersededError();
     const confirmed = parseSessionAccount(snapshot.account);
@@ -543,18 +525,10 @@ export class AuthService {
     this.nativeLoginUuid = context.id;
     const admitted = this.lifecycle.capture();
     onAdmitted?.(admitted);
-    if (isAndroidNative()) {
-      // Persist only after Rust admits this exact operation and the renderer lease is still current.
-      window.SomsFcm!.setSessionToken(token, context.id);
-    } else {
-      void tauriInvoke('secure_set_token', {
-        token,
-        sessionUuid: context.id,
-      }).catch(() => {
-        if (this.lifecycle.isCurrent(admitted))
-          this.toast.warn(this.t('auth.notice.keepPersistFailed'));
-      });
-    }
+    void this.platform.persistKeepToken(token, context.id).catch(() => {
+      if (this.lifecycle.isCurrent(admitted))
+        this.toast.warn(this.t('auth.notice.keepPersistFailed'));
+    });
     return admitted;
   }
 
@@ -572,9 +546,9 @@ export class AuthService {
     // submits the login form makes every cold-start request hit the persisted primary even when the LAN
     // secondary is the reachable endpoint. This is intentionally independent of token restoration: a
     // device with no stored session still needs the correct backend for its first public request.
-    if (isTauri()) {
+    if (this.platform.kind !== 'browser') {
       try {
-        await pickLoginOrigin(true);
+        await this.platform.origin.pickLoginOrigin(true);
       } catch {
         // Origin selection is best-effort. If both probes fail (or native IPC is temporarily unavailable),
         // let the UI start and show its normal retry/error state rather than rejecting APP_INITIALIZER and
@@ -582,11 +556,11 @@ export class AuthService {
       }
     }
 
-    if (isTauri() && !this.lifecycle.isCurrent(work)) return;
+    if (this.platform.kind !== 'browser' && !this.lifecycle.isCurrent(work)) return;
 
     // Restore the durably active browser UUID and its fixed cache before routing.
     // The presence cookie alone never authorizes adoption of residual local data.
-    if (!isTauri()) {
+    if (this.platform.kind === 'browser') {
       const browser = this.requireBrowserSession();
       const hint = this.sessionState.hasBrowserSessionHint();
       this.sessionState.clear();
@@ -616,31 +590,15 @@ export class AuthService {
       sessionUuid: null as string | null,
       rustActivated: false,
     };
-    if (isAndroidNative()) {
-      try {
-        const t = window.SomsFcm!.getSessionToken(); // synchronous JNI
-        const sessionUuid = window.SomsFcm!.getLoginSessionId();
-        if (t && sessionUuid) {
-          recovery.sessionUuid = sessionUuid;
-          await this.restoreNativeSession({ token: t, sessionUuid }, recovery);
-        }
-      } catch (error) {
-        await this.handleNativeRestoreFailure(error, recovery);
+    try {
+      const login = await this.platform.readStoredLogin();
+      this.lifecycle.assertCurrent(recovery.work);
+      if (login) {
+        recovery.sessionUuid = login.sessionUuid;
+        await this.restoreNativeSession(login, recovery);
       }
-    } else if (isTauri()) {
-      try {
-        const login = await tauriInvoke<{
-          token: string;
-          sessionUuid: string;
-        } | null>('secure_get_login');
-        this.lifecycle.assertCurrent(recovery.work);
-        if (login) {
-          recovery.sessionUuid = login.sessionUuid;
-          await this.restoreNativeSession(login, recovery);
-        }
-      } catch (error) {
-        await this.handleNativeRestoreFailure(error, recovery);
-      }
+    } catch (error) {
+      await this.handleNativeRestoreFailure(error, recovery);
     }
     // Browser: _canTrust stays false (web can never be trusted).
   }
@@ -689,13 +647,7 @@ export class AuthService {
     this.lifecycle.assertCurrent(work);
     let snapshot: { sessionUuid: string; account: SessionAccount } | null;
     try {
-      snapshot = await tauriInvoke<{
-        sessionUuid: string;
-        account: SessionAccount;
-      } | null>('login_session_for_token', {
-        token: credential.token,
-        sessionUuid: credential.sessionUuid,
-      });
+      snapshot = await this.platform.nativeSession.restore(credential.token, credential.sessionUuid);
     } catch (error) {
       this.lifecycle.assertCurrent(work);
       if (
@@ -714,7 +666,7 @@ export class AuthService {
     parseSessionAccount(snapshot.account);
     this.nativeLoginUuid = id;
     try {
-      await tauriInvoke('native_db_validate_cache');
+      await this.platform.nativeSession.validateCache();
     } catch (error) {
       this.lifecycle.assertCurrent(work);
       if (
@@ -748,31 +700,6 @@ export class AuthService {
       throw new Error('Session owner did not publish an admitted account');
   }
 
-  /** Drop a credential that no longer belongs to any admitted login, from the store that still holds
-   *  it. Local recovery to a clean signed-out state; the server-side token keeps its own expiry. */
-  private async discardResidualNativeToken(): Promise<boolean> {
-    let nativeOk = true;
-    if (isAndroidNative()) {
-      try {
-        window.SomsFcm!.discardResidualToken();
-      } catch {
-        nativeOk = false;
-      }
-    } else if (isTauri()) {
-      try {
-        await tauriInvoke('secure_clear_residual_token');
-      } catch {
-        nativeOk = false;
-      }
-    } else {
-      this.clearPresenceCookie();
-    }
-    await clearSessionNotifications().catch((error) =>
-      console.warn('[notification] logout cleanup failed', error),
-    );
-    return nativeOk;
-  }
-
   /** Synchronous local-state clear: flip the login flag + drop the in-memory trust/keep flags. Does NOT
    *  touch the native token (Rust `ProxyState.token` / OS secure store) — an in-flight authenticated
    *  request must still carry the Bearer, so the native clear is ordered after it (see {@link logout}). */
@@ -786,30 +713,19 @@ export class AuthService {
     let nativeOk = true;
     // End the captured owner before issuing any OS credential deletion.
     try {
-      await tauriInvoke('clear_session_token', { sessionUuid });
+      await this.platform.nativeSession.clearToken(sessionUuid);
     } catch {
       return false;
     }
-    if (isAndroidNative()) {
-      // Rust already ended the owner. The Android adapter only clears encrypted storage.
+    if (this.platform.kind !== 'browser') {
       try {
-        window.SomsFcm!.setSessionToken(null, sessionUuid);
+        await this.platform.clearStoredToken(sessionUuid);
       } catch {
         nativeOk = false;
       }
-    } else if (isTauri()) {
-      // Desktop storage failure cannot revive the already-ended Rust owner.
-      try {
-        await tauriInvoke('secure_clear_token');
-      } catch {
-        nativeOk = false;
-      } // idempotent: NoEntry → Ok
     } else {
       this.clearPresenceCookie();
     }
-    await clearSessionNotifications().catch((error) =>
-      console.warn('[notification] logout cleanup failed', error),
-    );
     return nativeOk;
   }
 
@@ -825,7 +741,7 @@ export class AuthService {
   }
 
   private async performLocalTermination(): Promise<boolean> {
-    if (!isTauri()) {
+    if (this.platform.kind === 'browser') {
       await this.endBrowserSession();
       this.appData.restart(this.restartDocument);
       return true;
@@ -850,7 +766,7 @@ export class AuthService {
           duration: IMPORTANT_NOTICE_MS,
         });
       });
-      await clearSessionNotifications().catch((error) =>
+      await this.platform.clearSessionNotifications().catch((error) =>
         console.warn('[notification] logout cleanup failed', error),
       );
     });
@@ -902,7 +818,7 @@ export class AuthService {
         });
         this.clearLocalSessionState();
         this.clearPresenceCookie();
-        await clearSessionNotifications().catch((error) =>
+        await this.platform.clearSessionNotifications().catch((error) =>
           console.warn('[notification] logout cleanup failed', error),
         );
       },
@@ -930,14 +846,13 @@ export class AuthService {
 
   private async performNativeLogout(): Promise<void> {
     // Rust retains the credential and auth transition, including between IPC commands.
-    await tauriInvoke('begin_logout');
-    // Rust owns pending-send cleanup. Renderer data admission is already closed.
-    await this.userService.releaseSession();
-    const status = await tauriInvoke<string>('logout_status');
+    // The login stays admitted until revocation succeeds or the user forces local cleanup.
+    await this.platform.nativeSession.beginLogout();
+    const status = await this.platform.nativeSession.logoutStatus();
     let localOnly = false;
     if (status !== 'awaitingCleanup') {
       while (true) {
-        const outcome = await tauriInvoke<LogoutOutcome>('try_logout');
+        const outcome = await this.platform.nativeSession.tryLogout();
         if (outcome.status === 'revoked') break;
         if (outcome.status === 'superseded')
           throw new Error('Logout interrupted');
@@ -948,17 +863,18 @@ export class AuthService {
         }
       }
     }
-    await tauriInvoke('finish_logout', { localOnly });
+    // Renderer admission closes only after the API decision, before native deletion.
+    await this.userService.releaseSession();
+    await this.platform.nativeSession.finishLogout(localOnly);
     this.nativeLoginUuid = null;
     this.clearLocalSessionState();
-    // Rust clears OS notifications before releasing logout admission. A second
-    // renderer cleanup here could erase notifications belonging to a new login.
+    // finish_logout already cleared notifications. Do not clear them again here.
     this.appData.restart(this.restartDocument);
   }
 
   logout() {
     this.appData.end();
-    if (!isTauri()) {
+    if (this.platform.kind === 'browser') {
       if (!this.browserLogout) this.announceSessionEnding();
       return from(this.requestBrowserLogout()).pipe(
         tap({
@@ -986,6 +902,9 @@ export class AuthService {
       return true;
     }
     const endedLogin = this.nativeLoginUuid;
+    if (!endedLogin) {
+      throw new Error('Native session termination requires an owned login UUID');
+    }
     this.nativeLoginUuid = null;
     this.clearLocalSessionState();
     // Retain physical cache and account preferences under the ended Rust owner.
@@ -1000,12 +919,7 @@ export class AuthService {
       () => ({ failed: false as const }),
       (error: unknown) => ({ failed: true as const, error }),
     );
-    let nativeOk = true;
-    if (endedLogin) {
-      nativeOk = await this.clearNativeToken(endedLogin);
-    } else {
-      nativeOk = await this.discardResidualNativeToken();
-    }
+    const nativeOk = await this.clearNativeToken(endedLogin);
     const outcome = await released;
     if (outcome.failed) throw outcome.error;
     return nativeOk;
@@ -1079,9 +993,7 @@ export class AuthService {
   /** Client kind for the session-token lifetime policy + the device-list badge: the Android Tauri shell is
    *  'app' (no-expiry, native secure store), the desktop Tauri shell is 'desktop', the browser is 'web'. */
   private resolveClient(): SessionClient {
-    if (isAndroidNative()) return 'app';
-    if (isTauri()) return 'desktop';
-    return 'web';
+    return this.platform.sessionClient();
   }
 
   /** Human-readable label for this device/browser, sent on login so the Active-sessions list shows a
@@ -1103,8 +1015,9 @@ export class AuthService {
                 ? 'Linux'
                 : (typeof navigator !== 'undefined' && navigator.platform) ||
                   'Unknown';
-    if (isAndroidNative()) return 'Android'; // native app — the OS is the device identity
-    if (isTauri()) return `Desktop · ${os}`; // Tauri desktop shell
+    const kind = this.platform.kind;
+    if (kind === 'android') return 'Android'; // native app — the OS is the device identity
+    if (kind === 'desktop') return `Desktop · ${os}`; // Tauri desktop shell
     const browser = /Edg\//i.test(ua)
       ? 'Edge'
       : /OPR\//i.test(ua)

@@ -1,13 +1,12 @@
-import type { NotificationTarget } from '../../../../shared/notification-target';
-import { parseNotificationOpening } from '../../../../shared/notification-opening';
+import type { NotificationIntent } from '../../../../shared/notification-opening';
 
-/** A tap identity is distinct from a thread identity (including repeated taps on one thread). */
-export type ThreadNavigationIntent = {
-  id: string;
-  target: NotificationTarget;
-  latestSeq?: number;
-  acknowledge?: () => void | Promise<void>;
-} & ({ source: 'desktop' | 'android' } | { source: 'web'; sessionId: number });
+/** Reply capability is local to the bridge call, not part of the wire payload. */
+export type ThreadNavigationIntent = NotificationIntent;
+
+export interface NotificationReply {
+  isAvailable(): boolean;
+  consumed(): void | Promise<void>;
+}
 
 export function validThreadNavigationId(value: unknown): value is number {
   return (
@@ -16,64 +15,4 @@ export function validThreadNavigationId(value: unknown): value is number {
     value > 0 &&
     value <= 2147483647
   );
-}
-
-/** Latest intent wins. No navigation or acknowledgement before durable session hydration. */
-export class ThreadNavigationIntentCoordinator {
-  private pending?: {
-    intent: ThreadNavigationIntent;
-    target: NotificationTarget;
-  };
-  private readonly retired = new Set<string>();
-  private key(intent: ThreadNavigationIntent): string {
-    return `${intent.source}:${intent.id}`;
-  }
-
-  offer(intent: ThreadNavigationIntent): void {
-    const target = parseNotificationOpening(intent)?.target;
-    if (
-      !target ||
-      !intent.id ||
-      (intent.source === 'web' && !validThreadNavigationId(intent.sessionId)) ||
-      this.retired.has(this.key(intent))
-    )
-      return;
-    if (this.pending && this.key(this.pending.intent) === this.key(intent))
-      return;
-    if (this.pending) this.retired.add(this.key(this.pending.intent));
-    this.pending = { intent, target };
-  }
-
-  invalidate(): void {
-    if (this.pending) this.retired.add(this.key(this.pending.intent));
-    this.pending = undefined;
-  }
-
-  select(
-    sessionId: number | null,
-    ready: boolean,
-    open: (target: NotificationTarget, latestSeq?: number) => boolean,
-  ): void {
-    const pending = this.pending;
-    if (!pending || sessionId === null) return;
-    if (
-      pending.intent.source === 'web' &&
-      pending.intent.sessionId !== sessionId
-    ) {
-      this.invalidate();
-      return;
-    }
-    if (!ready || !open(pending.target, pending.intent.latestSeq)) return;
-    // Synchronous callbacks in the navigator may invalidate/replace the intent.
-    if (this.pending !== pending) return;
-    this.retired.add(this.key(pending.intent));
-    this.pending = undefined;
-    try {
-      void Promise.resolve(pending.intent.acknowledge?.()).catch((error) =>
-        console.warn('[notification] acknowledgement failed', error),
-      );
-    } catch (error) {
-      console.warn('[notification] acknowledgement failed', error);
-    }
-  }
 }

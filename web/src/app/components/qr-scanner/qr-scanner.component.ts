@@ -53,7 +53,7 @@ function rejectionMessage(err: unknown): string {
  * opaque "No permission" throw. Self-contained — only emits results; the service disposes the overlay.
  *
  * Android-only in practice: the service is reached solely from Settings → Devices → Link a device, which is
- * `isAndroidNative()`-gated, and the plugin is dynamically imported so browser/desktop bundles never load it.
+ * gated to the Android host, and the plugin is dynamically imported so browser/desktop bundles never load it.
  */
 @Component({
   selector: 'app-qr-scanner',

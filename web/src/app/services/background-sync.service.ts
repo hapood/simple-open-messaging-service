@@ -1,4 +1,5 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
+import { PLATFORM } from './platform-bridge';
 
 /** FCM status shape returned by the `SomsFcm.getFcmStatus` bridge (JSON-decoded). */
 export interface FcmStatus {
@@ -31,87 +32,64 @@ export interface NotifStatus {
  * `SomsFcm` `@JavascriptInterface`.
  *
  * `providedIn: 'root'`; eagerly instantiated by injecting it into AppComponent so the preferences are
- * re-applied to the native schedules at every boot. A safe no-op outside the Tauri Android shell — the
- * toggle UI is hidden there (`isTauri() && isAndroid()`), and every bridge call is optional-chained.
+ * re-applied to the native schedules at every boot. Off Android the capability throws when called.
  */
 @Injectable({ providedIn: 'root' })
 export class BackgroundSyncService {
+  private readonly fcm = inject(PLATFORM).fcm;
+
   /** Whether the 6-hour WorkManager poll is enabled (Kotlin default true). */
-  readonly enabled = signal<boolean>(
-    typeof window !== 'undefined'
-      ? (window.SomsFcm?.getPollingEnabled?.() ?? true)
-      : true,
-  );
+  readonly enabled = signal(true);
 
   /** Whether the dataSync foreground service is enabled (Kotlin default true). */
-  readonly fgsEnabled = signal<boolean>(
-    typeof window !== 'undefined'
-      ? (window.SomsFcm?.getForegroundServiceEnabled?.() ?? true)
-      : true,
-  );
+  readonly fgsEnabled = signal(true);
 
   /** Native FCM diagnostics, refreshed while the push settings panel is visible. */
-  readonly fcmStatus = signal<FcmStatus>(this.readFcmStatus());
+  readonly fcmStatus = signal<FcmStatus>(this.emptyFcmStatus());
 
-  /** System notification-permission snapshot, read once at boot. Refreshed by [refreshNotifStatus] (panel
-   *  open, window focus after returning from system settings, and after [requestPermission]). */
-  readonly notifStatus = signal<NotifStatus>(this.readNotifStatus());
+  /** System notification-permission snapshot. Refreshed by [refreshNotifStatus]. */
+  readonly notifStatus = signal<NotifStatus>({ enabled: true, canRequest: false });
 
   /** Away-notification grouping — "thread" (one card per conversation, Kotlin default) or "all" (one folded
    *  card). Read from native at boot; written through [setGrouping] (the next background fetch sends it). */
-  readonly previewMode = signal<'message' | 'private'>(
-    typeof window !== 'undefined'
-      ? ((window.SomsFcm?.getNotificationPreviewMode?.() as
-          | 'message'
-          | 'private') ?? 'message')
-      : 'message',
-  );
+  readonly previewMode = signal<'message' | 'private'>('message');
 
   readonly alertPolicy = signal<
     'cooldown_2s' | 'cooldown_5s' | 'once_per_thread'
-  >(
-    typeof window !== 'undefined'
-      ? ((window.SomsFcm?.getNotificationAlertPolicy?.() as
-          | 'cooldown_2s'
-          | 'cooldown_5s'
-          | 'once_per_thread') ?? 'cooldown_5s')
-      : 'cooldown_5s',
-  );
+  >('cooldown_5s');
 
   setEnabled(enabled: boolean): void {
     this.enabled.set(enabled);
-    window.SomsFcm?.setPollingEnabled?.(enabled);
+    this.fcm.setPollingEnabled(enabled);
   }
 
   /** Set the away-notification grouping pref — persists to SomsSecureStore; takes effect on the next fetch. */
   setPreviewMode(mode: 'message' | 'private'): void {
     this.previewMode.set(mode);
-    window.SomsFcm?.setNotificationPreviewMode?.(mode);
+    this.fcm.setNotificationPreviewMode(mode);
   }
 
   setAlertPolicy(
     policy: 'cooldown_2s' | 'cooldown_5s' | 'once_per_thread',
   ): void {
     this.alertPolicy.set(policy);
-    window.SomsFcm?.setNotificationAlertPolicy?.(policy);
+    this.fcm.setNotificationAlertPolicy(policy);
   }
 
   setFgsEnabled(enabled: boolean): void {
     this.fgsEnabled.set(enabled);
-    window.SomsFcm?.setForegroundServiceEnabled?.(enabled);
+    this.fcm.setForegroundServiceEnabled(enabled);
   }
 
   /** Next scheduled WorkManager poll (epoch ms), or -1 if not scheduled. */
   nextPullTime(): number {
-    return typeof window !== 'undefined'
-      ? (window.SomsFcm?.getNextPullTime?.() ?? -1)
-      : -1;
+    return this.fcm.getNextPullTime();
   }
 
   /** Manual "check now": force an FCM token fetch (bypassing the daily gate) and re-read the status.
    *  The Kotlin fetch is async, so the status is re-read after a short delay to reflect the result. */
   requestFcmCheck(): void {
-    window.SomsFcm?.requestFcmCheck?.();
+    this.fcm.requestFcmCheck();
     window.setTimeout(() => this.refreshFcmStatus(), 2500);
   }
 
@@ -121,11 +99,7 @@ export class BackgroundSyncService {
   }
 
   private readFcmStatus(): FcmStatus {
-    const raw =
-      typeof window !== 'undefined'
-        ? window.SomsFcm?.getFcmStatus?.()
-        : undefined;
-    if (!raw) return this.emptyFcmStatus();
+    const raw = this.fcm.getFcmStatus();
     try {
       const j = JSON.parse(raw) as Partial<FcmStatus>;
       return {
@@ -163,22 +137,18 @@ export class BackgroundSyncService {
    *  and resolves on the user's timing, so the status is re-read after a short delay to catch the common
    *  fast-response case; the panel's focus listener catches a slower response or a system-settings round-trip. */
   requestPermission(): void {
-    window.SomsFcm?.requestNotificationPermission?.();
+    this.fcm.requestNotificationPermission();
     window.setTimeout(() => this.notifStatus.set(this.readNotifStatus()), 800);
   }
 
   /** Open the system per-app notification settings — the manual path when `canRequest` is false
    *  (permanently denied on 13+, or pre-13 where there's no runtime prompt). */
   openSystemSettings(): void {
-    window.SomsFcm?.openNotificationSettings?.();
+    this.fcm.openNotificationSettings();
   }
 
   private readNotifStatus(): NotifStatus {
-    const raw =
-      typeof window !== 'undefined'
-        ? window.SomsFcm?.getNotificationStatus?.()
-        : undefined;
-    if (!raw) return { enabled: true, canRequest: false };
+    const raw = this.fcm.getNotificationStatus();
     try {
       const j = JSON.parse(raw) as Partial<NotifStatus>;
       return { enabled: !!j.enabled, canRequest: !!j.canRequest };

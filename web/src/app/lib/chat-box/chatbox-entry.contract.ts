@@ -1,9 +1,15 @@
 import type { Message } from '../../services/model';
 import type { SpinnerData } from '../../components/message-thread/chatbox-auxiliary.contract';
-import type { MessageInput, ServerGap } from '../../components/message-cards/message-input';
+import type {
+  MessageInput,
+  ServerGap,
+} from '../../components/message-cards/message-input';
 
 export interface EntryView {
+  readonly isSelf?: boolean;
   readonly isShowHead: boolean;
+  /** Applied avatar-column policy, including continuation rows without a head. */
+  readonly hasAvatarColumn?: boolean;
   readonly isGroupStart: boolean;
   readonly groupPosition: 'single' | 'head' | 'body' | 'tail';
 }
@@ -48,9 +54,14 @@ export interface UnreadEntry {
 /** The Entry itself is the immutable request snapshot; no duplicate UUID field. */
 export interface SpinnerEntry extends SpinnerData {
   readonly kind: 'spinner';
+  readonly activity?: import('../../components/message-thread/activity-entry').ActivityState;
 }
 
+export type { ActivityEntry } from '../../components/message-thread/activity-entry';
+import type { ActivityEntry } from '../../components/message-thread/activity-entry';
+
 export type ListEntry =
+  | ActivityEntry
   | MessageEntry
   | AlbumEntry
   | GapEntry
@@ -58,8 +69,10 @@ export type ListEntry =
   | UnreadEntry
   | SpinnerEntry;
 
-// TODO: Emit dates/unread separators in the same forward neighbour traversal.
-// Preserve renderId continuity across message/album replacement and splitting;
+// Dates/unread separators are emitted in the same forward neighbour traversal.
+// Unchanged albums retain their object/member-array identity. Local splits retain
+// the original UUID on the first piece; subsequent pieces receive new UUIDs.
+// Preserve renderId continuity across message/album regrouping and splitting;
 // separators participate in trimming and DOM anchors, not auxiliary loading slots.
 // Components consume message/messages directly; do not restore items/data/seqs
 // aliases or require separators and gaps to carry selection and message view data.
@@ -94,10 +107,9 @@ export type EntryChange =
 // not an empty/positioned result wrapper or an injected pure-function contract.
 
 /**
- * TODO: Implement the single forward Entry/message/Change walk.
- *
- * `older` contains already processed Entries; `pending` is consumed once, with one
- * Entry of lookahead. Use previous/current/next context to update the middle item;
+ * The single forward Entry/message/Change walk retains a processed predecessor
+ * and consumes the source once, with one Entry of lookahead.
+ * Use previous/current/next context to update the middle item;
  * either neighbour may be null. Retain the processed predecessor, not a second
  * traversal or a two-item-only updater. Expand only when
  * a Change or neighbour replacement requires it; do not pre-expand the list.
@@ -105,9 +117,10 @@ export type EntryChange =
  * Handle gap and media merging, capacity/unread boundaries, presentation flags,
  * date fallback and dividers in this same walk. Include spinner/ActivityEntry Entries:
  * every Entry has a renderId UUID and is eligible as an anchor, not only messages.
- * TODO: Extend ListEntry for ActivityEntry and wire spinner/ActivityEntry transform inputs together
- * with their producers/render consumers; the current union is incomplete. Data updates retain
+ * ActivityEntry and spinner inputs share the Chatbox transform. Data updates retain
  * UUID; replacement (including gap/spinner results) creates new Entry UUIDs.
+ * Activity switches to a bottom spinner only on an admitted hasMore result.
+ * Tail-owned facts survive that replacement without a host-side activity cache.
  * Existence of spinner/ActivityEntry comes from Entries, not Chatbox state mirrors.
  * Capture edge positioning decisions while processing first/last Entries; do not
  * reconstruct them from DOM or conflate their presence with history-end evidence.
@@ -117,19 +130,18 @@ export type EntryChange =
  * Track whether repositioning is required from change and element types; do not
  * unconditionally reposition or perform a second full-list geometry comparison.
  * Determine UUID continuity and replacement anchors during traversal, not later.
- * Consume only the captured records of admitted change keys. After this traversal,
- * unmatched records for those keys are stale; preserve other keys and newer records.
+ * Matching/traversal and item unmounting never delete pending changes. Capture
+ * structural maps consumed together as one batch. Only after successful render and
+ * positioning remove every captured eligible record, including unmatched UUIDs;
+ * preserve the batch on failure, deferred keys and newer same-key records.
  * Presentation changes alone do not restart content merging.
  */
 
-/** TODO: When applied noNewer and actual geometric bottom both hold, capture the
- * last Entry's bottom relative to the viewport bottom as the pre-transform anchor.
- * This anchor choice does not depend on focus or follow policy.
- * Resolve its corresponding final UUID anchor in the same transform, including
- * spinner/ActivityEntry; do not search for a real message instead. Outer padding
- * never anchors. Edge recovery decisions come from transform's first/last Entries.
+/** Capture an Entry's fixed top edge independently of trim boundaries and history
+ * coverage. Carry its source-order split through traversal; never remap the anchor
+ * to a surviving UUID or switch to a bottom edge. Outer padding never anchors.
  * If no Entry is mounted, use the empty-render/first-arrival rule.
- * Following requires effective thread focus, not merely activation. Losing focus
+ * TODO: Following requires effective thread focus, not merely activation. Losing focus
  * clears follow synchronously. Gaining focus evaluates applied bottom geometry and
  * latest-end evidence rather than restoring cached pin or forcing a jump. Pending
  * notifications and background changes cannot implicitly re-enable following. */

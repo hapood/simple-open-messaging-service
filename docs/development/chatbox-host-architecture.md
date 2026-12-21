@@ -318,7 +318,8 @@ not authoritative values for the new independent component.
 
 Cleanup has removed ComposerGeometryService, ComposerWidthSourceDirective and
 NativeComposerBoundsController plus their production hookups. Replacement entry
-positioning and bottom-reserve ownership are not implemented. Existing cube DOM
+positioning now uses the fixed top-edge transaction described below; complete
+bottom-reserve ownership and relative motion remain unfinished. Existing cube DOM
 parking, native events/drafts and shared layout freeze users require separate
 migration; do not delete their valid behaviors as incidental cleanup.
 
@@ -348,8 +349,10 @@ acceleration, braking, boundary safety, reduced-motion policy and stale/reentran
 callback protection. Genuine boundary arrival and skipped invisible travel require
 explicit progress handling, unlike geometry compensation.
 
-The unused absolute-target `OffsetScrollMotion` implementation has been removed;
-no relative player is implemented yet. Old motion tests still require migration.
+The absolute-target implementation is replaced by `ChatboxRelativePlayer`. The
+component supplies live geometry and relative position mapping, mounted-message
+travel, boundary recovery and deactivation finishing. Focused executable tests cover
+the player and component transactions; full workspace lifecycle migration is separate.
 The replacement must validate finite geometry and guard both geometry reads and
 position writes against reentrant cancellation or replacement. Invalid geometry
 cancels the operation. Reduced-motion positioning settles the same operation only
@@ -360,12 +363,13 @@ Expose three producer methods: `enqueueChange`, `requestPadding` and
 owner; callers do not pair these methods with separate throttle/check calls.
 `enqueueChange` stores payloads without immediate execution. Loader changes mean
 older/newer spinner results, not ActivityEntry; only scroll-specific checks consume
-them. All other changes share the change-owned 100ms coalescing check. Stop and
+them. Highlight requests from successful scroll/reload callbacks immediately request
+a check, including during motion. Other changes share the 100ms coalescing check. Stop and
 activation retry deferred ordinary work without bypassing that throttle.
 
 Every change category uses the same current/next consumption model. Current is the
-applied state; enqueue stores next. Each check selects the eligible next records and
-transform derives the result from current plus that selection. Only after successful
+applied state; enqueue stores next. Each admitted check enters transform at most once;
+transform selects eligible next records and derives the result from current plus them. Only after successful
 application does current advance and the consumed next become empty. Preserve
 unselected/failed work and records arriving during application; clear captured
 versions or list prefixes, never the whole store. No next means unchanged, not a
@@ -392,11 +396,19 @@ one transform/render, preserving newer arrivals. Seed the initial preference dur
 construction. Components render transform results rather than independently observing
 this preference; never close or recreate Workspace to apply it.
 
-Before transforming, applied `noNewer` plus actual geometric bottom selects the
-last Entry as the relative anchor. Capture its bottom relative to the viewport bottom
-and restore that offset after render, resolving replacements during transform. Any
-Entry kind qualifies. Queued seq facts and follow policy do not replace these two
-conditions. Otherwise retain the normal relative-anchor rule.
+Before transforming, select an Entry and capture its **top edge** relative to the
+viewport, including residual overscroll. Selection ends at that capture. The fixed
+coordinate is immutable for the transaction: no bottom-edge switch, surviving-UUID
+lookup, aliases, neighbour fallback or replacement identity remapping is permitted.
+Carry the source-order split through traversal independently of trim boundaries.
+Entirely-left output stacks before the baseline; right output starts there. Empty
+removal is a zero-height split, including when all Entries disappear. Replacement
+and split output begins at the baseline; a merged row spanning the split begins at
+that same baseline. Generated leading separators and edge spinners precede it.
+After rendering, measure the left extent and subtract the captured coordinate to
+obtain the desired scroll coordinate. Clamp only the native scrollTop; represent
+the remaining signed displacement by content translation (overscroll). Neither
+clamping nor truncation changes the captured baseline or selects a new anchor.
 Keep ordinary changes separate from the auxiliary map. Top spinner, bottom spinner
 and ActivityEntry changes share one map with distinct admission keys and Entry UUID
 matching; spinner direction selects the corresponding key. New-message seq/author facts use an ordered array, while
@@ -410,7 +422,11 @@ or the other spinner. Before transforming, compute the opposite-side trim bounda
 from mounted DOM without mutating Entries or DOM. Apply the retained range, repair
 the opposite edge spinner and apply the selected change in one transform and one render.
 
-`enqueueChange` never executes changes immediately. Spinner arrivals only update
+`enqueueChange` immediately checks highlight requests through common admission;
+inactive requests remain pending. Highlight animations track actual finish/cancel
+events. While any remains active, item and boundary transforms wait; padding and
+additional highlight requests remain eligible. Binding abort cancels animations.
+Other changes are never executed immediately. Spinner arrivals only update
 the auxiliary map and do not schedule the ordinary delayed check.
 Only scroll's special directional check triggers the spinner transform, independently
 of padding/trim timers. The ordinary change check does not consume spinner changes.
@@ -425,22 +441,27 @@ Neither method immediately changes the DOM.
 
 Change, padding and trim own separate checks, pending state and timer/microtask
 handles. Do not merge them into a total dirty flag or scheduler. Share the padding
-consumer and render-transaction guard, not scheduling ownership. Same-frame sequential
-checks are valid; no forced frame separation is required. Checks validate lifecycle,
-render readiness, reentry and applicable scrolling conditions. Empty checks return;
+transform and render-transaction guard, not scheduling ownership. Same-frame sequential
+checks are valid; no forced frame separation is required. Checks validate only common
+admission (active binding, render readiness and reentry), entering transform at most
+once. Inactive checks are ignored without consuming or discarding pending work.
+Transform selects eligible categories using current scrolling state. Empty transforms return;
 blocked checks retain work for an eligible lifecycle event rather than polling.
 Abort cancels every scheduling handle, and queued callbacks validate binding lifetime.
 No content transaction starts before the preceding render and positioning complete. Ordinary two-sided trim waits while scrolling; retain the request
 and check again on stability. Never append an immediate second trim/render from the
 mount-completion callback or calculate new boundaries from stale geometry.
-Both the scroll-specific check and ordinary `check` consume pending padding,
-independently of whether a spinner or ordinary Entry change is eligible. Apply the
-captured deltas and positioning compensation, then clear only that prefix. Scroll
-may drain padding before the scheduled 100ms check; the later check must not replay
-it or discard unrelated pending trim/change work. Preserve newly arriving deltas.
-Padding-only consumption updates the padding divs and positioning without Entry
-rendering, transform or trim. Preserve pending padding when it cannot yet be applied,
-including during loading.
+All checks enter the same transform; padding is selected and applied inside it,
+never consumed separately before or after it. During motion padding remains eligible
+while ordinary Entry changes remain pending; directional spinner admission is retained.
+Apply combined padding and Entries in one positioning transaction: the measured
+split baseline already includes padding displacement, so do not compensate twice. Clear only
+the captured padding prefix after success. A later scheduled check must not replay it
+or discard unrelated pending trim/change work. Preserve newly arriving deltas.
+A padding-only transform updates the divs and positioning without scanning, rebuilding
+or rendering Entries or trimming. Preserve pending padding during loading. Activation
+requests fresh checks for all pending categories, including padding and auxiliary-only
+work; ordinary pending is not a total admission gate.
 Producers reveal overlays first and then report height differences, not absolute
 latest heights or source-specific slots.
 
@@ -449,9 +470,12 @@ Inner content contains all Entries, including spinner and 3dot. Every Entry has 
 UUID (`renderId`) and may anchor positioning; never replace an auxiliary anchor
 with a real-message anchor. Data updates retain UUIDs; replacement creates new ones.
 Spinner/3dot changes are stored separately by admission key, but consumed by the
-same transform, including 3dot seq/author and avatar decisions. After a completed
-round, unmatched captured records of processed keys are stale. Preserve deferred
-keys and newer reentrant records. Tail spinner and 3dot are mutually exclusive,
+same transform, including 3dot seq/author and avatar decisions. After successful rendering and positioning,
+remove every captured eligible record, including unmatched UUIDs. Item unmounting
+never clears its associated pending change, and matching/traversal never deletes
+records. Structural maps consumed together belong to the same captured batch and
+share one success-only cleanup point. Preserve the batch on failure, and preserve
+deferred keys and newer same-key reentrant records on success. Tail spinner and 3dot are mutually exclusive,
 with both absent also valid; the top spinner is independent and spinners occur
 only at window edges. The current Entry union/render consumers still need migration.
 
@@ -494,14 +518,21 @@ application APIs have been removed. Entry types remain in
 [`chatbox-entry.contract.ts`](../../web/src/app/lib/chat-box/chatbox-entry.contract.ts);
 raw window results belong to the source contract. There is no `RenderCommit`
 transport between separate layout owners: Chatbox retains per-round geometry,
-traverses, renders and positions directly. These runtime operations remain unfinished.
+traverses, renders and positions directly. Structural transactions now position a
+fixed top-edge split using legal scrollTop and residual content translation. Relative velocity/travel integration and recovery are implemented; broader typed-host
+and navigation lifecycle migration remains incomplete.
 
-Change, padding and trim checks own their respective admission rules and consult
-shared transaction state for render readiness and reentry safety. Do not restore
+Change, padding and trim retain independent schedules. Their checks own common
+admission and consult shared transaction state for render readiness and reentry safety;
+transform owns category eligibility based on current scroll state. Do not restore
 a total boolean gate, second pending store or duplicate activity reducer.
 Requested ordinary trim checks both ends after scrolling stabilizes.
-The spinner-only directional path precomputes an opposite-side boundary and applies
-it with its content update in one render; ActivityEntry is not part of that path.
+The boundary transform is special: its spinner-only directional path precomputes
+an opposite-side truncation boundary and applies it with its content update in one
+render. It still observes scroll eligibility, not a universal bypass: only the
+geometrically eligible direction is captured, ordinary changes remain deferred,
+and ActivityEntry is not part of that path. Other checks use the normal transform,
+which selects eligible work internally.
 
 ## Clean conversation service migration
 
@@ -557,7 +588,7 @@ move this display position. Explicit unread changes can replace it on reopening.
 Transform is a stateful method of the owning component, not an injected pure function.
 It reads registered change dicts and component variables directly. Existing Entries
 are ordinary bound data, not a current wrapper; pending changes are not aggregated
-into a generic next parameter object. Keep traversal-local anchor resolution,
+into a generic next parameter object. Keep the immutable captured top-edge baseline,
 consumed-record identities and height-change flags in the owning transaction.
 The complete traversal produces an Entry list; an empty list is simply empty, not
 an empty/positioned result union. Publish once after traversal, never render from
@@ -568,6 +599,20 @@ Update the middle item using previous/current/next, with nullable neighbours at
 both edges. Preserve one processed predecessor and one-item lookahead during the
 single forward traversal. Do not add a preprocessing expansion or a second list
 scan. This supersedes the earlier two-item-only updater description.
+
+The component traversal now retains whole albums. It recursively splits only at
+an internal capacity, unread, date or incompatible-member boundary; adjacent merges
+take a whole compatible row or the prefix that fits, leaving the suffix as lookahead.
+There is no per-message atom expansion/reassembly pass. Unchanged rows retain their
+objects, member arrays and render UUIDs when selection and presentation inputs match.
+Each split piece inherits its source side of the captured baseline; a merge spanning
+that split starts at the baseline without remapping an anchor identity. Structural
+change matching remains on the source cursor, so recursive pieces do not replay a
+captured replacement. Success-only captured-batch cleanup is unchanged.
+
+Focused method-extraction tests execute the component traversal and render/position
+transaction with synthetic geometry, including local split/merge propagation and
+identity retention. They do not mount Angular or verify browser layout.
 
 Each spinner has a fixed request direction. Its change carries the captured
 adjacent end/start boundary, UUID and complete result. Compare with current
@@ -652,3 +697,14 @@ contains legacy phase/visibility activation logic. Chatbox is still conversation
 specific, and composer still consumes that legacy binding contract. The new host
 interfaces are not implemented. These paths must be migrated, not treated as the
 completed architecture.
+
+### No initial anchor
+
+A captured anchor remains valid even when its Entry is removed. With no initial
+capture, newly rendered content starts at the viewport bottom edge (the first
+Entry top meets the viewport bottom), represented by legal scrollTop plus residual
+translation. Reload supplies its explicit destination to the relative player. First
+initialization instead positions its specified target centrally before presentation,
+applying the entire visual coordinate without first clearing overscroll. Ordinary
+no-anchor insertion has no navigation target: boundary recovery only legalizes its
+bottom-edge starting coordinate; it does not invent a target-message completion.

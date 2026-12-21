@@ -1,10 +1,8 @@
 import { DOCUMENT } from '@angular/common';
 import { DestroyRef, effect, inject, Injectable } from '@angular/core';
-import {
-  KeyboardInsetService,
-  uncompensatedKbdInset,
-} from './keyboard-inset.service';
+import { KeyboardInsetService } from './keyboard-inset.service';
 import { NativeComposerService } from './native-composer.service';
+import { PLATFORM } from './platform-bridge';
 
 /** Owns global Snackbar positioning independently of the feedback producer and current route. */
 @Injectable({ providedIn: 'root' })
@@ -14,20 +12,24 @@ export class SnackbarGeometryService {
   private readonly document = inject(DOCUMENT);
 
   constructor() {
-    // Browser overlays already follow the visible viewport; only Android's edge-to-edge WebView
-    // needs explicit IME compensation. Keep the browser's CSS composer/safe-area fallback intact.
-    if (!this.keyboard.available) return;
+    // The edge-to-edge WebView needs explicit keyboard compensation; browser overlays already follow the
+    // visible viewport and keep their CSS composer/safe-area fallback.
+    if (inject(PLATFORM).kind !== 'android') return;
     const style = this.document.documentElement.style;
     effect(() => {
       const active = this.composer.active();
-      // Native geometry includes either the system IME or its emoji replacement. Choose one source,
-      // never add global IME height to a composer-owned keyboard surface.
-      const keyboardHeight = active
-        ? this.composer.keyboardHeight()
-        : this.keyboard.inset();
-      const occupied =
-        (active ? this.composer.composerHeight() : 0) +
-        uncompensatedKbdInset(keyboardHeight, this.keyboard.viewportReduction());
+      const inset = this.keyboard.inset();
+      const composerHeight = this.composer.composerHeight();
+      // Until native layout is measured, retain the CSS presentation fallback rather than invent facts.
+      let occupied = inset;
+      if (active) {
+        if (composerHeight === null) {
+          style.removeProperty('--soms-snackbar-bottom-offset');
+          return;
+        }
+        // Native geometry includes either the system IME or its emoji replacement; never add both.
+        occupied = composerHeight + inset;
+      }
       style.setProperty(
         '--soms-snackbar-bottom-offset',
         `calc(${occupied}px + var(--soms-safe-bottom, 0px))`,

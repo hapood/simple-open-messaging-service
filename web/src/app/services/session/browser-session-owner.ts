@@ -17,6 +17,15 @@ import {
 import { classifyLogoutFailure, type LogoutOutcome } from './logout-outcome';
 import { SessionStore, parseSessionAccount, type ServerSessionIdentity, type SessionAccount } from './session-store';
 
+/** Transition-scoped work cancellation, owned by the session lifecycle
+ * outside this class. `current` returns the signal of the transition in
+ * flight; `abort` kills asynchronous preparation without starting a new
+ * transition. */
+export interface TransitionSignals {
+  current(): AbortSignal;
+  abort(): void;
+}
+
 /** Each operation has one owner. resetState must not close resources or invalidate again. */
 export interface BrowserSessionResources {
   close(): Promise<void>;
@@ -31,10 +40,10 @@ export interface BrowserSessionResources {
  * Browser session authority. Remote revocation is best effort and is never a
  * prerequisite for fresh authentication. The admitted UUID is published to the
  * renderer only after durable activation and resource restoration succeed.
+ * Transition work cancellation is delegated; this class owns no controller.
  */
 export class BrowserSessionOwner {
   private active: SessionCacheDescriptor | null = null;
-  private work = new AbortController();
   private transitions: Promise<unknown> = Promise.resolve();
   private interactiveLogout: Promise<LogoutCompletion> | null = null;
   private localCleanup: Promise<void> | null = null;
@@ -45,13 +54,14 @@ export class BrowserSessionOwner {
     private readonly resources: BrowserSessionResources,
     private readonly invalidate: () => void,
     private readonly publish: (session: SessionCacheDescriptor, account: SessionAccount) => void,
-    private readonly serverConfig?: unknown,
-    private readonly assertAppAdmission: () => void = () => {},
+    private readonly serverConfig: unknown,
+    private readonly assertAppAdmission: () => void,
+    private readonly ownedSignals: TransitionSignals,
   ) {}
 
   bindIdentity(identity: ServerSessionIdentity): Promise<void> {
     const id = this.active?.id;
-    const signal = this.work.signal;
+    const signal = this.ownedSignals.current();
     if (!id) return Promise.reject(new SessionSupersededError());
     return this.serializeTransition(async () => {
       this.check(signal);
@@ -72,12 +82,12 @@ export class BrowserSessionOwner {
    */
   authenticate<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const expected = this.active?.id ?? null;
-    const expectedWork = this.work.signal;
+    const expectedWork = this.ownedSignals.current();
     return this.serializeAuthentication(async () => {
       await this.localCleanup;
       if (
         (this.active?.id ?? null) !== expected ||
-        this.work.signal !== expectedWork
+        this.ownedSignals.current() !== expectedWork
       ) {
         throw new SessionSupersededError();
       }
@@ -91,7 +101,8 @@ export class BrowserSessionOwner {
         return result;
       } catch (error) {
         // A timed-out request may have started asynchronous local preparation.
-        if (this.work.signal === signal) this.work.abort();
+        if (this.ownedSignals.current() === signal)
+          this.ownedSignals.abort();
         throw error;
       }
     });
@@ -100,7 +111,8 @@ export class BrowserSessionOwner {
   /** Authentication callback invokes this only when the server confirmed login. */
   activate(signal: AbortSignal, account: SessionAccount): Promise<void> {
     this.check(signal);
-    if (signal !== this.work.signal) throw new SessionSupersededError();
+    if (signal !== this.ownedSignals.current())
+      throw new SessionSupersededError();
     return this.serializeTransition(async () => {
       this.check(signal);
       this.assertAppAdmission();
@@ -214,7 +226,14 @@ export class BrowserSessionOwner {
     }
     if (this.interactiveLogout) return this.interactiveLogout;
     const activeId = this.active?.id;
-    const signal = this.beginTransition();
+    const transition = this.beginTransition();
+    // Termination belongs to this owner, not the business work scope: root end
+    // has already aborted that scope. Retain its identity only to fence a
+    // replacement transition; never reopen business admission for cleanup.
+    const assertTerminationOwner = () => {
+      if (this.ownedSignals.current() !== transition)
+        throw new SessionSupersededError();
+    };
     let id = activeId;
     let cleaning = false;
     // Hold the authentication lane through the decision: new cookie-mutating
@@ -223,10 +242,10 @@ export class BrowserSessionOwner {
       completeLogout({
         stopWork: () =>
           this.serializeTransition(async () => {
-            this.check(signal);
+            assertTerminationOwner();
             try {
               const saved = await this.sessionStore.read();
-              this.check(signal);
+              assertTerminationOwner();
               cleaning = saved.lifecycleState === 'cleaning';
               if (!id) id = saved.session?.id;
               if (!cleaning && (!id || saved.lifecycleState !== 'active')) {
@@ -239,10 +258,9 @@ export class BrowserSessionOwner {
             }
           }),
         revoke: async () => {
+          assertTerminationOwner();
           if (cleaning) return { status: 'revoked' };
           const deadline = new AbortController();
-          const cancel = () => deadline.abort();
-          signal.addEventListener('abort', cancel, { once: true });
           let timer: ReturnType<typeof setTimeout>;
           const expired = new Promise<LogoutOutcome>((resolve) => {
             timer = setTimeout(() => {
@@ -255,11 +273,9 @@ export class BrowserSessionOwner {
               await operation(deadline.signal);
               return { status: 'revoked' };
             } catch (error) {
-              return signal.aborted
-                ? { status: 'superseded' }
-                : deadline.signal.aborted
-                  ? { status: 'timedOut' }
-                  : classifyLogoutFailure(error);
+              return deadline.signal.aborted
+                ? { status: 'timedOut' }
+                : classifyLogoutFailure(error);
             }
           })();
           try {
@@ -269,14 +285,13 @@ export class BrowserSessionOwner {
             return outcome;
           } finally {
             clearTimeout(timer!);
-            signal.removeEventListener('abort', cancel);
             deadline.abort();
           }
         },
         decide,
         finalize: () =>
           this.serializeTransition(async () => {
-            this.check(signal);
+            assertTerminationOwner();
             await this.sessionStore.beginCleaning(id ?? null);
             await finalizeLocal();
             await this.cleanup();
@@ -340,12 +355,10 @@ export class BrowserSessionOwner {
   }
 
   private beginTransition(): AbortSignal {
-    this.work.abort();
-    this.work = new AbortController();
     this.active = null;
     this.invalidate();
     this.resources.resetState();
-    return this.work.signal;
+    return this.ownedSignals.current();
   }
 
   private check(signal: AbortSignal): void {

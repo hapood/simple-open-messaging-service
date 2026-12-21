@@ -1,10 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountState } from '../../../../shared/account-state';
 import { syncThreadFeed } from './thread-feed-sync';
 import type { ThreadFeedSnapshot } from '../../../../shared/thread-attention';
-import { threadStructure } from './thread-feed.test-helper';
+import { threadFeedSnapshot } from './thread-feed.test-helper';
 const snapshot = (feedId: number): ThreadFeedSnapshot => ({
-  ...threadStructure(7, {
+  ...threadFeedSnapshot(7, {
     profileAccount: 'peer',
     publisherNamespaceId: 0,
     profileRev: 0,
@@ -74,6 +74,63 @@ function page(
 }
 
 describe('thread feed executor', () => {
+  const completed = vi.fn<(feedId: number) => void>();
+
+  beforeEach(() => completed.mockClear());
+  it('publishes completion only after each page commits its facts and cursor', async () => {
+    const db = storage();
+    const merge = db.mergeThreadStates.getMockImplementation()!;
+    let release!: () => void;
+    const pendingCommit = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    db.mergeThreadStates.mockImplementationOnce(async (states, cursor) => {
+      await pendingCommit;
+      return merge(states, cursor);
+    });
+    const observedCursors: Promise<number | null>[] = [];
+    const onCommitted = vi.fn((feedId: number) => {
+      observedCursors.push(
+        db.readAccountState().then((state) => state.threadFeedCursor),
+      );
+      expect(db.mergeThreadStates).toHaveBeenLastCalledWith(
+        [snapshot(feedId)],
+        feedId,
+      );
+    });
+    const request = vi
+      .fn<Parameters<typeof syncThreadFeed>[2]>()
+      .mockResolvedValueOnce(page(1, 2))
+      .mockImplementationOnce(async () => {
+        expect(onCommitted).toHaveBeenCalledExactlyOnceWith(1);
+        return page(2, 2);
+      });
+    const syncing = syncThreadFeed(db, 2, request, onCommitted);
+    await vi.waitFor(() => expect(db.mergeThreadStates).toHaveBeenCalledOnce());
+    expect((await db.readAccountState()).threadFeedCursor).toBe(0);
+    expect(onCommitted).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+    release();
+    expect(await syncing).toEqual({
+      cursor: 2,
+      states: [{ ...snapshot(2), localReadSeq: 0 }],
+    });
+    expect(onCommitted.mock.calls).toEqual([[1], [2]]);
+    expect(await Promise.all(observedCursors)).toEqual([1, 2]);
+  });
+
+  it('completes an empty wake exactly once without fetching or writing', async () => {
+    const db = storage();
+    const request = vi.fn<Parameters<typeof syncThreadFeed>[2]>();
+    expect(await syncThreadFeed(db, 0, request, completed)).toEqual({
+      cursor: 0,
+      states: [],
+    });
+    expect(completed).toHaveBeenCalledExactlyOnceWith(0);
+    expect(request).not.toHaveBeenCalled();
+    expect(db.mergeThreadStates).not.toHaveBeenCalled();
+  });
+
   it('holds the storage lock from the initial cursor read through the final page commit', async () => {
     const db = storage();
     let acquire!: () => void;
@@ -107,7 +164,7 @@ describe('thread feed executor', () => {
       },
     );
 
-    const syncing = syncThreadFeed(db, 2, request);
+    const syncing = syncThreadFeed(db, 2, request, completed);
     expect(lock).toHaveBeenCalledOnce();
     expect(db.readAccountState).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
@@ -125,18 +182,19 @@ describe('thread feed executor', () => {
       new Error('lock unavailable'),
     );
     const request = vi.fn();
-    await expect(syncThreadFeed(db, 1, request)).rejects.toThrow(
+    await expect(syncThreadFeed(db, 1, request, completed)).rejects.toThrow(
       'lock unavailable',
     );
     expect(db.readAccountState).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
     expect(db.mergeThreadStates).not.toHaveBeenCalled();
+    expect(completed).not.toHaveBeenCalled();
   });
 
   it('ignores a wake already consumed by an earlier synchronization', async () => {
     const db = storage();
     const initial = vi.fn().mockResolvedValue(page(5, 5));
-    await syncThreadFeed(db, 5, initial);
+    await syncThreadFeed(db, 5, initial, completed);
     expect(initial).toHaveBeenCalledWith({
       after: 0,
       through: 5,
@@ -145,10 +203,14 @@ describe('thread feed executor', () => {
     });
     const repeated = vi.fn();
     for (const target of [5, 4]) {
-      expect(await syncThreadFeed(db, target, repeated)).toEqual({
+      completed.mockClear();
+      db.mergeThreadStates.mockClear();
+      expect(await syncThreadFeed(db, target, repeated, completed)).toEqual({
         cursor: 5,
         states: [],
       });
+      expect(completed).toHaveBeenCalledExactlyOnceWith(5);
+      expect(db.mergeThreadStates).not.toHaveBeenCalled();
     }
     expect(repeated).not.toHaveBeenCalled();
   });
@@ -159,12 +221,12 @@ describe('thread feed executor', () => {
       .fn()
       .mockResolvedValueOnce(page(1, 2))
       .mockResolvedValueOnce(page(2, 2));
-    await syncThreadFeed(db, 2, request);
+    await syncThreadFeed(db, 2, request, completed);
     expect(request.mock.calls.map(([body]) => body.previewCount)).toEqual([
       1, 1,
     ]);
     const repeated = vi.fn();
-    expect(await syncThreadFeed(db, 2, repeated)).toEqual({
+    expect(await syncThreadFeed(db, 2, repeated, completed)).toEqual({
       cursor: 2,
       states: [],
     });
@@ -178,7 +240,7 @@ describe('thread feed executor', () => {
       .mockResolvedValueOnce(page(1, 2))
       .mockResolvedValueOnce(page(2, 2, 3))
       .mockResolvedValueOnce(page(3, 3));
-    const result = await syncThreadFeed(db, 2, request);
+    const result = await syncThreadFeed(db, 2, request, completed);
     expect(
       request.mock.calls.map(([body]) => [body.after, body.through]),
     ).toEqual([
@@ -199,14 +261,17 @@ describe('thread feed executor', () => {
       .fn()
       .mockResolvedValueOnce(page(1, 2))
       .mockRejectedValueOnce(new Error('offline'));
-    expect(await syncThreadFeed(db, 2, request)).toMatchObject({
+    expect(await syncThreadFeed(db, 2, request, completed)).toMatchObject({
       cursor: 1,
       error: 'offline',
       states: [{ threadFeedId: 1 }],
     });
     expect(request).toHaveBeenCalledTimes(2);
+    expect(completed).toHaveBeenCalledExactlyOnceWith(1);
     const resumed = vi.fn().mockResolvedValue(page(2, 2));
-    expect(await syncThreadFeed(db, 2, resumed)).toMatchObject({ cursor: 2 });
+    expect(await syncThreadFeed(db, 2, resumed, completed)).toMatchObject({
+      cursor: 2,
+    });
     expect(resumed).toHaveBeenCalledWith({
       after: 1,
       through: 2,
@@ -219,19 +284,25 @@ describe('thread feed executor', () => {
     const db = storage();
     db.mergeThreadStates.mockRejectedValueOnce(new Error('transaction failed'));
     expect(
-      await syncThreadFeed(db, 1, vi.fn().mockResolvedValue(page(1, 1))),
+      await syncThreadFeed(
+        db,
+        1,
+        vi.fn().mockResolvedValue(page(1, 1)),
+        completed,
+      ),
     ).toEqual({ cursor: 0, states: [], error: 'transaction failed' });
     expect((await db.readAccountState()).threadFeedCursor).toBe(0);
+    expect(completed).not.toHaveBeenCalled();
   });
 
   it('advances compacted empty pages and skips requests when already caught up', async () => {
     const db = storage();
     const request = vi.fn().mockResolvedValue(page(5, 5, 5, []));
-    expect(await syncThreadFeed(db, 5, request)).toEqual({
+    expect(await syncThreadFeed(db, 5, request, completed)).toEqual({
       cursor: 5,
       states: [],
     });
-    await syncThreadFeed(db, 5, request);
+    await syncThreadFeed(db, 5, request, completed);
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -240,11 +311,12 @@ describe('thread feed executor', () => {
     const request = vi
       .fn()
       .mockResolvedValue(page(2, 2, 2, [snapshot(2), snapshot(1)]));
-    expect(await syncThreadFeed(db, 2, request)).toMatchObject({
+    expect(await syncThreadFeed(db, 2, request, completed)).toMatchObject({
       cursor: 0,
       error: 'unordered thread feed page',
     });
     expect(db.mergeThreadStates).not.toHaveBeenCalled();
+    expect(completed).not.toHaveBeenCalled();
   });
 
   it('validates wire head author invariants before committing a page', async () => {
@@ -256,12 +328,14 @@ describe('thread feed executor', () => {
         db,
         1,
         vi.fn().mockResolvedValue(page(1, 1, 1, [missing])),
+        completed,
       ),
     ).toMatchObject({
       cursor: 0,
       error: 'Nonzero message head requires an author',
     });
     expect(db.mergeThreadStates).not.toHaveBeenCalled();
+    expect(completed).not.toHaveBeenCalled();
 
     const extraOnZero: ThreadFeedSnapshot = {
       ...snapshot(1),
@@ -273,11 +347,13 @@ describe('thread feed executor', () => {
         db,
         1,
         vi.fn().mockResolvedValue(page(1, 1, 1, [extraOnZero])),
+        completed,
       ),
     ).toMatchObject({
       cursor: 0,
       error: 'Zero message head must omit author',
     });
     expect(db.mergeThreadStates).not.toHaveBeenCalled();
+    expect(completed).not.toHaveBeenCalled();
   });
 });

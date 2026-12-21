@@ -4,7 +4,7 @@ import { SendingTaskPresentation } from './sending-task-presentation.service';
 import { ThreadSendOutbox } from './thread-send-outbox.service';
 import { ThreadRepository } from './thread-store.service';
 import { WebsocketService, type ConnectionState } from './websocket.service';
-import { WebdbService } from './webdb.service';
+import { ClientStorage } from './client-storage';
 import type { MessagePublicationReceipt } from '../../../../shared/message-publication';
 
 describe('SendingTaskPresentation execution counts', () => {
@@ -16,7 +16,7 @@ describe('SendingTaskPresentation execution counts', () => {
         { provide: WebsocketService, useValue: { state } },
         { provide: ThreadRepository, useValue: { items: signal([]) } },
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useValue: {
             enqueuePendingSend: vi.fn().mockResolvedValue(undefined),
             pendingSend: vi.fn(

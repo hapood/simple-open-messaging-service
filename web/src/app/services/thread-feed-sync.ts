@@ -114,6 +114,8 @@ async function syncThreadFeedUnlocked(
       onCommitted(cursor);
       target = Math.max(target, page.threadFeedEndId);
     }
+    // An already-consumed HELLO still completes the host's synchronization round.
+    if (cursor === initial) onCommitted(cursor);
     return { states: [...states.values()], cursor };
   } catch (error) {
     return {

@@ -487,7 +487,6 @@ class NativeComposerController(
     private var imeBottomPx = 0
     /** Authoritative endpoint from onApplyWindowInsets. Animation progress updates imeBottomPx instead,
      *  so Web layout can consume this final value before the native overlay starts moving. */
-    private var committedImeBottomPx = 0
     private var safeBottomPx = 0
     private var replacementHeightPx = 0
     private var lastSystemKeyboardHeightPx = 0
@@ -497,7 +496,6 @@ class NativeComposerController(
     private var hasBounds = false
     private var externalPickerSurface: KeyboardSurface? = null
     private var lastEmittedComposerHeightCss: Int? = null
-    private var lastEmittedKeyboardHeightCss: Int? = null
     private var imeAnimationRunning = false
     private val actionIds = AtomicLong(System.currentTimeMillis() * 1000)
     private var pendingSend: Long? = null
@@ -747,19 +745,22 @@ class NativeComposerController(
         }
     }
 
+    private var panelGeneration = 0L
+    internal fun panelObservationGeneration(): Long = panelGeneration
+
     fun show(json: String) {
         val context = runCatching { JSONObject(json) }.getOrNull() ?: return
         if (context.optInt("version") != 1) return
         cancelMentions()
         mentionUserId = context.optLong("userId")
         mentionAllLabel = context.optString("mentionAllLabel")
+        panelGeneration += 1
         contextId = context.optLong("contextId")
         threadId = context.optString("threadId").toLongOrNull() ?: 0L
         sequence = 0
         // A new JS context must receive its own first geometry even if it happens to match the previous
         // chat's cached height.
         lastEmittedComposerHeightCss = null
-        lastEmittedKeyboardHeightCss = null
         pendingSend = null
         closeAttachmentDrawer(immediate = true)
         mentionsEnabled = context.optBoolean("mentionsEnabled", false)
@@ -991,7 +992,6 @@ class NativeComposerController(
     }
 
     fun updateInsets(imeBottomDevicePx: Int, safeBottomDevicePx: Int) {
-        committedImeBottomPx = imeBottomDevicePx.coerceAtLeast(0)
         // On Android R+ onApplyWindowInsets is dispatched with the destination inset after onPrepare but
         // before onProgress restarts at the source. Retain that state, but let onProgress own the visual
         // position; applying it here produces destination -> source -> animated destination.
@@ -1006,9 +1006,6 @@ class NativeComposerController(
     /** R+ animation frames move only the native surface. Legacy observations have no reliable
      *  destination prediction, so publish their measured geometry immediately, with emission deduplication. */
     fun updateImeAnimationProgress(imeBottomDevicePx: Int, safeBottomDevicePx: Int) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            committedImeBottomPx = imeBottomDevicePx.coerceAtLeast(0)
-        }
         updateInsetsState(
             imeBottomDevicePx,
             safeBottomDevicePx,
@@ -1145,7 +1142,8 @@ class NativeComposerController(
         updateKeyboardButtonState()
         updateBottom()
         root.post(::emitGeometry)
-        root.post { requestNativeIme(false) }
+        val generation = ++panelGeneration
+        root.post { if (generation == panelGeneration && visible) requestNativeIme(false) }
     }
 
     private fun switchToSystemKeyboard() {
@@ -1155,11 +1153,15 @@ class NativeComposerController(
             requestNativeIme(true)
             return
         }
+        panelGeneration += 1
         keyboardSurface = KeyboardSurface.TO_SYSTEM
+        activity.publishInputPanel(this)
         updateKeyboardButtonState()
         input.requestFocus()
         requestNativeIme(true)
+        val generation = panelGeneration
         input.postDelayed({
+            if (generation != panelGeneration || !visible) return@postDelayed
             if (NativeComposerGeometry.shouldCompleteHandoffFallback(
                     isToSystem = keyboardSurface == KeyboardSurface.TO_SYSTEM,
                     imeAnimationRunning = imeAnimationRunning,
@@ -1173,6 +1175,7 @@ class NativeComposerController(
     }
 
     private fun dismissKeyboard() {
+        panelGeneration += 1
         keyboardSurface = KeyboardSurface.CLOSED
         emojiGrid.visibility = View.GONE
         keyboard.setImageResource(R.drawable.ic_composer_emoji)
@@ -1513,8 +1516,29 @@ class NativeComposerController(
         }
     }
 
+    /** Read the completed replacement layout, never the requested height of a pending layout. */
+    internal fun replacementPanelHeightCss(): Int? {
+        if (!visible || (keyboardSurface != KeyboardSurface.EMOJI &&
+                keyboardSurface != KeyboardSurface.TO_SYSTEM)) return null
+        val webView = SomsBridge.webView ?: return null
+        val gridLocation = IntArray(2)
+        val webLocation = IntArray(2)
+        emojiGrid.getLocationOnScreen(gridLocation)
+        webView.getLocationOnScreen(webLocation)
+        val top = gridLocation[1] - (emojiGrid.layoutParams as LinearLayout.LayoutParams).topMargin
+        val bottom = gridLocation[1] + emojiGrid.height
+        val overlap = (minOf(bottom, webLocation[1] + webView.height) -
+            maxOf(top, webLocation[1])).coerceAtLeast(0)
+        // This measured panel rectangle excludes the separately reserved safe area already.
+        return NativeComposerGeometry.toCssPx(overlap, density)
+    }
+
+    internal fun handingPanelToSystem(): Boolean =
+        visible && keyboardSurface == KeyboardSurface.TO_SYSTEM
+
     private fun emitGeometry() {
-        // One geometry contract for every native keyboard surface: total bottom occupation in CSS px.
+        activity.publishInputPanel(this)
+        // Composer-only completed layout measurement; panel occupation uses the activity observation stream.
         // Derive every surface from the same composer base instead of root.height: root can still carry
         // the previous surface's measured height on the first handoff frame, and row.height alone omits
         // root's bottom padding. Both used to make emoji and system differ despite sharing a bottom edge.
@@ -1522,47 +1546,15 @@ class NativeComposerController(
         // Before the first layout row.height is zero. Waiting for the layout callback avoids publishing a
         // padding-only intermediate value; the explicit formulas below need no later transition frames.
         if (visible && row.height == 0) return
-        val keyboardHeightPx =
-            when (keyboardSurface) {
-                KeyboardSurface.EMOJI,
-                KeyboardSurface.TO_SYSTEM ->
-                    replacementHeightPx +
-                        (emojiGrid.layoutParams as LinearLayout.LayoutParams).topMargin
-                // Tail-cap layout consumes the committed destination before animation. applyBounds()
-                // separately uses imeBottomPx so the native overlay follows onProgress frame-by-frame.
-                KeyboardSurface.SYSTEM ->
-                    (committedImeBottomPx - safeBottomPx).coerceAtLeast(0)
-                KeyboardSurface.CLOSED -> 0
-            }
         val visibleComposerHeightPx =
             if (visible) composerBasePx.coerceAtLeast(0) else 0
-        val visibleKeyboardHeightPx =
-            if (visible) keyboardHeightPx.coerceAtLeast(0) else 0
         val composerHeightCss =
             NativeComposerGeometry.toCssPx(visibleComposerHeightPx, density)
-        val keyboardHeightCss =
-            NativeComposerGeometry.toCssPx(visibleKeyboardHeightPx, density)
-        val occupiedDevicePx = NativeComposerGeometry.occupiedDevicePx(
-            visible = visible,
-            composerBasePx = composerBasePx,
-            keyboardHeightPx = keyboardHeightPx,
-        )
-        val occupiedHeightCss = NativeComposerGeometry.toCssPx(occupiedDevicePx, density)
-        // Composer height follows completed Android layout. Keyboard height uses the system destination
-        // on R+ and the latest measured height on legacy devices.
-        // during an emoji/system handoff.
-        if (
-            !NativeComposerGeometry.shouldEmit(lastEmittedComposerHeightCss, composerHeightCss) &&
-            !NativeComposerGeometry.shouldEmit(lastEmittedKeyboardHeightCss, keyboardHeightCss)
-        ) return
+        if (!NativeComposerGeometry.shouldEmit(lastEmittedComposerHeightCss, composerHeightCss)) return
         lastEmittedComposerHeightCss = composerHeightCss
-        lastEmittedKeyboardHeightCss = keyboardHeightCss
         emit(JSONObject().apply {
             put("kind", "geometry")
             put("composerHeightPx", composerHeightCss)
-            put("keyboardHeightPx", keyboardHeightCss)
-            // Backward compatibility for an older cached Web bundle. New clients consume the split fields.
-            put("occupiedHeightPx", occupiedHeightCss)
         })
     }
 

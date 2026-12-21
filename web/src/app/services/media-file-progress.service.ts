@@ -1,3 +1,4 @@
+import { injectPlatform } from './platform-bridge';
 import { Injectable } from '@angular/core';
 import { Observable, shareReplay } from 'rxjs';
 import type { SseFrame } from '../../../../shared/sse-client';
@@ -21,6 +22,7 @@ export type MediaFileProgress = {
  */
 @Injectable({ providedIn: 'root' })
 export class MediaFileProgressService {
+  private readonly platform = injectPlatform();
   private readonly activeStreams = new Map<
     string,
     Observable<MediaFileProgress>
@@ -68,7 +70,7 @@ export class MediaFileProgressService {
           subscriber.error(new Error('Media progress ended before completion'));
       };
       const aborter = new AbortController();
-      void consumeAppSse(path, { signal: aborter.signal, onFrame }).then(
+      void consumeAppSse(this.platform.httpStream, path, { signal: aborter.signal, onFrame }).then(
         ended,
         (error) => {
           if (!aborter.signal.aborted) subscriber.error(error);

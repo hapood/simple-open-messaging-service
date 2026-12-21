@@ -6,7 +6,7 @@ import {
 import { provideHttpClient } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
-import { AppStateStorage } from './preference-storage';
+import { BrowserAppStateStorage } from './browser-app-state-storage';
 import { ToastService } from './toast.service';
 import { SessionStore } from './session/session-store';
 import { SessionLifecycleService } from './session-lifecycle.service';
@@ -19,7 +19,7 @@ import { WebPushService } from './web-push.service';
 
 describe('WebPushService device ID', () => {
   let service: WebPushService;
-  let preferences: AppStateStorage;
+  let preferences: BrowserAppStateStorage;
 
   function createRuntime(sessionId?: LoginSessionId): void {
     TestBed.configureTestingModule({
@@ -36,7 +36,7 @@ describe('WebPushService device ID', () => {
   }
 
   beforeEach(async () => {
-    preferences = new AppStateStorage();
+    preferences = new BrowserAppStateStorage();
     await preferences.remove('pushDeviceId');
     createRuntime();
   });
@@ -79,10 +79,11 @@ describe('WebPushService device ID', () => {
       .spyOn(SessionStore.prototype, 'read')
       .mockImplementationOnce(async () => {
         lifecycle.invalidateSession();
+        TestBed.resetTestingModule();
+        // Renderer teardown is terminal; session invalidation alone is replaceable.
         expect(() => lifecycle.bindSession(successor.id)).toThrow(
           SessionSupersededError,
         );
-        TestBed.resetTestingModule();
         createRuntime(successor.id);
         return {
           lifecycleState: 'active',

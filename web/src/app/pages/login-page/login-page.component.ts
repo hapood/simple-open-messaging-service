@@ -23,7 +23,7 @@ import {
   RoutePage,
 } from '../../services/app-navigation.service';
 import { ConfigService } from '../../services/config.service';
-import { apiOrigin, apiOriginSecondary, isTauri } from '../../services/runtime';
+import { PLATFORM } from '../../services/platform-bridge';
 import { ServerConfigDialogService } from '../../services/server-config-dialog.service';
 
 @Component({
@@ -46,9 +46,10 @@ import { ServerConfigDialogService } from '../../services/server-config-dialog.s
   styleUrl: './login-page.component.scss',
 })
 export class LoginPageComponent {
+  private readonly platform = inject(PLATFORM);
   // Exposed for the template so the server banner + "Configure server" entry render only inside the
   // Tauri shell (browser build is same-origin; nothing to report or reconfigure there).
-  protected readonly isTauri = isTauri;
+  protected readonly isTauri = () => this.platform.kind !== 'browser';
   protected readonly AppIcon = AppIconType;
   private readonly config = inject(ConfigService);
   private readonly serverConfigDialog = inject(ServerConfigDialogService);
@@ -76,8 +77,8 @@ export class LoginPageComponent {
    *  the user see which two addresses were attempted before deciding whether to retry or reconfigure. */
   readonly configuredOrigins = computed(() =>
     [
-      { origin: apiOrigin(), labelKey: 'settings.serverPrimary' },
-      { origin: apiOriginSecondary(), labelKey: 'settings.serverLan' },
+      { origin: this.platform.origin.apiOrigin(), labelKey: 'settings.serverPrimary' },
+      { origin: this.platform.origin.apiOriginSecondary(), labelKey: 'settings.serverLan' },
     ]
       .filter(
         (entry): entry is { origin: string; labelKey: string } =>

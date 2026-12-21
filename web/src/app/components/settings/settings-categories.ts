@@ -2,7 +2,7 @@ import { type Type } from '@angular/core';
 import { TranslocoService } from '@jsverse/transloco';
 import { BackgroundSyncService } from '../../services/background-sync.service';
 import { LanguageService } from '../../services/language.service';
-import { isAndroid, isTauri } from '../../services/runtime';
+import type { PlatformBridge } from '../../services/platform-bridge';
 import { ThemeService } from '../../services/theme.service';
 import { WebPushService } from '../../services/web-push.service';
 import { WebsocketService } from '../../services/websocket.service';
@@ -54,6 +54,7 @@ export interface SettingsCategory {
 
 /** Services the category summaries/visibility read. Passed in by each host component. */
 export interface SettingsCategoryDeps {
+  readonly platform: PlatformBridge;
   readonly theme: ThemeService;
   readonly language: LanguageService;
   readonly bgSync: BackgroundSyncService;
@@ -93,7 +94,7 @@ export function buildSettingsCategories(
   };
   const notifSummary = (): string => {
     void d.language.lang();
-    if (isTauri()) return d.transloco.translate('settings.nativeNotifSummary');
+    if (d.platform.kind !== 'browser') return d.transloco.translate('settings.nativeNotifSummary');
     const p = d.webPush.permission();
     if (p === 'granted') return d.transloco.translate('settings.notifOn');
     if (p === 'unsupported')
@@ -161,7 +162,7 @@ export function buildSettingsCategories(
       titleKey: 'settings.push',
       summary: pushSummary,
       component: SettingsPushComponent,
-      visible: () => isTauri() && isAndroid(),
+      visible: () => d.platform.kind === 'android',
       order: 3,
     },
     {
@@ -171,10 +172,10 @@ export function buildSettingsCategories(
       icon: AppIconType.NOTIFICATIONS,
       titleKey: 'settings.notifications',
       summary: notifSummary,
-      component: isTauri()
+      component: d.platform.kind !== 'browser'
         ? SettingsDesktopNotificationsComponent
         : SettingsNotificationsComponent,
-      visible: () => !(isTauri() && isAndroid()),
+      visible: () => !(d.platform.kind === 'android'),
       order: 3,
     },
     {

@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 #[serde(tag = "state", rename_all = "camelCase")]
 pub(crate) enum HistoryIntervalEvent {
     Page { page: HistoryIntervalPage },
+    Interval { thread_id: i64, left: i64, right: i64 },
     Failed { reason: String },
 }
 
@@ -142,6 +143,24 @@ impl NativeHistoryIntent {
         }))
     }
 
+    /// Pure observation: no page query or cache mutation. The existing login-owned
+    /// stream owns endpoint selection, retry and cancellation just as for refresh.
+    pub(crate) async fn observe_interval(
+        self,
+        left: i64,
+        right: i64,
+        events: tauri::ipc::Channel<HistoryIntervalEvent>,
+    ) -> Result<(), String> {
+        if left < 0 || left >= right || right >= 9_007_199_254_740_991 {
+            return Err("invalid history interval".into());
+        }
+        stream_intervals(
+            self.work.clone(), self.request.clone(), self.thread_id,
+            MessageInterval { left, right }, Arc::new(DirtyInterval::default()),
+            Some(events),
+        ).await
+    }
+
     pub(crate) async fn watch_interval(
         mut self,
         left: i64,
@@ -160,6 +179,7 @@ impl NativeHistoryIntent {
             self.thread_id,
             bounds,
             dirty.clone(),
+            None,
         );
         let pages = async {
             loop {
@@ -199,6 +219,7 @@ async fn stream_intervals(
     thread_id: i64,
     bounds: MessageInterval,
     dirty: Arc<DirtyInterval>,
+    observer: Option<tauri::ipc::Channel<HistoryIntervalEvent>>,
 ) -> Result<(), String> {
     let path = format!(
         "/api/v1/message/history-interval?threadId={thread_id}&left={}&right={}",
@@ -243,7 +264,13 @@ async fn stream_intervals(
                         }
                         if frame.event == "MESSAGE_HISTORY_INTERVAL" {
                             if let Some(interval) = notification(&frame.data, thread_id, bounds) {
-                                dirty.mark(interval);
+                                if let Some(observer) = &observer {
+                                    observer.send(HistoryIntervalEvent::Interval {
+                                        thread_id, left: interval.left, right: interval.right,
+                                    }).map_err(|error| error.to_string())?;
+                                } else {
+                                    dirty.mark(interval);
+                                }
                             }
                         }
                     }
@@ -252,6 +279,16 @@ async fn stream_intervals(
             Ok::<Option<bool>, String>(Some(true))
         }
         .await;
+        // Pure observation shares the component contract: terminal transport errors
+        // are surfaced for explicit retry, rather than silently retrying only native.
+        if observer.is_some() {
+            return match attempt {
+                Err(reason) => Err(reason),
+                Ok(None) => Err("history interval authorization ended".into()),
+                Ok(Some(false)) => Err("history interval subscription evicted".into()),
+                Ok(Some(true)) => Err("history interval connection ended".into()),
+            };
+        }
         if matches!(attempt, Ok(None)) {
             return Err("history interval authorization ended".into());
         }

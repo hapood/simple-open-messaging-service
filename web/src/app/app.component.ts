@@ -41,6 +41,7 @@ import { NativeRecordingAdmissionService } from './services/native-recording-adm
 import { NativeShareService } from './services/native-share.service';
 import { NavStateMachineService } from './services/nav-state.service';
 import { NotificationPermissionService } from './services/notification-permission.service';
+import { injectPlatform } from './services/platform-bridge';
 import { PushService } from './services/push.service';
 import { SessionStartupService } from './services/session-startup.service';
 import { SnackbarGeometryService } from './services/snackbar-geometry.service';
@@ -63,6 +64,7 @@ import { WebPushService } from './services/web-push.service';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AppComponent {
+  private readonly platform = injectPlatform();
   protected readonly startup = inject(SessionStartupService);
   private readonly dialog = inject(MatDialog);
   private databaseDialogOpen = false;
@@ -302,7 +304,7 @@ export class AppComponent {
       this.startup.setStage('interface');
     }
     await waitForLaunchPaint(() => this.applicationRef.whenStable());
-    await notifyNativeLaunchReady();
+    await notifyNativeLaunchReady(this.platform.launch);
     if (!loggedIn) {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 420));
     }

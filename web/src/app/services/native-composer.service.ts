@@ -1,8 +1,7 @@
 import { inject, Injectable, signal } from '@angular/core';
-import { isAndroidNative } from './runtime';
+import { Subject } from 'rxjs';
+import { PLATFORM } from './platform-bridge';
 import { KeyboardInsetService } from './keyboard-inset.service';
-
-const DEFAULT_COMPOSER_HEIGHT_PX = 64;
 
 export interface NativeComposerContext {
   version: 1;
@@ -49,10 +48,7 @@ export type NativeComposerEvent =
       contextId: number;
       sequence: number;
       kind: 'geometry';
-      composerHeightPx?: number;
-      keyboardHeightPx?: number;
-      /** Compatibility field for Web bundles predating the split geometry contract. */
-      occupiedHeightPx?: number;
+      composerHeightPx: number;
     }
   | {
       version: 1;
@@ -137,12 +133,14 @@ interface NativeComposerLinkMarker {
 
 @Injectable({ providedIn: 'root' })
 export class NativeComposerService {
-  readonly supported = isAndroidNative() && !!window.SomsShell?.showComposer;
+  private readonly platform = inject(PLATFORM);
+  readonly supported = this.platform.kind === 'android';
   /** Native composer height after its latest completed layout; excludes keyboard and safe-area insets. */
-  readonly composerHeight = signal(DEFAULT_COMPOSER_HEIGHT_PX);
-  /** Native keyboard surface height (system IME or emoji replacement); excludes the safe-area inset. */
-  readonly keyboardHeight = signal(0);
-  readonly event = signal<NativeComposerEvent | null>(null);
+  readonly composerHeight = signal<number | null>(null);
+  private readonly eventSubject = new Subject<NativeComposerEvent>();
+  /** Synchronous delivery preserves every accepted event, including same-turn draft/send bursts. */
+  readonly events$ = this.eventSubject.asObservable();
+  private lastSequence = 0;
 
   private readonly activeState = signal(false);
   /** Whether the native composer currently owns a visible chat surface. Cached geometry may outlive it. */
@@ -158,52 +156,44 @@ export class NativeComposerService {
       if (
         raw?.version !== 1 ||
         raw.contextId !== this.activeContextId ||
-        !Number.isFinite(raw.sequence)
+        this.activeContextId === null ||
+        !Number.isSafeInteger(raw.sequence) ||
+        raw.sequence <= this.lastSequence
       ) {
         return;
       }
       if (raw.kind === 'geometry') {
-        const hasSplitGeometry =
-          Number.isFinite(raw.composerHeightPx) &&
-          Number.isFinite(raw.keyboardHeightPx);
-        const composerHeight = hasSplitGeometry
-          ? Math.max(0, Math.trunc(raw.composerHeightPx!))
-          : 0;
-        const keyboardHeight = hasSplitGeometry
-          ? Math.max(0, Math.trunc(raw.keyboardHeightPx!))
-          : Math.max(0, Math.trunc(raw.occupiedHeightPx ?? 0));
+        if (
+          !Number.isFinite(raw.composerHeightPx) ||
+          raw.composerHeightPx < 0
+        ) return;
+        const composerHeight = Math.trunc(raw.composerHeightPx);
         this.composerHeight.set(composerHeight);
-        this.keyboardHeight.set(keyboardHeight);
         document.documentElement.style.setProperty(
           '--soms-composer-height',
           `${composerHeight}px`,
-        );
-        document.documentElement.style.setProperty(
-          '--soms-keyboard-height',
-          `${keyboardHeight}px`,
-        );
-        document.documentElement.style.setProperty(
-          '--soms-content-bottom-reserve',
-          'var(--soms-bottom-occupation)',
         );
         // The split geometry still owns the complete native bottom occupation. Suppress the separate
         // Angular IME transform while the native composer owns the chat so it cannot double-compensate.
         this.keyboardInset.setLayoutOverride(this.keyboardLayoutOwner, 0);
       }
-      this.event.set(raw);
+      this.lastSequence = raw.sequence;
+      this.eventSubject.next(raw);
     };
   }
 
   show(context: NativeComposerContext): void {
     if (!this.supported) return;
+    // showComposer starts a new native sequence, including re-showing a retained context.
+    this.lastSequence = 0;
     this.activeContextId = context.contextId;
     this.activeState.set(true);
-    window.SomsShell!.showComposer!(JSON.stringify(context));
+    this.platform.shell.showComposer(JSON.stringify(context));
   }
 
   setBounds(contextId: number, rect: DOMRectReadOnly): void {
     if (!this.supported || this.activeContextId !== contextId) return;
-    window.SomsShell!.setComposerBounds?.(
+    this.platform.shell.setComposerBounds(
       JSON.stringify({
         version: 1,
         contextId,
@@ -217,14 +207,14 @@ export class NativeComposerService {
 
   update(contextId: number, patch: Record<string, unknown>): void {
     if (!this.supported || this.activeContextId !== contextId) return;
-    window.SomsShell!.updateComposer?.(
+    this.platform.shell.updateComposer(
       JSON.stringify({ version: 1, contextId, ...patch }),
     );
   }
 
   acknowledge(actionId: number, accepted: boolean): void {
     if (!this.supported) return;
-    window.SomsShell!.acknowledgeComposerAction?.(actionId, accepted);
+    this.platform.shell.acknowledgeComposerAction(actionId, accepted);
   }
 
   hide(contextId: number): void {
@@ -240,16 +230,13 @@ export class NativeComposerService {
     // synchronously on some WebViews. Reject that event so temporary hides keep the last real measurement.
     this.activeContextId = null;
     this.activeState.set(false);
-    window.SomsShell!.hideComposer?.(contextId);
+    this.platform.shell.hideComposer(contextId);
     this.keyboardInset.setLayoutOverride(this.keyboardLayoutOwner, null);
-    this.event.set(null);
   }
 
   /** A retained non-friend thread has no composer to restore, so unlike temporary hides its geometry is zero. */
   resetGeometry(): void {
     this.composerHeight.set(0);
-    this.keyboardHeight.set(0);
     document.documentElement.style.setProperty('--soms-composer-height', '0px');
-    document.documentElement.style.setProperty('--soms-keyboard-height', '0px');
   }
 }

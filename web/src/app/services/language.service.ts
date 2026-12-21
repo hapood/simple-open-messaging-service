@@ -1,3 +1,4 @@
+import { injectPlatform } from './platform-bridge';
 import { computed, effect, inject, Injectable, signal } from '@angular/core';
 import { TranslocoService } from '@jsverse/transloco';
 import dayjs from 'dayjs';
@@ -6,7 +7,6 @@ import 'dayjs/locale/en';
 import 'dayjs/locale/zh-cn';
 import { translations } from '../i18n/transloco.loader';
 import { PreferenceStore } from './preference-store.service';
-import { isTauri } from './runtime';
 
 /** Languages the app ships with. Add an entry here + a dictionary to extend. */
 export type AppLang = 'en' | 'zh-CN';
@@ -44,6 +44,7 @@ const DAYJS_LOCALE: Record<AppLang, string> = {
  */
 @Injectable({ providedIn: 'root' })
 export class LanguageService {
+  private readonly platform = injectPlatform();
   /** Languages offered, in cycle order. */
   readonly availableLangs: readonly AppLang[] = ['en', 'zh-CN'];
 
@@ -104,7 +105,7 @@ export class LanguageService {
     if (revision !== this.writeRevision) return;
     if (stored === 'en' || stored === 'zh-CN') {
       this.lang.set(stored);
-    } else if (isTauri()) {
+    } else if ((this.platform.kind !== 'browser')) {
       // Persist the resolved initial choice so background Rust uses the UI language
       // even when no language has been selected manually and no WebView is alive.
       await this.preferences.set(LANG_KEY, this.lang()).catch(() => {});

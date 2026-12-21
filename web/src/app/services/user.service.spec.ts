@@ -16,17 +16,13 @@ import { DatabaseRestorationError } from './session/database-restoration-error';
 import { SessionSupersededError } from './session/session-identity';
 import { UserService } from './user.service';
 import { REQUEST_SCOPE, RequestScope } from '../request-context';
-import {
-  LocalCacheCorruptionError,
-  LocalCacheVersionMismatchError,
-  WebdbService,
-} from './webdb.service';
+import { LocalCacheCorruptionError, LocalCacheVersionMismatchError } from './client-storage.types';
+import { ClientStorage } from './client-storage';
 import {
   ProfileRepository,
   type ResolvedProfile,
 } from './profile-store.service';
 import { User } from './model';
-import { AppStateStorage } from './preference-storage';
 import { ThreadSendOutbox } from './thread-send-outbox.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { SessionStateService } from './session-state.service';
@@ -192,11 +188,11 @@ describe('UserService profile refresh', () => {
           provide: ThreadSendOutbox,
           useValue: { restore: vi.fn().mockResolvedValue(undefined) },
         },
-        // The constructor effect touches WebdbService (open/close on id change) + ensureProfile writes the
-        // self-profile through to BOTH ProfileRepository and WebdbService.putMeta('selfProfile') — all side
+        // The constructor effect touches ClientStorage (open/close on id change) + ensureProfile writes the
+        // self-profile through to BOTH ProfileRepository and ClientStorage.putMeta('selfProfile') — all side
         // effects irrelevant to the refresh contract, so stub them. sessionProfile is the real signal under test.
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useValue: {
             openForUser: vi
               .fn()
@@ -285,7 +281,7 @@ describe('UserService profile refresh', () => {
     const expected = { ...account, name: 'qifaai2', bio: '' };
     expect(await result).toEqual(expected);
     expect(svc.sessionProfile()).toEqual(expected);
-    expect(TestBed.inject(WebdbService).writeSelfProfile).toHaveBeenCalledWith(
+    expect(TestBed.inject(ClientStorage).writeSelfProfile).toHaveBeenCalledWith(
       account,
     );
     expect(TestBed.inject(ProfileRepository).resolve).not.toHaveBeenCalled();
@@ -446,7 +442,7 @@ describe('UserService profile refresh', () => {
         rev: 2,
       },
     });
-    expect(TestBed.inject(WebdbService).writeSelfProfile).toHaveBeenCalledWith({
+    expect(TestBed.inject(ClientStorage).writeSelfProfile).toHaveBeenCalledWith({
       id: 1,
       account: 'alice',
       namespaceId: 0,
@@ -525,7 +521,7 @@ describe('UserService profile refresh', () => {
       requestReadId: '0',
     });
     svc.sessionId.set(11);
-    const webdbStub = TestBed.inject(WebdbService) as unknown as {
+    const webdbStub = TestBed.inject(ClientStorage) as unknown as {
       advanceIntentRequestRead: ReturnType<typeof vi.fn>;
     };
     let persist!: (state: unknown) => void;
@@ -559,7 +555,7 @@ describe('UserService profile refresh', () => {
       requestEndId: '20',
       requestReadId: '0',
     });
-    const webdbStub = TestBed.inject(WebdbService) as unknown as {
+    const webdbStub = TestBed.inject(ClientStorage) as unknown as {
       advanceIntentRequestRead: ReturnType<typeof vi.fn>;
     };
     webdbStub.advanceIntentRequestRead.mockResolvedValueOnce({
@@ -628,7 +624,7 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
           useValue: { restore: vi.fn().mockResolvedValue(undefined) },
         },
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useValue: {
             openForUser: vi
               .fn()
@@ -699,7 +695,7 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
     });
     svc = TestBed.inject(UserService);
     httpMock = TestBed.inject(HttpTestingController);
-    webdb = TestBed.inject(WebdbService) as unknown as typeof webdb;
+    webdb = TestBed.inject(ClientStorage) as unknown as typeof webdb;
     webdb.recreateSessionCache = vi.fn().mockResolvedValue(undefined);
     TestBed.inject(SessionStateService).admit({ userId: 1, account: 'me', namespaceId: 0 });
   });

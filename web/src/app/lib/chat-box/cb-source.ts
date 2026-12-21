@@ -1,5 +1,5 @@
 import type { Observable } from 'rxjs';
-import type { MessageInput, ServerGap } from '../../components/message-cards/message-input';
+import type { MessageInput } from '../../components/message-cards/message-input';
 /** Raw queried window, not an Entry build/render contract.
  * Source determines the split; newer includes the positioning target.
  * Empty halves do not prove history ends: directional evidence is explicit. */
@@ -40,9 +40,26 @@ export type MessagePageResult =
     }
   | { readonly kind: 'error'; readonly error: unknown };
 
-/** Interval capability is required for gap components, not for finite snapshots. */
+/** A bounded request in local left-open/right-closed coordinates. */
+export interface GapPageRequest {
+  readonly left: number;
+  readonly right: number;
+  readonly direction: 'newer' | 'older';
+  readonly count: number;
+}
+
+/** Coverage is independent of visible rows, including empty/deleted coordinates.
+ * newer covers (left, scannedThrough]; older covers (scannedThrough, right].
+ * hasMore=false accounts for the entire requested interval. */
+export interface GapPageResult {
+  readonly items: readonly MessageInput[];
+  readonly scannedThrough: number;
+  readonly hasMore: boolean;
+}
+
+/** Mounted gaps own sequential demand; sources execute one bounded page only. */
 export abstract class GapSource {
-  abstract watchInterval(gap: ServerGap): Observable<readonly MessageInput[]>;
+  abstract requestGapPage(request: GapPageRequest, signal: AbortSignal): Promise<GapPageResult>;
 }
 
 /**

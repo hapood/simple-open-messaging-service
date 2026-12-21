@@ -1,11 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { firstValueFrom, Subject } from 'rxjs';
-import {
-  WebdbService,
-  type ProfileSnapshot,
-  type ProfileWake,
-} from './webdb.service';
+import { ClientStorage } from './client-storage';
+import { type ProfileSnapshot, type ProfileWake } from './client-storage.types';
 import type { ProfileDemand } from '../../../../shared/profile-demand';
 import { ProfileRepository } from './profile-store.service';
 import {
@@ -13,11 +10,11 @@ import {
   PROFILE_WATCH_ENGINE,
 } from './profile-watch.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
-import { WebdbStorage } from './webdb-storage';
+import { BrowserClientStorage } from './browser-client-storage';
 
 describe('Profile wake cache reads', () => {
   it('reads a prepared profile without authorizing another remote resolution', async () => {
-    const storage = new WebdbStorage(() => null, new SessionLifecycleService());
+    const storage = new BrowserClientStorage(() => null, new SessionLifecycleService());
     const key = {
       publisherNamespaceId: 3,
       profileNamespaceId: 5,
@@ -69,7 +66,7 @@ describe('ProfileRepository resolution scheduler', () => {
         provideZonelessChangeDetection(),
         ProfileRepository,
         {
-          provide: WebdbService,
+          provide: ClientStorage,
           useValue: {
             profileWake$: profileWake,
             profileNamespaceWake$: new Subject(),
