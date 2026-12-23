@@ -69,9 +69,11 @@ dev/federation-lab/local/
 # Local federation diagnostic sessions
 /dev/federation-lab/diagnostic-runs/
 
-# Playwright browser test artifacts
+# Playwright and Vitest browser test artifacts
 /test-results/
 /test/browser-e2e/test-results/
+.vitest-attachments/
+__screenshots__/
 # Shared machine-local browser acceptance settings and plaintext test credentials.
 /test/browser-e2e/.local/
 /test/browser-e2e/report/

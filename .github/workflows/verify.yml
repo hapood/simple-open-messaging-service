@@ -92,7 +92,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: web-unit-test-failures
-          path: test-results/web-unit/
+          path: web/test-results/web-unit/
           if-no-files-found: ignore
 
       - name: Build and test administration console
