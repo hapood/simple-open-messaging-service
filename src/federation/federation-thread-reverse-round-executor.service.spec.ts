@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { QuoteOriginEventsService } from '../message/quote-origin-events.service.js';
 import { BusinessCode } from '../common/business-code.js';
 import type { FederationReverseThreadSource } from './federation-reverse-thread-source.js';
 import { S2sResponseError } from './federation-errors.js';
@@ -34,6 +35,8 @@ function harness(kind: 'GROUP' | 'P2P' = 'GROUP') {
           demand: { account: 'bob', peerAccount: 'alice' },
         };
   const rounds = new FederationThreadReverseRoundService(states as never);
+  const references = new QuoteOriginEventsService();
+  const notify = vi.spyOn(references, 'publishCommitted');
   const executor = new FederationThreadReverseRoundExecutorService(
     {} as never,
     rounds,
@@ -43,6 +46,7 @@ function harness(kind: 'GROUP' | 'P2P' = 'GROUP') {
     { resolve: vi.fn().mockResolvedValue(source) } as never,
     { publishCommitted: vi.fn() } as never,
     { prepare: vi.fn().mockResolvedValue([]) } as never,
+    references,
   );
   const batch = {
     response: { data: { messages: [], scannedThrough: 40, hasMore: false } },
@@ -60,7 +64,7 @@ function harness(kind: 'GROUP' | 'P2P' = 'GROUP') {
     commit,
     markUnavailable: vi.fn().mockResolvedValue(undefined),
   });
-  return { executor, fetchMessages, commit, source, batch };
+  return { executor, fetchMessages, commit, source, batch, notify };
 }
 
 describe('FederationThreadReverseRoundExecutorService', () => {
@@ -260,6 +264,18 @@ describe('FederationThreadReverseRoundExecutorService', () => {
       paged.fetchMessages(source, { before: 102, through: 1, take: 50 }, signal),
     ).resolves.toMatchObject({
       result: { kind: 'page', scannedThrough: 1, hasMore: false },
+    });
+  });
+
+  it('wakes only committed publisher coordinates, never rolled back pages', async () => {
+    const { executor, commit, notify } = harness();
+    const signal = new AbortController().signal;
+    commit.mockRejectedValueOnce(new Error('rollback'));
+    await expect(executor.run(31, 12, signal)).rejects.toThrow('rollback');
+    expect(notify).not.toHaveBeenCalled();
+    await executor.run(31, 12, signal);
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      threadId: 31, namespaceId: 12, first: 40, last: 99,
     });
   });
 

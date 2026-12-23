@@ -1,3 +1,5 @@
+import type { QuoteChainPage, QuoteChainRequest } from '../../shared/quote-chain.js';
+import { pendingOrigin, readQuoteChain } from './quote-chain.js';
 import { projectMessageHistoryItems } from '../../shared/message-history-page.js';
 import { hydrateAttachmentMetadata } from './attachment-metadata.js';
 import { messagePublicationReceipt } from './message-publication.js';
@@ -19,6 +21,7 @@ import {
   uploadSession,
   fileSyncProgress,
   federationThreadHistoryRange,
+  federationThreadSyncState,
   profileTable,
   accountThreadState,
   relationshipPair,
@@ -1289,41 +1292,170 @@ export class MessageService {
     return { message: created, newlyPromoted: true };
   }
 
+  private async clientMessageScope(
+    tx: DatabaseTransaction,
+    userId: number,
+    threadId: number,
+  ) {
+    const [scope] = await tx
+      .select({
+        clearedSeq: messageThread.clearedSeq,
+        visibleThroughSeq: accountThreadState.messageVisibleThroughSeq,
+        currentEnd: messageThread.curSeq,
+        blocked: accountThreadState.blocked,
+        threadType: messageThread.type,
+        authorityNamespaceId: messageThread.authorityNamespaceId,
+      })
+      .from(accountThreadState)
+      .innerJoin(
+        messageThread,
+        eq(messageThread.id, accountThreadState.threadId),
+      )
+      .where(
+        and(
+          eq(accountThreadState.accountId, userId),
+          eq(accountThreadState.threadId, threadId),
+        ),
+      )
+      .limit(1);
+    if (!scope)
+      throw new BusinessException(
+        BusinessCode.THREAD_NOT_FOUND,
+        `no thread [${threadId}]`,
+      );
+
+    const lower = scope.clearedSeq ?? 0;
+    const upper =
+      Math.min(scope.currentEnd, scope.visibleThroughSeq ?? scope.currentEnd) +
+      1;
+    return { scope, lower, upper };
+  }
+
+  async queryQuoteChain(
+    userId: number,
+    request: QuoteChainRequest,
+  ): Promise<QuoteChainPage<PublicMessage & { mediaStatus: MediaStatus }>> {
+    const { threadId } = request;
+    const page = await this.database.db.transaction(
+      async (tx) => {
+        const { scope, lower, upper } = await this.clientMessageScope(
+          tx,
+          userId,
+          threadId,
+        );
+        const visibility = {
+          lower,
+          upper,
+          blocked: scope.threadType === MessageThreadType.P2P && scope.blocked,
+        };
+        return readQuoteChain(
+          request,
+          visibility,
+          (target) =>
+            tx.query.message.findFirst({
+              where: and(
+                eq(message.threadId, threadId),
+                target.kind === 'local' || target.namespaceId === 0
+                  ? eq(
+                      message.seq,
+                      target.kind === 'local' ? target.seq : target.originSeq,
+                    )
+                  : and(
+                      eq(message.publisherNamespaceId, target.namespaceId),
+                      eq(message.originSeq, target.originSeq),
+                    ),
+              ),
+            }),
+          async ({ namespaceId, originSeq }) => {
+            const ranges = federationThreadHistoryRange;
+            const range = await tx.query.federationThreadHistoryRange.findFirst(
+              {
+                where: and(
+                  eq(ranges.threadId, threadId),
+                  eq(ranges.namespaceId, namespaceId),
+                  lt(ranges.leftExclusive, originSeq),
+                  gte(ranges.rightInclusive, originSeq),
+                ),
+                columns: { state: true, messageSeqOffset: true },
+              },
+            );
+            if (range) return pendingOrigin(originSeq, visibility, range);
+            const forward =
+              scope.threadType === MessageThreadType.GROUP &&
+              scope.authorityNamespaceId === 0;
+            const state = forward
+              ? await tx.query.federationThreadSyncState.findFirst({
+                  where: and(
+                    eq(federationThreadSyncState.threadId, threadId),
+                    eq(federationThreadSyncState.namespaceId, namespaceId),
+                  ),
+                  columns: { messageProcessedThroughSeq: true },
+                })
+              : undefined;
+            return pendingOrigin(
+              originSeq,
+              visibility,
+              range,
+              state?.messageProcessedThroughSeq,
+            );
+          },
+        );
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+    const messages = await this.attachMediaStatus(
+      page.items.flatMap((item) =>
+        item.kind === 'message' ? [item.message] : [],
+      ),
+    );
+    return {
+      items: page.items.map((item, index) =>
+        item.kind === 'message'
+          ? { kind: 'message', message: messages[index] }
+          : item,
+      ),
+      hasMore: page.hasMore,
+    };
+  }
+
+  async queryClientMessagesBySeqs(
+    userId: number,
+    threadId: number,
+    seqs: number[],
+  ) {
+    const rows = await this.database.db.transaction(
+      async (tx) => {
+        const { lower, upper } = await this.clientMessageScope(
+          tx,
+          userId,
+          threadId,
+        );
+        return tx.query.message.findMany({
+          where: and(
+            eq(message.threadId, threadId),
+            inArray(message.seq, seqs),
+            gt(message.seq, lower),
+            lt(message.seq, upper),
+            eq(message.isDeleted, false),
+          ),
+          orderBy: asc(message.seq),
+        });
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+    return { messages: await this.attachMediaStatus(rows) };
+  }
+
   /** Builds one client history page from one PostgreSQL snapshot. Message presentation enrichment
    * happens after the snapshot, but cannot change the selected message coordinates or gap facts. */
   async queryClientMessagePage(userId: number, query: ClientMessagePageQuery) {
     const page = await this.database.db.transaction(
       async (tx) => {
-        const [scope] = await tx
-          .select({
-            clearedSeq: messageThread.clearedSeq,
-            visibleThroughSeq: accountThreadState.messageVisibleThroughSeq,
-            currentEnd: messageThread.curSeq,
-          })
-          .from(accountThreadState)
-          .innerJoin(
-            messageThread,
-            eq(messageThread.id, accountThreadState.threadId),
-          )
-          .where(
-            and(
-              eq(accountThreadState.accountId, userId),
-              eq(accountThreadState.threadId, query.threadId),
-            ),
-          )
-          .limit(1);
-        if (!scope)
-          throw new BusinessException(
-            BusinessCode.THREAD_NOT_FOUND,
-            `no thread [${query.threadId}]`,
-          );
-
-        const lower = scope.clearedSeq ?? 0;
-        const upper =
-          Math.min(
-            scope.currentEnd,
-            scope.visibleThroughSeq ?? scope.currentEnd,
-          ) + 1;
+        const { scope, lower, upper } = await this.clientMessageScope(
+          tx,
+          userId,
+          query.threadId,
+        );
         const cursorData = { resumeAfter: lower, resumeBefore: upper };
         const { after } = query;
         let { before } = query;
@@ -1469,7 +1601,9 @@ export class MessageService {
         { left: page.scanLeft, right: page.scanRight },
         messages,
         page.gaps.map((gap) => ({
-          left: gap.startSeq - 1, right: gap.endSeq, recoverable: gap.recoverable,
+          left: gap.startSeq - 1,
+          right: gap.endSeq,
+          recoverable: gap.recoverable,
         })),
       ),
       scannedThrough: page.scannedThrough,
@@ -1549,8 +1683,16 @@ export class MessageService {
     const gaps = rows
       .filter((row) => row.state !== 'COVERED')
       .map((row) => ({
-        startSeq: Math.max(row.leftExclusive + 1 + row.messageSeqOffset, visibleStart, scanStart),
-        endSeq: Math.min(row.rightInclusive + row.messageSeqOffset, visibleEnd, scanEnd),
+        startSeq: Math.max(
+          row.leftExclusive + 1 + row.messageSeqOffset,
+          visibleStart,
+          scanStart,
+        ),
+        endSeq: Math.min(
+          row.rightInclusive + row.messageSeqOffset,
+          visibleEnd,
+          scanEnd,
+        ),
         recoverable: row.state === 'PENDING',
       }))
       .filter(

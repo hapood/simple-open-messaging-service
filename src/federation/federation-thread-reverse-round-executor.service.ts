@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { federationThreadHistoryRange } from '../database/schema.js';
 import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
+import { QuoteOriginEventsService } from '../message/quote-origin-events.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { ContentType } from '../database/enums.js';
 import { HistoryIntervalEventsService } from '../message/history-interval-events.service.js';
@@ -56,6 +57,7 @@ export class FederationThreadReverseRoundExecutorService {
     private readonly sources: FederationThreadSourceService,
     private readonly historyIntervals: HistoryIntervalEventsService,
     private readonly preparation: FederationInboundMessagePreparationService,
+    private readonly references: QuoteOriginEventsService,
   ) {}
 
   async run(
@@ -71,7 +73,7 @@ export class FederationThreadReverseRoundExecutorService {
       throw new Error('member submission streams cannot be pulled in reverse');
     }
     let messageBatch: BufferedReverseMessageBatch | null = null;
-    return this.rounds.run(
+    const result = await this.rounds.run(
       threadId,
       namespaceId,
       {
@@ -94,6 +96,18 @@ export class FederationThreadReverseRoundExecutorService {
       take,
       dirty,
     );
+    // A history boundary also commits terminal UNAVAILABLE evidence, even
+    // though it does not commit a message page. Idle rounds scan nothing.
+    const first = result.committed ? result.batchOldestSeq : result.throughSeq;
+    if (result.fetchedMessages && first !== null) {
+      this.references.publishCommitted({
+        threadId,
+        namespaceId,
+        first,
+        last: result.beforeSeq - 1,
+      });
+    }
+    return result;
   }
 
   private async fetchMessages(

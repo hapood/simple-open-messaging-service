@@ -3,6 +3,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
 import { ContentType } from '../database/enums.js';
+import { QuoteOriginEventsService } from '../message/quote-origin-events.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import {
   FORWARD_MAX_WIRE_JSON_BYTES,
@@ -56,6 +57,7 @@ export class FederationThreadForwardRoundExecutorService {
     private readonly sources: FederationThreadSourceService,
     private readonly database: DatabaseService,
     private readonly preparation: FederationInboundMessagePreparationService,
+    private readonly references: QuoteOriginEventsService,
   ) {}
 
   async runMessages(
@@ -67,8 +69,8 @@ export class FederationThreadForwardRoundExecutorService {
     signal.throwIfAborted();
     const source = await this.sources.resolve(threadId, namespaceId);
     let messageBatch: BufferedForwardMessagePage | undefined;
-    let messageAdvance: { processed: number; target: number } | undefined;
-    return this.rounds.runMessages(
+    let messageAdvance: { after: number; processed: number; target: number } | undefined;
+    const result = await this.rounds.runMessages(
       threadId,
       namespaceId,
       {
@@ -77,6 +79,7 @@ export class FederationThreadForwardRoundExecutorService {
           const result = await this.processMessages(source, params, signal);
           messageBatch = result.batch;
           messageAdvance = {
+            after: params.after,
             processed: result.scannedThrough,
             target: params.through,
           };
@@ -147,6 +150,15 @@ export class FederationThreadForwardRoundExecutorService {
       signal,
       take,
     );
+    if (result.processed && messageAdvance) {
+      this.references.publishCommitted({
+        threadId,
+        namespaceId,
+        first: messageAdvance.after + 1,
+        last: messageAdvance.processed,
+      });
+    }
+    return result;
   }
 
   async runTombstones(

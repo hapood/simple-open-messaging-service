@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { QuoteOriginEventsService } from './quote-origin-events.service.js';
 import { PushModule } from '../push/push.module.js';
 import { MediaProgressService } from './media-progress.service.js';
 import { HistoryIntervalEventsService } from './history-interval-events.service.js';
@@ -23,6 +24,7 @@ import { ContactCardProfileService } from './contact-card/contact-card-profile.s
     MessageService,
     MediaProgressService,
     HistoryIntervalEventsService,
+    QuoteOriginEventsService,
     MessageVisibilityService,
     DeletedMessageService,
     MessageReportService,
@@ -43,6 +45,7 @@ import { ContactCardProfileService } from './contact-card/contact-card-profile.s
     MessageService,
     MediaProgressService,
     HistoryIntervalEventsService,
+    QuoteOriginEventsService,
     MessageVisibilityService,
     DeletedMessageService,
     MessageReportService,

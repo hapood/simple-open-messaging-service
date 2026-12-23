@@ -2,6 +2,8 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsDefined,
@@ -314,6 +316,29 @@ export class SendMediaDto {
   @Min(1)
   @Max(10)
   fileCnt?: number;
+}
+
+export class MessagesBySeqsDto {
+  @ApiProperty({ example: 12 })
+  @IsInt()
+  @Min(1)
+  threadId!: number;
+
+  @ApiProperty({
+    type: [Number],
+    minItems: 1,
+    maxItems: 100,
+    uniqueItems: true,
+    example: [11, 36],
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @ArrayUnique()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(Number.MAX_SAFE_INTEGER, { each: true })
+  seqs!: number[];
 }
 
 export class QueryMessagesDto {

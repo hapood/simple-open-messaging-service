@@ -4,6 +4,7 @@ vi.mock('../message/thread-fanout-task.js', () => ({
 }));
 beforeEach(() => vi.mocked(enqueueCurrentThreadFanoutsInTx).mockClear());
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { QuoteOriginEventsService } from '../message/quote-origin-events.service.js';
 import { BusinessCode } from '../common/business-code.js';
 import { S2sResponseError } from './federation-errors.js';
 import { FederationThreadForwardRoundExecutorService } from './federation-thread-forward-round-executor.service.js';
@@ -116,6 +117,8 @@ function harness(localGroupAuthority = false, kind: 'GROUP' | 'P2P' = 'GROUP') {
   const epochLock = vi
     .spyOn(FederationThreadSyncStateService, 'lockAuthorizationEpochInTx')
     .mockResolvedValue({ threadId: 31, tx } as never);
+  const references = new QuoteOriginEventsService();
+  const notify = vi.spyOn(references, 'publishCommitted');
   const executor = new FederationThreadForwardRoundExecutorService(
     rounds as never,
     threadResources as never,
@@ -136,8 +139,10 @@ function harness(localGroupAuthority = false, kind: 'GROUP' | 'P2P' = 'GROUP') {
     } as never,
     database as never,
     { prepare: vi.fn().mockResolvedValue([]) } as never,
+    references,
   );
   return {
+    notify,
     executor,
     rounds,
     inboundMessageCommits,
@@ -169,6 +174,7 @@ describe('FederationThreadForwardRoundExecutorService', () => {
           ? h.executor.runMessages(31, 7, new AbortController().signal, 50)
           : h.executor.runTombstones(31, 7, new AbortController().signal, 50);
       await expect(run).rejects.toThrow('no longer has an audience');
+      expect(h.notify).not.toHaveBeenCalled();
       expect(h.epochLock.mock.invocationCallOrder[0]).toBeLessThan(
         h.tx.execute.mock.invocationCallOrder[0],
       );
@@ -207,6 +213,12 @@ describe('FederationThreadForwardRoundExecutorService', () => {
         16 * 1024 * 1024,
       );
       expect(h.messageAdvance).toHaveBeenCalledWith(h.tx, 31, 100, 100, 7);
+      expect(h.notify).toHaveBeenCalledExactlyOnceWith({
+        threadId: 31,
+        namespaceId: 7,
+        first: 11,
+        last: 100,
+      });
       expect(enqueueCurrentThreadFanoutsInTx).toHaveBeenCalledExactlyOnceWith(
         h.tx,
         expect.objectContaining({ threadId: 31, tx: h.tx }),

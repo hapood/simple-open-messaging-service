@@ -27,6 +27,7 @@ import {
 import { MediaProgressService } from '../message/media-progress.service.js';
 import { FederationDownloadScheduler } from '../federation/federation-download-scheduler.js';
 import { MessageService } from '../message/message.service.js';
+import { QuoteChainRequestDto } from '../dto/quote-chain.dto.js';
 import { messagePublicationReceipt } from '../message/message-publication.js';
 import {
   SendMessageResponseDto,
@@ -49,6 +50,7 @@ import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
 import {
   ApiMessageQueryPageResponse,
+  MessagesBySeqsResponseDto,
   MessageTombstoneQueryPageDto,
   ThreadFeedPageDto,
   ThreadAliasResultDto,
@@ -72,6 +74,7 @@ import {
   SendMessageDto,
   SendMediaDto,
   QueryMessagesDto,
+  MessagesBySeqsDto,
   MarkReadDto,
   ThreadFeedQueryDto,
   MediaStatusDto,
@@ -800,6 +803,37 @@ export class MessageController {
       dto.clientMessageId,
       dto.fileCnt ?? 1,
       dto.quoteTargetSeq,
+    );
+  }
+
+  @UseGuards(ThreadAccessGuard)
+  @ResourceId<QuoteChainRequestDto>('threadId')
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @Post('message/quote-chain')
+  @ApiOperation({ summary: 'Follow visible message references in traversal order' })
+  queryQuoteChain(
+    @Request() req: FastifyRequest,
+    @Body() dto: QuoteChainRequestDto,
+  ) {
+    return this.messageService.queryQuoteChain(req.user.userId, dto);
+  }
+
+  @UseGuards(ThreadAccessGuard)
+  @ResourceId<MessagesBySeqsDto>('threadId')
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @Post('message/by-seqs')
+  @ApiOperation({ summary: 'Fetch visible live messages by local sequence' })
+  @ApiResultResponse(MessagesBySeqsResponseDto)
+  async messagesBySeqs(
+    @Request() req: FastifyRequest,
+    @Body() dto: MessagesBySeqsDto,
+  ) {
+    return this.messageService.queryClientMessagesBySeqs(
+      req.user.userId,
+      dto.threadId,
+      dto.seqs,
     );
   }
 

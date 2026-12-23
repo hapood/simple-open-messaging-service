@@ -310,6 +310,11 @@ export class MessageResponseDto {
   mediaStatus?: MediaStatus;
 }
 
+export class MessagesBySeqsResponseDto {
+  @ApiProperty({ type: [MessageResponseDto] })
+  messages!: MessageResponseDto[];
+}
+
 export class MessageHistoryMessageItemDto {
   @ApiProperty({ enum: ['message'] })
   kind!: 'message';

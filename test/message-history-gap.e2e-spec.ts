@@ -95,6 +95,38 @@ describe('client message history gaps', () => {
       .send({ threadId, ...body });
   }
 
+  function bySeqs(seqs: number[]) {
+    return request(app.getHttpServer())
+      .post('/api/v1/message/by-seqs')
+      .set('Authorization', `Bearer ${sessionToken}`)
+      .send({ threadId, seqs });
+  }
+
+  it('by-seqs returns only requested live messages with page serialization and no scan facts', async () => {
+    const page = await queryMessages({ after: 0, through: 11 });
+    const result = await bySeqs([20, 11, 51]);
+    expect(result.body.data).toEqual({
+      messages: [page.body.data.items[0].message],
+    });
+    expect(result.body.data.messages[0].creator).toEqual({
+      account: 'peer',
+      namespaceId: 0,
+    });
+    expect(result.body.data.messages[0]).not.toHaveProperty('id');
+  });
+
+  it('by-seqs respects cleared and viewer-specific history bounds', async () => {
+    await database.db
+      .update(messageThread)
+      .set({ clearedSeq: 11 })
+      .where(eq(messageThread.id, threadId));
+    await database.db
+      .update(accountThreadState)
+      .set({ messageVisibleThroughSeq: 35 })
+      .where(eq(accountThreadState.accountId, viewerId));
+    expect((await bySeqs([11, 36])).body.data).toEqual({ messages: [] });
+  });
+
   it('documents deletion facts separately from message responses with no content field', async () => {
     const response = await request(app.getHttpServer()).get(
       '/api/v1/docs-json',
@@ -158,6 +190,7 @@ describe('client message history gaps', () => {
         .set({ isDeleted: true })
         .where(eq(message.threadId, threadId));
     });
+    expect((await bySeqs([11, 36])).body.data).toEqual({ messages: [] });
     const first = await queryMessages({ after: 0, through: 50, take: 1 });
     expect(first.body.data).toMatchObject({
       scannedThrough: 11,
