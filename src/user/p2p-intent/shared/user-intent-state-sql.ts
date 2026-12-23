@@ -1,13 +1,9 @@
 import { sql } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../../database/database.service.js';
 
-/** One P2P endpoint identity. The domain is carried for feed keys and
- * display only — locality is always judged by namespaceId === 0. Pairs
- * persist no per-endpoint domain or namespace; the remote endpoint's
- * namespace lives once in the pair's endpointBNamespaceId. */
+/** A durable P2P endpoint is independent of the namespace's domain binding. */
 export interface UserIntentEndpoint {
   account: string;
-  domain: string;
   /** The endpoint's own identity namespace; local endpoints are always 0. */
   namespaceId: number;
 }

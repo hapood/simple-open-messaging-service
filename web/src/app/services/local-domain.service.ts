@@ -1,25 +1,20 @@
 import { inject, Injectable } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { map } from 'rxjs';
-import { namespaceDisplayDomain } from '../pipes/namespace-domain.pipe';
+import { catchError, map, of } from 'rxjs';
+import { namespaceDisplayDomain } from './profile-namespace-domain';
 import { ProfileNamespaceRepository } from './profile-namespace-store.service';
 
-/** Display domain of the local identity namespace (namespace zero).
- *
- *  The session profile response carries pure namespace coordinates, so any
- *  self-address rendering or self-matching against card/facade domains that
- *  still carry a domain string resolves the local domain here instead. The
- *  binding for (publisher 0, namespace 0) is the identity row of this server
- *  and is pulled by the namespace sync at session start. */
-@Injectable({ providedIn: 'root' })
+/** Scope the watch to the consuming dialog so reopening can recover from a failed lookup. */
+@Injectable()
 export class LocalDomainService {
-  private readonly namespaces = inject(ProfileNamespaceRepository);
-
-  /** Current local display domain, or null before the first binding lands. */
   readonly domain = toSignal(
-    this.namespaces
+    inject(ProfileNamespaceRepository)
       .resolve({ publisherNamespaceId: 0, profileNamespaceId: 0 })
-      .pipe(map(namespaceDisplayDomain)),
+      .pipe(
+        map(namespaceDisplayDomain),
+        // A deployment without an identity domain cannot display a full address.
+        catchError(() => of(null)),
+      ),
     { initialValue: null },
   );
 }

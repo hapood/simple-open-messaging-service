@@ -56,6 +56,7 @@ export type FederatedResolveStage =
 
 export type FederatedResolveFailure =
   | 'INVALID_ADDRESS'
+  | 'IDENTITY_NOT_CONFIGURED'
   | 'DOMAIN_RESOLUTION_FAILED'
   | 'TIMEOUT'
   | 'BLOCKED'

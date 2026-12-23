@@ -44,7 +44,7 @@ describe('ProfileEditorComponent', () => {
     });
     // These tests exercise editor state and save behavior, not Transloco's template directive.
     TestBed.overrideComponent(ProfileEditorComponent, {
-      set: { template: '' },
+      set: { template: '', providers: [] },
     });
     return TestBed.createComponent(ProfileEditorComponent).componentInstance;
   }

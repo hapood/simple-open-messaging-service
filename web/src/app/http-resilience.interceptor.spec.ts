@@ -161,6 +161,12 @@ describe('httpResilienceInterceptor (429 retry + 5xx/network surface)', () => {
     expect(nextCalls).toBe(1);
   });
 
+  it('shows a specific warning for an unbound identity, not a generic 503', () => {
+    const failure = err(503, { code: 10028 });
+    expect(run(nextQueue([throwError(() => failure)])).err).toBe(failure);
+    expect(warnSpy).toHaveBeenCalledWith('errors.biz.identityNotConfigured');
+  });
+
   it('retries a burst rate-limit (429 / code 10005) with backoff and succeeds', () => {
     const e429 = err(429, {
       code: BusinessCode.RATE_LIMITED,

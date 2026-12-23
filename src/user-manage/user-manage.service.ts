@@ -1,7 +1,6 @@
 import { groupStateSql } from '../group/shared/group-state.js';
 import { accountProfileFields } from '../user/account-profile.js';
-import { Injectable, Optional } from '@nestjs/common';
-import { DeploymentIdentityService } from '../deployment-identity/deployment-identity.service.js';
+import { Injectable } from '@nestjs/common';
 import {
   and,
   count,
@@ -38,8 +37,6 @@ export class UserManageService {
     private userQuotaService: UserQuotaService,
     private readonly sessions: SessionTokenService,
     private readonly events: EventEmitter2,
-    @Optional()
-    private readonly deploymentIdentity?: DeploymentIdentityService,
   ) {}
 
   /** 360° view of one user: profile + group memberships + active sessions + push devices.
@@ -234,7 +231,6 @@ export class UserManageService {
     account: string;
     password?: string;
   }): Promise<{ id: number; account: string }> {
-    this.deploymentIdentity?.requireDomain();
     const hashPwd = params.password
       ? await this.auth.hashPassword(params.password)
       : null;

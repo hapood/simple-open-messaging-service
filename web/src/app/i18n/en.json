@@ -441,6 +441,7 @@
       "timeout": "The server took too long to respond. Try again later.",
       "blocked": "This server is currently unavailable.",
       "unreachable": "Could not connect to this server.",
+      "identityNotConfigured": "This server has no identity domain. Search by local account name without a domain.",
       "invalidAddress": "The federated account address is invalid.",
       "unknownError": "unknown error occurred"
     },
@@ -846,6 +847,7 @@
     },
     "biz": {
       "fileTooLarge": "The file exceeds this account's maximum attachment size.",
+      "identityNotConfigured": "This feature is unavailable because this server has no identity domain.",
       "validation": "Invalid input",
       "notFound": "Not found",
       "alreadyExists": "Already exists",

@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { BusinessCode } from './biz-code';
 import { TestBed } from '@angular/core/testing';
 import { of, Subject, throwError } from 'rxjs';
@@ -93,6 +94,7 @@ describe('IdentitySearch', () => {
   it.each([
     ['TIMEOUT', 'friend.error.timeout'],
     ['BLOCKED', 'friend.error.blocked'],
+    ['IDENTITY_NOT_CONFIGURED', 'friend.error.identityNotConfigured'],
     ['DOMAIN_RESOLUTION_FAILED', 'friend.error.domainResolution'],
     ['UNREACHABLE', 'friend.error.unreachable'],
     ['INVALID_ADDRESS', 'friend.error.invalidAddress'],
@@ -124,6 +126,7 @@ describe('IdentitySearch', () => {
 
   it.each([
     [BusinessCode.VALIDATION_FAILED, 'friend.error.invalidAddress'],
+    [10028, 'friend.error.identityNotConfigured'],
     [50000, 'friend.error.unknownError'],
   ] as const)(
     'does not treat local failure %s as a missing account',
@@ -136,6 +139,15 @@ describe('IdentitySearch', () => {
       expect(lookup.results()).toEqual([]);
     },
   );
+
+  it('localizes an HTTP 503 with identity code 10028', () => {
+    const { lookup, users } = create();
+    users.resolveUser.mockReturnValue(
+      throwError(() => new HttpErrorResponse({ status: 503, error: { code: 10028 } })),
+    );
+    lookup.search('alice');
+    expect(lookup.errorKey()).toBe('friend.error.identityNotConfigured');
+  });
 
   it.each(['cancel', 'new-search', 'session', 'destroy'])(
     'does not publish deferred action state after %s',

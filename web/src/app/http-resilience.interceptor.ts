@@ -67,6 +67,8 @@ function localizeHttpError(
   t: TranslocoService,
 ): string {
   if (err.status === 0) return t.translate('errors.networkError');
+  if (err.status === 503 && err.error?.code === BusinessCode.IDENTITY_NOT_CONFIGURED)
+    return t.translate('errors.biz.identityNotConfigured');
   if (
     err.status === 429 &&
     err.error?.code === BusinessCode.FEDERATION_QUOTA_EXCEEDED

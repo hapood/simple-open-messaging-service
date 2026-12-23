@@ -50,9 +50,6 @@ function mkMocks() {
               });
             }),
           },
-          identityNamespace: {
-            findFirst: vi.fn().mockResolvedValue({ domain: 'local' }),
-          },
         },
         delete: vi.fn(() => ({
           where: vi.fn().mockResolvedValue(undefined),

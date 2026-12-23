@@ -441,6 +441,7 @@
       "timeout": "连接服务器超时，请稍后重试",
       "blocked": "该服务器当前不可访问",
       "unreachable": "无法连接到该服务器",
+      "identityNotConfigured": "本服务器未配置身份域名，请直接输入本地账号搜索。",
       "invalidAddress": "跨站账号格式不正确",
       "unknownError": "发生未知错误"
     },
@@ -846,6 +847,7 @@
     },
     "biz": {
       "fileTooLarge": "文件超过当前账号允许的单文件大小",
+      "identityNotConfigured": "本服务器尚未绑定身份域名，暂时无法使用此功能。",
       "validation": "输入有误",
       "notFound": "未找到",
       "alreadyExists": "已存在",

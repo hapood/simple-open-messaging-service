@@ -171,7 +171,7 @@ export class ProfileNamespaceService {
         publisherNamespaceId: 0,
         profileNamespaceId: 0,
         domain: local.domain,
-        rootPublicKey: this.keypair.getRootPublicKeyB64(),
+        rootPublicKey: local.domain ? this.keypair.getRootPublicKeyB64() : null,
         updateFeedId: end,
         expired: false,
         status: 'ACTIVE',

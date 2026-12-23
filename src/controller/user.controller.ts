@@ -401,9 +401,8 @@ export class UserController {
   @ApiResultResponse(UserResponseDto)
   async resolveUser(@Body() dto: UserResolveDto) {
     const account = normalizeAccount(dto.account);
-    const { domain } = dto;
-    const localDomain = this.keypairs.localAddress(account).domain;
-    if (domain && domain.trim().toLowerCase() !== localDomain) {
+    const domain = dto.domain?.trim().toLowerCase();
+    if (domain && domain !== this.keypairs.localAddress(account).domain) {
       throw new BusinessException(
         BusinessCode.VALIDATION_FAILED,
         'federated lookup requires resolve-federated-stream',
@@ -452,7 +451,20 @@ export class UserController {
             finish('failed', { reason: 'INVALID_ADDRESS' });
             return;
           }
-          if (domain === this.keypairs.localAddress(account).domain) {
+          let localDomain: string;
+          try {
+            localDomain = this.keypairs.localAddress(account).domain;
+          } catch (error) {
+            if (
+              error instanceof BusinessException &&
+              error.bizCode === BusinessCode.IDENTITY_NOT_CONFIGURED
+            ) {
+              finish('failed', { reason: 'IDENTITY_NOT_CONFIGURED' });
+              return;
+            }
+            throw error;
+          }
+          if (domain === localDomain) {
             const localUser = await this.resolveLocalAccount(account);
             finish(
               localUser ? 'resolved' : 'failed',

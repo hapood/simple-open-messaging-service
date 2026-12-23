@@ -195,15 +195,15 @@ describe('P2P thread-keyed relationship revocation', () => {
       const release = new Promise<void>((resolve) => {
         resume = resolve;
       });
-      const localDomain = namespaces.localDomainInTx.bind(namespaces);
-      vi.spyOn(namespaces, 'localDomainInTx').mockImplementationOnce(
-        async (tx) => {
+      // Pause after the thread locator captured active+epoch, before pair locks.
+      const execute = service.executeInTx.bind(service);
+      vi.spyOn(service, 'executeInTx').mockImplementationOnce(
+        async (...args) => {
           captured();
           await release;
-          return localDomain(tx);
+          return execute(...args);
         },
       );
-      // The thread locator has read active+epoch before localDomainInTx begins.
       const oldRevocation = service.endEstablishedRelationship({
         userId: f.alice.id,
         threadId: f.threadId,

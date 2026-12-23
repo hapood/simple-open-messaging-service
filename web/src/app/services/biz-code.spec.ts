@@ -26,6 +26,12 @@ function res(
 }
 
 describe('translateBizResult', () => {
+  it('localizes an unbound server identity (10028)', () => {
+    expect(translateBizResult(res(10028), transloco)).toBe(
+      'errors.biz.identityNotConfigured',
+    );
+  });
+
   it('messageKey wins over the code map (code-0 disambiguation: sent / already friends / now friends)', () => {
     expect(
       translateBizResult(res(0, 'sent', 'friend.msg.sent'), transloco),

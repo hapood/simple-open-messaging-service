@@ -44,6 +44,7 @@ import {
  * The hosts own the side effects (and the shared {@link LogoutService}); this component does no navigation.
  */
 @Component({
+  providers: [LocalDomainService],
   selector: 'app-profile-editor',
   imports: [
     FormsModule,

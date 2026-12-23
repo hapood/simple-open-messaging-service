@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { computed, DestroyRef, inject, signal } from '@angular/core';
 import { BusinessCode } from './biz-code';
 import { Subscription } from 'rxjs';
@@ -110,8 +111,14 @@ export class IdentitySearch {
       if (!isCurrent()) return;
       this.connectingDomain.set(null);
       const reason =
-        error instanceof FederatedResolveError ? error.reason : 'UNKNOWN';
+        error instanceof FederatedResolveError
+          ? error.reason
+          : error instanceof HttpErrorResponse &&
+              error.error?.code === BusinessCode.IDENTITY_NOT_CONFIGURED
+            ? 'IDENTITY_NOT_CONFIGURED'
+            : 'UNKNOWN';
       const keys: Record<string, string> = {
+        IDENTITY_NOT_CONFIGURED: 'friend.error.identityNotConfigured',
         DOMAIN_RESOLUTION_FAILED: 'friend.error.domainResolution',
         TIMEOUT: 'friend.error.timeout',
         BLOCKED: 'friend.error.blocked',
@@ -168,14 +175,11 @@ export class IdentitySearch {
             if (res.code === 0 && res.data) resolved(res.data);
             else if (res.code === BusinessCode.NOT_FOUND)
               this.status.set(IdentitySearchStatus.EMPTY);
-            else
-              fail(
-                new FederatedResolveError(
-                  res.code === BusinessCode.VALIDATION_FAILED
-                    ? 'INVALID_ADDRESS'
-                    : 'UNKNOWN',
-                ),
-              );
+            else if (res.code === BusinessCode.IDENTITY_NOT_CONFIGURED)
+              fail(new FederatedResolveError('IDENTITY_NOT_CONFIGURED'));
+            else if (res.code === BusinessCode.VALIDATION_FAILED)
+              fail(new FederatedResolveError('INVALID_ADDRESS'));
+            else fail(new FederatedResolveError('UNKNOWN'));
           },
           error: fail,
         });

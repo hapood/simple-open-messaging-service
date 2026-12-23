@@ -20,11 +20,14 @@ describe('notification subscription surface', () => {
   });
 
   it('returns the configured public key and an empty key when disabled', () => {
-    const settings = { getVapid: () => ({ publicKey: 'public-key' }) };
+    const settings = {
+      isWebPushConfigured: true,
+      getVapid: () => ({ publicKey: 'public-key' }),
+    };
     const controller = new NotificationController(settings as SettingsService);
     expect(controller.vapidKey()).toEqual({ publicKey: 'public-key' });
     const disabled = new NotificationController({
-      getVapid: () => undefined,
+      isWebPushConfigured: false,
     } as unknown as SettingsService);
     expect(disabled.vapidKey()).toEqual({ publicKey: '' });
   });

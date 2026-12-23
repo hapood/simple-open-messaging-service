@@ -7,7 +7,6 @@ import { sql, type SQL } from 'drizzle-orm';
 export function userIntentLocatorSql(params: {
   actorUserId: number;
   targetAccount: string;
-  targetDomain: string;
   targetNamespaceId: number;
 }): SQL {
   return sql`
@@ -15,14 +14,11 @@ export function userIntentLocatorSql(params: {
       SELECT id, account, availability, "disabledAt"
       FROM "Account"
       WHERE id = ${params.actorUserId} AND "namespaceId" = 0
-    ), actor_domain AS MATERIALIZED (
-      SELECT domain FROM "IdentityNamespace" WHERE id = 0
     ), target_account AS MATERIALIZED (
       SELECT id, availability, "disabledAt" FROM "Account"
       WHERE account = ${params.targetAccount}
         AND "namespaceId" = 0
         AND ${params.targetNamespaceId} = 0
-        AND (SELECT domain FROM actor_domain) = ${params.targetDomain}
     ), pair AS MATERIALIZED (
       SELECT p.id, p."threadId"
       FROM "RelationshipPair" p CROSS JOIN actor a
@@ -39,7 +35,7 @@ export function userIntentLocatorSql(params: {
         AND p."endpointBAccount" = (CASE WHEN ${params.targetNamespaceId} = 0
           THEN GREATEST(a.account, ${params.targetAccount}) ELSE ${params.targetAccount} END)
     )
-    SELECT a.account AS "actorAccount", (SELECT domain FROM actor_domain) AS "actorDomain",
+    SELECT a.account AS "actorAccount",
       a.availability AS "actorAvailability", a."disabledAt"::text AS "actorDisabledAt",
       pair.id::text AS "pairId", pair."threadId",
       t.id::integer AS "localTargetId",
@@ -81,7 +77,6 @@ export function pairAuthorizationSql(params: {
   pairId: bigint;
   actorUserId: number;
   targetAccount: string;
-  targetDomain: string;
   targetNamespaceId: number;
 }): SQL {
   return sql`
@@ -96,7 +91,6 @@ export function pairAuthorizationSql(params: {
     LEFT JOIN "Account" tgt ON tgt.account = ${params.targetAccount}
       AND tgt."namespaceId" = 0
       AND ${params.targetNamespaceId} = 0
-      AND (SELECT domain FROM "IdentityNamespace" WHERE id = 0) = ${params.targetDomain}
     WHERE p.id = ${params.pairId} AND a.id = ${params.actorUserId}
   `;
 }

@@ -25,6 +25,7 @@ export class NotificationController {
     summary: 'VAPID public key for Web Push subscription (browser)',
   })
   vapidKey() {
-    return { publicKey: this.settings.getVapid()?.publicKey ?? '' };
+    if (!this.settings.isWebPushConfigured) return { publicKey: '' };
+    return { publicKey: this.settings.getVapid().publicKey };
   }
 }

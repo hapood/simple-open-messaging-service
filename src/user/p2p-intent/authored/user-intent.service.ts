@@ -80,8 +80,7 @@ import { RELATIONSHIP_INTENT_REQUEST_TTL_MS } from '../../../common/relationship
 
 /** One command family: a local user's authored intent about one P2P pair.
  * The target is addressed by account and identity namespace; the pair is
- * minted when absent (REQUESTED only). The domain is resolved from the
- * namespace row's current binding — a handshake-only concern. */
+ * minted when absent (REQUESTED only). */
 export type UserIntentCommand = {
   userId: number;
   target: { account: string; namespaceId: number };
@@ -126,7 +125,6 @@ const validated = Symbol('validated user intent decision');
 
 interface LocatorRow extends Record<string, unknown> {
   actorAccount: string;
-  actorDomain: string;
   actorAvailability: string;
   actorDisabledAt: string | null;
   pairId: string | null;
@@ -423,23 +421,10 @@ export class UserIntentService {
     | InvalidRequestDecision
   > {
     const targetAccount = normalizeAccount(params.target.account);
-    // Identity addressing: the namespace id is the durable key. The target's
-    // delivery domain is resolved from the namespace row's current binding;
-    // namespace zero (the local authority) keeps the node's own identity
-    // domain because its namespace row is intentionally inactive.
-    let targetNamespaceId: number;
-    let effectiveDomain: string;
-    if (params.target.namespaceId === 0) {
-      targetNamespaceId = 0;
-      effectiveDomain = await this.namespaces.localDomainInTx(tx);
-    } else {
+    const targetNamespaceId = params.target.namespaceId;
+    if (targetNamespaceId !== 0) {
       try {
-        const row = await this.namespaces.captureActiveByIdInTx(
-          tx,
-          params.target.namespaceId,
-        );
-        targetNamespaceId = row.namespaceId;
-        effectiveDomain = row.domain;
+        await this.namespaces.captureActiveByIdInTx(tx, targetNamespaceId);
       } catch (error) {
         if (!(error instanceof BusinessException)) throw error;
         return this.reject(
@@ -452,7 +437,6 @@ export class UserIntentService {
     const located = await this.locateInTx(tx, {
       actorUserId: params.userId,
       targetAccount,
-      targetDomain: effectiveDomain,
       targetNamespaceId,
     });
     if (!located)
@@ -500,14 +484,10 @@ export class UserIntentService {
 
     const actor: Endpoint = {
       account: located.actorAccount,
-      domain: located.actorDomain,
       namespaceId: 0,
     };
     const target: Endpoint = {
       account: targetAccount,
-      // Delivery follows the namespace row's current binding, so a
-      // re-bound identity is addressed at its live domain.
-      domain: effectiveDomain,
       namespaceId: targetNamespaceId,
     };
     // The command owns only the local actor's account state. Both endpoints'
@@ -561,7 +541,6 @@ export class UserIntentService {
           pairId,
           actorUserId: params.userId,
           targetAccount,
-          targetDomain: effectiveDomain,
           targetNamespaceId: target.namespaceId,
         }),
       )
@@ -651,7 +630,6 @@ export class UserIntentService {
     key: {
       actorUserId: number;
       targetAccount: string;
-      targetDomain: string;
       targetNamespaceId: number;
     },
   ): Promise<LocatorRow | undefined> {

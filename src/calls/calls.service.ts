@@ -40,7 +40,6 @@ import { SIGNATURE_LIFETIME_SEC } from '../federation/signature.service.js';
 import type { CallSignalType } from './federated-call-protocol.js';
 import { CALL_ADMISSION_RETENTION_MS } from './call-timing.js';
 import { callTombstoneCache } from './call-tombstone-cache.js';
-import { localIdentityDomain } from '../common/local-identity.js';
 import {
   decideCallTransition,
   decideVideoUpgrade,
@@ -373,7 +372,6 @@ export class CallsService implements OnModuleDestroy {
    *  calls and the federated callee server, using the thread-selected peer profile. */
   private async ring(call: LiveCall): Promise<void> {
     const calleeId = this.requireLocalId(call.calleeId);
-    const localDomain = await localIdentityDomain(this.database.db);
     const caller =
       call.callerId === null
         ? {
@@ -384,16 +382,14 @@ export class CallsService implements OnModuleDestroy {
             domain: call.peerDomain!,
             namespaceId: call.peerNamespaceId ?? 0,
           }
-        : await this.database.db.query.account
-            .findFirst({
-              where: eq(user.id, call.callerId),
-              columns: { account: true, namespaceId: true },
-              extras: {
-                name: accountProfileFields().name.as('name'),
-                avatar: accountProfileFields().avatar.as('avatar'),
-              },
-            })
-            .then((row) => (row ? { ...row, domain: localDomain } : undefined));
+        : await this.database.db.query.account.findFirst({
+            where: eq(user.id, call.callerId),
+            columns: { account: true, namespaceId: true },
+            extras: {
+              name: accountProfileFields().name.as('name'),
+              avatar: accountProfileFields().avatar.as('avatar'),
+            },
+          });
     this.emit(calleeId, 'incoming', {
       callSid: call.callSid,
       threadId: call.threadId,

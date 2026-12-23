@@ -17,7 +17,6 @@ import { enqueueThreadTombFanoutInTx } from '../../../message/thread-fanout-task
 import { initializeRelationshipThreadStateInTx } from '../../../federation/federation-relationship-thread-state.js';
 import { captureThreadStateUpdatesInTx } from '../../../client-state-feed/capture-thread-state-updates.js';
 import { normalizeAccount } from '../../../common/account.js';
-import { localIdentityDomain } from '../../../common/local-identity.js';
 import { lockBusinessAccountsInTx } from '../../../common/locks/account-business-lock.js';
 import { completeBusinessAddress } from '../../../common/locks/business-address.js';
 import { lockRelationshipPairsInTx } from '../../../common/locks/relationship-pair-business-lock.js';
@@ -161,20 +160,19 @@ export class ReceivedUserIntentService {
       ...validated,
     } as ValidatedReceivedIntent;
     const peerAccount = normalizeAccount(command.peer.account);
-    const peerDomain = command.peer.domain.trim().toLowerCase();
     const namespaceId = command.peer.namespaceId;
+    if (!Number.isSafeInteger(namespaceId) || namespaceId <= 0)
+      throw new InvalidReceivedIntentError('expected a peer namespace');
     // The local subject is the command's anchor; a missing one is permanent.
     const located = (
       await tx.execute<{
         actorAccount: string;
-        actorDomain: string;
         pairId: string | null;
         pairThreadId: number | null;
       }>(
         userIntentLocatorSql({
           actorUserId: command.localUserId,
           targetAccount: peerAccount,
-          targetDomain: peerDomain,
           targetNamespaceId: namespaceId,
         }),
       )
@@ -194,12 +192,10 @@ export class ReceivedUserIntentService {
 
     const localUser: Endpoint = {
       account: located.actorAccount,
-      domain: await localIdentityDomain(tx),
       namespaceId: 0,
     };
     const peer: Endpoint = {
       account: peerAccount,
-      domain: peerDomain,
       namespaceId,
     };
     const wireIntent = {
@@ -248,7 +244,6 @@ export class ReceivedUserIntentService {
           pairId,
           actorUserId: command.localUserId,
           targetAccount: peer.account,
-          targetDomain: peer.domain,
           targetNamespaceId: peer.namespaceId,
         }),
       )

@@ -11,6 +11,7 @@ function harness(
   options: {
     cacheRow?: Record<string, unknown>;
     registryRow?: Record<string, unknown>;
+    unbound?: boolean;
   } = {},
 ) {
   const select = vi.fn(() => ({
@@ -35,7 +36,11 @@ function harness(
       select,
       insert,
       query: {
-        identityNamespace: { findFirst: async () => ({ domain: 'soms.test' }) },
+        identityNamespace: {
+          findFirst: async () => ({
+            domain: options.unbound ? null : 'soms.test',
+          }),
+        },
       },
     },
   };
@@ -49,6 +54,17 @@ function harness(
 }
 
 describe('ProfileNamespaceService.readOne', () => {
+  it('returns the local namespace without a domain or key in IP-only mode', async () => {
+    const { service } = harness({ unbound: true });
+    await expect(
+      service.readOne({ publisherNamespaceId: 0, profileNamespaceId: 0 }),
+    ).resolves.toMatchObject({
+      domain: null,
+      rootPublicKey: null,
+      status: 'ACTIVE',
+    });
+  });
+
   it('reads the authoritative local self binding without scheduler state or a local sentinel', async () => {
     const { service, insert } = harness();
     expect(

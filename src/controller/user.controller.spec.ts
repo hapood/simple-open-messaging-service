@@ -86,7 +86,28 @@ describe('UserController.resolveUser', () => {
       isGroup: true,
       namespaceId: 0,
     });
+    expect(keypairs.localAddress).not.toHaveBeenCalled();
     expect(groups.findPublicLocalGroupByAccount).toHaveBeenCalledWith('!group');
+    await expect(
+      controller.resolveUser({ account: '!group', domain: 'remote.example' }),
+    ).rejects.toThrow('federated lookup requires resolve-federated-stream');
+    keypairs.localAddress.mockImplementation(() => {
+      throw new BusinessException(
+        BusinessCode.IDENTITY_NOT_CONFIGURED,
+        'deployment identity domain is not configured',
+      );
+    });
+    const address = { account: '!group', domain: 'remote.example' };
+    await expect(controller.resolveUser(address)).rejects.toMatchObject({
+      bizCode: BusinessCode.IDENTITY_NOT_CONFIGURED,
+    });
+    await expect(
+      lastValueFrom(controller.resolveFederatedUserStream(address)),
+    ).resolves.toMatchObject({
+      type: 'failed',
+      data: { reason: 'IDENTITY_NOT_CONFIGURED' },
+    });
+    expect(groups.findPublicLocalGroupByAccount).toHaveBeenCalledTimes(1);
   });
 });
 
