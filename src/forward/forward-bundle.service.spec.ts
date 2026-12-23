@@ -284,17 +284,119 @@ const messageServiceFake = {
   ),
 };
 
-function forwardService(database: unknown) {
+function forwardService(database: unknown, visible: unknown = null) {
   return new ForwardBundleService(
     database as never,
     messageServiceFake as never,
     {
-      findVisibleByThreadSeq: vi.fn().mockResolvedValue(null),
+      findVisibleByThreadSeq: vi.fn().mockResolvedValue(visible),
     } as never,
   );
 }
 
 describe('ForwardBundleService', () => {
+  const alice = {
+    account: 'alice',
+    publisherNamespaceId: 1,
+    profileNamespaceId: 2,
+    profileRev: 7,
+  };
+  const bob = { ...alice, account: 'bob', profileNamespaceId: 3 };
+  it('resolves exact participant names and both fallback forms in one local query', async () => {
+    const database = databaseFake();
+    database.db.execute.mockResolvedValueOnce({
+      rows: [
+        { displayName: 'Alice', domain: 'hidden.example' },
+        { displayName: ' ', domain: 'peer.example' },
+        { displayName: null, domain: null },
+      ],
+    });
+    const service = forwardService(database, {
+      contentType: ContentType.SYSTEM,
+      content: JSON.stringify({
+        type: 'GROUP_JOINED',
+        members: [alice, bob, { ...alice, account: 'carol', profileRev: 0 }],
+        totalCount: 5,
+      }),
+    });
+    const result = await service.prepareDirectMessage(9, {
+      threadId: 4,
+      seq: 7,
+    });
+    expect(result).toEqual({
+      contentType: ContentType.PURE_TEXT,
+      content: JSON.stringify({
+        text: 'Alice, bob@peer.example, carol and 2 others joined the group.',
+      }),
+    });
+    expect(database.db.execute).toHaveBeenCalledOnce();
+    const query = new PgDialect().sqlToQuery(
+      database.db.execute.mock.calls[0][0],
+    );
+    expect(query.params).toEqual([
+      0,
+      'alice',
+      1,
+      2,
+      7,
+      1,
+      'bob',
+      1,
+      3,
+      7,
+      2,
+      'carol',
+      1,
+      2,
+      0,
+    ]);
+  });
+
+  it('freezes a terminal call as a System text snapshot using connected time', async () => {
+    const database = databaseFake();
+    database.db.execute
+      .mockResolvedValueOnce({ rows: [{ authorized: true }] })
+      .mockResolvedValueOnce({
+        rows: [
+          { displayName: 'Alice', domain: null },
+          { displayName: null, domain: 'peer.example' },
+        ],
+      });
+    const row = {
+      ...textQueryRow(
+        7,
+        JSON.stringify({
+          type: 'CALL_ENDED',
+          callId: '550e8400-e29b-41d4-a716-446655440000',
+          caller: { ...alice, profileRev: 0 },
+          callee: { ...bob, profileRev: 0 },
+          initiatedAt: 100,
+          connectedAt: 5000,
+          endedAt: 70000,
+          mediaType: 'AUDIO',
+          outcome: 'completed',
+        }),
+        'System',
+      ),
+      contentType: ContentType.SYSTEM,
+      creatorAccount: '$system',
+    };
+    database.db.query.message.findFirst.mockResolvedValueOnce(row);
+    const result = await forwardService(database).prepareFromMessages(9, [
+      { threadId: 4, seq: 7 },
+    ]);
+    expect(result.messages).toEqual([
+      {
+        id: 1,
+        profile: { displayName: 'System' },
+        sentAt: row.createdAt.getTime(),
+        contentType: ContentType.PURE_TEXT,
+        content: JSON.stringify({
+          text: 'Voice call between Alice and bob@peer.example · 01:05',
+        }),
+      },
+    ]);
+  });
   it.each([
     [
       ContentType.PURE_TEXT,
@@ -625,7 +727,7 @@ describe('ForwardBundleService', () => {
   );
 
   it.each([ContentType.SYSTEM])(
-    'rejects direct forwarding of system message type %s',
+    'rejects malformed system content for direct forwarding: %s',
     async (contentType) => {
       const service = new ForwardBundleService(
         databaseFake() as never,

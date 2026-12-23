@@ -36,7 +36,7 @@ import {
   type LinkContent,
 } from '../upload/file-content.js';
 import { toDisplayText } from '../common/message-entity.js';
-import { parseTextMessageContent } from '../../shared/text-message-content.js';
+import { systemForwardText } from './system-forward-text.js';
 import {
   parseMessageContentQuote,
   withoutMessageContentQuote,
@@ -177,6 +177,13 @@ export class ForwardBundleService {
         BusinessCode.FORWARD_INVALID_BUNDLE,
         'source message is inaccessible',
       );
+    }
+
+    if (visible.contentType === ContentType.SYSTEM) {
+      return {
+        contentType: ContentType.PURE_TEXT,
+        content: await systemForwardText(this.database.db, visible.content),
+      };
     }
 
     const directTypes: ReadonlySet<ContentType> = new Set([
@@ -357,6 +364,7 @@ export class ForwardBundleService {
           .then(async (row) => {
             if (!row) return null;
             const creatorProfile =
+              row.contentType === ContentType.SYSTEM ||
               row.creatorAccount === null
                 ? null
                 : await this.exactProfileForMessage({
@@ -478,10 +486,14 @@ export class ForwardBundleService {
     for (const [index, row] of sourceRows.entries()) {
       const message = row!;
       if (message.contentType === ContentType.SYSTEM) {
-        throw new BusinessException(
-          BusinessCode.FORWARD_INVALID_BUNDLE,
-          'system messages cannot be forwarded',
-        );
+        messages.push({
+          id: index + 1,
+          profile: { displayName: 'System' },
+          contentType: ContentType.PURE_TEXT,
+          content: await systemForwardText(this.database.db, message.content),
+          sentAt: message.createdAt.getTime(),
+        });
+        continue;
       }
       if (message.creatorAccount === null)
         throw new Error('user-authored forward source has no creator');
@@ -501,10 +513,6 @@ export class ForwardBundleService {
         message.content,
       );
       for (const asset of mediaAssets) assets.set(this.assetKey(asset), asset);
-      const _text =
-        message.contentType === ContentType.PURE_TEXT
-          ? parseTextMessageContent(message.content)
-          : null;
       const resolvedQuote = parseMessageContentQuote(
         enrichedRows[index].content,
       );
