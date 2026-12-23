@@ -531,10 +531,6 @@
 }
 
 @media (min-width: 720px) {
-  :host {
-    height: min(680px, 80dvh);
-  }
-
   .forward-dialog__pane-title {
     padding-top: 14px;
   }

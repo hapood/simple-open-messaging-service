@@ -13,6 +13,7 @@ import { TranslocoPipe } from '@jsverse/transloco';
 import dayjs from 'dayjs';
 import { firstValueFrom } from 'rxjs';
 import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import { GroupService } from '../../services/group.service';
 
 import { PageHeaderComponent } from '../page-header/page-header.component';
@@ -122,6 +123,12 @@ import { PageHeaderComponent } from '../page-header/page-header.component';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class GroupAnnouncementComponent implements OnDestroy, DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'modal',
+    width: 480,
+    backdropDismiss: false,
+  };
+
   private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void { /* This notice requires explicit acknowledgement. */ }

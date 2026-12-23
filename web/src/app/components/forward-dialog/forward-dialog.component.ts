@@ -13,6 +13,7 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { finalize, Subscription } from 'rxjs';
 import { ConversationService } from '../../services/conversation.service';
 import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import { displayThreadName, type ConversationItem } from '../../services/model';
 
 import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
@@ -88,11 +89,15 @@ export interface ForwardDialogResult {
   styleUrl: './forward-dialog.component.scss',
 })
 export class ForwardDialogComponent implements OnDestroy, DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'modal',
+    width: 800,
+    height: 680,
+  };
+
   private readonly dialogRef = inject(DialogRef);
 
-  requestBack(): void {
-    this.dialogRef.close();
-  }
+  requestBack(): void { this.close(); }
 
   readonly AppIconType = AppIconType;
   readonly UserAvatarType = UserAvatarType;

@@ -1,24 +1,32 @@
-import { DestroyRef, Injectable, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, inject, signal, untracked } from '@angular/core';
 import { DialogRef, type DialogReleaseReason } from './dialog-lifecycle';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import type { DlgInfo } from './dialog-contracts';
+import { presentationOf } from './dialog-presentation';
 
-export interface DialogEntry {
-  /** Business result only on a valid local close. Cleanup observes ref.closed$;
-   * stack clearing and owner destruction never deliver a business result. */
+export interface DialogEntry extends DlgInfo {
   readonly onResult?: (result: unknown) => void;
 }
+export type DialogWindow = DialogEntry & { readonly ref: DialogRef };
+export interface DialogLayer {
+  readonly current: DialogWindow;
+  stack(index: number, top: boolean): void;
+  reopen(entry: DialogWindow): void;
+  hide(): void;
+  destroy(): void;
+}
 
-/** Same owner/host protocol at every mount scope. A nonempty stack always consumes back.
- * TODO: Publish owned depth changes to the shared history scheduler. Global stacks
- * participate while mounted; local stacks participate only through their active,
- * visible Chatbox owner. Opening/closing hidden local windows must not push/pop
- * browser history. Close-all and owner destruction release participation once.
- * Browser-consumed Back and UI close must not both decrement the same placeholder.
- * History entries stay anonymous; actual refs remain the window authority. */
-export class DialogController<T extends DialogEntry> {
-  readonly entries = signal<readonly (T & { readonly ref: DialogRef })[]>([]);
+type Mount = (entry: DialogWindow) => void;
+
+/** One ordered registry per page or Chatbox. Entries are an observation API,
+ * never rendering instructions. Exiting layers still own input and Back. */
+export class DialogController {
+  private readonly layers = new Set<DialogLayer>();
+  private readonly pending = new Set<DialogWindow>();
+  private readonly snapshot = signal<readonly DialogWindow[]>([]);
+  readonly entries = this.snapshot.asReadonly();
   private readonly cancellation = new AbortController();
+  private mount?: Mount;
 
   constructor() {
     inject(DestroyRef).onDestroy(() => {
@@ -31,49 +39,107 @@ export class DialogController<T extends DialogEntry> {
     return this.cancellation.signal;
   }
 
-  openEntry(entry: T): DialogRef {
-    const parentSignal = this.captureDialogSignal();
-    parentSignal.throwIfAborted();
-    if (this.cancellation.signal.aborted) throw new Error('Cannot open a dialog on a destroyed owner');
-    // Establish window lifetime before publishing the mount request. Closing before
-    // Angular creates the component must still invalidate its ref and signal.
-    const ref = new DialogRef(result => this.closeRef(ref, result, parentSignal), parentSignal);
-    this.entries.update(entries => [...entries, { ...entry, ref } as T & { readonly ref: DialogRef }]);
+  attach(mount: Mount): () => void {
+    if (this.mount) throw new Error('Dialog owner already has a host');
+    this.mount = mount;
+    for (const entry of this.pending) {
+      this.pending.delete(entry);
+      mount(entry);
+    }
+    return () => {
+      this.mount = undefined;
+      this.releaseAll('owner-destroyed');
+    };
+  }
+
+  register(layer: DialogLayer): () => void {
+    this.layers.add(layer);
+    this.publish();
+    return () => {
+      if (this.layers.delete(layer)) this.publish();
+    };
+  }
+
+  private publish(): void {
+    const windows: DialogWindow[] = [];
+    for (const layer of this.layers) {
+      layer.stack(windows.length, windows.length === this.layers.size - 1);
+      windows.push(layer.current);
+    }
+    this.snapshot.set([...windows, ...this.pending]);
+  }
+
+  openEntry(entry: DialogEntry): DialogRef {
+    return untracked(() => this.open(entry));
+  }
+
+  private open(entry: DialogEntry): DialogRef {
+    const parent = this.captureDialogSignal();
+    parent.throwIfAborted();
+    this.cancellation.signal.throwIfAborted();
+    const existing = presentationOf(entry.component).singleton
+      ? this.entries().find(item => item.component === entry.component)
+      : undefined;
+    if (existing && !existing.ref.closed) {
+      this.bringToFront(existing.ref);
+      return existing.ref;
+    }
+    const ref = new DialogRef(result => {
+      const layer = this.find(ref);
+      if (!layer && !this.pending.delete(window)) return;
+      // End business work synchronously. A release listener may already have
+      // reopened this same shell by the time release returns.
+      if (!layer) this.publish();
+      ref.release('close');
+      if (layer?.current.ref === ref && this.layers.has(layer)) layer.hide();
+      if (!this.cancellation.signal.aborted && !parent.aborted) entry.onResult?.(result);
+    }, parent);
+    const window = { ...entry, ref };
+    const reuse = existing && this.find(existing.ref);
+    if (reuse) {
+      reuse.reopen(window);
+      this.bringToFront(ref);
+    } else if (this.mount) {
+      this.mount(window);
+    } else {
+      // A page may request a dialog before Angular creates its outlet.
+      this.pending.add(window);
+      this.publish();
+    }
     return ref;
   }
 
-  /** Close exactly this window, retaining all other stack entries. */
-  private closeRef(ref: DialogRef, result: unknown, parentSignal: AbortSignal): void {
-    if (this.cancellation.signal.aborted || ref.closed) return;
-    const entries = this.entries();
-    const entry = entries.find(entry => entry.ref === ref);
-    if (!entry) return;
-    this.entries.set(entries.filter(candidate => candidate !== entry));
-    ref.release('close');
-    if (!this.cancellation.signal.aborted && !parentSignal.aborted)
-      entry.onResult?.(result);
+  private find(ref: DialogRef): DialogLayer | undefined {
+    for (const layer of this.layers) if (layer.current.ref === ref) return layer;
+    return undefined;
   }
 
-  /** Close this owner's stack without delivering business results. */
   closeAllDialogs(): void {
     this.releaseAll('stack-cleared');
   }
 
   private releaseAll(reason: DialogReleaseReason): void {
-    const entries = this.entries();
-    // Detach the entire snapshot before notifying consumers. Reentrant opens
-    // belong to a new stack and must not be cleared by this release pass.
-    this.entries.set([]);
-    for (const entry of entries) entry.ref.release(reason);
+    const windows = untracked(this.entries);
+    const layers = [...this.layers];
+    this.layers.clear();
+    this.pending.clear();
+    this.publish();
+    for (const entry of windows) entry.ref.release(reason);
+    for (const layer of layers) layer.destroy();
   }
 
   bringToFront(ref: DialogRef): void {
-    if (ref.closed || this.cancellation.signal.aborted) return;
-    this.entries.update(entries => {
-      const index = entries.findIndex(entry => entry.ref === ref);
-      if (index < 0 || index === entries.length - 1) return entries;
-      return [...entries.slice(0, index), ...entries.slice(index + 1), entries[index]];
-    });
+    if (ref.closed) return;
+    const layer = this.find(ref);
+    if (layer) {
+      this.layers.delete(layer);
+      this.layers.add(layer);
+    } else {
+      const pending = this.entries().find(entry => entry.ref === ref);
+      if (!pending || !this.pending.delete(pending)) return;
+      this.pending.add(pending);
+    }
+    this.publish();
   }
 
   handleBack(): boolean {
@@ -85,16 +151,10 @@ export class DialogController<T extends DialogEntry> {
 }
 
 @Injectable()
-export class GlobalDialogController extends DialogController<DlgInfo & DialogEntry> {
+export class GlobalDialogController extends DialogController {
   private readonly sessions = inject(SessionLifecycleService);
 
   protected override captureDialogSignal(): AbortSignal {
-    // Capture the page's current bootstrap/authenticated work at open time.
-    // Page destruction independently closes every ref; parent work invalidation
-    // suppresses business results without pretending the window was closed.
-    // TODO: Submit remaining history contribution on teardown exactly once,
-    // including page replacement; the router must not perform a second decrement.
     return this.sessions.capture().signal;
   }
-
 }

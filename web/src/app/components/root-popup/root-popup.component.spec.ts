@@ -1,139 +1,128 @@
-import {
-  ApplicationRef,
-  provideZonelessChangeDetection,
-  signal,
-} from '@angular/core';
+import { Component, inject, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { type DlgInfo } from '../../services/dialog-contracts';
-import { DialogService } from '../../services/dialog.service';
-import { LayoutService } from '../../services/layout.service';
-import { AppBackDispatcherService } from '../../services/app-back-dispatcher.service';
+import { GlobalDialogController } from '../../services/dialog-controller';
+import { DialogRef } from '../../services/dialog-lifecycle';
+import { LayoutService, type LayoutMode } from '../../services/layout.service';
+import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { RootPopupComponent } from './root-popup.component';
 
-describe('RootPopupComponent presentation policy', () => {
-  const dialogs = signal<DlgInfo[]>([]);
-  const isAtLeastMedium = signal(false);
-  const nav = {
-    paneStack: signal<
-      readonly {
-        kind: string;
-      }[]
-    >([]),
-    back: vi.fn().mockReturnValue(true).mockName('back'),
+@Component({ template: 'Profile' })
+class Profile {
+  static readonly presentation = { layout: 'adaptive', singleton: true };
+  readonly ref = inject(DialogRef);
+  requestBack() { this.ref.close(); }
+}
+
+@Component({ template: 'Confirm' })
+class Confirm {
+  static readonly presentation = { layout: 'modal' };
+  readonly ref = inject(DialogRef);
+  requestBack() { this.ref.close(); }
+}
+
+describe('dynamic page dialogs', () => {
+  const mode = signal<LayoutMode>('compact');
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  const advance = (ms: number) => {
+    const scheduled = [...frames.values()];
+    frames.clear();
+    scheduled.forEach(frame => frame(performance.now() + ms));
   };
-  let component: RootPopupComponent;
-
   beforeEach(() => {
-    dialogs.set([]);
-    isAtLeastMedium.set(false);
-    nav.paneStack.set([]);
-    nav.back.mockClear();
-
-    TestBed.configureTestingModule({
-      providers: [
-        provideZonelessChangeDetection(),
-        { provide: LayoutService, useValue: { isAtLeastMedium } },
-        { provide: AppBackDispatcherService, useValue: { handleBack: nav.back } },
-      ],
+    mode.set('compact');
+    frames.clear();
+    vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => {
+      frames.set(++id, frame);
+      return id;
     });
-
-    component = TestBed.runInInjectionContext(
-      () =>
-        new RootPopupComponent({
-          dlgList: dialogs,
-        } as unknown as DialogService),
-    );
+    vi.stubGlobal('cancelAnimationFrame', (handle: number) => frames.delete(handle));
+    TestBed.configureTestingModule({ providers: [
+      GlobalDialogController,
+      { provide: SessionLifecycleService, useValue: { capture: () => new AbortController() } },
+      { provide: LayoutService, useValue: { mode, freezeReflow: vi.fn(), thawReflow: vi.fn() } },
+    ] });
   });
+  afterEach(() => vi.unstubAllGlobals());
 
-  function info(presentation: DlgInfo['presentation']): DlgInfo {
-    return {
-      id: 1,
-      component: RootPopupComponent,
-      presentation,
-      desktopSize: 'standard',
-      desktopHeight: 'content',
-    };
+  function setup() {
+    const owner = TestBed.inject(GlobalDialogController);
+    const fixture = TestBed.createComponent(RootPopupComponent);
+    fixture.detectChanges();
+    const layer = (): HTMLElement => fixture.nativeElement.querySelector('app-dialog-shell');
+    return { owner, fixture, layer };
   }
 
-  it('maps compact surfaces to their declared policy and every medium surface to a desktop card', () => {
-    expect((component as any).dialogState(info('page'))).toBe('page');
-    expect((component as any).dialogState(info('modal'))).toBe('modal');
-    expect((component as any).dialogState(info('viewer'))).toBe('viewer');
-    expect((component as any).dialogState(info('chatbox'))).toBe('modal');
-
-    isAtLeastMedium.set(true);
-
-    expect((component as any).dialogState(info('page'))).toBe('desktop');
-    expect((component as any).dialogState(info('modal'))).toBe('desktop');
-    expect((component as any).dialogState(info('viewer'))).toBe('desktop');
-    expect((component as any).dialogState(info('chatbox'))).toBe('modal');
+  it('keeps the shield and consumes Back until the last exit frame', () => {
+    const { owner, fixture, layer } = setup();
+    const result = vi.fn();
+    const ref = owner.openEntry({ component: Profile, onResult: result });
+    fixture.detectChanges();
+    expect(layer().dataset['surface']).toBe('fullscreen');
+    expect(layer().querySelector<HTMLElement>('.dialog-panel')!.style.transform).toContain('100%');
+    advance(350);
+    ref.close(true);
+    expect(result).toHaveBeenCalledWith(true);
+    expect(ref.signal.aborted).toBe(true);
+    expect(owner.handleBack()).toBe(true);
+    expect(layer().textContent).toContain('Profile');
+    advance(250);
+    expect(layer()).toBeNull();
+    expect(owner.handleBack()).toBe(false);
   });
 
-  it('renders only the global entries supplied by its owner', () => {
-    dialogs.set([info('modal'), { ...info('chatbox'), id: 2 }]);
-    TestBed.inject(ApplicationRef).tick();
-
-    expect(
-      (component as any).rootDialogs().map((dialog: DlgInfo) => dialog.id),
-    ).toEqual([1, 2]);
+  it('reverses an exiting singleton without reviving its closed business ref', () => {
+    const { owner, fixture, layer } = setup();
+    const first = owner.openEntry({ component: Profile });
+    fixture.detectChanges();
+    const shell = layer();
+    advance(120);
+    first.close();
+    advance(40);
+    const next = owner.openEntry({ component: Profile });
+    expect(next).not.toBe(first);
+    expect(owner.openEntry({ component: Profile })).toBe(next);
+    fixture.detectChanges();
+    advance(400);
+    expect(layer()).toBe(shell);
+    expect(owner.entries()).toHaveLength(1);
+    owner.handleBack();
+    expect(next.closed).toBe(true);
+    advance(250);
+    expect(layer()).toBeNull();
   });
 
-  it('retains instant backdrop close only for a compact page after its entry is removed', () => {
-    dialogs.set([info('page')]);
-    TestBed.inject(ApplicationRef).tick();
-    expect((component as any).instantBackdropHide()).toBe(true);
-
-    dialogs.set([]);
-    TestBed.inject(ApplicationRef).tick();
-    expect((component as any).instantBackdropHide()).toBe(true);
-
-    dialogs.set([info('modal')]);
-    TestBed.inject(ApplicationRef).tick();
-    expect((component as any).instantBackdropHide()).toBe(false);
+  it('snaps both ways on breakpoint changes and retains the same mounted content', () => {
+    const { owner, fixture, layer } = setup();
+    const ref = owner.openEntry({ component: Profile });
+    fixture.detectChanges();
+    const panel = layer().querySelector<HTMLElement>('.dialog-panel')!;
+    mode.set('medium');
+    fixture.detectChanges();
+    expect(layer().dataset['surface']).toBe('modal');
+    expect(panel.style.transform).toBe('none');
+    mode.set('compact');
+    fixture.detectChanges();
+    expect(panel.style.transform).toBe('none');
+    ref.close();
+    mode.set('expanded');
+    fixture.detectChanges();
+    expect(layer()).toBeNull();
   });
 
-  it('clears browser text selection when the top dialog changes', () => {
-    const removeAllRanges = vi.fn().mockName('removeAllRanges');
-    vi.spyOn(document, 'getSelection').mockReturnValue({
-      removeAllRanges,
-    } as unknown as Selection);
-
-    dialogs.set([info('page')]);
-    TestBed.inject(ApplicationRef).tick();
-    expect(removeAllRanges).not.toHaveBeenCalled();
-
-    dialogs.set([{ ...info('page'), id: 2 }]);
-    TestBed.inject(ApplicationRef).tick();
-    expect(removeAllRanges).toHaveBeenCalledTimes(1);
-
-    dialogs.set([]);
-    TestBed.inject(ApplicationRef).tick();
-    expect(removeAllRanges).toHaveBeenCalledTimes(2);
-  });
-
-  it('routes Escape through the nav stack only when a dialog is topmost', () => {
-    const event = new KeyboardEvent('keydown', {
-      key: 'Escape',
-      cancelable: true,
-    });
-    nav.paneStack.set([{ kind: 'dialog' }]);
-
-    component.onEscape(event);
-
-    expect(event.defaultPrevented).toBe(true);
-    expect(nav.back).toHaveBeenCalled();
-  });
-
-  it('consumes Escape when navigation dispatches to a dialog that may ignore back', () => {
-    const event = new KeyboardEvent('keydown', {
-      key: 'Escape',
-      cancelable: true,
-    });
-    nav.paneStack.set([{ kind: 'dialog' }]);
-
-    component.onEscape(event);
-
-    expect(event.defaultPrevented).toBe(true);
-    expect(nav.back).toHaveBeenCalled();
+  it('stacks independent modals and dismisses only the top on backdrop click', () => {
+    const { owner, fixture, layer } = setup();
+    const lower = owner.openEntry({ component: Confirm });
+    const upper = owner.openEntry({ component: Confirm });
+    fixture.detectChanges();
+    expect(layer().inert).toBe(true);
+    const top = fixture.nativeElement.querySelectorAll('app-dialog-shell')[1];
+    expect(top.dataset.surface).toBe('modal');
+    top.click();
+    expect(upper.closed).toBe(true);
+    expect(lower.closed).toBe(false);
+    expect(layer().inert).toBe(false);
+    owner.closeAllDialogs();
+    expect(layer()).toBeNull();
   });
 });

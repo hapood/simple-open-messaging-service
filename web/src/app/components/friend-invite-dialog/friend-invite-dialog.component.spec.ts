@@ -5,7 +5,7 @@ import { By } from '@angular/platform-browser';
 import { provideTransloco } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { ProfileRepository } from '../../services/profile-store.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { parseLoginSessionId } from '../../services/session/session-identity';
@@ -69,7 +69,14 @@ describe('FriendInviteDialog profile references', () => {
           loader: InlineTranslocoLoader,
         }),
         { provide: HttpClient, useValue: { get } },
-        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
+        {
+          provide: DialogRef,
+          useFactory: () =>
+            new DialogRef(
+              vi.fn(),
+              TestBed.inject(SessionLifecycleService).capture().signal,
+            ),
+        },
         { provide: UserService, useValue: { requestRelationship } },
         { provide: ProfileRepository, useValue: { resolve } },
       ],

@@ -11,6 +11,7 @@ import { TranslocoPipe } from '@jsverse/transloco';
 import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
 import { PopupType } from '../../services/dialog-contracts';
 import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import { DialogService } from '../../services/dialog.service';
 import { LocalDomainService } from '../../services/local-domain.service';
 import type { ProfileUserRef } from '../../services/model';
@@ -43,6 +44,7 @@ export type RelationshipState =
   | 'FRIEND';
 
 @Component({
+  providers: [LocalDomainService],
   selector: 'app-contact-identity-dialog',
   standalone: true,
   imports: [DemandAvatarComponent, TranslocoPipe, DialogActionFooterComponent],
@@ -51,11 +53,14 @@ export type RelationshipState =
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ContactIdentityDialogComponent implements DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'adaptive',
+    width: 420,
+  };
+
   private readonly dialogRef = inject(DialogRef);
 
-  requestBack(): void {
-    this.dialogRef.close();
-  }
+  requestBack(): void { this.cancel(); }
 
   private readonly route = inject(DialogService);
   private readonly nav = inject(NavStateMachineService);

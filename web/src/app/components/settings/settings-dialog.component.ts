@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import { AppIconType, IconComponent } from '../icon/icon.component';
 
 import { BackgroundSyncService } from '../../services/background-sync.service';
@@ -88,6 +89,13 @@ import {
   styleUrl: './settings-dialog.component.scss',
 })
 export class SettingsDialogComponent implements DialogLifecycle, OnInit {
+  static readonly presentation: DialogPresentation = {
+    layout: 'settings',
+    width: 900,
+    height: 680,
+    singleton: true,
+  };
+
   private readonly dialogRef = inject(DialogRef);
   private readonly layout = inject(LayoutService);
 

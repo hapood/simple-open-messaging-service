@@ -15,6 +15,7 @@ import { finalize } from 'rxjs';
 import { abortWork } from '../../services/session/abort-work';
 import { translateBizResult } from '../../services/biz-code';
 import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import { displayUserName, type InviteSubject } from '../../services/model';
 import { RelationshipService } from '../../services/relationship.service';
 import { DialogActionFooterComponent } from '../dialog-action-footer/dialog-action-footer.component';
@@ -36,6 +37,12 @@ import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.componen
   styleUrl: './friend-invite-dialog.component.scss',
 })
 export class FriendInviteDialogComponent implements DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'adaptive',
+    width: 480,
+    height: 460,
+  };
+
   private readonly dialogRef = inject(DialogRef);
   private readonly friendRequests = inject(RelationshipService);
   private readonly transloco = inject(TranslocoService);

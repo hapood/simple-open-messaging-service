@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { ViewContainerRef } from '@angular/core';
 import { ConversationService } from '../../services/conversation.service';
 import { ChatboxComponent } from '../message-thread/chatbox.component';
@@ -9,7 +9,7 @@ import { QuoteChainChatboxComponent } from '../quote-chain/quote-chain-chatbox.c
 import type { QuoteChainTabContent } from '../../services/workspace-tab';
 import { uuid } from '../../lib/uuid';
 import { AppBackDispatcherService } from '../../services/app-back-dispatcher.service';
-import { CompactOverlayMotion } from '../home-shell/compact-overlay-motion';
+import { OverlayMotion } from '../../lib/overlay-motion';
 import { LayoutService } from '../../services/layout.service';
 import { NavStateMachineService } from '../../services/nav-state.service';
 import type { ChatboxHostRef } from '../message-thread/chatbox-host.contract';
@@ -135,11 +135,22 @@ export class WorkspaceComponent {
   readonly tabMode = this.tabsEnabled.asReadonly();
   private readonly selectedTab = signal<TabId | null>(null);
   readonly selectedTabId = this.selectedTab.asReadonly();
-  private readonly motion = signal<CompactOverlayMotion | null>(null);
+  private compact = false;
+  private readonly motion = new OverlayMotion(
+    (progress) => {
+      const element = this.panel()?.nativeElement;
+      if (!element) return;
+      element.style.transform = this.compact ? `translate3d(${(1 - progress) * 100}%,0,0)` : 'none';
+      element.style.visibility = progress > 0 ? 'visible' : 'hidden';
+      element.style.pointerEvents = progress > 0 ? 'auto' : 'none';
+    },
+    () => this.layout.freezeReflow(),
+    () => this.layout.thawReflow(),
+  );
   /** Presentation destination is independent of navigation and tab activation. */
   private readonly motionTarget = signal<'shown' | 'hidden'>('hidden');
   readonly target = this.motionTarget.asReadonly();
-  readonly animating = computed(() => this.motion()?.animating() ?? false);
+  readonly animating = this.motion.animating;
   private depthContribution = 0;
   private readonly depth = inject(NavigationDepth);
   // TODO: Derive tab labels from conversation/search/forward metadata without
@@ -200,7 +211,7 @@ export class WorkspaceComponent {
   private hideImmediately(): void {
     this.motionTarget.set('hidden');
     // Explicit snap also cancels an in-flight animation when target is already hidden.
-    this.motion()?.update(this.layout.mode(), false, true);
+    this.motion.update(false, false);
     this.nav.closeChat();
   }
   closeTab(tabId: TabId): void {
@@ -248,7 +259,7 @@ export class WorkspaceComponent {
       this.nav.workspaceTabMode.set(false);
       this.pool.destroyAll();
     });
-    this.destroyRef.onDestroy(() => this.motion()?.destroy());
+    this.destroyRef.onDestroy(() => this.motion.destroy());
     this.destroyRef.onDestroy(() => this.submitPresentationDepth(0));
     effect(() => {
       const contribution = this.layout.mode() === 'compact' && this.target() === 'shown' ? 1 : 0;
@@ -284,24 +295,13 @@ export class WorkspaceComponent {
       });
     });
     effect(() => {
-      const element = this.panel()?.nativeElement;
-      const mode = this.layout.mode();
-      const target = this.target();
-      if (!element) return;
-      untracked(() => {
-        let motion = this.motion();
-        if (!motion) {
-          motion = new CompactOverlayMotion((progress, compact) => {
-          element.style.transform = compact ? `translate3d(${(1 - progress) * 100}%,0,0)` : 'none';
-          element.style.visibility = progress > 0 ? 'visible' : 'hidden';
-          element.style.pointerEvents = progress > 0 ? 'auto' : 'none';
-          }, () => {}, () => this.layout.freezeReflow(), () => this.layout.thawReflow());
-          this.motion.set(motion);
-        }
-        // Desktop applies the destination immediately, including a compact-to-desktop
-        // change during travel. This workspace policy does not alter other overlays.
-        motion.update(mode, target === 'shown', mode !== 'compact' || prefersReducedMotion());
-      });
+      if (!this.panel()) return;
+      const compact = this.layout.mode() === 'compact';
+      const open = this.target() === 'shown';
+      // Snap on mount and at breakpoints, including a slide interrupted by desktop.
+      const animated = this.compact && compact && !prefersReducedMotion();
+      this.compact = compact;
+      untracked(() => this.motion.update(open, animated));
     });
   }
 }

@@ -1,7 +1,7 @@
 import { A11yModule } from '@angular/cdk/a11y';
 import { ChangeDetectionStrategy, Component, inject, input } from '@angular/core';
 import { DialogRef, type DialogLifecycle } from '../../services/dialog-lifecycle';
-import { LayoutService } from '../../services/layout.service';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import { MatButtonModule } from '@angular/material/button';
 import { TranslocoPipe } from '@jsverse/transloco';
 
@@ -20,13 +20,11 @@ export interface SessionDetailsDialogData {
   selector: 'app-session-details-dialog',
   imports: [A11yModule, MatButtonModule, TranslocoPipe],
   template: `
-    <div class="backdrop" (click)="close()"></div>
     <section
       role="dialog"
       aria-modal="true"
       [attr.aria-label]="data().device"
       class="card"
-      [class.narrow]="layout.mode() === 'compact'"
       cdkTrapFocus
       [cdkTrapFocusAutoCapture]="true"
       (keydown)="onKeydown($event)"
@@ -70,11 +68,7 @@ export interface SessionDetailsDialogData {
     </section>
   `,
   styles: `
-    :host { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
-    .backdrop { position: absolute; inset: 0; background: rgb(0 0 0 / 40%); }
-    .card { position: relative; width: 420px; max-width: calc(100% - 32px);
-      max-height: 100%; overflow-y: auto; background: var(--app-surface); border-radius: 12px; }
-    .card.narrow { width: calc(100% - 32px); }
+    :host { display: block; width: 100%; min-height: 0; overflow-y: auto; }
     h2 { margin: 0; padding: 16px; font-size: 20px; line-height: 28px; }
     .content { padding: 0 16px; }
     footer { display: flex; justify-content: flex-end; padding: 12px 16px; }
@@ -106,8 +100,13 @@ export interface SessionDetailsDialogData {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class SessionDetailsDialogComponent implements DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'modal',
+    width: 420,
+    backdropDismiss: true,
+  };
+
   readonly data = input.required<SessionDetailsDialogData>();
-  protected readonly layout = inject(LayoutService);
   private readonly ref = inject(DialogRef);
   // CDK owns local focus capture/restoration, not window ownership. Escape only
   // bubbles from this card; lower inert windows must not listen on document.

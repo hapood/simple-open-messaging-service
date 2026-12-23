@@ -5,7 +5,7 @@ import { TranslocoService } from '@jsverse/transloco';
 import { Subject } from 'rxjs';
 import { ConversationService } from '../../services/conversation.service';
 import { PanelDialogController } from '../../services/panel-dialog.service';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { provideDialogComponents } from '../../services/dialog-component-registry';
 import { DialogService } from '../../services/dialog.service';
 import { GroupService } from '../../services/group.service';
@@ -65,7 +65,7 @@ describe('GroupInfoComponent reactive display identity', () => {
     TestBed.configureTestingModule({
       providers: [
         provideDialogComponents(),
-        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
+        { provide: DialogRef, useValue: { close: vi.fn() } },
         { provide: PanelDialogController, useValue: { get threadId() { return activeThreadId(); } } },
         ...[
           NavStateMachineService,

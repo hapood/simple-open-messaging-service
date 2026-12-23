@@ -23,6 +23,7 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { scan } from 'rxjs';
 import { PopupType } from '../../services/dialog-contracts';
 import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import { DialogService } from '../../services/dialog.service';
 import { DownloadService } from '../../services/download.service';
 import {
@@ -75,11 +76,16 @@ interface ExitingDownloadHold {
   styleUrl: './download-detail-dialog.component.scss',
 })
 export class DownloadDetailDialogComponent implements DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'adaptive',
+    width: 560,
+    height: 640,
+    singleton: true,
+  };
+
   private readonly dialogRef = inject(DialogRef);
 
-  requestBack(): void {
-    this.dialogRef.close();
-  }
+  requestBack(): void { this.close(); }
 
   readonly rowHeight = TRANSFER_ROW_HEIGHT;
   private readonly route = inject(DialogService);

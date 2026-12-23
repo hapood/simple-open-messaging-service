@@ -1,17 +1,18 @@
-import { NgComponentOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, Injector, inject } from '@angular/core';
-import { DialogHostDirective } from '../../services/dialog-host.directive';
+import { ChangeDetectionStrategy, Component, ViewContainerRef, inject, viewChild } from '@angular/core';
 import { GlobalDialogController } from '../../services/dialog-controller';
+import { attachDialogHost } from '../dialog-shell/dialog-shell.component';
 
-/** Mounts the global ref stack. Dialogs own layout, backdrop, motion and keyboard/focus behavior. */
 @Component({
   selector: 'app-root-popup',
-  imports: [DialogHostDirective, NgComponentOutlet],
-  templateUrl: './root-popup.component.html',
+  template: '<ng-container #outlet />',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  styleUrl: './root-popup.component.scss',
+  styles: ':host { position: fixed; inset: 0; z-index: 1000; pointer-events: none; }',
 })
 export class RootPopupComponent {
-  protected readonly parentInjector = inject(Injector);
-  protected readonly rootDialogs = inject(GlobalDialogController).entries.asReadonly();
+  private readonly owner = inject(GlobalDialogController);
+  private readonly outlet = viewChild.required('outlet', { read: ViewContainerRef });
+
+  ngAfterViewInit(): void {
+    attachDialogHost(this.owner, this.outlet());
+  }
 }

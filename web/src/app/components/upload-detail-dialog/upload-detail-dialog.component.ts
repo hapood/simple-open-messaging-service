@@ -27,6 +27,7 @@ BrowserSendFiles,
 SendAttachmentUnavailableError,
 } from '../../services/browser-send-files.service';
 import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import {
 MediaTransferService,
 reduceUploadTasks,
@@ -86,9 +87,15 @@ interface ExitingHold {
   styleUrl: './upload-detail-dialog.component.scss',
 })
 export class UploadDetailDialogComponent implements DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'adaptive',
+    width: 560,
+    height: 640,
+  };
+
   private readonly dialogRef = inject(DialogRef);
 
-  requestBack(): void { this.dialogRef.close(); }
+  requestBack(): void { this.close(); }
 
   readonly rowHeight = TRANSFER_ROW_HEIGHT;
   readonly threadId = input.required<number>();

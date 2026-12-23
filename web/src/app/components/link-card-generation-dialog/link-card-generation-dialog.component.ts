@@ -11,6 +11,7 @@ signal,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import {
 LinkCardGenerationService,
 type LinkCardContent,
@@ -36,10 +37,15 @@ export type LinkCardGenerationDialogResult =
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class LinkCardGenerationDialogComponent implements OnInit, DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'modal',
+    width: 480,
+  };
+
   private readonly platform = injectPlatform();
   private readonly dialogRef = inject(DialogRef);
 
-  requestBack(): void { this.dialogRef.close(); }
+  requestBack(): void { this.cancel(); }
 
   readonly generationId = input.required<string>();
   readonly mode = input<LinkCardGenerationMode>('composer');

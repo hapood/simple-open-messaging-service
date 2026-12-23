@@ -1,46 +1,36 @@
-import { Component, inject } from '@angular/core';
+import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideTransloco } from '@jsverse/transloco';
-import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { ChatboxPopupComponent } from './chatbox-popup.component';
+import { LayoutService } from '../../services/layout.service';
 import { PanelDialogController } from '../../services/panel-dialog.service';
-import { DIALOG_REF, DialogLifecycle } from '../../services/dialog-lifecycle';
 
-@Component({ template: 'Dialog' })
-class TestDialog implements DialogLifecycle {
-  readonly ref = inject(DIALOG_REF);
-  requestBack(): void { this.ref.close(); }
+@Component({ template: 'More' })
+class More {
+  static readonly presentation = { layout: 'drawer' };
+  requestBack(): void { /* Ignore Back while saving. */ }
 }
 
-@Component({ template: 'Requires acknowledgement' })
-class BlockingDialog implements DialogLifecycle {
-  requestBack(): void { /* Explicitly ignore back. */ }
-}
-
-describe('ChatboxPopupComponent owner dispatch', () => {
-  it('closes the mounted instance through its lifecycle', async () => {
-    await TestBed.configureTestingModule({
-      imports: [ChatboxPopupComponent],
-      providers: [PanelDialogController, provideTransloco({ config: { availableLangs: ['en'], defaultLang: 'en' }, loader: InlineTranslocoLoader })],
-    }).compileComponents();
+describe('Chatbox dialog ownership', () => {
+  it('mounts queued dialogs, slides on desktop and cancels motion on rebind', () => {
+    const layout = { mode: signal('expanded'), freezeReflow: vi.fn(), thawReflow: vi.fn() };
+    TestBed.configureTestingModule({ providers: [PanelDialogController, { provide: LayoutService, useValue: layout }] });
     const owner = TestBed.inject(PanelDialogController);
-    owner.open({ component: TestDialog, presentation: 'chatbox', desktopSize: 'standard', desktopHeight: 'content' });
+    owner.bind(new AbortController().signal);
+    const stale = owner.openEntry({ component: More });
+    stale.close();
+    const ref = owner.openEntry({ component: More });
     const fixture = TestBed.createComponent(ChatboxPopupComponent);
     fixture.detectChanges();
-    fixture.nativeElement.querySelector('button').click();
-    expect(owner.dialogs()).toHaveLength(0);
-  });
-
-  it('consumes back without closing a blocking dialog', async () => {
-    await TestBed.configureTestingModule({
-      imports: [ChatboxPopupComponent],
-      providers: [PanelDialogController, provideTransloco({ config: { availableLangs: ['en'], defaultLang: 'en' }, loader: InlineTranslocoLoader })],
-    }).compileComponents();
-    const owner = TestBed.inject(PanelDialogController);
-    owner.open({ component: BlockingDialog, presentation: 'chatbox', desktopSize: 'standard', desktopHeight: 'content' });
-    const fixture = TestBed.createComponent(ChatboxPopupComponent);
     fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[data-surface="drawer"]')).toBeTruthy();
+    expect(layout.freezeReflow).toHaveBeenCalledOnce();
     expect(owner.handleBack()).toBe(true);
+    expect(ref.closed).toBe(false);
     expect(owner.dialogs()).toHaveLength(1);
+    owner.closeAllDialogs();
+    owner.bind(new AbortController().signal);
+    expect(ref.closed).toBe(true);
+    expect(layout.thawReflow).toHaveBeenCalledOnce();
+    expect(owner.dialogs()).toHaveLength(0);
   });
 });

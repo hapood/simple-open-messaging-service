@@ -1,26 +1,30 @@
 import { TestBed } from '@angular/core/testing';
 import { AppBackDispatcherService } from './app-back-dispatcher.service';
-import { GlobalDialogController } from './dialog-controller';
+import { HomeLifetime } from './home-lifetime.service';
+import { NavigationDepth } from './navigation-depth.service';
+import { PLATFORM } from './platform-bridge';
 
 describe('AppBackDispatcherService', () => {
   let service: AppBackDispatcherService;
   beforeEach(() => {
-    TestBed.configureTestingModule({});
+    TestBed.configureTestingModule({ providers: [
+      { provide: HomeLifetime, useValue: { isReady: () => true } },
+      { provide: NavigationDepth, useValue: { install: vi.fn() } },
+      { provide: PLATFORM, useValue: { rootBack: vi.fn() } },
+    ] });
     service = TestBed.inject(AppBackDispatcherService);
   });
   afterEach(() => { window.__SOMS_BACK__ = undefined; });
 
   it('dispatches global, workspace, temporary handlers, then platform fallback', () => {
     const calls: string[] = [];
-    const global = TestBed.inject(GlobalDialogController);
-    const id = global.openEntry({ kind: 'dialog' });
-    global.ref(id).register({ requestBack: () => { calls.push('global'); } });
+    const unregisterPage = service.registerPageDialogs(() => { calls.push('global'); return true; });
     const unregister = service.registerWorkspace(() => { calls.push('workspace'); return true; });
     service.register(() => { calls.push('temporary'); return false; });
     service.setFallback(() => { calls.push('fallback'); return true; });
     expect(service.handleBack()).toBe(true);
     expect(calls).toEqual(['global']);
-    global.close(id);
+    unregisterPage();
     expect(service.handleBack()).toBe(true);
     unregister();
     expect(service.handleBack()).toBe(true);

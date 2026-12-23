@@ -595,8 +595,6 @@ class DemoUploadTransferState {
     {
       provide: DialogService,
       useFactory: (bridge: DemoConfirmBridge) => ({
-        dlgList: () => [],
-        back: () => {},
         popupDlg: (
           type: unknown,
           inputs: {

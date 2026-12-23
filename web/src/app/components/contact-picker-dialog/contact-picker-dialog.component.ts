@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy,Component,computed,inject } from '@angular/core
 import { TranslocoPipe } from '@jsverse/transloco';
 import { ConversationService } from '../../services/conversation.service';
 import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import { displayThreadName,type ConversationItem } from '../../services/model';
 
 import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
@@ -21,6 +22,11 @@ import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ContactPickerDialogComponent implements DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'modal',
+    width: 420,
+  };
+
   private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void { this.dialogRef.close(); }

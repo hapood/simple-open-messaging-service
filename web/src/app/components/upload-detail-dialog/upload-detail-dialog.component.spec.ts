@@ -7,7 +7,7 @@ import { By } from '@angular/platform-browser';
 import { provideTransloco } from '@jsverse/transloco';
 import { of } from 'rxjs';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { MediaTransferService } from '../../services/media-transfer.service';
 import { MsgService } from '../../services/message.service';
 import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
@@ -42,7 +42,7 @@ describe('UploadDetailDialogComponent task subscriptions', () => {
             removePendingSend: vi.fn(async () => undefined),
           },
         },
-        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
+        { provide: DialogRef, useValue: { close: vi.fn() } },
       ],
     });
   });

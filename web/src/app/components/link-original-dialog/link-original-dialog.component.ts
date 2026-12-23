@@ -6,6 +6,7 @@ input,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 
 import { ExternalLinkService } from '../../services/external-link.service';
 import { DialogService } from '../../services/dialog.service';
@@ -90,10 +91,15 @@ import { injectPlatform } from '../../services/platform-bridge';
   ],
 })
 export class LinkOriginalDialogComponent implements DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'modal',
+    width: 480,
+  };
+
   private readonly platform = injectPlatform();
   private readonly dialogRef = inject(DialogRef);
 
-  requestBack(): void { this.dialogRef.close(); }
+  requestBack(): void { this.close(); }
 
   private readonly externalLinks = inject(ExternalLinkService);
   private readonly dialogs = inject(DialogService);

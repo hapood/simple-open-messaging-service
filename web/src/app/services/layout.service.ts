@@ -36,7 +36,7 @@ export class LayoutService {
   );
 
   /** Compatibility/readability alias for surfaces whose desktop treatment is expanded-only (wide dialogs,
-   *  the development playground, fit-dialog measurement). New adaptive shell code should prefer `mode`. */
+   *  the development playground). New adaptive shell code should prefer `mode`. */
   readonly isDesktop = this.isExpanded;
 
   readonly mode = computed<LayoutMode>(() =>

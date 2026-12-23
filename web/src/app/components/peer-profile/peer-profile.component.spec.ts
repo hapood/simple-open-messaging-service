@@ -12,7 +12,7 @@ import type { Mock } from 'vitest';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { NamespaceDomainPipe } from '../../pipes/namespace-domain.pipe';
 import { ConversationService } from '../../services/conversation.service';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
 import { MsgService } from '../../services/message.service';
 import {
@@ -115,7 +115,7 @@ describe('PeerProfileComponent', () => {
             },
           },
         },
-        { provide: DIALOG_REF, useValue: { close: closeDialog } },
+        { provide: DialogRef, useValue: { close: closeDialog } },
         provideZonelessChangeDetection(),
         provideTransloco({
           config: {

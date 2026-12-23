@@ -1,0 +1,116 @@
+import { NgComponentOutlet } from '@angular/common';
+import {
+  ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, ViewChild,
+  ViewContainerRef, effect, inject, signal, untracked,
+} from '@angular/core';
+import { prefersReducedMotion } from '../../lib/motion-utils';
+import { OverlayMotion } from '../../lib/overlay-motion';
+import type { DialogController, DialogLayer, DialogWindow } from '../../services/dialog-controller';
+import { DialogHostDirective } from '../../services/dialog-host.directive';
+import { presentationOf, resolvePresentation, type DialogPresentation } from '../../services/dialog-presentation';
+import { LayoutService, type LayoutMode } from '../../services/layout.service';
+
+/** The host is the stationary input shield. Only the inner panel moves. */
+@Component({
+  selector: 'app-dialog-shell',
+  imports: [NgComponentOutlet, DialogHostDirective],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { '(click)': 'backdrop($event)' },
+  template: `
+    <div #panel class="dialog-panel">
+      @let dialog = content();
+      <ng-container [ngComponentOutlet]="dialog.component"
+        [ngComponentOutletInputs]="dialog.inputs"
+        [ngComponentOutletInjector]="dialog.ref.injector(parent)"
+        [dialogRef]="dialog.ref" />
+    </div>
+  `,
+  styleUrl: './dialog-shell.component.scss',
+})
+export class DialogShellComponent implements DialogLayer {
+  @ViewChild('panel', { static: true }) private panel!: ElementRef<HTMLElement>;
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+  private readonly layout = inject(LayoutService);
+  protected readonly parent = inject(Injector);
+  protected readonly content = signal<DialogWindow>(undefined!);
+  get current(): DialogWindow { return untracked(this.content); }
+  private policy!: DialogPresentation;
+  private mode?: LayoutMode;
+  private unregister?: () => void;
+  private dispose!: () => void;
+  private readonly motion = new OverlayMotion(progress => {
+    this.panel.nativeElement.style.transform = progress === 1 ? 'none'
+      : `translate3d(${(1 - progress) * 100}%,0,0)`;
+  }, () => this.layout.freezeReflow(), () => this.layout.thawReflow());
+
+  constructor() {
+    effect(() => {
+      const mode = this.layout.mode();
+      if (mode !== this.mode) untracked(() => this.present(false));
+    });
+    inject(DestroyRef).onDestroy(() => {
+      this.motion.destroy();
+      this.unregister?.();
+      this.current?.ref.release('owner-destroyed');
+    });
+  }
+
+  mount(owner: DialogController, entry: DialogWindow, dispose: () => void): void {
+    this.dispose = dispose;
+    this.policy = presentationOf(entry.component);
+    this.content.set(entry);
+    this.unregister = owner.register(this);
+    this.present(true);
+  }
+
+  stack(index: number, top: boolean): void {
+    this.host.style.zIndex = String(index);
+    this.host.inert = !top;
+  }
+
+  reopen(entry: DialogWindow): void {
+    // Replacing the injector gives the new request a fresh business instance.
+    this.content.set(entry);
+    this.present(true);
+  }
+
+  hide(): void { this.present(true); }
+
+  private present(transition: boolean): void {
+    const mode = untracked(this.layout.mode);
+    const { surface: kind, motion } = resolvePresentation(this.policy, mode);
+    const slide = motion === 'slide';
+    const animate = transition && (!this.mode || this.mode === mode) && slide && !prefersReducedMotion();
+    this.mode = mode;
+    const panel = this.panel.nativeElement;
+    this.host.dataset['surface'] = kind;
+    this.host.style.setProperty('--dialog-width', `${this.policy.width ?? 480}px`);
+    this.host.style.setProperty('--dialog-height', this.policy.height ? `${this.policy.height}px` : 'auto');
+    const open = !this.current.ref.closed;
+    panel.inert = !open;
+    this.motion.update(open, animate, open ? undefined : () => this.destroy());
+  }
+
+  protected backdrop(event: MouseEvent): void {
+    if (event.target !== this.host || this.host.inert || this.policy.backdropDismiss === false) return;
+    const kind = this.host.dataset['surface'];
+    if (kind === 'modal' || kind === 'drawer') this.current.ref.requestBack();
+  }
+
+  destroy(): void {
+    this.unregister?.();
+    this.unregister = undefined;
+    this.dispose();
+  }
+}
+
+/** Attach a dynamic outlet without moving content outside its owning injector. */
+export function attachDialogHost(owner: DialogController, outlet: ViewContainerRef): void {
+  const detach = owner.attach(entry => {
+    const shell = outlet.createComponent(DialogShellComponent);
+    shell.instance.mount(owner, entry, () => {
+      if (!shell.hostView.destroyed) shell.destroy();
+    });
+  });
+  outlet.injector.get(DestroyRef).onDestroy(detach);
+}

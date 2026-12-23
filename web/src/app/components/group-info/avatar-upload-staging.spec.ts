@@ -6,7 +6,7 @@ import { of, Subject } from 'rxjs';
 import { ContactCardShareService } from '../../services/contact-card-share.service';
 import { ConversationService } from '../../services/conversation.service';
 import { PopupType } from '../../services/dialog-contracts';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
 import { GroupService } from '../../services/group.service';
 import { MemberProfileRepository } from '../../services/member-profile-store.service';
@@ -53,7 +53,7 @@ describe.each(['new', 'existing'] as const)(
       TestBed.configureTestingModule({
         providers: [
           { provide: PanelDialogController, useValue: { threadId: 7 } },
-          { provide: DIALOG_REF, useValue: { close: vi.fn() } },
+          { provide: DialogRef, useValue: { close: vi.fn() } },
           ...[
             NavStateMachineService,
             UserService,

@@ -58,10 +58,6 @@ export class DialogService {
   }
 
   openDownloads(): DialogRef {
-    const existing = (this.panel ?? this.global).entries().find(
-      entry => entry.component === this.components.popups[PopupType.DOWNLOAD_DETAIL](),
-    );
-    if (existing) return existing.ref;
     return this.popupDlg(PopupType.DOWNLOAD_DETAIL, {});
   }
 

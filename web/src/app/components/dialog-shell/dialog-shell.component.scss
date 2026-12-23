@@ -1,0 +1,41 @@
+:host {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.dialog-panel {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  background: var(--app-surface);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+:host([data-surface='bare']) .dialog-panel {
+  background: transparent;
+  overflow: visible;
+}
+
+:host([data-surface='modal']), :host([data-surface='drawer']) {
+  background: rgb(0 0 0 / 32%);
+}
+
+:host([data-surface='modal']) .dialog-panel {
+  place-self: center;
+  width: min(var(--dialog-width), 100% - 32px);
+  height: var(--dialog-height);
+  max-height: round(down, 80%, 1px);
+  border-radius: var(--app-radius-lg);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 20%);
+}
+
+:host([data-surface='drawer']) .dialog-panel {
+  justify-self: end;
+  width: min(var(--dialog-width), 100%);
+  box-shadow: -4px 0 20px rgb(0 0 0 / 12%);
+}

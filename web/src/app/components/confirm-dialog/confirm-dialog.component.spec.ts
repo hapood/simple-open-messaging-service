@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
 
 describe('ConfirmDialog result contract', () => {
@@ -7,7 +7,7 @@ describe('ConfirmDialog result contract', () => {
     const closeDialog = vi.fn();
     TestBed.configureTestingModule({
       providers: [
-        { provide: DIALOG_REF, useValue: { close: closeDialog } },
+        { provide: DialogRef, useValue: { close: closeDialog } },
       ],
     });
     TestBed.overrideComponent(ConfirmDialogComponent, {

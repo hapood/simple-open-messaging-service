@@ -6,7 +6,7 @@ import { provideTransloco } from '@jsverse/transloco';
 import { Subject } from 'rxjs';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { PopupType } from '../../services/dialog-contracts';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
 import { DownloadService } from '../../services/download.service';
 import type {
@@ -39,7 +39,7 @@ describe('account download panel', () => {
         }),
         { provide: DownloadService, useValue: service },
         { provide: DialogService, useValue: { popupDlg } },
-        { provide: DIALOG_REF, useValue: { close: closeDialog } },
+        { provide: DialogRef, useValue: { close: closeDialog } },
         { provide: ToastService, useValue: toast },
       ],
     });

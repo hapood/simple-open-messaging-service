@@ -15,8 +15,8 @@ viewChild,
 import { MatButtonModule } from '@angular/material/button';
 import { TranslocoPipe,TranslocoService } from '@jsverse/transloco';
 import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 
-import { FitDialogDirective } from '../../directives/fit-dialog.directive';
 import { PageHeaderComponent } from '../page-header/page-header.component';
 import {
 AVATAR_MAX_OUTPUT_EDGE,
@@ -47,7 +47,6 @@ minCoverScale,
   imports: [
     MatButtonModule,
     PageHeaderComponent,
-    FitDialogDirective,
     TranslocoPipe,
   ],
   templateUrl: './avatar-editor.component.html',
@@ -55,9 +54,15 @@ minCoverScale,
   styleUrl: './avatar-editor.component.scss',
 })
 export class AvatarEditorComponent implements OnInit, OnDestroy, DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'adaptive',
+    width: 420,
+    height: 520,
+  };
+
   private readonly dialogRef = inject(DialogRef, { optional: true });
 
-  requestBack(): void { this.dialogRef?.close(); }
+  requestBack(): void { this.cancel(); }
 
   private readonly transloco = inject(TranslocoService);
 
@@ -67,7 +72,6 @@ export class AvatarEditorComponent implements OnInit, OnDestroy, DialogLifecycle
   readonly embedded = input(false);
   readonly canceled = output<void>();
   readonly completed = output<File>();
-  readonly fitOpts = { minHeight: 360 } as const;
 
   /** Backing-store side of the square frame. Output quality comes from the source
    *  bitmap, not the preview, so this only needs to be comfortable on screen. */

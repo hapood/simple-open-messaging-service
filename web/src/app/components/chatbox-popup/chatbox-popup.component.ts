@@ -1,18 +1,18 @@
-import { ChangeDetectionStrategy, Component, Injector, inject } from '@angular/core';
-import { NgComponentOutlet } from '@angular/common';
-import { DialogHostDirective } from '../../services/dialog-host.directive';
+import { ChangeDetectionStrategy, Component, ViewContainerRef, inject, viewChild } from '@angular/core';
 import { PanelDialogController } from '../../services/panel-dialog.service';
+import { attachDialogHost } from '../dialog-shell/dialog-shell.component';
 
-/** Mounts the owning Chatbox's stack; each dialog owns its presentation and events. */
 @Component({
   selector: 'app-chatbox-popup',
-  standalone: true,
-  imports: [DialogHostDirective, NgComponentOutlet],
-  templateUrl: './chatbox-popup.component.html',
-  styleUrl: './chatbox-popup.component.scss',
+  template: '<ng-container #outlet />',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: ':host { position: absolute; inset: 0; z-index: 5; pointer-events: none; }',
 })
 export class ChatboxPopupComponent {
-  protected readonly parentInjector = inject(Injector);
-  protected readonly dialogs = inject(PanelDialogController).dialogs;
+  private readonly owner = inject(PanelDialogController);
+  private readonly outlet = viewChild.required('outlet', { read: ViewContainerRef });
+
+  ngAfterViewInit(): void {
+    attachDialogHost(this.owner, this.outlet());
+  }
 }

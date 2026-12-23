@@ -5,7 +5,7 @@ import { provideTransloco } from '@jsverse/transloco';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
 import { PopupType } from '../../services/dialog-contracts';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
 import { LocalDomainService } from '../../services/local-domain.service';
 import { NavStateMachineService } from '../../services/nav-state.service';
@@ -60,7 +60,7 @@ describe('ContactIdentityDialog rendering and existing navigation', () => {
           loader: InlineTranslocoLoader,
         }),
         { provide: DialogService, useValue: { popupDlg } },
-        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
+        { provide: DialogRef, useValue: { close: vi.fn() } },
         { provide: NavStateMachineService, useValue: { openChat } },
         {
           provide: LocalDomainService,
@@ -72,7 +72,7 @@ describe('ContactIdentityDialog rendering and existing navigation', () => {
         },
       ],
     }).overrideComponent(ContactIdentityDialogComponent, {
-      remove: { imports: [DemandAvatarComponent] },
+      remove: { imports: [DemandAvatarComponent], providers: [LocalDomainService] },
       add: { imports: [DemandAvatarStub] },
     });
   });
@@ -94,7 +94,7 @@ describe('ContactIdentityDialog rendering and existing navigation', () => {
     expect(
       fixture.nativeElement.querySelector('app-snapshot-avatar'),
     ).toBeNull();
-    expect(fixture.componentInstance.actionDisabled()).toBe(false);
+    expect(fixture.componentInstance.actionKey()).toBeTruthy();
     fixture.componentInstance.act();
     expect(popupDlg).toHaveBeenCalledWith(PopupType.FRIEND_REQUESTS, {
       initialUser: {
@@ -127,7 +127,7 @@ describe('ContactIdentityDialog rendering and existing navigation', () => {
   it('opens the existing friend chat instead of redirecting a remote publisher into discovery', () => {
     const fixture = mount({ friendThreadId: 12, relationship: 'FRIEND' });
     fixture.componentInstance.act();
-    expect(openChat).toHaveBeenCalledExactlyOnceWith(12);
+    expect(openChat).toHaveBeenCalledExactlyOnceWith(12, { intent: 'tab' });
     expect(popupDlg).not.toHaveBeenCalled();
     fixture.destroy();
   });
@@ -147,7 +147,7 @@ describe('ContactIdentityDialog rendering and existing navigation', () => {
   it('opens an existing group chat instead of redirecting into discovery', () => {
     const fixture = mount({ account: '!team', groupThreadId: 77 });
     fixture.componentInstance.act();
-    expect(openChat).toHaveBeenCalledExactlyOnceWith(77);
+    expect(openChat).toHaveBeenCalledExactlyOnceWith(77, { intent: 'tab' });
     expect(popupDlg).not.toHaveBeenCalled();
     fixture.destroy();
   });
@@ -155,10 +155,7 @@ describe('ContactIdentityDialog rendering and existing navigation', () => {
   it('retains the group-application entry without introducing a public-key prerequisite', async () => {
     const fixture = mount({ account: '!team' });
     await fixture.whenStable();
-    expect(hasPendingGroupApplication).toHaveBeenCalledWith({
-      account: '!team',
-      namespaceId: 2,
-    });
+    expect(hasPendingGroupApplication).not.toHaveBeenCalled();
     fixture.componentInstance.act();
     expect(popupDlg).toHaveBeenCalledWith(PopupType.FRIEND_INVITE, {
       standalone: true,

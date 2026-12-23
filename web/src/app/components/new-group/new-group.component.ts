@@ -13,7 +13,6 @@ import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { finalize, type Subscription } from 'rxjs';
-import { FitDialogDirective } from '../../directives/fit-dialog.directive';
 import {
   limitUnicodeCodePoints,
   unicodeCodePointLength,
@@ -22,6 +21,7 @@ import { translateBizResult } from '../../services/biz-code';
 import { apiPrefix } from '../../services/constants';
 import { PopupType } from '../../services/dialog-contracts';
 import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import { DialogService } from '../../services/dialog.service';
 import { RelationshipService } from '../../services/relationship.service';
 import { ToastService } from '../../services/toast.service';
@@ -42,7 +42,6 @@ import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.componen
     MatFormFieldModule,
     MatInputModule,
     FormsModule,
-    FitDialogDirective,
     TranslocoPipe,
   ],
   templateUrl: './new-group.component.html',
@@ -50,13 +49,17 @@ import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.componen
   styleUrl: './new-group.component.scss',
 })
 export class NewGroupComponent implements OnDestroy, DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'adaptive',
+    width: 480,
+    height: 560,
+    singleton: true,
+  };
+
   private readonly dialogRef = inject(DialogRef);
 
-  requestBack(): void {
-    this.dialogRef.close();
-  }
+  requestBack(): void { this.onBack(); }
 
-  readonly fitOpts = { settleMs: 600, minHeight: 360 } as const;
   readonly UserAvatarType = UserAvatarType;
   readonly NAME_MAX = 31;
   /** Max length of the optional group description. */

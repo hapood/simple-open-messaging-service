@@ -23,6 +23,7 @@ import { ContactCardShareService } from '../../services/contact-card-share.servi
 import { ConversationService } from '../../services/conversation.service';
 import { PopupType } from '../../services/dialog-contracts';
 import { DialogRef } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import { DialogService } from '../../services/dialog.service';
 import { ConversationItem } from '../../services/model';
 import { NavStateMachineService } from '../../services/nav-state.service';
@@ -435,10 +436,13 @@ import { UserAvatarType } from '../user-avatar/model';
   ],
 })
 export class PeerProfileComponent {
+  static readonly presentation: DialogPresentation = {
+    layout: 'drawer',
+    width: 400,
+  };
+
   private readonly dialogRef = inject(DialogRef);
-  requestBack(): void {
-    this.dialogRef.close();
-  }
+  requestBack(): void { this.goBack(); }
 
   readonly UserAvatarType = UserAvatarType;
   readonly AppIconType = AppIconType;

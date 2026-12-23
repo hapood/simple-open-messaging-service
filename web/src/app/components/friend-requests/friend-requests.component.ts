@@ -19,6 +19,7 @@ import type { RequestDecisionResult,RequestRecord } from '../../../../../shared/
 import { RequestProjectionStatus,type RequestProjectionStatusValue } from '../../../../../shared/request-projection-status';
 import { parseRequestSnapshot,type RequestSnapshot } from '../../../../../shared/request-snapshot';
 import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import { SessionStateService } from '../../services/session-state.service';
 import { ToastService } from '../../services/toast.service';
 
@@ -88,9 +89,16 @@ type RelationshipState =
   styleUrl: './friend-requests.component.scss',
 })
 export class FriendRequestsComponent implements OnDestroy, DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'adaptive',
+    width: 480,
+    height: 640,
+    singleton: true,
+  };
+
   private readonly dialogRef = inject(DialogRef);
 
-  requestBack(): void { this.dialogRef.close(); }
+  requestBack(): void { this.goBack(); }
 
   private readonly sessionState = inject(SessionStateService);
   readonly RequestProjectionStatus = RequestProjectionStatus;

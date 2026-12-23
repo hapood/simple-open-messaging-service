@@ -1,4 +1,5 @@
 import { DialogRef } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 import { abortWork } from '../../services/session/abort-work';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { parseRequestSnapshot } from '../../../../../shared/request-snapshot';
@@ -62,6 +63,11 @@ type RequestListKind = 'INVITATION' | 'APPLICATION';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class GroupJoinRequestsComponent implements OnInit, OnDestroy {
+  static readonly presentation: DialogPresentation = {
+    layout: 'drawer',
+    width: 400,
+  };
+
   private readonly dialogRef = inject(DialogRef);
   requestBack(): void {
     this.dialogRef.close();

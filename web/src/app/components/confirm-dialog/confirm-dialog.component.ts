@@ -10,6 +10,7 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatCheckboxModule } from '@angular/material/checkbox';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
+import type { DialogPresentation } from '../../services/dialog-presentation';
 
 import { AppIconType,IconComponent } from '../icon/icon.component';
 
@@ -174,6 +175,11 @@ import { AppIconType,IconComponent } from '../icon/icon.component';
   ],
 })
 export class ConfirmDialogComponent implements DialogLifecycle {
+  static readonly presentation: DialogPresentation = {
+    layout: 'modal',
+    width: 420,
+  };
+
   private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void { if (!this.requireChoice()) this.dialogRef.close(); }

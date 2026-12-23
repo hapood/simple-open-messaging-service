@@ -13,7 +13,7 @@ import { IDLE_CALL } from '../../services/call-adapter';
 import { CallEventService } from '../../services/call-event.service';
 import { ConversationService } from '../../services/conversation.service';
 import { PopupType } from '../../services/dialog-contracts';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
 import { GroupService } from '../../services/group.service';
 import { LayoutService } from '../../services/layout.service';
@@ -73,7 +73,7 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
           provide: PanelDialogController,
           useValue: { dialogs: () => (asideTop() ? [{}] : []) },
         },
-        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
+        { provide: DialogRef, useValue: { close: vi.fn() } },
         provideZonelessChangeDetection(),
         {
           provide: ProfileNamespaceRepository,

@@ -4,7 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
 import { Subject } from 'rxjs';
 import { ConversationService } from '../../services/conversation.service';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
 import { GroupService, GrpCreateInfo } from '../../services/group.service';
 import { StandardResponse } from '../../services/model';
@@ -24,7 +24,7 @@ describe('NewGroupComponent', () => {
         { provide: ToastService, useValue: { warn: vi.fn() } },
         { provide: GroupService, useValue: { createGroup: vi.fn() } },
         { provide: DialogService, useValue: {} },
-        { provide: DIALOG_REF, useValue: { close: vi.fn() } },
+        { provide: DialogRef, useValue: { close: vi.fn() } },
         {
           provide: ConversationService,
           useValue: { items: signal([]) },
@@ -70,7 +70,7 @@ describe('NewGroupComponent', () => {
         { provide: ToastService, useValue: { warn: vi.fn() } },
         { provide: GroupService, useValue: groupService },
         { provide: DialogService, useValue: {} },
-        { provide: DIALOG_REF, useValue: dialogRef },
+        { provide: DialogRef, useValue: dialogRef },
         {
           provide: ConversationService,
           useValue: { items: signal([]) },

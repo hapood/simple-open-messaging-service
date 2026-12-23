@@ -5,7 +5,7 @@ import {
   OnDestroy,
   viewChild,
 } from '@angular/core';
-import { CompactOverlayMotion } from '../app/components/home-shell/compact-overlay-motion';
+import { OverlayMotion } from '../app/lib/overlay-motion';
 import { MessageSceneComponent } from './message-scene.component';
 
 @Component({
@@ -68,25 +68,23 @@ import { MessageSceneComponent } from './message-scene.component';
 })
 export class EntrySceneComponent implements AfterViewInit, OnDestroy {
   private readonly panel = viewChild.required<ElementRef<HTMLElement>>('panel');
-  private motion?: CompactOverlayMotion;
+  private motion?: OverlayMotion;
   ngAfterViewInit() {
     const element = this.panel().nativeElement;
-    this.motion = new CompactOverlayMotion(
+    this.motion = new OverlayMotion(
       (progress) => {
         element.style.transform = `translate3d(${(1 - progress) * 100}%, 0, 0)`;
         element.style.visibility = progress > 0 ? 'visible' : 'hidden';
       },
       () => {},
       () => {},
-      () => {},
     );
-    this.motion.update('compact', false);
+    this.motion.update(false, false);
   }
   setOpen(open: boolean) {
     this.motion?.update(
-      'compact',
       open,
-      matchMedia('(prefers-reduced-motion: reduce)').matches,
+      !matchMedia('(prefers-reduced-motion: reduce)').matches,
     );
   }
   ngOnDestroy() {

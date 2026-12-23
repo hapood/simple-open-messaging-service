@@ -124,7 +124,7 @@ import { TransferSceneComponent } from '../transfer-scene.component';
         </div>
         <section id="entry">
           <h2>Chat entry & exit</h2>
-          <code>CompactOverlayMotion</code><app-entry-scene />
+          <code>OverlayMotion</code><app-entry-scene />
         </section>
         <section id="messages">
           <h2>Messages & scrolling</h2>

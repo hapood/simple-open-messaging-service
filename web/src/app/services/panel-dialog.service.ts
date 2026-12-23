@@ -1,11 +1,10 @@
 import { Injectable } from '@angular/core';
-import type { DlgInfo } from './dialog-contracts';
-import { DialogController, type DialogEntry } from './dialog-controller';
+import { DialogController } from './dialog-controller';
 
 /** Instance-local stack, provided by the owning Chatbox subtree. */
 @Injectable()
-export class PanelDialogController extends DialogController<DlgInfo & DialogEntry> {
-  readonly dialogs = this.entries.asReadonly();
+export class PanelDialogController extends DialogController {
+  readonly dialogs = this.entries;
   private bindingSignal?: AbortSignal;
 
   /** Called by the owning host when it admits a new binding, after clearing old
