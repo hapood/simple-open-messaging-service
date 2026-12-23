@@ -1,4 +1,5 @@
 import '@angular/compiler';
+import { PLATFORM_PROVIDERS } from './platform-providers';
 import { TestBed } from '@angular/core/testing';
 import { Subject } from 'rxjs';
 import { PLATFORM, type PlatformBridge } from '../platform-bridge';
@@ -32,6 +33,14 @@ function platform(kind: PlatformBridge['kind']): Pick<PlatformBridge, 'kind'> {
 
 describe('platform provider assembly', () => {
   afterEach(() => TestBed.resetTestingModule());
+
+  it.each(['desktop', 'android'] as const)('reuses the %s notification host', kind => {
+    const notificationHost = { homeReady: vi.fn(), homeReleased: vi.fn() };
+    TestBed.configureTestingModule({ providers: [
+      { provide: PLATFORM, useValue: { kind, notificationHost } },
+    ] });
+    expect(TestBed.inject(PLATFORM_PROVIDERS).homeNotifications()).toBe(notificationHost);
+  });
 
   it('selects browser owners lazily from the injected platform', () => {
     const conversation = {};
@@ -85,6 +94,7 @@ describe('platform provider assembly', () => {
         NativeRelationshipCommands,
       );
       expect(TestBed.inject(BROWSER_SESSION)).toBeNull();
+      expect(TestBed.inject(PLATFORM_PROVIDERS).browserFeedWake()).toBeNull();
       expect(TestBed.inject(ClientStorage)).toBeInstanceOf(NativeClientStorage);
       expect(forbidden).not.toHaveBeenCalled();
     },

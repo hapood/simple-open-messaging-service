@@ -5,7 +5,6 @@ import { getPushWorkerRegistration } from './push-worker-registration';
 const SOMS_TAG_PREFIX = 'soms-';
 
 export async function clearBrowserMessageNotifications(): Promise<void> {
-  if (!('serviceWorker' in navigator)) return;
   const reg = await getPushWorkerRegistration();
   reg?.active?.postMessage({ type: SOMS_NOTIF_MSG.RESET });
   for (const notification of (await reg?.getNotifications()) ?? []) {

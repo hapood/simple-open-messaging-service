@@ -8,24 +8,12 @@ import { SOMS_NOTIF_MSG, parseNotificationCommand, type FeedTarget } from '../ap
 import { BrowserClientStorage } from '../app/services/browser-client-storage';
 import { BrowserPreferenceStorage } from '../app/services/preference-storage';
 import { BrowserAppStateStorage } from '../app/services/browser-app-state-storage';
-import type { NotificationDescriptor } from '../app/services/notification-descriptor.model';
-import { projectNotificationTarget, syncPushThreads } from '../app/services/push-thread-sync';
-import {
-  advanceNotificationSince,
-} from '../app/services/browser-notification-checkpoint';
+import { projectNotificationTarget } from '../app/services/push-thread-sync';
+import { currentLogin, synchronizeFeeds } from '../app/services/synchronize-feeds';
 import en from '../app/i18n/en.json';
 import zh from '../app/i18n/zh-CN.json';
 import { activePageClientId } from '../app/services/active-page';
-import {
-  SessionStore,
-  type SessionStoreRecord,
-} from '../app/services/session/session-store';
-import { syncPushState } from '../app/services/push-state-sync';
-import {
-  friendRequestNotification,
-  friendRequestNotificationChanged,
-  requestNotificationSettings,
-} from '../app/services/request-notification';
+import { SessionStore } from '../app/services/session/session-store';
 
 export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
   const preferences = new BrowserPreferenceStorage();
@@ -35,17 +23,6 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
       (await preferences.get<string>('notificationAlertPolicy')) ?? undefined,
   );
   const sessionStore = new SessionStore(new BrowserAppStateStorage());
-
-  async function currentLogin(captured: SessionStoreRecord): Promise<boolean> {
-    const current = await sessionStore.read();
-    return (
-      current.lifecycleState === 'active' &&
-      captured.lifecycleState === 'active' &&
-      current.session?.id === captured.session?.id &&
-      current.identity?.userId === captured.identity?.userId &&
-      current.identity?.serverSessionId === captured.identity?.serverSessionId
-    );
-  }
 
   async function activeCache() {
     const saved = await sessionStore.read();
@@ -102,7 +79,7 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
           )
             return;
           const cache = login.session;
-          if (!(await currentLogin(login))) return;
+          if (!(await currentLogin(sessionStore, login))) return;
           if (cache) {
             const storage = new BrowserClientStorage();
             storage.bindSessionCache(cache);
@@ -154,8 +131,6 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
       targets: [{ stream: 'thread', feedId: data.threadFeedEndId }] };
   }
 
-  // Both entry points execute in this Service Worker. No page owns a second
-  // feed drain or hands notification projection over on foreground changes.
   async function synchronizeWake(payload: FeedWake): Promise<void> {
         if (payload.type === 'PUSH_HEALTH_PROBE') {
           const cache = await activeCache();
@@ -193,144 +168,32 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
         await synchronizeTargets(payload.targets, cache.id);
   }
 
-  async function synchronizeTargets(targets: readonly FeedTarget[], loginSessionId: string): Promise<void> {
-        if (!scope.navigator.locks) throw new Error('Feed synchronization requires Web Locks');
-        await scope.navigator.locks.request(
-          'soms-notification-projection',
-          async () => {
-            const login = await sessionStore.read();
-            if (
-              login.lifecycleState !== 'active' ||
-              !login.identity ||
-              !login.session ||
-              login.session.id !== loginSessionId
-            )
-              return;
-            const { userId, serverSessionId: postingSessionId } =
-              login.identity;
-            const cache = login.session;
-            const storage = new BrowserClientStorage();
-            storage.bindSessionCache(cache);
-            try {
-              await storage.openExistingForUser(String(userId));
-              const current = async () =>
-                (await currentLogin(login)) && storage.ready();
-              if (!(await current())) return;
-              const language =
-                (await preferences.get<string>('language')) ??
-                scope.navigator.language;
-              const copy = threadNotificationCopy(language);
-              const commitPages = await scope.clients.matchAll({
-                type: 'window',
-                includeUncontrolled: true,
-              });
-              const notifications: NotificationDescriptor[] = [];
-              const failures: Error[] = [];
-              // State heads precede thread projection when both streams are requested.
-              for (const target of targets.filter(target => target.stream === 'state')) {
-                const before = await storage.readAccountState();
-                const stateResult = await syncPushState(
-                      storage,
-                      target.feedId,
-                      async (body) => {
-                        if (!(await current()))
-                          throw new Error('notification account expired');
-                        const params = new URLSearchParams(
-                          Object.entries(body).map(([key, value]) => [
-                            key,
-                            String(value),
-                          ]),
-                        );
-                        const response = await fetch(
-                          API_PREFIX + '/user/state-feed?' + params,
-                          {
-                            credentials: 'same-origin',
-                            signal: AbortSignal.timeout(20000),
-                          },
-                        );
-                        if (!response.ok)
-                          throw new Error(`state feed HTTP ${response.status}`);
-                        if (!(await current()))
-                          throw new Error('notification account expired');
-                        return response.json();
-                      },
-                    );
-                 await advanceNotificationSince(stateResult.cursor, 'state');
-                if (stateResult.error !== undefined)
-                  failures.push(new Error('State feed synchronization did not complete', { cause: stateResult.error }));
-                const after = await storage.readAccountState();
-                if (friendRequestNotificationChanged(before, after)) {
-                  const descriptor = friendRequestNotification(
-                    after, await requestNotificationSettings(preferences, copy.lang));
-                  descriptor.silent ||= BigInt(after.intentRequestEndId ?? '0')
-                    <= BigInt(before.intentRequestEndId ?? '0');
-                  notifications.push(descriptor);
-                }
-                for (const page of commitPages) page.postMessage({
-                  type: SOMS_NOTIF_MSG.STATE_COMMITTED,
-                  loginSessionId: cache.id,
-                  userId,
-                  feedId: stateResult.cursor,
-                });
-              }
-              for (const target of targets.filter(target => target.stream === 'thread')) {
-                const result = await syncPushThreads(
-                      storage,
-                      userId,
-                      target.feedId,
-                      async (body) => {
-                        if (!(await current()))
-                          throw new Error('notification account expired');
-                        const response = await fetch(
-                          API_PREFIX + '/thread-feed',
-                          {
-                            method: 'POST',
-                            credentials: 'same-origin',
-                            headers: { 'content-type': 'application/json' },
-                            body: JSON.stringify(body),
-                            signal: AbortSignal.timeout(20000),
-                          },
-                        );
-                        if (!response.ok)
-                          throw new Error(
-                            `thread feed HTTP ${response.status}`,
-                          );
-                        if (!(await current()))
-                          throw new Error('notification account expired');
-                        return response.json();
-                      },
-                      preferences,
-                      copy,
-                      feedId => {
-                        for (const page of commitPages) page.postMessage({
-                          type: SOMS_NOTIF_MSG.THREAD_COMMITTED,
-                          loginSessionId: cache.id,
-                          userId,
-                          feedId,
-                        });
-                      },
-                    );
-                notifications.push(...result.notifications);
-                if (result.consumed) await advanceNotificationSince(result.cursor);
-                if (result.error !== undefined)
-                  failures.push(new Error('Thread feed synchronization did not complete', { cause: result.error }));
-              }
-              // TODO: Apply notification suppression from the unified session-owned
-              // focused-thread facts. Until then, use ordinary notification policy.
-              for (const descriptor of await cards.limit(cache.id, notifications)) {
-                const target = descriptor.data.target;
-                if (descriptor.count === 0)
-                  await cards.remove(target, cache.id);
-                else {
-                  await cards.show(descriptor, postingSessionId, cache.id);
-                }
-              }
-              if (failures.length) throw new AggregateError(failures, 'Feed synchronization incomplete');
-            } finally {
-              await storage.close();
-            }
-          },
-        );
+  function synchronizeTargets(
+    targets: readonly FeedTarget[],
+    loginSessionId: string,
+  ): Promise<void> {
+    let pages: readonly WindowClient[] = [];
+    return synchronizeFeeds(targets, loginSessionId, message => {
+      for (const page of pages) page.postMessage(message);
+    }, {
+      navigator: scope.navigator,
+      sessionStore,
+      preferences,
+      async capturePages() {
+        pages = await scope.clients.matchAll({
+          type: 'window',
+          includeUncontrolled: true,
+        });
+      },
+      async publish(notifications, serverSessionId) {
+        // TODO: Apply suppression from the unified session-owned focused-thread facts.
+        for (const descriptor of await cards.limit(loginSessionId, notifications)) {
+          if (descriptor.count === 0)
+            await cards.remove(descriptor.data.target, loginSessionId);
+          else await cards.show(descriptor, serverSessionId, loginSessionId);
+        }
+      },
+    });
   }
 
   scope.addEventListener('push', (event) => {

@@ -13,7 +13,7 @@ import { SessionLifecycleService } from './session-lifecycle.service';
 import { ClientStorage } from './client-storage';
 import { WebPushService } from './web-push.service';
 import { UserService } from './user.service';
-import { BrowserFeedBridge } from './browser-feed-bridge.service';
+import { BrowserFeedCompletions } from './browser-feed-completions.service';
 import { DesktopBadgeService } from './desktop-badge.service';
 import { ForegroundPresentation } from './foreground-presentation.service';
 
@@ -25,7 +25,6 @@ export class UnreadAttentionService {
   private readonly lifecycle = inject(SessionLifecycleService);
   private readonly webdb = inject(ClientStorage);
   private readonly user = inject(UserService);
-  private readonly feedBridge = inject(BrowserFeedBridge);
   private readonly webPush = inject(WebPushService);
   private readonly baseTitle =
     typeof document !== 'undefined' ? document.title : 'SOMS';
@@ -70,7 +69,7 @@ export class UnreadAttentionService {
           : this.baseTitle;
     });
     if (kind === 'browser') {
-      this.feedBridge.stateCommitted$
+      inject(BrowserFeedCompletions).stateCommitted$
         .pipe(takeUntilDestroyed())
         .subscribe(() => {
           void this.user.refreshCommittedStateFeed().catch(error =>

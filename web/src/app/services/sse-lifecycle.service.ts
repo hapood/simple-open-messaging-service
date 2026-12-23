@@ -6,12 +6,13 @@ import {
   untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { BrowserFeedBridge } from './browser-feed-bridge.service';
+import { PLATFORM_PROVIDERS } from './platform/platform-providers';
 import { BROWSER_SESSION } from './browser-session.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { AuthService } from './auth.service';
 import { PushRegistrationService } from './push-registration.service';
 import { WebsocketService } from './websocket.service';
+import { UserService } from './user.service';
 import { ThreadRepository } from './thread-store.service';
 import { PLATFORM } from './platform-bridge';
 
@@ -20,7 +21,7 @@ import { PLATFORM } from './platform-bridge';
 @Injectable({ providedIn: 'root' })
 export class SseLifecycleService {
   private readonly platform = inject(PLATFORM);
-  private readonly feedBridge = inject(BrowserFeedBridge);
+  private readonly wakeFeed = inject(PLATFORM_PROVIDERS).browserFeedWake();
   private readonly browserSession = inject(BROWSER_SESSION);
   private readonly lifecycle = inject(SessionLifecycleService);
   private readonly auth = inject(AuthService);
@@ -28,6 +29,7 @@ export class SseLifecycleService {
   // Android may replay cached HELLO synchronously from connect(), before the home route mounts.
   // Repository consumers must exist before any authentication/origin effect can start receiving.
   private readonly threads = inject(ThreadRepository);
+  private readonly user = inject(UserService);
   private readonly pushRegistration = inject(PushRegistrationService);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -39,24 +41,26 @@ export class SseLifecycleService {
     this.ws.eventSubject
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((message) => {
-        if (message.event !== 'HELLO' || !this.browserSession) {
-          void this.feedBridge.wake(message.event, message.data).catch(error =>
-            console.warn('[feed] wake delivery failed', error));
+        const dispatch = () => {
           this.pushRegistration.onEvent(message.event, message.data);
-          return;
-        }
-        const data = message.data as { userId?: number; sessionId?: number } | undefined;
-        if (!Number.isSafeInteger(data?.userId) || (data?.userId ?? 0) <= 0 ||
-            !Number.isSafeInteger(data?.sessionId) || (data?.sessionId ?? 0) <= 0) return;
+          void this.wakeFeed?.(message.event, message.data).catch(error =>
+            console.warn('[feed] synchronization failed', error));
+        };
+        if (message.event !== 'HELLO') return dispatch();
+        const data = message.data as { userId: number; sessionId: number; profileRev?: number } | undefined;
+        if (!data || !Number.isSafeInteger(data.userId) || data.userId <= 0 ||
+            !Number.isSafeInteger(data.sessionId) || data.sessionId <= 0) return;
+        const establish = () => {
+          void this.user.establishSession(data.userId, data.profileRev ?? 0, data.sessionId)
+            .catch(error => console.warn('[session] initialization failed', error));
+          dispatch();
+        };
+        if (!this.browserSession) return establish();
         const scope = this.lifecycle.capture();
         if (!scope.sessionId || this.browserSession.currentSession?.id !== scope.sessionId) return;
-        void this.browserSession.bindIdentity({ userId: data!.userId!, serverSessionId: data!.sessionId! })
+        void this.browserSession.bindIdentity({ userId: data.userId, serverSessionId: data.sessionId })
           .then(() => {
-            if (this.lifecycle.isCurrent(scope)) {
-              this.pushRegistration.onEvent(message.event, message.data);
-              void this.feedBridge.wake(message.event, message.data).catch(error =>
-                console.warn('[feed] wake delivery failed', error));
-            }
+            if (this.lifecycle.isCurrent(scope)) establish();
           })
           .catch((error) => {
             if (this.lifecycle.isCurrent(scope))

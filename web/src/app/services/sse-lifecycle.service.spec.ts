@@ -6,13 +6,13 @@ import { AuthService } from './auth.service';
 import { PushRegistrationService } from './push-registration.service';
 import { SseLifecycleService } from './sse-lifecycle.service';
 import { WebsocketService } from './websocket.service';
+import { UserService } from './user.service';
 import { ThreadRepository } from './thread-store.service';
 import { BROWSER_SESSION } from './browser-session.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { createSessionCacheDescriptor } from './session/session-identity';
 import { PLATFORM, type PlatformBridge } from './platform-bridge';
 import { NativeOrigin } from './platform/origin-runtime';
-import { BrowserFeedBridge } from './browser-feed-bridge.service';
 
 describe('SseLifecycleService application orchestration', () => {
   let origin: NativeOrigin;
@@ -28,7 +28,7 @@ describe('SseLifecycleService application orchestration', () => {
     forcedLogout$: Subject<string | undefined>;
     eventSubject: Subject<{
       event: string;
-      data?: { userId: number; sessionId: number };
+      data?: { userId: number; sessionId: number; profileRev?: number };
     }>;
   };
   let onEvent: ReturnType<typeof vi.fn>;
@@ -74,10 +74,7 @@ describe('SseLifecycleService application orchestration', () => {
         { provide: AuthService, useValue: auth },
         { provide: SessionStateService, useValue: session },
         { provide: ThreadRepository, useValue: {} },
-        {
-          provide: BrowserFeedBridge,
-          useValue: { wake: vi.fn(async () => {}) },
-        },
+        { provide: UserService, useValue: { establishSession: vi.fn().mockResolvedValue(undefined) } },
         { provide: WebsocketService, useValue: ws },
         { provide: PushRegistrationService, useValue: { onEvent } },
       ],
@@ -131,6 +128,7 @@ describe('SseLifecycleService application orchestration', () => {
       userId: 42,
       serverSessionId: 11,
     });
+    expect(TestBed.inject(UserService).establishSession).toHaveBeenCalledExactlyOnceWith(42, 0, 11);
     expect(onEvent).toHaveBeenCalledWith('HELLO', {
       userId: 42,
       sessionId: 11,

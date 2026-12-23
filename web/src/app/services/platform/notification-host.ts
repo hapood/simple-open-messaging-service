@@ -5,3 +5,5 @@ export interface NotificationHost {
   homeReleased(loginSessionId: string): Promise<void>;
   refreshBadge(sessionUuid: string, userId: number): Promise<void>;
 }
+
+export type HomeNotifications = Pick<NotificationHost, 'homeReady' | 'homeReleased'>;

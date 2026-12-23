@@ -9,7 +9,7 @@ import { createSessionCacheDescriptor } from './session/session-identity';
 import { ClientStorage } from './client-storage';
 import { UserService } from './user.service';
 import { WebPushService } from './web-push.service';
-import { BrowserFeedBridge } from './browser-feed-bridge.service';
+import { BrowserFeedCompletions } from './browser-feed-completions.service';
 import { PLATFORM } from './platform-bridge';
 import { DesktopBadgeService } from './desktop-badge.service';
 import { ForegroundPresentation } from './foreground-presentation.service';
@@ -33,7 +33,7 @@ describe('UnreadAttentionService notification bridge', () => {
         { provide: PLATFORM, useValue: { kind: 'browser', clearSessionNotifications } },
         { provide: UserService, useValue: { refreshCommittedStateFeed } },
         { provide: ClientStorage, useValue: { notificationTargetChanges$: targets } },
-        { provide: BrowserFeedBridge, useValue: { stateCommitted$: stateCommitted } },
+        { provide: BrowserFeedCompletions, useValue: { stateCommitted$: stateCommitted } },
         { provide: WebPushService, useValue: { worker } },
         { provide: ConversationService, useValue: { items: signal([]) } },
         { provide: ForegroundPresentation, useValue: { focused: signal(false) } },

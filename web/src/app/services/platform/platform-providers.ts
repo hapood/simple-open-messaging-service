@@ -24,6 +24,9 @@ import { WebRelationshipCommands } from '../relationship/web-relationship-comman
 import { BrowserClientStorage } from '../browser-client-storage';
 import { NativeClientStorage } from '../native-client-storage';
 import { BrowserSessionService } from './browser-session.service';
+import { createBrowserFeedWake } from './browser-feed-wake';
+import { BrowserHomeNotifications } from './browser-home-notifications';
+import type { HomeNotifications } from './notification-host';
 import type { DownloadAdapter } from '../download/download.contract';
 import { BrowserDownloadAdapter } from '../download/browser-download.adapter';
 import { NativeDownloadAdapter } from '../download/native-download.adapter';
@@ -43,6 +46,8 @@ interface PlatformProviders {
   conversationCommands(): ConversationCommands;
   relationshipCommands(): RelationshipCommands;
   browserSession(): BrowserSessionService | null;
+  homeNotifications(): HomeNotifications;
+  browserFeedWake(): ReturnType<typeof createBrowserFeedWake> | null;
   createStorage(): ClientStorage;
 }
 
@@ -68,6 +73,8 @@ export const PLATFORM_PROVIDERS = new InjectionToken<PlatformProviders>(
           conversationCommands: () => inject(WebConversationCommands),
           relationshipCommands: () => inject(WebRelationshipCommands),
           browserSession: () => inject(BrowserSessionService),
+          homeNotifications: () => inject(BrowserHomeNotifications),
+          browserFeedWake: createBrowserFeedWake,
           createStorage: () =>
             new BrowserClientStorage(
               inject(STATE_FEED_WORKER_FACTORY),
@@ -85,6 +92,8 @@ export const PLATFORM_PROVIDERS = new InjectionToken<PlatformProviders>(
         conversationCommands: () => inject(NativeConversationCommands),
         relationshipCommands: () => inject(NativeRelationshipCommands),
         browserSession: () => null,
+        homeNotifications: () => platform.notificationHost,
+        browserFeedWake: () => null,
         createStorage: () =>
           new NativeClientStorage(inject(SessionLifecycleService)),
       };
