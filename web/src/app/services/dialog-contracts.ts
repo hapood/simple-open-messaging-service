@@ -9,6 +9,7 @@ import type {
   ForwardMessageItem,
   ForwardRecordKind,
 } from '../components/forward-message-card/forward-message-card.component';
+import type { ForwardTargets } from '../components/message-thread/forward-targets';
 import type { AppIconType } from '../components/icon/model';
 import type {
   LinkCardGenerationDialogResult,
@@ -86,7 +87,7 @@ export interface PopupInput {
     };
   };
   [PopupType.FORWARD]: {
-    sourceMessages?: readonly { readonly threadId: number; readonly seq: number }[];
+    targets?: ForwardTargets;
     messages?: readonly ForwardMessageItem[];
     recordKind?: ForwardRecordKind;
     kind?: ForwardDialogKind;

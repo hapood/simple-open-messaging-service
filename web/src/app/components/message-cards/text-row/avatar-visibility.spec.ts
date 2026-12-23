@@ -1,5 +1,7 @@
+import { NEVER } from 'rxjs';
 import {
   Component,
+  signal,
   input,
   provideZonelessChangeDetection,
 } from '@angular/core';
@@ -44,6 +46,8 @@ describe('TextRowComponent applied avatar layout', () => {
 
   it('uses applied flags for visibility and spacing despite a conflicting global preference', () => {
     const fixture = TestBed.createComponent(TextRowComponent);
+    fixture.componentRef.setInput('bindingSignal', new AbortController().signal);
+    fixture.componentRef.setInput('tombs', NEVER);
     const host = fixture.nativeElement as HTMLElement;
     document.body.appendChild(host);
     host.style.setProperty('--chat-timeline-gap-group', '12px');
@@ -70,7 +74,7 @@ describe('TextRowComponent applied avatar layout', () => {
           fixture.componentRef.setInput('entry', {
             kind: 'message',
             renderId: 'one',
-            selections: new Map(),
+            selections: signal(new Set<number>()),
             message: {
               seq: 1,
               namespaceId: 0,
@@ -81,7 +85,7 @@ describe('TextRowComponent applied avatar layout', () => {
               threadId: 1,
               creator: { account: 'me', namespaceId: 0 },
               contentType: 'PURE_TEXT',
-              content: 'Hello',
+              content: { text: 'Hello' },
               createdAt: 0,
               updatedAt: 0,
               isDeleted: false,

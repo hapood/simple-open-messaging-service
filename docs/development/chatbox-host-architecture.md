@@ -426,8 +426,9 @@ the opposite edge spinner and apply the selected change in one transform and one
 inactive requests remain pending. Highlight animations track actual finish/cancel
 events. While any remains active, item and boundary transforms wait; padding and
 additional highlight requests remain eligible. Binding abort cancels animations.
-Other changes are never executed immediately. Spinner arrivals only update
-the auxiliary map and do not schedule the ordinary delayed check.
+Spinner arrivals update the auxiliary map and immediately run the scroll handler's
+matching edge check, even after scrollend or when content does not fill the viewport.
+This does not start scrolling or schedule the ordinary delayed check.
 Only scroll's special directional check triggers the spinner transform, independently
 of padding/trim timers. The ordinary change check does not consume spinner changes.
 

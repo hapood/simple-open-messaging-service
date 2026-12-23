@@ -1,4 +1,7 @@
-import type { Message } from '../../services/model';
+import type { Signal } from '@angular/core';
+import type { HistoryAnchor } from '../../../../../shared/quote-chain';
+import type { ActivityEntry, ActivityState } from '../../components/message-thread/activity-entry';
+import type { SourceMessage } from '../../components/message-thread/source-message';
 import type { SpinnerData } from '../../components/message-thread/chatbox-auxiliary.contract';
 import type {
   MessageInput,
@@ -17,19 +20,31 @@ export interface EntryView {
 /** Fixed source page size. Requests belong to the host and Entry components. */
 export const PAGE_SIZE = 20;
 
+export type QuotePreviewData =
+  | { readonly kind: 'loading' | 'failed' | 'syncing' | 'missing' }
+  | { readonly kind: 'ready'; readonly message: SourceMessage };
+
+export interface QuotePreviewChange {
+  readonly kind: 'quote-preview';
+  readonly renderId: string;
+  readonly target: HistoryAnchor;
+  readonly previewData: QuotePreviewData;
+}
+
 export interface MessageEntry {
+  readonly previewData?: QuotePreviewData;
   readonly kind: 'message';
   readonly renderId: string;
-  readonly message: Message;
-  readonly selections: ReadonlyMap<number, boolean>;
+  readonly message: SourceMessage;
+  readonly selections: Signal<ReadonlySet<number>>;
   readonly view: EntryView;
 }
 
 export interface AlbumEntry {
   readonly kind: 'album';
   readonly renderId: string;
-  readonly messages: readonly [Message, ...Message[]];
-  readonly selections: ReadonlyMap<number, boolean>;
+  readonly messages: readonly [SourceMessage, ...SourceMessage[]];
+  readonly selections: Signal<ReadonlySet<number>>;
   readonly view: EntryView;
 }
 
@@ -54,11 +69,10 @@ export interface UnreadEntry {
 /** The Entry itself is the immutable request snapshot; no duplicate UUID field. */
 export interface SpinnerEntry extends SpinnerData {
   readonly kind: 'spinner';
-  readonly activity?: import('../../components/message-thread/activity-entry').ActivityState;
+  readonly activity?: ActivityState;
 }
 
-export type { ActivityEntry } from '../../components/message-thread/activity-entry';
-import type { ActivityEntry } from '../../components/message-thread/activity-entry';
+export type { ActivityEntry };
 
 export type ListEntry =
   | ActivityEntry

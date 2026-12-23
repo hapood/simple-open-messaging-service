@@ -169,11 +169,30 @@
   }
 }
 
-// The selection check is always present in the cell markup because selection state belongs to the
-// virtual-row host outside this component. Keep it inert by default; the global selection-mode rule
-// promotes it to `display:grid` only while album selection is active.
+.media-row-select {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  align-self: center;
+  cursor: pointer;
+}
 .msg-media-select-indicator {
-  display: none;
+  position: absolute;
+  inset: 4px auto auto 4px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  line-height: 18px;
+  border-radius: 50%;
+  border: 1px solid white;
+  color: white;
+  background: #0006;
+  pointer-events: none;
+  &.checked {
+    background: var(--app-primary, #1766be);
+  }
 }
 
 .msg-media-cell--image {

@@ -2,7 +2,7 @@ import type { Mock } from 'vitest';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Observable, Subject } from 'rxjs';
-import type { AlbumMedia } from '../components/message-cards/chat-item';
+import type { ImagePreviewRequest } from './image-download.service';
 import {
   IMAGE_DOWNLOAD_ADAPTER,
   type ImageDownloadEvent,
@@ -10,13 +10,10 @@ import {
 import { ImageDownloadService } from './image-download.service';
 
 describe('ImageDownloadService', () => {
-  const media: AlbumMedia = {
-    kind: 'image',
+  const media: ImagePreviewRequest = {
     src: '/uploads/photo.jpg',
-    w: 800,
-    h: 600,
     size: 2000,
-    name: 'photo.jpg', mimeType: 'image/jpeg', senderName: null, sentAt: null,
+    name: 'photo.jpg',
     msgId: 42,
   };
   let events: Subject<ImageDownloadEvent>;

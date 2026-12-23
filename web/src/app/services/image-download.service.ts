@@ -1,11 +1,22 @@
 import { injectPlatform } from './platform-bridge';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import type { Subscription } from 'rxjs';
-import type { AlbumMedia } from '../components/message-cards/chat-item';
 import {
   IMAGE_DOWNLOAD_ADAPTER,
   type ImageDownloadArtifact,
 } from './image-download.adapter';
+
+/** Native preview cache identity, independent of chat renderer presentation. */
+export interface ImagePreviewKey {
+  msgId: number;
+  src: string;
+}
+
+/** Metadata needed to display a native preview download task. */
+export interface ImagePreviewRequest extends ImagePreviewKey {
+  name: string;
+  size: number;
+}
 
 type ImageDownloadStatus =
   | 'downloading'
@@ -60,17 +71,17 @@ export class ImageDownloadService {
       ).length,
   );
 
-  key(media: Pick<AlbumMedia, 'msgId' | 'src'>): string {
+  key(media: ImagePreviewKey): string {
     return `${media.msgId}:${media.src}`;
   }
 
   task(
-    media: Pick<AlbumMedia, 'msgId' | 'src'>,
+    media: ImagePreviewKey,
   ): ImageDownloadTask | undefined {
     return this.taskMap().get(this.key(media));
   }
 
-  displayUrl(media: Pick<AlbumMedia, 'msgId' | 'src'>): string {
+  displayUrl(media: ImagePreviewKey): string {
     return this.task(media)?.blobUrl ?? this.platform.mediaUrl.assetUrl(media.src);
   }
 
@@ -80,12 +91,12 @@ export class ImageDownloadService {
     return this.platform.mediaUrl.chatThumbnailUrl(media.src);
   }
 
-  isLoaded(media: Pick<AlbumMedia, 'msgId' | 'src'>): boolean {
+  isLoaded(media: ImagePreviewKey): boolean {
     return Boolean(this.task(media)?.blobUrl);
   }
 
   /** Load an original image into the native preview cache. Saving is a separate download task. */
-  start(media: AlbumMedia, threadId: number): void {
+  start(media: ImagePreviewRequest, threadId: number): void {
     if (this.platform.kind === 'browser') throw new Error('Browser images are loaded by the browser, not a download task');
     const key = this.key(media);
     const current = this.taskMap().get(key);
@@ -141,7 +152,7 @@ export class ImageDownloadService {
     this.subscriptions.set(key, subscription);
   }
 
-  cancel(media: Pick<AlbumMedia, 'msgId' | 'src'>): void {
+  cancel(media: ImagePreviewKey): void {
     const key = this.key(media);
     const task = this.taskMap().get(key);
     if (!task || task.status !== 'downloading') return;
@@ -155,7 +166,7 @@ export class ImageDownloadService {
     subscription?.unsubscribe();
   }
 
-  retry(media: AlbumMedia, threadId: number): void {
+  retry(media: ImagePreviewRequest, threadId: number): void {
     this.start(media, threadId);
   }
 

@@ -9,6 +9,7 @@ import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
 
 import { ExternalLinkService } from '../../services/external-link.service';
 import { DialogService } from '../../services/dialog.service';
+import { injectPlatform } from '../../services/platform-bridge';
 
 @Component({
   selector: 'app-link-original-dialog',
@@ -89,6 +90,7 @@ import { DialogService } from '../../services/dialog.service';
   ],
 })
 export class LinkOriginalDialogComponent implements DialogLifecycle {
+  private readonly platform = injectPlatform();
   private readonly dialogRef = inject(DialogRef);
 
   requestBack(): void { this.dialogRef.close(); }
@@ -99,7 +101,7 @@ export class LinkOriginalDialogComponent implements DialogLifecycle {
   readonly url = input.required<string>();
 
   async copy(): Promise<void> {
-    await navigator.clipboard.writeText(this.text());
+    await this.platform.clipboard.writeText(this.text());
   }
   async open(): Promise<void> {
     if (this.dialogRef.signal.aborted) return;

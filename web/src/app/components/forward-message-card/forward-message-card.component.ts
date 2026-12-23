@@ -1,17 +1,15 @@
 import { Component, input, ChangeDetectionStrategy } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import type { ChatMsgData } from '../message-cards/chat-item';
+import type { ContactCard } from '../message-cards/card-content';
+import type { SourceMessage } from '../message-thread/source-message';
 
-/**
- * The compact, reusable representation of forwarded content. `original` deliberately keeps the complete
- * render-ready message value so the future send implementation can serialize the real message instead of
- * trying to reconstruct it from the two display strings.
- */
 export interface ForwardMessageItem {
   readonly id: number;
   readonly name: string;
   readonly summary: string;
-  readonly original: ChatMsgData;
+  readonly original:
+    | SourceMessage
+    | { readonly contentType: 'CONTACT_CARD'; readonly content: ContactCard };
 }
 
 export type ForwardRecordKind = 'chat' | 'group';

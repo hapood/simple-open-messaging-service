@@ -5,7 +5,7 @@ import type { ChatboxActiveInfo } from '../../services/chatbox-activation.servic
  * This is not a generic shell containing interchangeable scene implementations. */
 export interface ChatboxHostRef {
   /** Immutable component type, available even while binding info is null. */
-  readonly kind: 'chat' | 'advanced-search' | 'forward';
+  readonly kind: ChatboxActiveInfo['kind'];
   /** Stable computed reference derived from this Chatbox's current binding.
    * Thread/content changes update the value; unbound means null. */
   readonly info: Signal<ChatboxActiveInfo | null>;

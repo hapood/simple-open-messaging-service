@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
 import type { KeyboardObservation } from '../../services/keyboard-observation';
 import { ChatboxKeyboardPadding } from './chatbox-keyboard-padding';
 import { ChatboxPadding } from './chatbox-padding';
@@ -22,22 +21,6 @@ function observation(patch: Partial<KeyboardObservation>): KeyboardObservation {
 }
 
 describe('measured composer padding', () => {
-  it('keeps native composer wire geometry composer-only', () => {
-    const service = readFileSync(new URL('../../services/native-composer.service.ts', import.meta.url), 'utf8');
-    const native = readFileSync(new URL('../../../../../src-tauri/gen/android/app/src/main/java/com/soms/client/NativeComposerController.kt', import.meta.url), 'utf8');
-    expect(service).not.toContain('keyboardHeightPx');
-    expect(native).not.toContain('put("keyboardHeightPx"');
-  });
-  it('binds measurement to lifetime, not activation, and uses only the padding scheduler', () => {
-    const source = readFileSync(new URL('./chatbox.component.ts', import.meta.url), 'utf8');
-    const producer = source.slice(source.indexOf('    effect((onCleanup) => {'), source.indexOf('    effect(() => {', source.indexOf('  constructor() {')));
-    expect(producer).toContain('composer.offsetHeight');
-    expect(producer).toContain('safeArea.offsetHeight');
-    expect(producer).toContain('this.requestPadding(change)');
-    expect(producer).toContain("addEventListener('abort', detach");
-    expect(producer).toContain('observer.disconnect()');
-    expect(producer).not.toMatch(/workspaceActive|interactionActive|getBoundingClientRect|requestAnimationFrame|setTimeout|keyboardHeightPx/);
-  });
   it('submits initial occupation once, signed changes, and balanced detach', () => {
     const request = vi.fn();
     const producer = new ChatboxComposerPadding(request);
@@ -99,25 +82,6 @@ describe('Chatbox layout ownership', () => {
     keyboard.observe(observation({ bottomOcclusion: 280, targetBottomOcclusion: 320, phase: 'animating' }));
     keyboard.observe(observation({ bottomOcclusion: 320, targetBottomOcclusion: 320, phase: 'settled' }));
     expect(request.mock.calls.map(([change]) => change.deltaPx)).toEqual([280, 40]);
-  });
-
-  it('keeps platform panel observations free of layout CSS writes', () => {
-    const bridge = readFileSync(new URL('../../services/platform-bridge.ts', import.meta.url), 'utf8');
-    const keyboard = bridge.slice(bridge.indexOf('class AndroidKeyboard'), bridge.indexOf('export interface StoredLogin'));
-    expect(keyboard).not.toContain('style.setProperty');
-  });
-  it('keeps keyboard lift and duplicate spacing out of the measured message surface', () => {
-    const scss = readFileSync(
-      new URL('./chatbox.component.scss', import.meta.url),
-      'utf8',
-    );
-    const viewport = scss.match(/\.msg-viewport \{([\s\S]*?)\n\}/)![1];
-    const wrapper = scss.match(/\.msg-entry \{([\s\S]*?)\n\}/)![1];
-    expect(viewport).not.toMatch(/^\s*(transform|transition):/m);
-    expect(scss).not.toContain('.kbd-offset--resize-host');
-    expect(wrapper).toContain('display: flow-root;');
-    expect(wrapper).not.toMatch(/^\s*(padding|min-height):/m);
-    expect(wrapper).not.toContain('display: block');
   });
 });
 

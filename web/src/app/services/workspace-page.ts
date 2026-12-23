@@ -15,11 +15,14 @@ export interface ForwardWorkspacePage {
   readonly closure?: ForwardWireBundle;
 }
 
-export type WorkspacePage = ChatWorkspacePage | ForwardWorkspacePage;
+import type { QuoteChainTabContent } from './workspace-tab';
+
+export type WorkspacePage = ChatWorkspacePage | ForwardWorkspacePage | QuoteChainTabContent;
 export type WorkspacePageKey = string & { readonly workspacePageKey: unique symbol };
 
 export function workspacePageKey(page: WorkspacePage): WorkspacePageKey {
   return JSON.stringify(page.kind === 'chat'
     ? ['chat', page.threadId]
+    : page.kind === 'quote-chain' ? ['quote-chain', page.threadId, page.seq]
     : ['forward', page.bundleId]) as WorkspacePageKey;
 }

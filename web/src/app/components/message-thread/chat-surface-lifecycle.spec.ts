@@ -3,7 +3,7 @@ import { ChatSurfaceLifecycle } from './chat-surface-lifecycle';
 describe('ChatSurfaceLifecycle synchronous stream', () => {
   it('revokes binding and cancels before synchronously notifying unbound', () => {
     const owner = new ChatSurfaceLifecycle();
-    const binding = owner.bind(42);
+    const binding = owner.bind({ kind: 'chat', threadId: 42, readSeq: 7 });
     const order: string[] = [];
     binding.signal.addEventListener('abort', () => {
       expect(owner.binding).toBeUndefined();
@@ -23,7 +23,7 @@ describe('ChatSurfaceLifecycle synchronous stream', () => {
 
   it('delivers unbind synchronously to every capability before returning', () => {
     const owner = new ChatSurfaceLifecycle();
-    owner.bind(42);
+    owner.bind({ kind: 'chat', threadId: 42, readSeq: 7 });
     const kernelCleanup = vi.fn();
     const composerCleanup = vi.fn();
     owner.state$.subscribe((state) => {
@@ -37,23 +37,22 @@ describe('ChatSurfaceLifecycle synchronous stream', () => {
     expect(composerCleanup).toHaveBeenCalledOnce();
   });
 
-  it('replays state, separates foreground from binding, and lets only an un-aborted scope activate', () => {
+  it('replays only the current binding and revokes its predecessor even for the same thread', () => {
     const owner = new ChatSurfaceLifecycle();
-    const old = owner.bind(42);
+    const old = owner.bind({ kind: 'chat', threadId: 42, readSeq: 7 });
     owner.unbind();
-    const current = owner.bind(42);
-    owner.activate(old, true);
-    expect(owner.state()).toMatchObject({ phase: 'bound', foreground: false });
-    owner.activate(current, true);
+    const current = owner.bind({ kind: 'chat', threadId: 42, readSeq: 7 });
+    expect(current.initialReadSeq).toBe(7);
+    expect(current).not.toBe(old);
     const observed: unknown[] = [];
     owner.state$.subscribe((state) => observed.push(state));
     expect(observed).toEqual([
-      { phase: 'bound', binding: current, foreground: true },
+      { phase: 'bound', binding: current },
     ]);
     expect(old.signal.aborted).toBe(true);
     expect(current.signal.aborted).toBe(false);
     owner.destroy();
     expect(current.signal.aborted).toBe(true);
-    expect(() => owner.bind(42)).toThrow();
+    expect(() => owner.bind({ kind: 'chat', threadId: 42, readSeq: 7 })).toThrow();
   });
 });

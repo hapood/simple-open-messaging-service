@@ -1,4 +1,13 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { ViewContainerRef } from '@angular/core';
+import { ConversationService } from '../../services/conversation.service';
+import { ChatboxComponent } from '../message-thread/chatbox.component';
+import type { ConversationBindingInput } from '../message-thread/chat-surface-lifecycle';
+
+type MountedContent = ConversationBindingInput | QuoteChainTabContent;
+import { QuoteChainChatboxComponent } from '../quote-chain/quote-chain-chatbox.component';
+import type { QuoteChainTabContent } from '../../services/workspace-tab';
+import { uuid } from '../../lib/uuid';
 import { AppBackDispatcherService } from '../../services/app-back-dispatcher.service';
 import { CompactOverlayMotion } from '../home-shell/compact-overlay-motion';
 import { LayoutService } from '../../services/layout.service';
@@ -34,7 +43,7 @@ import { NavigationDepth } from '../../services/navigation-depth.service';
         </div>
       }
       <div class="workspace-body">
-        <!-- TODO: Workspace mounts actual typed Chatbox refs here; no pane/slot layer. -->
+        <ng-container #hosts />
       </div>
     </div>
   `,
@@ -61,6 +70,67 @@ export class WorkspaceComponent {
   private readonly tabRecords = signal<readonly WorkspaceTab[]>([]);
   readonly tabs = this.tabRecords.asReadonly();
   private readonly tabHosts = new Map<TabId, ChatboxHostRef>();
+  private readonly hosts = viewChild('hosts', { read: ViewContainerRef });
+
+  private readonly conversations = inject(ConversationService);
+
+  private mount(tabId: TabId, page: MountedContent): ChatboxHostRef {
+    const container = this.hosts();
+    if (!container) throw new Error('Workspace is not mounted');
+    const candidate = !this.tabMode() ? this.pool.oldest : this.pool.full ? this.pool.oldest : undefined;
+    if (candidate instanceof ChatboxComponent && page.kind === 'chat') {
+      candidate.bind(page);
+      this.forgetHost(candidate);
+      this.tabHosts.set(tabId, candidate);
+      return candidate;
+    }
+    const ref = page.kind === 'chat' ? container.createComponent(ChatboxComponent) : container.createComponent(QuoteChainChatboxComponent);
+    const host = ref.instance;
+    try {
+      if (host instanceof ChatboxComponent && page.kind === 'chat') {
+        ref.changeDetectorRef.detectChanges();
+        host.bind(page);
+      } else if (host instanceof QuoteChainChatboxComponent && page.kind === 'quote-chain') {
+        host.bind(page);
+      } else throw new Error('Workspace content and host disagree');
+      ref.changeDetectorRef.detectChanges();
+      if (candidate) this.pool.destroy(candidate);
+      this.pool.add(host);
+      this.tabHosts.set(tabId, host);
+      host.lifetime.addEventListener('abort', () => {
+        this.forgetHost(host);
+        if (!ref.hostView.destroyed) ref.destroy();
+      }, { once: true });
+      return host;
+    } catch (error) {
+      ref.destroy();
+      throw error;
+    }
+  }
+
+  private forgetHost(host: ChatboxHostRef): void {
+    for (const [id, assigned] of this.tabHosts) {
+      if (assigned === host) this.tabHosts.delete(id);
+    }
+  }
+
+  private open(page: MountedContent): void {
+    const existing = this.tabs().find(({ content }) => page.kind === 'chat'
+      ? content.kind === 'chat' && content.threadId === page.threadId
+      : content.kind === 'quote-chain' && content.threadId === page.threadId && content.seq === page.seq);
+    if (existing) {
+      const host = this.tabHosts.get(existing.tabId);
+      const reopen = page.kind === 'chat' && this.nav.chatOpenIntent() !== 'switch';
+      if (reopen) this.tabRecords.update(tabs => tabs.map(tab => tab === existing ? { ...tab, content: page } : tab));
+      this.select(existing.tabId);
+      if (reopen && host instanceof ChatboxComponent) host.reopen(page.readSeq);
+      return;
+    }
+    const tabId = uuid() as TabId;
+    this.mount(tabId, page);
+    this.tabRecords.set([...(this.tabMode() ? this.tabs() : []), { tabId, content: page }]);
+    this.select(tabId);
+  }
   private readonly tabsEnabled = signal(false);
   readonly tabMode = this.tabsEnabled.asReadonly();
   private readonly selectedTab = signal<TabId | null>(null);
@@ -86,27 +156,35 @@ export class WorkspaceComponent {
   // Keep draft persistence on the composer's blur/save exit, not an edit scheduler.
   // Restore once per session, never on repeated activation; no draft copies in tabs.
   activateTab(tabId: TabId): void {
-    // TODO: Implement the shared switch contract in both modes. Missing tabs fail;
-    // non-tab mode moves the target to slot zero without enabling tabs. Restore
-    // evicted hosts and replace the active-content URL without replaying open effects.
-    if (!this.tabs().some(tab => tab.tabId === tabId)) return;
-    const host = this.tabHosts.get(tabId);
-    if (!host) {
-      // TODO: Recreate an evicted tab from its typed restoration input, then activate.
-      throw new Error('TODO: restore tab Chatbox');
-    }
+    const content = this.tabs().find(tab => tab.tabId === tabId)?.content;
+    if (!content || (content.kind !== 'chat' && content.kind !== 'quote-chain')) return;
+    this.nav.openWorkspacePage(content);
+    this.select(tabId);
+  }
+
+  private select(tabId: TabId): void {
+    const content = this.tabs().find(tab => tab.tabId === tabId)?.content;
+    if (!content || (content.kind !== 'chat' && content.kind !== 'quote-chain')) return;
+    const host = this.tabHosts.get(tabId) ?? this.mount(tabId, content);
+    const previous = this.pool.find(candidate => candidate.active());
+    if (previous && previous !== host) previous.deactivate();
     this.selectedTab.set(tabId);
-    host.activate();
+    if (!host.active()) host.activate();
     this.pool.touch(host);
-    // No open intent, read-position rewrite or presentation target change.
   }
 
   setTabMode(enabled: boolean): void {
     if (enabled === this.tabMode()) return;
-    // TODO: On exit retain only the actual active host found by info-reference
-    // identity; destroy others. No active host means retain none. Save composer
-    // context before cleanup, and reconcile descriptors without waiting for motion.
-    throw new Error('TODO: implement tab-mode ownership transition');
+    this.tabsEnabled.set(enabled);
+    this.nav.workspaceTabMode.set(enabled);
+    if (enabled) return;
+    const info = this.activation.active();
+    const keep = this.tabs().find(tab => this.tabHosts.get(tab.tabId)?.info === info);
+    for (const [id, host] of this.tabHosts) {
+      if (id !== keep?.tabId) this.pool.destroy(host);
+    }
+    this.tabRecords.set(keep ? [keep] : []);
+    this.selectedTab.set(keep?.tabId ?? null);
   }
   show(): void {
     this.motionTarget.set('shown');
@@ -179,22 +257,30 @@ export class WorkspaceComponent {
     this.destroyRef.onDestroy(() => this.pool.destroyAll());
     effect(() => {
       const page = this.nav.workspacePage();
-      untracked(() => {
-        if (page) {
-          // Presentation and content navigation proceed independently: no ready gate.
-          this.show();
-          // TODO: Navigation must supply complete WorkspaceTabContent: thread read
-          // position, search identity/initial content, or forward root + target IDs.
-          // Existing-target opens use the assigned tab; explicit thread reopen updates
-          // its read boundary and jumps. Otherwise tab mode appends; non-tab mode
-          // replaces the current descriptor with a NEW tab identity (or creates first).
-          // Acquire the actual Chatbox independently: only chat-to-chat can rebind;
-          // all other cross-content replacements destroy/recreate. Never cast a
-          // partial page to restoration input or invent missing read/search values.
-          throw new Error('TODO: connect typed workspace open intents');
-        } else {
+      if (!page || page.kind === 'forward') {
+        untracked(() => {
           this.motionTarget.set('hidden');
-        }
+          this.pool.find(host => host.active())?.deactivate();
+        });
+        return;
+      }
+      if (!this.hosts()) return;
+      if (page.kind === 'quote-chain') {
+        untracked(() => { this.show(); this.open(page); });
+        return;
+      }
+      const findThread = () => this.conversations.items().find(item => item.threadId === page.threadId);
+      const thread = untracked(findThread);
+      if (!thread) {
+        // Cold links wait for the committed conversation list, not a synthetic boundary.
+        this.conversations.items();
+        untracked(() => this.pool.find(host => host.active())?.deactivate());
+        return;
+      }
+      untracked(() => {
+        this.show();
+        const seq = thread.lastReadSeq;
+        this.open({ ...page, readSeq: seq && seq > 0 ? seq : null });
       });
     });
     effect(() => {

@@ -23,18 +23,8 @@
           (optionAction)="selectForwardMode($event)"
         />
       }
+      @case ('DIRECT_FORWARD')
       @case ('CHAT_CARD') {
-        <button
-          pageHeaderAction
-          type="button"
-          class="forward-dialog__header-action forward-dialog__header-action--primary"
-          [disabled]="!canConfirm()"
-          (click)="confirm()"
-        >
-          {{ 'forward.send' | transloco }}
-        </button>
-      }
-      @case ('DIRECT_FORWARD') {
         <button
           pageHeaderAction
           type="button"
@@ -81,12 +71,13 @@
                 </div>
               }
               @case ('succeeded') {
-                @if (shareLinkMessage(); as message) {
-                  @if (message.type === 'msg' && message.contentType === 'LINK') {
-                    <div class="forward-dialog__direct-preview">
-                      <app-msg-link-row [data]="message" />
+                @if (generation()?.content; as link) {
+                  <div class="forward-dialog__direct-preview">
+                    <app-link-card-content [content]="link" />
+                    <div class="preview-meta">
+                      {{ linkCardSource(link.url, link.siteName) }}
                     </div>
-                  }
+                  </div>
                 }
               }
               @case ('failed') {
@@ -98,6 +89,12 @@
               }
             }
           }
+        } @else if (previewStatus() === 'loading') {
+          <div role="status">{{ 'chat.loading' | transloco }}</div>
+        } @else if (previewStatus() === 'error') {
+          <div role="alert">{{ 'forward.loadFailed' | transloco }}</div>
+        } @else if (previewStatus() === 'unavailable') {
+          <div role="status">{{ 'forward.unavailable' | transloco }}</div>
         } @else if (effectiveForwardMode() === 'HISTORY') {
           <app-forward-message-card
             [messages]="messages()"
@@ -106,32 +103,45 @@
           ></app-forward-message-card>
         } @else {
           <div class="forward-dialog__direct-preview-list">
-            @if (directPreviewMessage(); as message) {
+            @if (directPreview(); as preview) {
+              @let message = preview.original;
+              @let time = preview.createdAt | date: 'HH:mm';
               <div class="forward-dialog__direct-preview">
                 @switch (message.contentType) {
-                  @case ('IMAGE') {
-                    <app-msg-media-row [data]="message" />
-                  }
-                  @case ('VIDEO') {
-                    <app-msg-media-row [data]="message" />
-                  }
-                  @case ('AUDIO') {
-                    <app-msg-media-row [data]="message" />
-                  }
-                  @case ('FILE') {
-                    <app-msg-file-row [data]="message" />
+                  @case ('SYSTEM') {
+                    <div class="preview-text">{{ preview.summary }}</div>
                   }
                   @case ('LINK') {
-                    <app-msg-link-row [data]="message" />
+                    @let link = message.content;
+                    <app-link-card-content [content]="link" />
+                    <div class="preview-meta">
+                      {{ linkCardSource(link.url, link.siteName) }}
+                      <span>{{ time }}</span>
+                    </div>
                   }
                   @case ('CONTACT_CARD') {
-                    <app-msg-contact-card-row [data]="message" />
+                    <app-contact-card-content
+                      [card]="message.content"
+                      [sender]="preview.sender"
+                      [time]="time"
+                    />
                   }
                   @case ('FORWARD') {
-                    <app-msg-forward-row [data]="message" />
+                    <app-forward-content
+                      [card]="message.content"
+                      [time]="time"
+                    />
                   }
-                  @case ('PURE_TEXT') {
-                    <app-msg-text-row [data]="message" />
+                  @default {
+                    <div class="preview-text">{{
+                      message.contentType === 'PURE_TEXT'
+                        ? (message.content?.text ?? preview.summary)
+                        : preview.summary
+                    }}</div>
+                    <div class="preview-meta">
+                      <span>{{ preview.sender }}</span>
+                      <span>{{ time }}</span>
+                    </div>
                   }
                 }
               </div>
@@ -215,7 +225,10 @@
                       [type]="avatarType(item)"
                       [name]="displayName(item)"
                       [account]="avatarAccount(item)"
-                      [domainSource]="{ type: 'namespace', namespaceId: avatarNamespaceId(item) }"
+                      [domainSource]="{
+                        type: 'namespace',
+                        namespaceId: avatarNamespaceId(item),
+                      }"
                       [profile]="avatarProfile(item)"
                     />
                     <span
@@ -257,7 +270,10 @@
                   [type]="avatarType(item)"
                   [name]="displayName(item)"
                   [account]="avatarAccount(item)"
-                  [domainSource]="{ type: 'namespace', namespaceId: avatarNamespaceId(item) }"
+                  [domainSource]="{
+                    type: 'namespace',
+                    namespaceId: avatarNamespaceId(item),
+                  }"
                   [profile]="avatarProfile(item)"
                 />
               </span>

@@ -1,3 +1,4 @@
+@use 'card-meta';
 // Shared visual rules for message rows (msg- design-token namespace).
 // Each message-row component @uses this file → under Emulated encapsulation the rules carry each component's own
 // scope and only affect that component's template.
@@ -222,19 +223,6 @@
   --bubble-accent: var(--app-brand);
   background: var(--bubble-bg);
   color: var(--bubble-text);
-}
-
-.msg-card-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  box-sizing: border-box;
-  min-height: 18px;
-  padding: 2px 8px;
-  color: var(--chat-card-text);
-  font-size: 11px;
-  line-height: 14px;
 }
 
 .msg-card-meta.msg-self {

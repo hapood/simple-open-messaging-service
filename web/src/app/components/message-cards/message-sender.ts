@@ -1,5 +1,5 @@
 import { computed, type Signal } from '@angular/core';
-import type { ChatMsgData } from './chat-item';
+import type { AvatarSource } from '../user-avatar/avatar-source';
 import type { AvatarView } from '../user-avatar/avatar-view';
 import { avatarColorKey } from '../user-avatar/avatar-source';
 import { UserAvatarType } from '../user-avatar/model';
@@ -23,8 +23,15 @@ export function senderRowLayout(
   };
 }
 
+export interface SenderPresentationInput {
+  readonly name: string;
+  readonly isSelf: boolean;
+  readonly senderDisplayContext?: SenderDisplayContext;
+  readonly sender?: AvatarSource;
+}
+
 export function messageSenderPresentation(
-  data: Signal<ChatMsgData>,
+  data: Signal<SenderPresentationInput>,
   head: Signal<boolean>,
   resolved: Signal<AvatarView | undefined>,
 ) {

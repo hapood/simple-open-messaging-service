@@ -1,7 +1,15 @@
 export type TabId = string & { readonly tabId: unique symbol };
 
 /** Rebuild inputs captured on explicit open/reopen, not live Chatbox/composer state. */
+export interface QuoteChainTabContent {
+  readonly kind: 'quote-chain';
+  readonly threadId: number;
+  readonly seq: number;
+  readonly recordKind: 'chat' | 'group';
+}
+
 export type WorkspaceTabContent =
+  | QuoteChainTabContent
   | {
       readonly kind: 'chat';
       readonly threadId: number;

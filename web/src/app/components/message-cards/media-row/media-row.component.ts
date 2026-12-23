@@ -1,47 +1,53 @@
 import {
-  afterRenderEffect,
   Component,
   computed,
   input,
   output,
+  inject,
   ChangeDetectionStrategy,
+  linkedSignal,
 } from '@angular/core';
-import { MessageEntryDirective } from '../message-entry.directive';
-import type { AlbumEntry } from '../../../lib/chat-box/chatbox-entry.contract';
+import { DatePipe } from '@angular/common';
 import { TranslocoPipe } from '@jsverse/transloco';
-import type { AlbumMedia, MediaMessageItem } from '../chat-item';
-import { QuoteBlockComponent } from '../quote-block/quote-block.component';
-import type { HistoryAnchor } from '../../../services/history-anchor';
-import { AvatarComponent } from '../../user-avatar/avatar.component';
-import type { AvatarView } from '../../user-avatar/avatar-view';
-import { messageSenderPresentation } from '../message-sender';
+import { MessageEntryDirective } from '../message-entry.directive';
+import type {
+  AlbumEntry,
+  MessageEntry,
+  EntryChange,
+} from '../../../lib/chat-box/chatbox-entry.contract';
+import type { SourceMessage } from '../../message-thread/source-message';
+import type { GalleryEntry } from '../media-content';
+import { DemandAvatarComponent } from '../../user-avatar/demand-avatar.component';
+import { messageAuthorAvatarProfile } from '../../../services/avatar-profile-ref';
+import { UserAvatarType } from '../../user-avatar/model';
 import { layoutAlbum } from './layout';
 import { formatBytes } from '../file-meta.util';
 import { AlbumMediaCellComponent } from './album-media-cell.component';
 
-const GALLERY_CARD_W = 280;
+function attachments(message: SourceMessage): readonly GalleryEntry[] {
+  if (!message.content) return [];
+  switch (message.contentType) {
+    case 'GALLERY':
+      return message.content.items;
+    case 'IMAGE':
+      return [{ ...message.content, kind: 'IMAGE' }];
+    case 'VIDEO':
+      return [{ ...message.content, kind: 'VIDEO' }];
+    case 'AUDIO':
+      return [{ ...message.content, kind: 'AUDIO' }];
+    default:
+      return [];
+  }
+}
 
-/**
- * Unified media message row (IMAGE / VIDEO / AUDIO).
- *
- * Nested cells own image/video thumbnail presentation. The row owns album membership,
- * fixed geometry, message metadata and navigation; file groups use compact slots.
- *
- * Core invariant preserved: every cell's height is fixed by layoutAlbum before render (px), so media
- * load/decode never changes height and the virtual-scroll anchor stays stable. The bubble width
- * follows layoutAlbum's containerW (single media narrows to the cell width; album = full baseW).
- */
 @Component({
   selector: 'app-msg-media-row',
-  standalone: true,
-  hostDirectives: [{
-    directive: MessageEntryDirective,
-    inputs: ['tombs', 'bindingSignal'],
-    // TODO: Handle member tombs, media cleanup and replacement reporting here.
-  }],
+  hostDirectives: [
+    { directive: MessageEntryDirective, inputs: ['tombs', 'bindingSignal'] },
+  ],
   imports: [
-    QuoteBlockComponent,
-    AvatarComponent,
+    DatePipe,
+    DemandAvatarComponent,
     TranslocoPipe,
     AlbumMediaCellComponent,
   ],
@@ -50,129 +56,109 @@ const GALLERY_CARD_W = 280;
   styleUrl: './media-row.component.scss',
 })
 export class MediaRowComponent {
-  readonly senderView = input<AvatarView>();
-  readonly data = input.required<MediaMessageItem>();
-  readonly quoteJump = output<HistoryAnchor>();
+  readonly entry = input.required<MessageEntry | AlbumEntry>();
   readonly selectionMode = input(false);
-  readonly entry = input.required<AlbumEntry>();
-  // TODO: Own menu registration/activation locally; never receive host menu state.
-  // Derive none/some/all selection from raw member seqs and entry.selections;
-  // bind selection classes/aria in Angular, never patch row/cell DOM externally.
-  // Selecting one member emits its real seq without synthesizing a display item.
-  readonly isShowHead = input(false);
-  readonly isGroupStart = input(false);
-
-  readonly sender = messageSenderPresentation(
-    this.data,
-    this.isShowHead,
-    this.senderView,
-  );
-  readonly side = this.sender.side;
-  readonly showAvatar = this.sender.showAvatar;
-  readonly showName = this.sender.showName;
-  readonly pos = computed(() => (this.isShowHead() ? 'head' : 'body'));
-  readonly openImage = output<{ images: AlbumMedia[]; index: number }>();
+  readonly selectionChange = output<readonly number[]>();
+  readonly entryChange = output<EntryChange>();
+  readonly openImage = output<{ seq: number; index: number }>();
   readonly formatBytes = formatBytes;
-
-  // TODO: Consume raw Entry members and tomb maps here; publish complete replacements.
-  // Angular owns member cells. No external deleteMessages API or display override.
-  readonly galleryIcons = computed(() => {
-    const items = this.data().images;
-    const visible = items.length > 6 ? items.slice(0, 5) : items.slice(0, 6);
-    const icons: Array<
-      | { kind: AlbumMedia['kind']; media: AlbumMedia }
-      | { kind: 'more'; label: string }
-    > = visible.map((media) => ({ kind: media.kind, media }));
-    if (items.length > 6) {
-      const remaining = items.length - visible.length;
-      icons.push({
-        kind: 'more',
-        label: remaining > 99 ? '…' : `+${remaining}`,
-      });
-    }
-    return icons;
+  private readonly lifetime = inject(MessageEntryDirective);
+  private readonly removed = linkedSignal(() => {
+    this.lifetime.bindingSignal();
+    return new Set<number>();
   });
-  readonly galleryOpenIndex = computed(() => 0);
-  private readonly layout = computed(() => layoutAlbum(this.data().images));
-  readonly totalH = computed(() => this.layout().totalH);
-  readonly containerW = computed(() =>
-    this.data().contentType === 'GALLERY'
-      ? GALLERY_CARD_W
-      : this.layout().containerW,
+  readonly messages = computed(() => {
+    const entry = this.entry();
+    return entry.kind === 'album' ? entry.messages : [entry.message];
+  });
+  readonly first = computed(() => this.messages()[0]);
+  readonly gallery = computed(() => this.first().contentType === 'GALLERY');
+  readonly profile = computed(() => messageAuthorAvatarProfile(this.first()));
+  readonly avatarType = computed(() =>
+    this.entry().view.isSelf ? UserAvatarType.SELF : UserAvatarType.OTHER,
   );
-
-  /** Per-cell render data. `kind` drives the inner content branch (background-image / <video> / placeholder). */
-  readonly cells = computed(() => {
-    const imgs = this.data().images;
-    return this.layout().rects.map((rect, i) => {
-      const m = imgs[i];
-      const kind = m.kind;
-      return {
-        media: m,
-        rect,
-        kind,
-        name: m.name,
-        sizeText: formatBytes(m.size),
-      };
-    });
+  readonly side = computed(() => (this.entry().view.isSelf ? 'self' : 'other'));
+  readonly members = computed(() =>
+    this.messages().flatMap((message) => {
+      const items = attachments(message);
+      return items.map((media, index) => ({
+        media,
+        seq: message.seq,
+        index,
+        key: `${message.seq}:${index}`,
+      }));
+    }),
+  );
+  readonly liveSeqs = computed(() =>
+    this.messages()
+      .map((m) => m.seq)
+      .filter((seq) => !this.removed().has(seq)),
+  );
+  readonly state = computed(() => {
+    const seqs = this.liveSeqs();
+    const selected = this.entry().selections();
+    const count = seqs.filter((seq) => selected.has(seq)).length;
+    return !count ? 'none' : count === seqs.length ? 'all' : 'mixed';
   });
-  /** msgIds that joined an already-painted album. History mounts must not replay this. */
-  readonly enteringIds = signal<ReadonlySet<number>>(new Set());
-  private readonly seenIds = new Set<number>();
-  private albumPrimed = false;
-
-  constructor() {
-    afterRenderEffect(() => {
-      const ids = this.cells().map((cell) => cell.media.msgId);
-      if (!this.albumPrimed) {
-        this.albumPrimed = true;
-        for (const id of ids) this.seenIds.add(id);
-        return;
-      }
-      const fresh = ids.filter((id) => !this.seenIds.has(id));
-      for (const id of ids) this.seenIds.add(id);
-      if (fresh.length > 0) this.enteringIds.set(new Set(fresh));
-    });
-  }
-
-  /** Detail navigation is independent of server readiness and thumbnail loading.
-   * Playback controls consume their own events inside the audio surface. */
-  onCellClick(index: number): void {
-    this.openImage.emit({ images: this.data().images, index });
-  }
-
-  onGalleryClick(): void {
-    this.openImage.emit({
-      images: this.data().images,
-      index: this.galleryOpenIndex(),
-    });
-  }
-
+  readonly layout = computed(() =>
+    layoutAlbum(
+      this.members().map(({ media }) => {
+        switch (media.kind) {
+          case 'IMAGE':
+            return { kind: 'image' as const, w: media.w, h: media.h };
+          case 'VIDEO':
+            return { kind: 'video' as const, w: media.w, h: media.h };
+          case 'AUDIO':
+            return { kind: 'audio' as const, duration: media.duration };
+          case 'FILE':
+            return { kind: 'file' as const };
+        }
+      }),
+    ),
+  );
   readonly isAudioOnly = computed(
     () =>
-      this.data().images.length === 1 && this.data().images[0].kind === 'audio',
+      !this.gallery() &&
+      this.members().length === 1 &&
+      this.members()[0].media.kind === 'AUDIO',
   );
-
-  /** Media meta bar (EVERY media row — single OR album): media counts (images / videos / audios) on
-   *  the left + the send time on the right. Replaces the prior single-only size bar and the prior
-   *  cell-overlay timestamp (the time now lives here, not on the image). */
   readonly metaBar = computed(() => {
-    const imgs = this.data().images;
-    let images = 0,
-      videos = 0,
-      audios = 0;
-    for (const m of imgs) {
-      if (m.kind === 'image') images++;
-      else if (m.kind === 'video') videos++;
-      else if (m.kind === 'audio') audios++;
-    }
+    const members = this.members();
     return {
-      images,
-      videos,
-      audios,
-      files: imgs.length,
-      bytes: imgs.reduce((sum, item) => sum + item.size, 0),
-      time: this.data().time,
+      images: members.filter((m) => m.media.kind === 'IMAGE').length,
+      videos: members.filter((m) => m.media.kind === 'VIDEO').length,
+      audios: members.filter((m) => m.media.kind === 'AUDIO').length,
+      files: members.length,
+      bytes: members.reduce((sum, m) => sum + m.media.size, 0),
     };
   });
+  constructor() {
+    this.lifetime.tomb.subscribe((batch) => {
+      const removed = new Set(this.removed());
+      for (const { seq } of this.messages())
+        if (batch.has(seq)) removed.add(seq);
+      if (removed.size === this.removed().size) return;
+      this.removed.set(removed);
+      const items = this.messages().filter((m) => !removed.has(m.seq));
+      const { renderId } = this.entry();
+      this.entryChange.emit(
+        items.length
+          ? { kind: 'replace', renderId, items }
+          : { kind: 'remove', renderId },
+      );
+    });
+  }
+  selected(seq: number) {
+    return !this.removed().has(seq) && this.entry().selections().has(seq);
+  }
+  toggleRow() {
+    if (!this.lifetime.bindingSignal().aborted && this.liveSeqs().length)
+      this.selectionChange.emit(this.liveSeqs());
+  }
+  activate({ seq, index }: { seq: number; index: number }) {
+    if (this.lifetime.bindingSignal().aborted || this.removed().has(seq))
+      return;
+    if (this.selectionMode()) this.selectionChange.emit([seq]);
+    else this.openImage.emit({ seq, index });
+  }
 }

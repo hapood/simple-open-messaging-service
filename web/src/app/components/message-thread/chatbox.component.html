@@ -1,13 +1,10 @@
 <div>
   <div
     class="msg-container"
-    [style.--kbd-compositor-lift]="
-      nativeComposer.supported ? nativeComposer.keyboardHeight() + 'px' : null
-    "
     [class.msg-container--has-floating-composer]="
       !!composerBinding() &&
       !nativeComposerOccluded() &&
-      (!nativeComposer.supported || workspaceActive()())
+      (!nativeComposer.supported || active())
     "
     [class.msg-container--friendship-ended]="friendshipEnded()"
     #container
@@ -42,7 +39,7 @@
            technology to announce historical messages as if they were newly received. -->
       <div class="msg-content" #content role="list">
         <div #topPadding aria-hidden="true" style="height: 0px"></div>
-        <div #entries class="msg-entries">
+        <div #entriesContainer class="msg-entries">
           @for (entry of entries(); track entry.renderId) {
             <div
               class="msg-entry"
@@ -51,37 +48,49 @@
             >
               @switch (entry.kind) {
                 @case ('message') {
-                  @if (entry.message.contentType === 'PURE_TEXT') {
-                    <app-msg-text-row
+                  @if (entry.message.quoteTarget && source) {
+                    <app-quote-preview
                       [entry]="entry"
-                      [selectionMode]="selectionMode()"
-                      [tombs]="messageTombs()"
+                      [source]="source"
                       [bindingSignal]="renderBindingSignal()"
-                      (entryChange)="
-                        enqueueChange({ kind: 'entry', change: $event })
-                      "
+                      (previewChange)="enqueueChange($event)"
+                      (openQuote)="openQuoteChain($event)"
                     />
-                  } @else {
-                    <span role="status"
-                      >Unsupported message renderer:
-                      {{ entry.message.contentType }}</span
-                    >
                   }
+                  <app-message-row
+                    [entry]="entry"
+                    [selectionMode]="selectionMode()"
+                    [tombs]="messageTombs()"
+                    [bindingSignal]="renderBindingSignal()"
+                    (selectionChange)="toggleSelection($event)"
+                    (forward)="openSelectedForwardDialog('DIRECT', $event)"
+                    (entryChange)="
+                      enqueueChange({ kind: 'entry', change: $event })
+                    "
+                  />
                 }
                 @case ('album') {
-                  <span role="status"
-                    >Unsupported media renderer ({{
-                      entry.messages.length
-                    }}
-                    messages)</span
-                  >
+                  <app-msg-media-row
+                    [messageMenu]="entry"
+                    [selecting]="selectionMode()"
+                    (menuSelection)="toggleSelection($event)"
+                      (menuForward)="openSelectedForwardDialog('DIRECT', $event)"
+                    [entry]="entry"
+                    [selectionMode]="selectionMode()"
+                    [tombs]="messageTombs()"
+                    [bindingSignal]="renderBindingSignal()"
+                    (selectionChange)="toggleSelection($event)"
+                    (entryChange)="
+                      enqueueChange({ kind: 'entry', change: $event })
+                    "
+                  />
                 }
                 @case ('gap') {
                   @if (source; as gapSource) {
                     <app-gap-row
                       [entry]="entry"
                       [source]="gapSource"
-                       [threadId]="userMsgTrd()!.threadId"
+                      [threadId]="userMsgTrd()!.threadId"
                       [tombs]="messageTombs()"
                       [bindingSignal]="renderBindingSignal()"
                       (change)="
@@ -92,23 +101,38 @@
                 }
                 @case ('activity') {
                   @if (source; as activitySource) {
-                    <app-activity-entry [entry]="entry" [source]="activitySource"
-                      [tombs]="messageTombs()" [bindingSignal]="renderBindingSignal()"
-                      (change)="enqueueChange({ kind: 'activity-result', change: $event })" />
+                    <app-activity-entry
+                      [entry]="entry"
+                      [source]="activitySource"
+                      [tombs]="messageTombs()"
+                      [bindingSignal]="renderBindingSignal()"
+                      (change)="
+                        enqueueChange({
+                          kind: 'activity-result',
+                          change: $event,
+                        })
+                      "
+                    />
                   }
                 }
                 @case ('spinner') {
                   @if (source; as spinnerSource) {
-                    <app-spinner-entry [data]="entry" [source]="spinnerSource"
-                      [tombs]="messageTombs()" [bindingSignal]="renderBindingSignal()"
-                      (change)="enqueueChange({ kind: 'spinner', change: $event })" />
+                    <app-spinner-entry
+                      [data]="entry"
+                      [source]="spinnerSource"
+                      [tombs]="messageTombs()"
+                      [bindingSignal]="renderBindingSignal()"
+                      (change)="
+                        enqueueChange({ kind: 'spinner', change: $event })
+                      "
+                    />
                   }
                 }
                 @case ('date') {
                   <app-msg-date-row [entry]="entry" />
                 }
                 @case ('unread') {
-                  <span>{{ 'chat.unread' | transloco }}</span>
+                  <span>{{ 'chat.unreadDivider' | transloco }}</span>
                 }
               }
             </div>
@@ -209,7 +233,7 @@
         <span class="msg-selection-spacer"></span>
         <button
           type="button"
-          [disabled]="selectedCount() === 0"
+          [disabled]="selectedCount() === 0 || copying()"
           (click)="copySelectedMessages()"
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -220,7 +244,7 @@
         <button
           type="button"
           [disabled]="selectedCount() === 0"
-          (click)="openSelectedForwardDialog()"
+          (click)="openSelectedForwardDialog('HISTORY')"
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M14 5l7 7-7 7v-4c-5 0-8 1-11 4 1-6 4-10 11-10z" />
@@ -275,7 +299,7 @@
         [mentionsEnabled]="userMsgTrd()?.type === 'GROUP'"
         [memberSearch]="searchMentionMembers"
         [lifecycle]="lifecycle"
-        [active]="workspaceActive()"
+        [active]="active"
         [enabled]="!!composerBinding()"
         [attr.inert]="!interactionActive() || !composerBinding() ? '' : null"
         [threadId]="threadId()"

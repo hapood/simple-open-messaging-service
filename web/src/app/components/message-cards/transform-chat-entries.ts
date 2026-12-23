@@ -1,4 +1,4 @@
-import type { Message } from '../../services/model';
+import type { SourceMessage as Message } from '../message-thread/source-message';
 import type { ListEntry } from '../../lib/chat-box/chatbox-entry.contract';
 import { sameDay } from './date-format';
 
@@ -65,13 +65,12 @@ export function albumNeighbours(
   b: Message,
   unread: number | null,
 ): boolean {
-  // Raw protocol currently has no quote field. If it gains one, quoted media must
-  // remain standalone rather than silently losing its reference presentation.
+  // A quoted attachment owns its own preview and cannot be folded into an album.
   return (
     ['IMAGE', 'VIDEO'].includes(a.contentType) &&
     ['IMAGE', 'VIDEO'].includes(b.contentType) &&
-    !('quote' in a) &&
-    !('quote' in b) &&
+    !a.quoteTarget &&
+    !b.quoteTarget &&
     sameAuthor(a, b) &&
     sameDay(a.createdAt, b.createdAt) &&
     !crossesUnread(a, b, unread)

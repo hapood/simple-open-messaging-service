@@ -1,0 +1,12 @@
+.msg-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  box-sizing: border-box;
+  min-height: 18px;
+  padding: 2px 8px;
+  color: var(--chat-card-text);
+  font-size: 11px;
+  line-height: 14px;
+}

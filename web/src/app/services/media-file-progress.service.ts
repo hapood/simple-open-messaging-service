@@ -5,7 +5,10 @@ import type { SseFrame } from '../../../../shared/sse-client';
 import { consumeAppSse } from './sse-client';
 import { mediaSource } from '../components/message-cards/media-source';
 import { apiPrefix } from './constants';
-import type { AlbumMedia } from '../components/message-cards/chat-item';
+/** Progress is scoped by the authorized resource URL, not a renderer item. */
+export interface MediaProgressRequest {
+  src: string;
+}
 
 export type MediaFileProgress = {
   loaded: number;
@@ -28,7 +31,7 @@ export class MediaFileProgressService {
     Observable<MediaFileProgress>
   >();
 
-  observe(media: AlbumMedia): Observable<MediaFileProgress> {
+  observe(media: MediaProgressRequest): Observable<MediaFileProgress> {
     let source: ReturnType<typeof mediaSource>;
     try {
       source = mediaSource(media.src);

@@ -1,9 +1,9 @@
+import { DatePipe } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
   computed,
   effect,
-  forwardRef,
   inject,
   input,
   OnDestroy,
@@ -11,20 +11,13 @@ import {
 } from '@angular/core';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { finalize, Subscription } from 'rxjs';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
-import {
-  displayThreadName,
-  messageCreatorKey,
-  type ConversationItem,
-} from '../../services/model';
+import { displayThreadName, type ConversationItem } from '../../services/model';
 
 import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
 import { ForwardRecentTargetsService } from '../../services/forward-recent-targets.service';
-import {
-  LinkCardGenerationService,
-  type LinkCardContent,
-} from '../../services/link-card-generation.service';
+import { LinkCardGenerationService } from '../../services/link-card-generation.service';
 import { LinkCardService } from '../../services/link-card.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { SessionStateService } from '../../services/session-state.service';
@@ -35,13 +28,14 @@ import {
   type ForwardRecordKind,
 } from '../forward-message-card/forward-message-card.component';
 import { AppIconType, IconComponent } from '../icon/icon.component';
-import type { ChatMsgData } from '../message-cards/chat-item';
-import { ContactCardRowComponent } from '../message-cards/contact-card-row/contact-card-row.component';
-import { FileRowComponent } from '../message-cards/file-row/file-row.component';
-import { ForwardRowComponent } from '../message-cards/forward-row/forward-row.component';
-import { LinkRowComponent } from '../message-cards/link-row/link-row.component';
-import { MediaRowComponent } from '../message-cards/media-row/media-row.component';
-import { TextRowComponent } from '../message-cards/text-row/text-row.component';
+import { ContactCardContentComponent } from '../message-cards/contact-card-row/contact-card-content.component';
+import { ForwardCardContentComponent } from '../message-cards/forward-row/forward-content.component';
+import { LinkCardContentComponent } from '../message-cards/link-card-content/link-card-content.component';
+import { linkCardSource } from '../../lib/link-card-display';
+import type { ForwardTargets } from '../message-thread/forward-targets';
+import { messageCopyLabels } from '../message-thread/message-clipboard.service';
+import { messageCopyBody } from '../message-thread/message-copy';
+import type { SourceMessage } from '../message-thread/source-message';
 import { PageHeaderComponent } from '../page-header/page-header.component';
 import {
   SplitButtonComponent,
@@ -66,6 +60,7 @@ export type ForwardDialogKind =
 export interface ForwardDialogResult {
   readonly threadIds: readonly number[];
   readonly messages: readonly ForwardMessageItem[];
+  readonly sourceSeqs?: readonly number[];
   readonly mode: ForwardMode;
   readonly nativeShare?:
     | { readonly kind: 'link'; readonly generationId: string }
@@ -80,14 +75,10 @@ export interface ForwardDialogResult {
     ThreadSearchInputComponent,
     TranslocoPipe,
     DemandAvatarComponent,
-    // TextRowComponent opens dialogs through DialogService. DialogService also registers this
-    // forwarding dialog, so defer resolving the row until the module cycle has initialized.
-    forwardRef(() => TextRowComponent),
-    MediaRowComponent,
-    FileRowComponent,
-    LinkRowComponent,
-    ForwardRowComponent,
-    ContactCardRowComponent,
+    DatePipe,
+    LinkCardContentComponent,
+    ForwardCardContentComponent,
+    ContactCardContentComponent,
     IconComponent,
     PageHeaderComponent,
     SplitButtonComponent,
@@ -105,16 +96,35 @@ export class ForwardDialogComponent implements OnDestroy, DialogLifecycle {
 
   readonly AppIconType = AppIconType;
   readonly UserAvatarType = UserAvatarType;
-  readonly sourceMessages = input<readonly { readonly threadId: number; readonly seq: number }[]>([]);
-  // TODO: Forward UI owns summary loading/generation from source coordinates,
-  // never caller-supplied display summaries. Add a backend query for an explicit
-  // set of message seqs, and a source capability that combines repository cache
-  // reads with backend retrieval for unresolved targets. Sparse target results
-  // must not claim surrounding history coverage. Subscribe to committed tombs
-  // before loading, suppress tombed in-flight results, and update previews and
-  // forwarding eligibility when later tombs arrive. Cancel this consumer on close.
-  // Keep missing/deleted/error outcomes explicit; preview IDs are not send identity.
-  readonly messages = input<readonly ForwardMessageItem[]>([]);
+  readonly targets = input<ForwardTargets>();
+  readonly draftMessages = input<readonly ForwardMessageItem[]>([], {
+    alias: 'messages',
+  });
+  private readonly preview = signal<{
+    targets: ForwardTargets;
+    seqs: readonly number[];
+    rows?: readonly SourceMessage[];
+  } | null>(null);
+  readonly previewStatus = computed(() => {
+    const targets = this.targets();
+    if (!targets) return 'ready';
+    const preview = this.preview();
+    if (preview?.targets !== targets) return 'loading';
+    if (!preview.seqs.length) return 'unavailable';
+    if (!preview.rows) return 'loading';
+    return preview.rows.length === preview.seqs.length ? 'ready' : 'error';
+  });
+  readonly messages = computed<readonly ForwardMessageItem[]>(() => {
+    if (!this.targets()) return this.draftMessages();
+    if (this.previewStatus() !== 'ready') return [];
+    const labels = messageCopyLabels(this.transloco);
+    return (this.preview()?.rows ?? []).map((original) => ({
+      id: original.seq,
+      name: original.creator.account,
+      summary: messageCopyBody(original, labels),
+      original,
+    }));
+  });
   readonly recordKind = input<ForwardRecordKind>('chat');
   readonly kind = input<ForwardDialogKind>('HISTORY_FORWARD');
   readonly sharedText = input('');
@@ -122,7 +132,7 @@ export class ForwardDialogComponent implements OnDestroy, DialogLifecycle {
   readonly selectedThreadIds = signal<ReadonlySet<number>>(new Set());
   readonly recentThreadIds = signal<readonly number[]>([]);
   readonly selectedForwardMode = signal<ForwardMode>('HISTORY');
-  private readonly conversations = inject(ConversationListService);
+  private readonly conversations = inject(ConversationService);
   private readonly user = inject(UserService);
   private readonly sessionState = inject(SessionStateService);
   private readonly recentTargets = inject(ForwardRecentTargetsService);
@@ -150,13 +160,10 @@ export class ForwardDialogComponent implements OnDestroy, DialogLifecycle {
       ? 'pending'
       : (this.generation()?.status ?? 'failed'),
   );
-  readonly shareLinkMessage = computed<ChatMsgData | null>(() => {
-    const content = this.generation()?.content;
-    if (!content) return null;
-    return this.previewLinkMessage(content);
-  });
+  readonly linkCardSource = linkCardSource;
   readonly canConfirm = computed(() => {
-    if (this.selectedCount() === 0) return false;
+    if (this.selectedCount() === 0 || this.previewStatus() !== 'ready')
+      return false;
     if (this.kind() !== 'NATIVE_SHARE') return true;
     if (this.shareMode() === 'text') return Boolean(this.sharedText().trim());
     return Boolean(
@@ -194,17 +201,16 @@ export class ForwardDialogComponent implements OnDestroy, DialogLifecycle {
   readonly avatarAccount = conversationAvatarAccount;
   readonly avatarNamespaceId = conversationAvatarNamespaceId;
   readonly avatarProfile = conversationAvatarProfile;
-  readonly directPreviewMessage = computed<ChatMsgData | null>(() => {
-    const original = this.messages()[0]?.original;
-    if (!original) return null;
-    if (original.type === 'system') return original;
+  readonly directPreview = computed(() => {
+    const item = this.messages()[0];
     const self = this.sessionState.account();
-    if (!self) return null;
+    if (!item || !self) return null;
+    const { original, summary } = item;
     return {
-      ...original,
-      isSelf: true,
-      name: this.user.sessionProfile()?.name || self.account,
-      quote: undefined,
+      original,
+      summary,
+      sender: this.user.sessionProfile()?.name || self.account,
+      createdAt: 'createdAt' in original ? original.createdAt : null,
     };
   });
   readonly remainingDirectMessageCount = computed(() =>
@@ -231,9 +237,46 @@ export class ForwardDialogComponent implements OnDestroy, DialogLifecycle {
     }
   });
 
-  private readonly availableConversations = this.conversations.items;
+  private readonly availableConversations = computed(() =>
+    this.conversations.items().filter((item) => item.visible),
+  );
 
   constructor() {
+    effect((onCleanup) => {
+      const targets = this.targets();
+      if (!targets) return;
+      const controller = new AbortController();
+      onCleanup(() => controller.abort());
+      const signal = AbortSignal.any([
+        controller.signal,
+        targets.signal,
+        this.dialogRef.signal,
+      ]);
+      if (signal.aborted) {
+        this.preview.set({ targets, seqs: [] });
+        return;
+      }
+      this.preview.set({ targets, seqs: targets.seqs });
+      const subscription = targets.tombs.subscribe((tombs) => {
+        this.preview.update(
+          (current) =>
+            current && {
+              targets,
+              seqs: current.seqs.filter((seq) => !tombs.has(seq)),
+              rows: current.rows?.filter((row) => !tombs.has(row.seq)),
+            },
+        );
+      });
+      signal.addEventListener(
+        'abort',
+        () => {
+          subscription.unsubscribe();
+          this.preview.set({ targets, seqs: [] });
+        },
+        { once: true },
+      );
+      void this.loadPreview(targets, signal);
+    });
     void this.recentTargets.read(this.recentScope).then((ids) => {
       if (
         !this.destroyed &&
@@ -253,6 +296,34 @@ export class ForwardDialogComponent implements OnDestroy, DialogLifecycle {
       this.generationStartedFor = url;
       void this.beginGeneration(url);
     });
+  }
+
+  private async loadPreview(
+    targets: ForwardTargets,
+    signal: AbortSignal,
+  ): Promise<void> {
+    let rows: readonly SourceMessage[];
+    try {
+      rows = await targets.read(signal);
+    } catch {
+      rows = [];
+    }
+    if (signal.aborted) return;
+    const bySeq = new Map(
+      rows
+        .filter((row) => row.threadId === targets.threadId && !row.isDeleted)
+        .map((row) => [row.seq, row]),
+    );
+    // Join against the surviving request, never against response order or preview IDs.
+    this.preview.update(
+      (current) =>
+        current && {
+          ...current,
+          rows: current.seqs
+            .map((seq) => bySeq.get(seq))
+            .filter((row) => row !== undefined),
+        },
+    );
   }
 
   setSearchText(value: string): void {
@@ -276,14 +347,16 @@ export class ForwardDialogComponent implements OnDestroy, DialogLifecycle {
     this.dialogRef.close();
   }
 
-  confirm(mode: ForwardMode = this.effectiveForwardMode()): void {
+  confirm(): void {
+    const mode = this.effectiveForwardMode();
     if (!this.canConfirm()) return;
     const threadIds = [...this.selectedThreadIds()];
     this.rememberRecentThreadIds(threadIds);
     const generation = this.generation();
     this.dialogRef.close({
       threadIds,
-      messages: this.messages(),
+      messages: this.targets() ? [] : this.draftMessages(),
+      ...(this.targets() ? { sourceSeqs: this.preview()?.seqs } : {}),
       mode,
       ...(this.kind() === 'NATIVE_SHARE'
         ? {
@@ -337,31 +410,6 @@ export class ForwardDialogComponent implements OnDestroy, DialogLifecycle {
     this.destroyed = true;
     this.generationRequest?.unsubscribe();
     this.generationRequest = undefined;
-  }
-
-  private previewLinkMessage(content: LinkCardContent): ChatMsgData {
-    return {
-      type: 'msg',
-      msgId: 0,
-      creator: this.selfCreatorKey(),
-      isSelf: true,
-      name: this.sessionState.account()?.account ?? '',
-      text: JSON.stringify(content),
-      time: '',
-      contentType: 'LINK',
-      images: null,
-      file: null,
-      createdAtMs: Date.now(),
-    };
-  }
-
-  private selfCreatorKey(): string {
-    const self = this.sessionState.account();
-    if (!self) throw new Error('session account is required to forward');
-    return messageCreatorKey({
-      account: self.account,
-      namespaceId: self.namespaceId,
-    });
   }
 
   private rememberRecentThreadIds(threadIds: readonly number[]): void {

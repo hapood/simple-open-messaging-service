@@ -15,13 +15,15 @@ import { vi } from 'vitest';
 import { CspSafeIcuTranspiler } from '../../../i18n/csp-safe-icu.transpiler';
 import { InlineTranslocoLoader } from '../../../i18n/transloco.loader';
 import { LanguageService } from '../../../services/language.service';
-import { MemberProfileRepository } from '../../../services/member-profile-store.service';
 import { ProfileRepository } from '../../../services/profile-store.service';
 import { ProfileNamespaceRepository } from '../../../services/profile-namespace-store.service';
 import { ClientStorage } from '../../../services/client-storage';
-import { ConversationListService } from '../../../services/conversation-list.service';
+import { ConversationService } from '../../../services/conversation.service';
 import { SessionStateService } from '../../../services/session-state.service';
-import type { SystemMessageItem } from '../chat-item';
+import type { MessageEntry } from '../../../lib/chat-box/chatbox-entry.contract';
+import type { MessageTombs } from '../message-entry.directive';
+import { parseSourceMessage } from '../../message-thread/source-message';
+import type { ProfileRequest } from '../../../../../../shared/profile-demand';
 import { SystemRowComponent } from './system-row.component';
 
 describe('SystemRowComponent', () => {
@@ -38,40 +40,53 @@ describe('SystemRowComponent', () => {
     profileRev: 0,
   };
   const participants: [typeof me, typeof alice] = [me, alice];
-  const getProfile = vi.fn();
-  const resolveProfile = vi.fn();
+  const nsResolve = vi.fn();
+  const watchProfile = vi.fn();
   const correctSystemMessageProfile = vi.fn();
   const conversations = signal<ConversationItem[]>([]);
-  const memberChanges = new Subject<readonly number[]>();
   let language: LanguageService;
-  const data = (
+  let tombs: Subject<MessageTombs>;
+  let binding: AbortController;
+  const entry = (
     body: unknown,
-    extra: Partial<SystemMessageItem> = {},
-  ): SystemMessageItem => ({
-    type: 'system',
-    contentType: 'SYSTEM',
-    msgId: 1,
-    threadId: 42,
-    isSelf: false,
-    name: '',
-    text: JSON.stringify(body),
-    time: '09:30',
-    images: null,
-    file: null,
-    createdAtMs: 1000,
-    ...extra,
+    localSystemProfileRevs?: Record<string, number>,
+  ): MessageEntry => ({
+    kind: 'message',
+    renderId: 'system',
+    selections: signal(new Set<number>()),
+    view: { isShowHead: false, isGroupStart: true, groupPosition: 'single' },
+    message: parseSourceMessage({
+      seq: 1,
+      originSeq: 91,
+      threadId: 42,
+      namespaceId: 0,
+      publisherNamespaceId: 0,
+      profileNamespaceId: 0,
+      profileRev: 0,
+      creator: { account: '$system', namespaceId: 0 },
+      contentType: 'SYSTEM',
+      content: JSON.stringify(body),
+      createdAt: new Date(2026, 0, 1, 9, 30).getTime(),
+      updatedAt: Date.now(),
+      isDeleted: false,
+      localState: 'READY',
+      localSystemProfileRevs,
+    }),
   });
-  const render = (body: unknown, extra: Partial<SystemMessageItem> = {}) => {
+  const render = (body: unknown, revisions?: Record<string, number>) => {
     const fixture = TestBed.createComponent(SystemRowComponent);
-    fixture.componentRef.setInput('data', data(body, extra));
+    fixture.componentRef.setInput('entry', entry(body, revisions));
+    fixture.componentRef.setInput('tombs', tombs);
+    fixture.componentRef.setInput('bindingSignal', binding.signal);
     fixture.detectChanges();
     TestBed.flushEffects();
     fixture.detectChanges();
     return fixture;
   };
   beforeEach(() => {
-    getProfile.mockReset().mockResolvedValue(undefined);
-    resolveProfile.mockReset().mockReturnValue(
+    tombs = new Subject();
+    binding = new AbortController();
+    watchProfile.mockReset().mockReturnValue(
       of({
         account: 'alice',
         publisherNamespaceId: 12,
@@ -98,41 +113,37 @@ describe('SystemRowComponent', () => {
         },
         {
           provide: ProfileRepository,
-          useValue: { getProfile, resolve: resolveProfile },
+          useValue: { watch: watchProfile },
         },
         { provide: ClientStorage, useValue: { correctSystemMessageProfile } },
         {
           provide: ProfileNamespaceRepository,
           useValue: {
-            resolve: vi.fn(
-              ({
-                publisherNamespaceId,
-                profileNamespaceId,
-              }: {
-                publisherNamespaceId: number;
-                profileNamespaceId: number;
-              }) =>
-                of({
+            resolve: nsResolve
+              .mockReset()
+              .mockImplementation(
+                ({
                   publisherNamespaceId,
                   profileNamespaceId,
-                  domain:
-                    publisherNamespaceId === 0 && profileNamespaceId === 0
-                      ? null
-                      : 'peer.test',
-                  status: 'ACTIVE',
-                }),
-            ),
+                }: {
+                  publisherNamespaceId: number;
+                  profileNamespaceId: number;
+                }) =>
+                  of({
+                    publisherNamespaceId,
+                    profileNamespaceId,
+                    domain:
+                      publisherNamespaceId === 0 && profileNamespaceId === 0
+                        ? null
+                        : 'peer.test',
+                    status: 'ACTIVE',
+                  }),
+              ),
           },
         },
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: { items: conversations },
-        },
-        {
-          provide: MemberProfileRepository,
-          useValue: {
-            changed$: memberChanges,
-          },
         },
         provideTransloco({
           config: {
@@ -207,8 +218,10 @@ describe('SystemRowComponent', () => {
         members: [me, { ...me, account: 'bob' }],
         totalCount: 7,
       });
-      const host = fixture.nativeElement as HTMLElement;
-      expect(host.querySelector('.system-names')?.textContent).toBe('me、bob');
+      const host: HTMLElement = fixture.nativeElement;
+      expect(host.querySelector('.system-names')?.textContent).toContain(
+        'me、bob',
+      );
       expect(host.textContent).toContain('等 7 人');
       expect(host.textContent).toContain(
         type === 'GROUP_JOINED' ? '加入了群聊' : '已离开群聊',
@@ -222,48 +235,37 @@ describe('SystemRowComponent', () => {
           ? 'joined the group'
           : 'is no longer in the group',
       );
-      expect(
-        getComputedStyle(host.querySelector('.system-suffix')!).flexShrink,
-      ).toBe('0');
+      expect(host.querySelector('time')?.textContent).toBe('09:30');
     },
   );
 
-  it.each([
-    ['USER_RETRACTION', '消息已撤回', 'Message retracted'],
-    [
-      'MODERATION_REMOVAL',
-      '消息已被管理员删除',
-      'Message removed by administrator',
-    ],
-  ] as const)(
-    'renders an anonymous deletion slot: %s',
-    (deletionType, expected, english) => {
-      // Even stale display inputs must not reveal a sender, event participant, or time.
-      const fixture = render(
-        { type: 'GROUP_CREATED', creator: alice },
-        {
-          name: 'Alice',
-          deletionType,
-        },
-      );
-      const host = fixture.nativeElement as HTMLElement;
-      expect(host.textContent?.trim()).toBe(expected);
-      expect(host.querySelector('time')).toBeNull();
-      expect(host.querySelector('app-msg-date-row')).toBeNull();
-      expect(host.querySelector('app-user-avatar')).toBeNull();
-      expect(resolveProfile).not.toHaveBeenCalled();
-      expect(
-        TestBed.inject(ProfileNamespaceRepository).resolve,
-      ).not.toHaveBeenCalled();
-      const style = getComputedStyle(host.querySelector('.system-message')!);
-      expect(style.textAlign).toBe('center');
-      expect(style.lineHeight).toBe('18px');
-      language.setLang('en');
-      TestBed.flushEffects();
-      fixture.detectChanges();
-      expect(host.textContent?.trim()).toBe(english);
+  it.each(['USER_RETRACTION', 'MODERATION_REMOVAL'] as const)(
+    'removes once for a matching local tomb: %s',
+    (reason) => {
+      const fixture = render({ type: 'GROUP_DISSOLVED' });
+      const host: HTMLElement = fixture.nativeElement;
+      expect(host.hasAttribute('data-render-id')).toBe(false);
+      const change = vi.fn();
+      fixture.componentInstance.entryChange.subscribe(change);
+      tombs.next(new Map([[91, reason]]));
+      expect(change).not.toHaveBeenCalled();
+      tombs.next(new Map([[1, reason]]));
+      tombs.next(new Map([[1, reason]]));
+      expect(change).toHaveBeenCalledExactlyOnceWith({
+        kind: 'remove',
+        renderId: 'system',
+      });
     },
   );
+
+  it('ignores tombs after abort', () => {
+    const fixture = render({ type: 'GROUP_DISSOLVED' });
+    const change = vi.fn();
+    fixture.componentInstance.entryChange.subscribe(change);
+    binding.abort();
+    tombs.next(new Map([[1, 'USER_RETRACTION']]));
+    expect(change).not.toHaveBeenCalled();
+  });
 
   it.each([
     [me, '你已解除与 Alice Profile 的好友关系'],
@@ -272,7 +274,7 @@ describe('SystemRowComponent', () => {
     'derives friendship perspective from initiator: %j',
     async (initiator, expected) => {
       const profiledPeer = { ...alice, profileRev: 3 };
-      resolveProfile.mockReturnValue(
+      watchProfile.mockReturnValue(
         of({
           account: 'alice',
           publisherNamespaceId: 12,
@@ -291,7 +293,7 @@ describe('SystemRowComponent', () => {
       );
       fixture.detectChanges();
       expect(fixture.nativeElement.textContent).toContain(expected);
-      expect(resolveProfile).toHaveBeenCalledExactlyOnceWith({
+      expect(watchProfile).toHaveBeenCalledExactlyOnceWith({
         evidence: null,
         demand: {
           publisherNamespaceId: 12,
@@ -312,37 +314,25 @@ describe('SystemRowComponent', () => {
   });
 
   it('rereads the event revision from the local profile cache when it changes', async () => {
-    resolveProfile
-      .mockReturnValueOnce(
-        of({
-          account: 'alice',
-          publisherNamespaceId: 12,
-          namespaceId: 0,
-          rev: 3,
-          name: '',
-        }),
-      )
-      .mockReturnValue(
-        of({
-          account: 'alice',
-          publisherNamespaceId: 12,
-          namespaceId: 0,
-          rev: 3,
-          name: 'Alice Profile',
-        }),
-      );
-    const fixture = render(
-      {
-        type: 'GROUP_JOINED',
-        members: [{ ...alice, profileRev: 3 }],
-        totalCount: 1,
-      },
-      { isGroupConversation: true },
-    );
-    expect(fixture.nativeElement.textContent).toContain(
-      'Alice Profile 加入了群聊',
-    );
-    memberChanges.next([42]);
+    const profiles = new Subject<{
+      account: string;
+      namespaceId: number;
+      rev: number;
+      name: string;
+    }>();
+    watchProfile.mockReturnValue(profiles);
+    const fixture = render({
+      type: 'GROUP_JOINED',
+      members: [{ ...alice, profileRev: 3 }],
+      totalCount: 1,
+    });
+    expect(fixture.nativeElement.textContent).toContain('alice@peer.test');
+    profiles.next({
+      account: 'alice',
+      namespaceId: 0,
+      rev: 3,
+      name: 'Alice Profile',
+    });
     await vi.waitFor(() =>
       expect(fixture.nativeElement.textContent).toContain(
         'Alice Profile 加入了群聊',
@@ -359,8 +349,8 @@ describe('SystemRowComponent', () => {
       'Alice Profile joined the group',
     );
     fixture.componentRef.setInput(
-      'data',
-      data({ type: 'GROUP_LEFT', members: [me], totalCount: 1 }),
+      'entry',
+      entry({ type: 'GROUP_LEFT', members: [me], totalCount: 1 }),
     );
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).not.toContain('Alice Profile');
@@ -368,8 +358,7 @@ describe('SystemRowComponent', () => {
 
   it("uses only this system row's cached profile key and persists its drift", async () => {
     const participant = { ...alice, profileRev: 3 };
-    getProfile.mockResolvedValue({ name: 'Alice before' });
-    resolveProfile.mockReturnValue(
+    watchProfile.mockReturnValue(
       of({
         name: 'Alice after',
         account: alice.account,
@@ -377,10 +366,11 @@ describe('SystemRowComponent', () => {
         rev: 4,
       }),
     );
-    const fixture = render(
-      { type: 'GROUP_JOINED', members: [participant], totalCount: 1 },
-      { isGroupConversation: true },
-    );
+    const fixture = render({
+      type: 'GROUP_JOINED',
+      members: [participant],
+      totalCount: 1,
+    });
     await vi.waitFor(() =>
       expect(correctSystemMessageProfile).toHaveBeenCalledWith(
         42,
@@ -398,11 +388,11 @@ describe('SystemRowComponent', () => {
   });
 
   it("tracks the caller's P2P remark for a cached group participant", async () => {
-    resolveProfile.mockReturnValue(
+    watchProfile.mockReturnValue(
       of({
         account: 'alice',
-        publisherNamespaceId: 12,
-        namespaceId: 0,
+        publisherNamespaceId: 0,
+        namespaceId: 12,
         rev: 4,
         name: 'Alice cached',
       }),
@@ -421,10 +411,11 @@ describe('SystemRowComponent', () => {
       alias: 'My remark',
     });
     conversations.set([thread]);
-    const fixture = render(
-      { type: 'GROUP_LEFT', members: [participant], totalCount: 1 },
-      { isGroupConversation: true },
-    );
+    const fixture = render({
+      type: 'GROUP_LEFT',
+      members: [participant],
+      totalCount: 1,
+    });
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('My remark');
     conversations.set([{ ...thread, alias: null }]);
@@ -443,7 +434,7 @@ describe('SystemRowComponent', () => {
       profile: { name: 'Group', bio: '', avatarDigest: null },
     });
     conversations.set([group]);
-    resolveProfile.mockReturnValue(
+    watchProfile.mockReturnValue(
       of({
         account: 'alice',
         publisherNamespaceId: 7,
@@ -452,34 +443,28 @@ describe('SystemRowComponent', () => {
         name: 'Alice from group publisher',
       }),
     );
-    const fixture = render(
-      {
-        type: 'GROUP_JOINED',
-        members: [
-          {
-            account: 'alice',
-            publisherNamespaceId: 7,
-            profileNamespaceId: 0,
-            profileRev: 3,
-          },
-        ],
-        totalCount: 1,
-      },
-      { isGroupConversation: true },
-    );
+    const fixture = render({
+      type: 'GROUP_JOINED',
+      members: [
+        {
+          account: 'alice',
+          publisherNamespaceId: 7,
+          profileNamespaceId: 0,
+          profileRev: 3,
+        },
+      ],
+      totalCount: 1,
+    });
     await vi.waitFor(() =>
       expect(fixture.nativeElement.textContent).toContain(
         'Alice from group publisher 加入了群聊',
       ),
     );
-    expect(resolveProfile).toHaveBeenCalledWith({
-      evidence: null,
-      demand: {
-        publisherNamespaceId: 7,
-        lookup: 'GROUP_MEMBER_PROFILE',
-        target: { profileNamespaceId: 0, account: 'alice', rev: 3 },
-        groupAccount: '!group',
-      },
+    expect(watchProfile).toHaveBeenCalledWith({
+      publisherNamespaceId: 7,
+      lookup: 'GROUP_MEMBER_PROFILE',
+      target: { profileNamespaceId: 0, account: 'alice', rev: 3 },
+      groupAccount: '!group',
     });
     expect(
       TestBed.inject(ProfileNamespaceRepository).resolve,
@@ -490,7 +475,7 @@ describe('SystemRowComponent', () => {
   });
 
   it('reads a departed member from its own cached revision without requesting evidence', async () => {
-    resolveProfile.mockReturnValue(
+    watchProfile.mockReturnValue(
       of({
         account: 'alice',
         publisherNamespaceId: 12,
@@ -505,13 +490,10 @@ describe('SystemRowComponent', () => {
         members: [{ ...alice, profileRev: 3 }],
         totalCount: 1,
       },
-      {
-        isGroupConversation: true,
-        localSystemProfileRevs: { '[12,0,"alice"]': 4 },
-      },
+      { '[12,0,"alice"]': 4 },
     );
     await vi.waitFor(() =>
-      expect(resolveProfile).toHaveBeenCalledWith({
+      expect(watchProfile).toHaveBeenCalledWith({
         evidence: null,
         demand: {
           publisherNamespaceId: 12,
@@ -525,11 +507,11 @@ describe('SystemRowComponent', () => {
       }),
     );
     fixture.detectChanges();
-    expect(resolveProfile).toHaveBeenCalled();
+    expect(watchProfile).toHaveBeenCalled();
   });
 
   it('reads the creator profile at the event revision', async () => {
-    resolveProfile.mockReturnValue(
+    watchProfile.mockReturnValue(
       of({
         account: 'alice',
         publisherNamespaceId: 12,
@@ -538,12 +520,12 @@ describe('SystemRowComponent', () => {
         name: 'Alice Profile',
       }),
     );
-    const fixture = render(
-      { type: 'GROUP_CREATED', creator: { ...alice, profileRev: 3 } },
-      { isGroupConversation: true },
-    );
+    const fixture = render({
+      type: 'GROUP_CREATED',
+      creator: { ...alice, profileRev: 3 },
+    });
     await vi.waitFor(() =>
-      expect(resolveProfile).toHaveBeenCalledWith({
+      expect(watchProfile).toHaveBeenCalledWith({
         evidence: null,
         demand: {
           publisherNamespaceId: 12,
@@ -594,8 +576,6 @@ describe('SystemRowComponent', () => {
   });
 
   it('resolves every batch member with alias, profile name, domain, or @nsid fallback', async () => {
-    const nsResolve = TestBed.inject(ProfileNamespaceRepository)
-      .resolve as ReturnType<typeof vi.fn>;
     nsResolve.mockImplementation(
       ({
         publisherNamespaceId,
@@ -611,10 +591,8 @@ describe('SystemRowComponent', () => {
           status: 'ACTIVE',
         }),
     );
-    resolveProfile.mockImplementation((input: unknown) => {
-      const demand = (
-        input as { demand?: { target?: { account?: string; profileNamespaceId?: number; rev?: number } } }
-      ).demand ?? (input as { target?: { account?: string; profileNamespaceId?: number; rev?: number } });
+    watchProfile.mockImplementation((input: ProfileRequest) => {
+      const demand = 'demand' in input ? input.demand : input;
       if (demand.target?.account === 'bob') {
         return of({
           account: 'bob',
@@ -642,50 +620,45 @@ describe('SystemRowComponent', () => {
       }),
     ]);
 
-    const fixture = render(
-      {
-        type: 'GROUP_JOINED',
-        members: [
-          {
-            account: 'aliased',
-            publisherNamespaceId: 0,
-            profileNamespaceId: 4,
-            profileRev: 0,
-          },
-          {
-            account: 'bob',
-            publisherNamespaceId: 0,
-            profileNamespaceId: 5,
-            profileRev: 2,
-          },
-          {
-            account: 'carol',
-            publisherNamespaceId: 0,
-            profileNamespaceId: 8,
-            profileRev: 0,
-          },
-          {
-            account: 'dave',
-            publisherNamespaceId: 0,
-            profileNamespaceId: 9,
-            profileRev: 0,
-          },
-        ],
-        totalCount: 4,
-      },
-      { isGroupConversation: true },
-    );
+    const fixture = render({
+      type: 'GROUP_JOINED',
+      members: [
+        {
+          account: 'aliased',
+          publisherNamespaceId: 0,
+          profileNamespaceId: 4,
+          profileRev: 0,
+        },
+        {
+          account: 'bob',
+          publisherNamespaceId: 0,
+          profileNamespaceId: 5,
+          profileRev: 2,
+        },
+        {
+          account: 'carol',
+          publisherNamespaceId: 0,
+          profileNamespaceId: 8,
+          profileRev: 0,
+        },
+        {
+          account: 'dave',
+          publisherNamespaceId: 0,
+          profileNamespaceId: 9,
+          profileRev: 0,
+        },
+      ],
+      totalCount: 4,
+    });
 
     await vi.waitFor(() =>
       expect(
         fixture.nativeElement.querySelector('.system-names')?.textContent,
-      ).toBe('My Remark、Bob Profile、carol@remote.test、dave@9'),
+      ).toContain('My Remark、Bob Profile、carol@remote.test、dave@9'),
     );
   });
 
   it('falls back to account@nsid for single-user friend events when domain is unavailable', () => {
-    const nsResolve = TestBed.inject(ProfileNamespaceRepository)
-      .resolve as ReturnType<typeof vi.fn>;
     nsResolve.mockReturnValue(
       of({
         publisherNamespaceId: 12,

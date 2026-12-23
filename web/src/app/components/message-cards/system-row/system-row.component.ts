@@ -1,11 +1,9 @@
-import {
-  parseSystemMessageContent,
-  type SystemEventAddress,
-} from '../../../../../../shared/system-message-content';
+import type { SystemEventAddress } from '../../../../../../shared/system-message-content';
 import { MessageEntryDirective } from '../message-entry.directive';
-import type { EntryChange, MessageEntry } from '../../../lib/chat-box/chatbox-entry.contract';
+import { CardRow } from '../card-row';
+import { DatePipe } from '@angular/common';
 import { ClientStorage } from '../../../services/client-storage';
-import { ConversationListService } from '../../../services/conversation-list.service';
+import { ConversationService } from '../../../services/conversation.service';
 
 import {
   unevidencedProfileDemand,
@@ -16,36 +14,36 @@ import {
   Component,
   computed,
   inject,
-  input,
-  output,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { TranslocoService } from '@jsverse/transloco';
 import { LanguageService } from '../../../services/language.service';
-import type { SystemMessageItem } from '../chat-item';
 import { UserNameComponent } from '../../user-name/user-name.component';
 import type { ResolvedProfile } from '../../../services/profile-store.service';
 
 @Component({
   selector: 'app-msg-system-row',
-  host: { '[attr.data-render-id]': 'entry().renderId' },
   standalone: true,
-  hostDirectives: [{
-    directive: MessageEntryDirective,
-    inputs: ['tombs', 'bindingSignal'],
-  }],
-  imports: [UserNameComponent],
+  hostDirectives: [
+    {
+      directive: MessageEntryDirective,
+      inputs: ['tombs', 'bindingSignal'],
+    },
+  ],
+  imports: [DatePipe, UserNameComponent],
   template: `
     <div class="system-message-wrap">
       <div class="system-message" role="status">
+        <!-- Keep inline spacing entirely in the translated segments. -->
+        <!-- prettier-ignore -->
         <span class="system-names">@for (part of labelSegments(); track $index) {@if ($index > 0) {@for (member of names(); track member.key) {@if (!$first) {、}<app-user-name
           [request]="member.request"
           [alias]="member.alias"
           (resolved)="rememberParticipantProfile(member.identity, $event)"
         />}}{{ part }}}</span>
-        @if (!isDeletion() && data().time) {
-          <time class="system-suffix">{{ data().time }}</time>
-        }
+        <time class="system-suffix">{{
+          entry().message.createdAt | date: 'HH:mm'
+        }}</time>
       </div>
     </div>
   `,
@@ -89,29 +87,26 @@ import type { ResolvedProfile } from '../../../services/profile-store.service';
     }
   `,
 })
-export class SystemRowComponent {
-  readonly entry = input.required<MessageEntry>();
-  readonly selectionMode = input(false);
-  readonly selected = computed(() => this.entry().selections.has(this.data().msgId));
-  readonly entryChange = output<EntryChange>();
-  private readonly tombSubscription = inject(MessageEntryDirective);
-  private deleted = false;
+export class SystemRowComponent extends CardRow {
   private readonly transloco = inject(TranslocoService);
   private readonly language = inject(LanguageService);
 
-  readonly data = input.required<SystemMessageItem>();
-  readonly isShowHead = input(false);
-  readonly isGroupStart = input(false);
   private readonly webdb = inject(ClientStorage);
-  private readonly conversations = inject(ConversationListService);
+  private readonly conversations = inject(ConversationService);
   private readonly sessionState = inject(SessionStateService);
-  readonly isDeletion = computed(() => {
-    const data = this.data();
-    return data.type === 'system' && data.deletionType !== undefined;
+  private readonly event = computed(() => {
+    const message = this.entry().message;
+    if (message.contentType !== 'SYSTEM')
+      throw new Error('Expected SYSTEM entry');
+    return message.content;
   });
-  private readonly event = computed(() =>
-    this.isDeletion() ? null : parseSystemMessageContent(this.data().text),
-  );
+  private readonly group = computed(() => {
+    const { threadId } = this.entry().message;
+    const item = this.conversations
+      .items()
+      .find((item) => item.threadId === threadId);
+    return item?.type === 'GROUP' ? item : undefined;
+  });
   private readonly displayIdentity = computed(
     (): SystemEventAddress | undefined => {
       const event = this.event();
@@ -142,51 +137,64 @@ export class SystemRowComponent {
     },
   );
 
-  constructor() {
-
-    this.tombSubscription.tomb.subscribe((seqs) => {
-      const entry = this.entry();
-      if (this.deleted || !seqs.has(this.data().msgId)) return;
-      this.deleted = true;
-      this.entryChange.emit({ kind: 'remove', renderId: entry.renderId });
-    });
-    // TODO: Preview-target updates must replace previewData, not remove this message.
-    // Angular owns child reuse and destruction; do not stop name/avatar consumers here.
-  }
-
   private readonly nameMarker = '\uFFF0system-name\uFFF1';
   readonly labelSegments = computed(() => this.label().split(this.nameMarker));
 
   readonly names = computed(() => {
-    const data = this.data();
+    const message = this.entry().message;
     const event = this.event();
     return this.displayIdentities().map((identity) => {
       const key = this.identityKey(identity);
-      const revision = data.localSystemProfileRevs?.[key] ?? identity.profileRev;
-      const demand = this.profileDemand(data, identity, revision);
-      const alias = identity.publisherNamespaceId === 0
-        ? this.conversations.items().find((item) => item.type === 'P2P' &&
-            item.account === identity.account &&
-            item.publisherNamespaceId === identity.profileNamespaceId)?.alias ?? ''
-        : '';
+      const revision =
+        message.localSystemProfileRevs?.[key] ?? identity.profileRev;
+      const demand = this.profileDemand(identity, revision);
+      const alias =
+        identity.publisherNamespaceId === 0
+          ? (this.conversations
+              .items()
+              .find(
+                (item) =>
+                  item.type === 'P2P' &&
+                  item.account === identity.account &&
+                  item.publisherNamespaceId === identity.profileNamespaceId,
+              )?.alias ?? '')
+          : '';
       return {
-        key, identity, alias,
-        request: revision > 0 && revision === identity.profileRev && event &&
-          (event.type === 'FRIEND_ADDED' || (data.isGroupConversation && [
-            'GROUP_CREATED', 'GROUP_JOINED', 'GROUP_ADMIN_GRANTED',
-            'GROUP_ADMIN_REVOKED', 'GROUP_OWNER_TRANSFERRED',
-          ].includes(event.type)))
-          ? demand : unevidencedProfileDemand(demand),
+        key,
+        identity,
+        alias,
+        request:
+          revision > 0 &&
+          revision === identity.profileRev &&
+          event &&
+          (event.type === 'FRIEND_ADDED' ||
+            (this.group() &&
+              [
+                'GROUP_CREATED',
+                'GROUP_JOINED',
+                'GROUP_ADMIN_GRANTED',
+                'GROUP_ADMIN_REVOKED',
+                'GROUP_OWNER_TRANSFERRED',
+              ].includes(event.type)))
+            ? demand
+            : unevidencedProfileDemand(demand),
       };
     });
   });
 
-  rememberParticipantProfile(identity: SystemEventAddress, profile: ResolvedProfile): void {
-    const data = this.data();
-    if (!data.threadId || profile.rev === identity.profileRev) return;
+  rememberParticipantProfile(
+    identity: SystemEventAddress,
+    profile: ResolvedProfile,
+  ): void {
+    const message = this.entry().message;
+    if (profile.rev === identity.profileRev) return;
     void this.webdb.correctSystemMessageProfile(
-      data.threadId, data.msgId, identity.account,
-      identity.publisherNamespaceId, identity.profileNamespaceId, profile.rev,
+      message.threadId,
+      message.seq,
+      identity.account,
+      identity.publisherNamespaceId,
+      identity.profileNamespaceId,
+      profile.rev,
     );
   }
 
@@ -199,16 +207,11 @@ export class SystemRowComponent {
   }
 
   private profileDemand(
-    data: SystemMessageItem,
     identity: SystemEventAddress,
     revision: number,
   ): ProfileDemand {
-    const item = data.threadId
-      ? this.conversations
-          .items()
-          .find((candidate) => candidate.threadId === data.threadId)
-      : undefined;
-    if (data.isGroupConversation && item?.type === 'GROUP') {
+    const item = this.group();
+    if (item) {
       return {
         publisherNamespaceId: identity.publisherNamespaceId,
         lookup: 'GROUP_MEMBER_PROFILE',
@@ -244,13 +247,6 @@ export class SystemRowComponent {
   readonly label = computed(() => {
     this.language.lang();
     try {
-      const data = this.data();
-      const deletionType =
-        data.type === 'system' ? data.deletionType : undefined;
-      if (deletionType === 'USER_RETRACTION')
-        return this.transloco.translate('chat.messageRetracted');
-      if (deletionType === 'MODERATION_REMOVAL')
-        return this.transloco.translate('chat.messageRemovedByAdmin');
       const body = this.event();
       if (!body) return this.fallback('invalid system message content');
       if (body.type === 'CALL_ENDED') {
@@ -363,7 +359,10 @@ export class SystemRowComponent {
   }
 
   private fallback(reason: string, error?: unknown): string {
-    console.error(`[system-message] ${reason}`, error ?? this.data().text);
+    console.error(
+      `[system-message] ${reason}`,
+      error ?? this.entry().message.seq,
+    );
     try {
       return this.transloco.translate('chat.systemMessage.updated');
     } catch (translationError) {

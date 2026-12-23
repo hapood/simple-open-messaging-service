@@ -1,5 +1,5 @@
 import type { ActivityFacts } from './activity-entry';
-import type { EntryChange } from '../../lib/chat-box/chatbox-entry.contract';
+import type { EntryChange, QuotePreviewChange } from '../../lib/chat-box/chatbox-entry.contract';
 import type { SpinnerChange, SpinnerSlot } from './chatbox-auxiliary.contract';
 import type {
   ChatboxChange,
@@ -9,6 +9,7 @@ import type {
 /** Next records only. Applied presentation and traversal belong to Chatbox. */
 export class ChatboxPendingChanges {
   readonly entries = new Map<string, EntryChange>();
+  readonly quotePreviews = new Map<string, QuotePreviewChange>();
   readonly auxiliary = new Map<
     SpinnerSlot | 'activity',
     SpinnerChange | ActivityFacts
@@ -20,6 +21,9 @@ export class ChatboxPendingChanges {
 
   enqueue(change: ChatboxChange): void {
     switch (change.kind) {
+      case 'quote-preview':
+        this.quotePreviews.set(change.renderId, change);
+        break;
       case 'entry':
         this.entries.set(change.change.renderId, change.change);
         break;
@@ -63,6 +67,7 @@ export class ChatboxPendingChanges {
     const entries = ordinary
       ? new Map(this.entries)
       : new Map<string, EntryChange>();
+    const quotePreviews = ordinary ? new Map(this.quotePreviews) : new Map<string, QuotePreviewChange>();
     const auxiliary = new Map<SpinnerSlot | 'activity', SpinnerChange | ActivityFacts>();
     const activity = admitActivity ? this.auxiliary.get('activity') : undefined;
     if (activity) auxiliary.set('activity', activity);
@@ -71,12 +76,14 @@ export class ChatboxPendingChanges {
     if (slot && spinner?.kind === 'spinner-result') auxiliary.set(slot, spinner);
     return {
       entries,
+      quotePreviews,
       auxiliary,
       latest,
       // One completion point for all structural maps selected in this round.
       // Call only after successful rendering/positioning, including unmatched UUIDs.
       consume: () => {
         consumeRecords(this.entries, entries);
+        consumeRecords(this.quotePreviews, quotePreviews);
         const newer = this.auxiliary.get('activity');
         if (activity?.kind === 'activity-facts' && newer?.kind === 'activity-facts' && newer !== activity) {
           this.auxiliary.set('activity', {
@@ -98,6 +105,7 @@ export class ChatboxPendingChanges {
   get ordinaryPending(): boolean {
     return !!(
       this.entries.size ||
+      this.quotePreviews.size ||
       this.unread ||
       this.avatar ||
       this.latest.length ||

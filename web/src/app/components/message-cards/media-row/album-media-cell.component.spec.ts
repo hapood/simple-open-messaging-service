@@ -7,19 +7,16 @@ import {
   type MediaFileProgress,
 } from '../../../services/media-file-progress.service';
 import { AlbumMediaCellComponent } from './album-media-cell.component';
-import type { AlbumMedia } from '../chat-item';
+import type { GalleryEntry } from '../media-content';
 
-const media: AlbumMedia = {
-  kind: 'image',
-  src: '/uploads/msg-assets/aa/aa/' + 'a'.repeat(64) + '?threadId=1&seq=2',
+const media: GalleryEntry = {
+  kind: 'IMAGE',
+  url: '/uploads/msg-assets/aa/aa/' + 'a'.repeat(64) + '?threadId=1&seq=2',
   w: 400,
   h: 300,
-  msgId: 2,
   size: 100,
   name: 'photo.jpg',
   mimeType: 'image/jpeg',
-  senderName: null,
-  sentAt: null,
 };
 const ready: MediaFileProgress = {
   status: 'ready',
@@ -59,9 +56,10 @@ describe('AlbumMediaCellComponent', () => {
       ],
     });
   });
-  async function mount(value: AlbumMedia = media) {
+  async function mount(value: GalleryEntry = media) {
     const fixture = TestBed.createComponent(AlbumMediaCellComponent);
     fixture.componentRef.setInput('media', value);
+    fixture.componentRef.setInput('messageSeq', 2);
     fixture.componentRef.setInput('rect', {
       xPct: 0,
       yPx: 0,
@@ -76,6 +74,10 @@ describe('AlbumMediaCellComponent', () => {
   it('owns independent observations for two cells with the same digest', async () => {
     const first = await mount();
     const second = await mount();
+    second.componentRef.setInput('messageSeq', 3);
+    await second.whenStable();
+    expect(second.nativeElement.getAttribute('data-media-message-id')).toBe('3');
+    expect(stops).toHaveLength(2);
     first.destroy();
     expect(stops[0]).toHaveBeenCalledOnce();
     expect(stops[1]).not.toHaveBeenCalled();
@@ -122,7 +124,7 @@ describe('AlbumMediaCellComponent', () => {
     events.next(ready);
     await fixture.whenStable();
     expect(fixture.nativeElement.querySelector('img').getAttribute('src')).toBe(
-      media.src.replace('msg-assets', 'thumbnails'),
+      media.url.replace('msg-assets', 'thumbnails'),
     );
     expect(fixture.nativeElement.querySelector('.mask')).toBeNull();
     expect(fixture.nativeElement.offsetHeight).toBe(height);
@@ -146,7 +148,7 @@ describe('AlbumMediaCellComponent', () => {
     expect(stops).toHaveLength(1);
     fixture.componentRef.setInput('media', {
       ...media,
-      src: 'blob:new-preview',
+      url: 'blob:new-preview',
     });
     await fixture.whenStable();
     events.next(ready);
@@ -159,11 +161,11 @@ describe('AlbumMediaCellComponent', () => {
   });
 
   const { w, h, ...base } = media;
-  const resources: AlbumMedia[] = [
+  const resources: GalleryEntry[] = [
     media,
-    { ...base, kind: 'video', w, h, duration: 12 },
-    { ...base, kind: 'audio', duration: 12 },
-    { ...base, kind: 'file' },
+    { ...base, kind: 'VIDEO', w, h, duration: 12 },
+    { ...base, kind: 'AUDIO', duration: 12 },
+    { ...base, kind: 'FILE' },
   ];
   it.each(resources)(
     'uses the same download mask for $kind',
@@ -184,7 +186,7 @@ describe('AlbumMediaCellComponent', () => {
     },
   );
 
-  it.each([
+  it.each<[string, string, string, string, boolean]>([
     ['report.pdf', 'application/pdf', 'pdf', 'PDF', false],
     ['archive.abc', 'application/x-abc', 'unknown', 'ABC', true],
     ['README', 'application/octet-stream', 'unknown', 'FILE', true],
@@ -193,9 +195,9 @@ describe('AlbumMediaCellComponent', () => {
     async (name, mimeType, category, extension, unknown) => {
       const fixture = await mount({
         ...base,
-        kind: 'file',
-        name: name as string,
-        mimeType: mimeType as string,
+        kind: 'FILE',
+        name,
+        mimeType,
       });
       const height = fixture.nativeElement.offsetHeight;
       const icon = fixture.nativeElement.querySelector('app-file-icon');
@@ -217,7 +219,7 @@ describe('AlbumMediaCellComponent', () => {
   );
 
   it('mounts audio playback only after server readiness', async () => {
-    const fixture = await mount({ ...base, kind: 'audio', duration: 12 });
+    const fixture = await mount({ ...base, kind: 'AUDIO', duration: 12 });
     fixture.componentRef.setInput('audioPlayback', true);
     await fixture.whenStable();
     expect(fixture.nativeElement.querySelector('audio')).toBeNull();

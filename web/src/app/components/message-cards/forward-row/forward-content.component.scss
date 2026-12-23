@@ -1,0 +1,40 @@
+@use '../card-meta';
+
+.msg-card-meta {
+  background: var(--card-meta-bg, var(--chat-card-meta-outgoing));
+}
+:host {
+  display: block;
+}
+.forward-body {
+  height: 76px;
+  box-sizing: border-box;
+  padding: 10px 12px 8px;
+}
+
+.forward-title {
+  font-size: 14px;
+  line-height: 18px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.forward-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.forward-line {
+  min-width: 0;
+  color: var(--bubble-muted);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.forward-meta {
+  width: 100%;
+}

@@ -1,46 +1,41 @@
-
+@let view = entry().view;
+@let time = (first().createdAt | date: 'HH:mm') ?? '';
 <div
-  class="msg-row msg-{{ side() }}{{ showAvatar() ? ' msg-has-avatar' : '' }}{{
-    isGroupStart() ? ' msg-group-start' : ''
-  }} msg-grp-{{ isShowHead() ? 'head' : 'body' }}{{
-    !isAudioOnly() ? ' msg-row--full-bleed-media' : ''
-  }}"
+  class="msg-row msg-{{ side() }} msg-grp-{{ view.groupPosition }}"
+  [class.msg-group-start]="view.isGroupStart"
+  [class.msg-has-avatar]="view.isShowHead"
+  [class.msg-avatar-column]="view.hasAvatarColumn ?? view.isShowHead"
+  [class.msg-row--full-bleed-media]="!isAudioOnly()"
 >
-  <span class="msg-highlight-layer" aria-hidden="true"></span>
-  @if (showAvatar() && side() === 'other') {
+  @if (view.isShowHead) {
     <div class="msg-avatar">
-      <app-avatar [view]="sender.avatar()" />
+      <app-demand-avatar
+        [profile]="profile()"
+        [account]="first().creator.account"
+        [type]="avatarType()"
+      />
     </div>
   }
-
   <div class="msg-col msg-{{ side() }}">
-    @if (showName()) {
-      <div class="msg-name msg-{{ side() }}">
-        {{ sender.name() || ('common.unknown' | transloco) }}
-      </div>
-    }
-    @if (data().quote; as quote) {
-      <app-msg-quote-block
-        [quote]="quote"
-        [isSelf]="data().isSelf"
-        (quoteJump)="quoteJump.emit($event)"
-      />
-    }
     <div
       class="msg-media-frame"
-      [style.width.px]="containerW()"
+      [style.width.px]="gallery() ? 280 : layout().containerW"
       [style.max-width.%]="100"
     >
       <div
-        class="msg-bubble msg-{{ side() }} msg-{{ pos() }} msg-media"
+        class="msg-bubble msg-{{ side() }} msg-{{
+          view.groupPosition
+        }} msg-media"
         [class.msg-media--audio]="isAudioOnly()"
-        [class.msg-media--gallery]="data().contentType === 'GALLERY'"
+        [class.msg-media--gallery]="gallery()"
         [style.width.%]="100"
       >
-        @if (data().contentType === 'GALLERY') {
+        @if (gallery()) {
           <button
             type="button"
             class="msg-gallery-row"
+            [disabled]="!members().length || !liveSeqs().length"
+            [attr.aria-pressed]="selectionMode() ? state() === 'all' : null"
             [attr.aria-label]="
               ('chat.fileGroup' | transloco) +
               ', ' +
@@ -48,23 +43,25 @@
               ', ' +
               formatBytes(metaBar().bytes)
             "
-            (click)="onGalleryClick()"
+            (click)="activate(members()[0])"
           >
             <span class="msg-gallery-icons" aria-hidden="true">
-              @for (item of galleryIcons(); track $index) {
-                <span
-                  class="msg-gallery-icon msg-gallery-icon--{{ item.kind }}"
-                  [style.z-index]="$index + 1"
-                >
-                  @if (item.kind !== 'more') {
-                    <app-album-media-cell
-                      [media]="item.media"
-                      [compact]="true"
-                    />
-                  } @else {
-                    <span class="msg-gallery-count">{{ item.label }}</span>
-                  }
+              @for (
+                item of members().slice(0, members().length > 6 ? 5 : 6);
+                track item.key
+              ) {
+                <span class="msg-gallery-icon" [style.z-index]="$index + 1">
+                  <app-album-media-cell
+                    [messageSeq]="item.seq"
+                    [media]="item.media"
+                    [compact]="true"
+                  />
                 </span>
+              }
+              @if (members().length > 6) {
+                <span class="msg-gallery-icon msg-gallery-count"
+                  >+{{ members().length - 5 }}</span
+                >
               }
             </span>
             <span class="msg-gallery-title">{{
@@ -87,52 +84,52 @@
             </svg>
           </button>
         } @else {
-          <div class="msg-media-grid" [style.height.px]="totalH()">
-            @for (c of cells(); track c.media?.msgId ?? $index) {
+          <div class="msg-media-grid" [style.height.px]="layout().totalH">
+            @for (c of members(); track c.key) {
               <app-album-media-cell
-                [class.msg-media-cell--enter]="enteringIds().has(c.media.msgId)"
-                [class.msg-media-cell--selected]="selectionMode() && entry().selections.has(c.media.msgId)"
                 [media]="c.media"
-                [rect]="c.rect"
-                [audioPlayback]="true"
+                [messageSeq]="c.seq"
+                [rect]="layout().rects[$index]"
+                [audioPlayback]="!selectionMode()"
                 [showVideoControls]="true"
-                [time]="metaBar().time"
-                [showUnplayed]="!data().isSelf"
-                role="button"
+                [time]="time"
+                [showUnplayed]="!view.isSelf"
+                [attr.role]="selectionMode() ? 'checkbox' : 'button'"
                 tabindex="0"
                 [attr.aria-label]="
-                  c.kind === 'image'
-                    ? ('chat.openImageAria' | transloco)
-                    : c.kind === 'video'
-                      ? ('gallery.openVideoAria' | transloco)
-                      : ('chat.openFileAria' | transloco)
+                  c.media.name || ('chat.openFileAria' | transloco)
                 "
-                (click)="onCellClick($index)"
-                (keydown.enter)="onCellClick($index)"
-                (keydown.space)="$event.preventDefault(); onCellClick($index)"
+                [attr.aria-checked]="selectionMode() ? selected(c.seq) : null"
+                (click)="activate(c)"
+                (keydown.enter)="activate(c)"
+                (keydown.space)="$event.preventDefault(); activate(c)"
               >
-                <span class="msg-media-select-indicator" aria-hidden="true">
-                  <svg viewBox="0 0 24 24">
-                    <path d="m6.5 12.5 3.5 3.5 7.5-8" />
-                  </svg>
-                </span>
-                @if (c.kind === 'file') {
-                  <span class="msg-media-file" aria-hidden="true">
-                    <span [title]="c.name">{{ c.name }}</span>
-                  </span>
+                @if (selectionMode()) {
+                  <span
+                    class="msg-media-select-indicator"
+                    [class.checked]="selected(c.seq)"
+                    aria-hidden="true"
+                    >{{ selected(c.seq) ? '✓' : '' }}</span
+                  >
                 }
-                @if (c.kind !== 'audio') {
-                  <span class="msg-media-size">{{ c.sizeText }}</span>
+                @if (c.media.kind === 'FILE') {
+                  <span class="msg-media-file"
+                    ><span>{{ c.media.name }}</span></span
+                  >
+                }
+                @if (c.media.kind !== 'AUDIO') {
+                  <span class="msg-media-size">{{
+                    formatBytes(c.media.size)
+                  }}</span>
                 }
               </app-album-media-cell>
             }
           </div>
         }
-
         @if (!isAudioOnly()) {
           <div class="msg-media-meta msg-card-meta msg-{{ side() }}">
             <span class="msg-media-meta-count">
-              @if (data().contentType === 'GALLERY') {
+              @if (gallery()) {
                 <span>{{
                   'chat.mediaCount.file' | transloco: { count: metaBar().files }
                 }}</span>
@@ -158,16 +155,21 @@
                 }
               }
             </span>
-            <span class="msg-media-meta-time">{{ metaBar().time }}</span>
+            <span class="msg-media-meta-time">{{ time }}</span>
           </div>
         }
       </div>
     </div>
   </div>
 
-  @if (showAvatar() && side() === 'self') {
-    <div class="msg-avatar">
-      <app-avatar [view]="sender.avatar()" />
-    </div>
+  @if (liveSeqs().length) {
+    <input
+      type="checkbox"
+      class="media-row-select"
+      [attr.aria-label]="'chat.selection.toolbar' | transloco"
+      [checked]="state() === 'all'"
+      [indeterminate]="state() === 'mixed'"
+      (change)="toggleRow()"
+    />
   }
 </div>

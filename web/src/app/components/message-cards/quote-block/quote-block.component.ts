@@ -9,11 +9,26 @@ import {
 } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { TranslocoPipe } from '@jsverse/transloco';
-import type { ChatMsgData } from '../chat-item';
-import type { HistoryAnchor } from '../../../services/history-anchor';
+import type { Message } from '../../../services/model';
+import type { HistoryAnchor } from '../../../../../../shared/quote-chain';
 import { ImageDownloadService } from '../../../services/image-download.service';
 import { SnapshotAvatarComponent } from '../../user-avatar/snapshot-avatar.component';
 import { UserAvatarType } from '../../user-avatar/model';
+
+interface QuoteContent {
+  readonly author?: string;
+  readonly body?: string;
+  readonly contentType?: Message['contentType'];
+  readonly image?: string;
+  readonly imageLabel?: string;
+  readonly imageIdentity?: string;
+  readonly imageShape?: 'thumbnail' | 'avatar';
+}
+
+export type QuotePreview =
+  | { kind: 'unavailable'; status: 'PENDING' | 'NOT_FOUND'; seq?: number }
+  | (QuoteContent & { kind: 'snapshot' })
+  | (QuoteContent & { kind: 'jumpable'; anchor?: HistoryAnchor; seq?: number });
 
 /** Presentation-only reply context shared by text and attachment cards. */
 @Component({
@@ -26,7 +41,7 @@ import { UserAvatarType } from '../../user-avatar/model';
   host: { '[class.quote-self]': 'isSelf()' },
 })
 export class QuoteBlockComponent {
-  readonly quote = input<ChatMsgData['quote']>();
+  readonly quote = input<QuotePreview>();
   readonly isSelf = input(false);
   readonly quoteJump = output<HistoryAnchor>();
   private readonly injector = inject(Injector);

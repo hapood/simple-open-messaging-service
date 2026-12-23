@@ -80,7 +80,7 @@ export interface SpinnerChange {
 // Tail spinner and ActivityEntry are exclusive (or both absent); switching is replacement
 // with a new UUID. Data-only updates retain UUID. Top spinner is independent.
 // Top/bottom spinner and ActivityEntry changes share one admission-keyed map. The
-// arrival of a spinner change only stores it: no immediate or delayed ordinary check.
+// arrival of a spinner change stores it and rechecks that scroll edge immediately.
 // The scroll-edge check alone triggers consumption of its matching spinner change,
 // excluding ActivityEntry and independent of padding/trim timers.
 // Precompute the opposite trim boundary without mutation; apply trim, repair that

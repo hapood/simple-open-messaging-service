@@ -1,8 +1,6 @@
-import type { Message } from '../../services/model';
 import { toDisplayText } from '../../lib/message-entity';
-import { requireTextMessageContent } from '../../../../../shared/text-message-content';
 import { formatDuration } from '../message-cards/file-meta.util';
-import { parseForwardCard } from '../message-cards/forward-row/forward-card';
+import type { SourceMessage } from './source-message';
 
 export interface MessageCopyLabels {
   photo: string;
@@ -10,66 +8,65 @@ export interface MessageCopyLabels {
   voice: string;
   file: string;
   call: string;
+  system: string;
   forward: string;
 }
 
 /** Descriptive media fallbacks belong to transcripts, not single-message copy menus. */
-export function canCopyMessage(message: Message): boolean {
-  return !message.isDeleted && ![
-    'IMAGE', 'VIDEO', 'AUDIO', 'FILE', 'GALLERY',
-  ].includes(message.contentType);
+export function canCopyMessage(message: SourceMessage): boolean {
+  return (
+    !message.isDeleted &&
+    !['IMAGE', 'VIDEO', 'AUDIO', 'FILE', 'GALLERY'].includes(
+      message.contentType,
+    )
+  );
 }
 
-/** Pure raw-content conversion. Never copy wire JSON, storage URLs or rendered HTML. */
-export function messageCopyBody(message: Message, labels: MessageCopyLabels): string {
+/** Copy display text, never wire JSON, storage URLs or rendered HTML. */
+export function messageCopyBody(
+  message: SourceMessage,
+  labels: MessageCopyLabels,
+): string {
   if (message.isDeleted) return '';
-  switch (message.contentType) {
+  const { contentType, content } = message;
+  switch (contentType) {
     case 'PURE_TEXT':
-      return toDisplayText(requireTextMessageContent(message.content).text).trim();
-    case 'LINK': {
-      const content = contentObject(message.content);
-      return [text(content['title']), text(content['description']), text(content['url'])]
-        .filter((value, index, values) => value && values.indexOf(value) === index)
+      return content ? toDisplayText(content.text).trim() : '';
+    case 'LINK':
+      return [content.title, content.description, content.url]
+        .map((value) => value.trim())
+        .filter(
+          (value, index, values) => value && values.indexOf(value) === index,
+        )
         .join('\n');
-    }
-    case 'CONTACT_CARD': {
-      const content = contentObject(message.content);
-      const account = text(content['account']);
-      const domain = text(content['domain']);
-      return account && domain ? `${account}@${domain}` : '';
-    }
+    case 'CONTACT_CARD':
+      return content
+        ? `${content.account.trim()}@${content.domain.trim()}`
+        : '';
     case 'FILE':
-      return joinLabel(labels.file, text(contentObject(message.content)['name']));
+      return joinLabel(labels.file, content?.name);
     case 'IMAGE':
-      return joinLabel(labels.photo, text(contentObject(message.content)['name']));
+      return joinLabel(labels.photo, content?.name);
     case 'VIDEO':
-      return joinLabel(labels.video, text(contentObject(message.content)['name']));
-    case 'AUDIO': {
-      const duration = contentObject(message.content)['duration'];
-      return joinLabel(labels.voice,
-        typeof duration === 'number' && Number.isFinite(duration) && duration >= 0
-          ? formatDuration(duration) : '');
-    }
-    case 'GALLERY': {
-      const items = contentObject(message.content)['items'];
-      return Array.isArray(items) ? `${labels.photo} × ${items.length}` : labels.photo;
-    }
+      return joinLabel(labels.video, content?.name);
+    case 'AUDIO':
+      return joinLabel(labels.voice, formatDuration(content?.duration ?? 0));
+    case 'GALLERY':
+      return content
+        ? `${labels.photo} × ${content.items.length}`
+        : labels.photo;
     case 'SYSTEM':
-      return '[System message]';
-    case 'FORWARD': {
-      const card = parseForwardCard(message.content);
-      return joinLabel(labels.forward, card ? String(card.messageCount) : '');
-    }
-    default:
-      return '';
+      return content?.type === 'CALL_ENDED' ? labels.call : labels.system;
+    case 'FORWARD':
+      return joinLabel(labels.forward, content?.messageCount.toString());
   }
 }
 
 /** Caller owns querying, tomb filtering and name resolution. No display-message cache. */
 export function selectedMessagesCopyText(
-  messages: readonly Message[],
+  messages: readonly SourceMessage[],
   labels: MessageCopyLabels,
-  senderName: (message: Message) => string,
+  senderName: (message: SourceMessage) => string,
 ): string {
   const threadId = messages[0]?.threadId;
   if (messages.some((message) => message.threadId !== threadId))
@@ -77,28 +74,16 @@ export function selectedMessagesCopyText(
   return messages
     .filter((message) => !message.isDeleted)
     .sort((a, b) => a.seq - b.seq)
-    .map((message) =>
-      `[${formatCopyTimestamp(message.createdAt)}] ${senderName(message)}\n${messageCopyBody(message, labels)}`,
+    .map(
+      (message) =>
+        `[${formatCopyTimestamp(message.createdAt)}] ${senderName(message)}\n${messageCopyBody(message, labels)}`,
     )
     .join('\n\n');
 }
 
-function contentObject(content: string): Record<string, unknown> {
-  try {
-    const value: unknown = JSON.parse(content);
-    return value && typeof value === 'object' && !Array.isArray(value)
-      ? value as Record<string, unknown> : {};
-  } catch {
-    return {};
-  }
-}
-
-function text(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function joinLabel(label: string, detail: string): string {
-  return detail ? `${label} ${detail}` : label;
+function joinLabel(label: string, detail?: string): string {
+  const value = detail?.trim();
+  return value ? `${label} ${value}` : label;
 }
 
 function formatCopyTimestamp(ms: number): string {

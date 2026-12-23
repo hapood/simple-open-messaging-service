@@ -5,7 +5,8 @@ import { PopupType } from '../../services/dialog-contracts';
 import { DialogService } from '../../services/dialog.service';
 import type { StandardResponse } from '../../services/model';
 import { ToastService } from '../../services/toast.service';
-import type { ForwardDialogResult } from '../forward-dialog/forward-dialog.component';
+import type { ForwardDialogResult, ForwardMode } from '../forward-dialog/forward-dialog.component';
+import type { ForwardTargets } from './forward-targets';
 import type { MsgService } from '../../services/message.service';
 
 /** Coordinates the forward dialog and fan-out requests independently of thread rendering. */
@@ -19,35 +20,32 @@ export class MessageForwardController {
   ) {}
 
   open(
-    selections: ReadonlyMap<number, boolean>,
-    mode: 'DIRECT' | 'HISTORY',
-    sourceThreadId: number,
+    targets: ForwardTargets,
+    mode: ForwardMode,
     recordKind: 'group' | 'chat',
     onComplete: () => void,
   ): void {
-    // TODO: Forward UI queries raw targets through the source and generates its
-    // own summaries. Before sending, use its current tomb-filtered source coords,
-    // not this initial selection snapshot or preview object IDs. Wire that result
-    // contract together with the explicit-seq backend/source query capability.
-    // Forward submission must reject the whole request if any source seq no longer
-    // exists; never silently skip it or report partial success within one request.
-    // UI tomb filtering cannot replace authoritative backend validation at send time.
-    // Fan-out to separate destination requests remains a separate outcome boundary.
-    const seqs = [...selections.keys()].sort((a, b) => a - b);
-    if (!seqs.length) return;
-    const sourceMessages = seqs.map((seq) => ({ threadId: sourceThreadId, seq }));
+    if (targets.signal.aborted || !targets.seqs.length) return;
     this.route.popupDlg(
       PopupType.FORWARD,
       {
-        sourceMessages,
+        targets,
         kind: mode === 'DIRECT' ? 'DIRECT_FORWARD' : 'HISTORY_FORWARD',
         recordKind,
       },
       (result) => {
-        if (result)
-          void this.send(result, sourceThreadId, seqs).then((completed) => {
-            if (completed) onComplete();
-          });
+        if (
+          !result?.sourceSeqs?.length ||
+          !result.threadIds.length ||
+          targets.signal.aborted
+        )
+          return;
+        const confirmed = new Set(result.sourceSeqs);
+        const seqs = targets.seqs.filter((seq) => confirmed.has(seq));
+        if (seqs.length !== result.sourceSeqs.length) return;
+        void this.send(result, targets.threadId, seqs).then((completed) => {
+          if (completed && !targets.signal.aborted) onComplete();
+        });
       },
     );
   }
@@ -60,9 +58,7 @@ export class MessageForwardController {
     const outcomes = await Promise.all(
       result.threadIds.map(async (threadId) => {
         const batches =
-          result.mode === 'DIRECT'
-            ? seqs.map((seq) => [seq])
-            : [seqs];
+          result.mode === 'DIRECT' ? seqs.map((seq) => [seq]) : [seqs];
         const responses = [] as StandardResponse<unknown>[];
         let transportFailed = false;
         for (const batch of batches) {

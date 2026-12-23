@@ -1,0 +1,33 @@
+<div class="contact-card-body">
+  @if (card(); as contact) {
+    <app-snapshot-avatar
+      [type]="cardAvatarType()"
+      [name]="contact.displayName"
+      [account]="contact.account"
+      [domainSource]="cardDomainSource()"
+      [src]="contact.avatar"
+    />
+    <div class="contact-card-copy">
+      <div class="contact-card-recommend">
+        {{ sender()
+        }}{{
+          (isGroupCard()
+            ? 'contactCard.recommendedGroup'
+            : 'contactCard.recommendedPerson'
+          ) | transloco
+        }}
+      </div>
+      <div class="contact-card-name">{{ contact.displayName }}</div>
+    </div>
+  } @else {
+    <div class="contact-card-copy">
+      {{ 'contactCard.unavailable' | transloco }}
+    </div>
+  }
+</div>
+<div class="contact-card-meta msg-card-meta">
+  <span>{{
+    (isGroupCard() ? 'contactCard.groupLabel' : 'contactCard.label') | transloco
+  }}</span
+  ><span>{{ time() }}</span>
+</div>

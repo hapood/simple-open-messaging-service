@@ -20,7 +20,7 @@ import { LinkCardService } from '../../../services/link-card.service';
 import { ExternalLinkService } from '../../../services/external-link.service';
 import { DialogService } from '../../../services/dialog.service';
 
-/** Raw text consumer. No source-projected display DTO or unsanitized HTML. */
+/** Decoded text consumer. No source-projected display DTO or unsanitized HTML. */
 @Component({
   selector: 'app-msg-text-row',
   standalone: true,
@@ -37,7 +37,7 @@ export class TextRowComponent {
   readonly selectionMode = input(false);
   readonly entryChange = output<EntryChange>();
   readonly selected = computed(() =>
-    this.entry().selections.has(this.entry().message.seq),
+    this.entry().selections().has(this.entry().message.seq),
   );
   readonly profile = computed(() =>
     messageAuthorAvatarProfile(this.entry().message),
@@ -46,16 +46,18 @@ export class TextRowComponent {
     this.entry().view.isSelf ? UserAvatarType.SELF : UserAvatarType.OTHER,
   );
   readonly side = computed(() => (this.entry().view.isSelf ? 'self' : 'other'));
-  readonly segments = computed(() =>
-    parseMessageEntities(this.entry().message.content),
-  );
+  readonly text = computed(() => {
+    const message = this.entry().message;
+    if (message.contentType !== 'PURE_TEXT')
+      throw new Error('Expected PURE_TEXT entry');
+    return message.content?.text ?? '';
+  });
+  readonly segments = computed(() => parseMessageEntities(this.text()));
   private readonly tombs = inject(MessageEntryDirective);
   private readonly linkCards = inject(LinkCardService);
   private readonly externalLinks = inject(ExternalLinkService);
   private readonly dialogs = inject(DialogService);
-  readonly link = computed(() =>
-    this.linkCards.matchFirst(this.entry().message.content),
-  );
+  readonly link = computed(() => this.linkCards.matchFirst(this.text()));
 
   constructor() {
     this.tombs.tomb.subscribe((tombs) => {

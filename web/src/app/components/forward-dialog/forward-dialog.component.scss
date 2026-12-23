@@ -92,16 +92,29 @@
   width: min(100%, 420px);
   overflow: hidden;
 
-  // Reuse the real message renderer, but the preview owns its surrounding spacing.
-  :is(
-      app-msg-text-row,
-      app-msg-media-row,
-      app-msg-file-row,
-      app-msg-link-row,
-      app-msg-call-row,
-      app-msg-forward-row
-    ) {
-    display: block;
+  .preview-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding: 8px;
+    background: var(--chat-card-bg);
+    color: var(--chat-card-text);
+  }
+
+  app-contact-card-content,
+  app-forward-content {
+    --bubble-muted: var(--app-text-muted);
+    background: var(--chat-card-bg);
+    color: var(--chat-card-text);
+  }
+
+  .preview-meta {
+    display: flex;
+    justify-content: space-between;
+    padding: 2px 8px;
+    background: var(--chat-card-meta-outgoing);
+    color: var(--chat-card-text);
+    font-size: 11px;
+    line-height: 14px;
   }
 }
 

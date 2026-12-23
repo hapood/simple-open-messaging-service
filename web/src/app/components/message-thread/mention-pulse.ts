@@ -1,18 +1,23 @@
-import type { ChatItemData } from '../message-cards/chat-item';
+import type { MessageEntry } from '../../lib/chat-box/chatbox-entry.contract';
+import {
+  toRenderMessageEntities,
+  type MentionIdentity,
+} from '../../lib/message-entity';
 
-/** Replay the production visibility cue; return cleanup for hosts with shorter lifetimes. */
+/** Replay the visibility cue for the preview viewer, matching exact identities. */
 export function pulseVisibleMention(
-  data: ChatItemData,
+  entry: MessageEntry,
   host: HTMLElement,
+  viewer: MentionIdentity = { account: 'you', namespaceId: 0 },
 ): () => void {
-  if (
-    data.type !== 'msg' ||
-    data.contentType !== 'PURE_TEXT' ||
-    data.isSelf ||
-    (data.mentionState !== 'me' && data.mentionState !== 'all')
-  )
-    return () => {};
-  const me = data.mentionState === 'me';
+  const { message, view } = entry;
+  if (message.contentType !== 'PURE_TEXT' || view.isSelf) return () => {};
+  const { mentionState } = toRenderMessageEntities(
+    message.content?.text ?? '',
+    viewer,
+  );
+  if (mentionState === 'none') return () => {};
+  const me = mentionState === 'me';
   const className = me ? 'cb-mention-me-pulse' : 'cb-mention-all-pulse';
   const animationName = me ? 'mention-me-visible' : 'mention-all-visible';
   host.classList.remove(className);

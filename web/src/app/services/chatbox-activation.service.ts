@@ -3,6 +3,7 @@ import { computed, Injectable, signal, type Signal } from '@angular/core';
 export type ChatboxActiveInfo =
   | { readonly kind: 'chat'; readonly threadId: number }
   | { readonly kind: 'forward'; readonly bundleId: string }
+  | { readonly kind: 'quote-chain'; readonly threadId: number; readonly seq: number }
   | { readonly kind: 'advanced-search' };
 
 export interface ChatboxActivationRegistration {

@@ -1,17 +1,9 @@
+import { TestBed } from '@angular/core/testing';
 import { MediaFileProgressService } from './media-file-progress.service';
-import type { AlbumMedia } from '../components/message-cards/chat-item';
+import type { MediaProgressRequest } from './media-file-progress.service';
 
-const media: AlbumMedia = {
-  kind: 'image',
-  w: 100,
-  h: 100,
+const media: MediaProgressRequest = {
   src: '/uploads/msg-assets/aa/aa/' + 'a'.repeat(64) + '?threadId=7&seq=8',
-  msgId: 8,
-  size: 100,
-  name: 'photo.jpg',
-  mimeType: 'image/jpeg',
-  senderName: null,
-  sentAt: null,
 };
 
 describe('MediaFileProgressService', () => {
@@ -22,7 +14,7 @@ describe('MediaFileProgressService', () => {
     vi.stubGlobal('fetch', fetch);
     const next = vi.fn();
     const error = vi.fn();
-    new MediaFileProgressService()
+    TestBed.inject(MediaFileProgressService)
       .observe({
         ...media,
         src: media.src.split('?')[0],
@@ -65,7 +57,7 @@ describe('MediaFileProgressService', () => {
     );
     const next = vi.fn();
     const error = await new Promise<unknown>((resolve) => {
-      new MediaFileProgressService()
+      TestBed.inject(MediaFileProgressService)
         .observe(media)
         .subscribe({ next, error: resolve });
     });
@@ -92,7 +84,7 @@ describe('MediaFileProgressService', () => {
       );
     });
     vi.stubGlobal('fetch', fetch);
-    const service = new MediaFileProgressService();
+    const service = TestBed.inject(MediaFileProgressService);
     const next = vi.fn();
     const first = service.observe(media).subscribe();
     const second = service.observe(media).subscribe(next);

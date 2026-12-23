@@ -43,6 +43,10 @@ export class NavStateMachineService {
   });
 
   openForward(page: ForwardWorkspacePage): void {
+    this.openDetail(page);
+  }
+
+  openDetail(page: Exclude<WorkspacePage, {kind:'chat'}>): void {
     const threadId = this.chatThreadId();
     if (threadId !== undefined) this.stashThreadLayers(threadId);
     this.workspacePage.set(page);
@@ -55,7 +59,7 @@ export class NavStateMachineService {
     if (page.kind === 'chat')
       this.openChat(page.threadId, { intent: 'switch' });
     else {
-      this.openForward(page);
+      this.openDetail(page);
       this.chatOpenIntent.set('switch');
     }
   }

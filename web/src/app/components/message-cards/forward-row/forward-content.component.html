@@ -1,0 +1,37 @@
+@if (card(); as forward) {
+  <div class="forward-body">
+    <div class="forward-title">
+      {{ 'forward.chatHistory' | transloco }}
+    </div>
+    <div class="forward-lines">
+      @for (line of forward.summaryLines.slice(0, 2); track $index) {
+        <div class="forward-line">
+          {{ line
+          }}{{
+            $last && forward.messageCount > forward.summaryLines.length
+              ? '…'
+              : ''
+          }}
+        </div>
+      }
+    </div>
+  </div>
+  <div class="forward-meta msg-card-meta">
+    <span>{{
+      'forward.messageCount' | transloco: { count: forward.messageCount }
+    }}</span>
+    <span>{{ time() }}</span>
+  </div>
+} @else {
+  <div class="forward-body">
+    <div class="forward-title">
+      {{ 'forward.chatHistory' | transloco }}
+    </div>
+    <div class="forward-line">
+      {{ 'forward.unavailable' | transloco }}
+    </div>
+  </div>
+  <div class="forward-meta msg-card-meta">
+    <span></span><span>{{ time() }}</span>
+  </div>
+}

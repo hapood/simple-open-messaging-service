@@ -1,4 +1,8 @@
-import type { EntryChange } from '../../lib/chat-box/chatbox-entry.contract';
+import type {
+  EntryChange,
+  QuotePreviewChange,
+} from '../../lib/chat-box/chatbox-entry.contract';
+import type { ActivityResult } from './activity-entry';
 import type { SpinnerChange } from './chatbox-auxiliary.contract';
 import type { PaddingChange } from './chatbox-padding.contract';
 import type { SendActivityChange } from '../../lib/chat-box/send-activity';
@@ -31,11 +35,12 @@ export interface HighlightChange {
 
 /** Pending input; spinner arrival stores data without scheduling ordinary admission. */
 export type ChatboxChange =
+  | QuotePreviewChange
   | { readonly kind: 'highlight'; readonly change: HighlightChange }
   | { readonly kind: 'entry'; readonly change: EntryChange }
   | { readonly kind: 'spinner'; readonly change: SpinnerChange }
   | { readonly kind: 'activity'; readonly change: SendActivityChange }
-  | { readonly kind: 'activity-result'; readonly change: import('./activity-entry').ActivityResult }
+  | { readonly kind: 'activity-result'; readonly change: ActivityResult }
   | { readonly kind: 'avatar-preference'; readonly showSelfAvatar: boolean }
   | { readonly kind: 'unread'; readonly seq: number | null }
   | { readonly kind: 'latest-seq'; readonly notification: LatestMessageNotification };
@@ -115,8 +120,8 @@ export interface ChatboxChangeReceiver {
  * Loader-only transforms use current without consuming ordinary next preferences.
  * Initial construction seeds current explicitly; new Entries use current plus the
  * admitted next changes, never a live settings read or a preapplied current value.
- * Never execute immediately on enqueue. Spinner arrivals only update the auxiliary
- * map; only scroll's directional check consumes them, not ordinary change checks.
+ * Ordinary changes wait for their scheduled check. Spinner arrivals update the auxiliary
+ * map and immediately recheck that scroll edge, without an ordinary check.
  * Share the padding consumer and render-transaction guard, not scheduling ownership.
  * Checks may run sequentially in the same frame; no forced RAF spacing is required.
  * Do not start a content transaction before prior render/positioning has completed.

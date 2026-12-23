@@ -12,7 +12,7 @@ import {
 } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { FileIconComponent } from '../file-icon.component';
-import type { AlbumMedia } from '../chat-item';
+import type { GalleryEntry } from '../media-content';
 import {
   MediaFileProgressService,
   type MediaFileProgress,
@@ -24,10 +24,10 @@ import { MediaThumbnailComponent } from './media-thumbnail.component';
 import { DestroyRef } from '@angular/core';
 
 const KIND_ICONS = {
-  image: 'image',
-  video: 'movie',
-  audio: 'audiotrack',
-  file: 'description',
+  IMAGE: 'image',
+  VIDEO: 'movie',
+  AUDIO: 'audiotrack',
+  FILE: 'description',
 };
 const PENDING: MediaFileProgress = {
   status: 'pending',
@@ -50,7 +50,7 @@ const PENDING: MediaFileProgress = {
   template: `
     @let resource = media();
     <div class="kind" aria-hidden="true">
-      @if (resource.kind === 'file') {
+      @if (resource.kind === 'FILE') {
         <app-file-icon [media]="resource" />
       } @else {
         <mat-icon>{{ kindIcon() }}</mat-icon>
@@ -58,10 +58,10 @@ const PENDING: MediaFileProgress = {
     </div>
     @if (state().status === 'ready') {
       @switch (resource.kind) {
-        @case ('image') {
+        @case ('IMAGE') {
           <app-media-thumbnail [src]="thumbnailUrl()" />
         }
-        @case ('video') {
+        @case ('VIDEO') {
           <app-media-thumbnail [src]="thumbnailUrl()" />
           @if (showVideoControls()) {
             <span class="play" aria-hidden="true"
@@ -72,11 +72,11 @@ const PENDING: MediaFileProgress = {
             }}</span>
           }
         }
-        @case ('audio') {
+        @case ('AUDIO') {
           @if (audioPlayback()) {
             <app-audio-player
-              [messageSeq]="media().msgId"
-              [src]="media().src"
+              [messageSeq]="messageSeq()"
+              [src]="resource.url"
               [duration]="resource.duration"
               [time]="time()"
               [showUnplayed]="showUnplayed()"
@@ -153,10 +153,10 @@ const PENDING: MediaFileProgress = {
     }
   `,
   host: {
-    '[class]': '"msg-media-cell msg-media-cell--" + media().kind',
+    '[class]': '"msg-media-cell msg-media-cell--" + media().kind.toLowerCase()',
     '[class.compact]': 'compact()',
     '[class.positioned]': '!!rect()',
-    '[attr.data-media-message-id]': 'media().msgId',
+    '[attr.data-media-message-id]': 'messageSeq()',
     '[style.left.%]': 'rect()?.xPct',
     '[style.width.%]': 'rect()?.wPct',
   },
@@ -164,7 +164,8 @@ const PENDING: MediaFileProgress = {
 export class AlbumMediaCellComponent {
   private readonly platform = injectPlatform();
   private readonly files = inject(MediaFileProgressService);
-  readonly media = input.required<AlbumMedia>();
+  readonly media = input.required<GalleryEntry>();
+  readonly messageSeq = input.required<number>();
   readonly rect = input<{
     xPct: number;
     yPx: number;
@@ -179,7 +180,7 @@ export class AlbumMediaCellComponent {
   readonly showUnplayed = input(true);
   readonly state = signal<MediaFileProgress>(PENDING);
   readonly kindIcon = computed(() => KIND_ICONS[this.media().kind]);
-  readonly thumbnailUrl = computed(() => this.platform.mediaUrl.chatThumbnailUrl(this.media().src));
+  readonly thumbnailUrl = computed(() => this.platform.mediaUrl.chatThumbnailUrl(this.media().url));
   readonly formatDuration = formatDuration;
 
   constructor() {
@@ -243,7 +244,7 @@ export class AlbumMediaCellComponent {
     effect((onCleanup) => {
       const media = this.media();
       this.state.set(PENDING);
-      const subscription = this.files.observe(media).subscribe({
+      const subscription = this.files.observe({ src: media.url }).subscribe({
         next: (state) => this.state.set(state),
         error: () =>
           this.state.set({

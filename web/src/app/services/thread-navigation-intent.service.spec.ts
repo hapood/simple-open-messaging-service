@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { ConversationListService } from './conversation-list.service';
+import { ConversationService } from './conversation.service';
 import { provideDialogComponents } from './dialog-component-registry';
 import { PopupType } from './dialog-contracts';
 import { DialogService } from './dialog.service';
@@ -35,7 +35,7 @@ describe('notification navigation with real navigation and route services', () =
           useValue: { sessionId: signal(11), sessionUserId: signal(1) },
         },
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: {
             navigationReady: ready,
             items: signal([{ threadId: 7, messageEndSeq: 10 }]),
@@ -205,7 +205,7 @@ describe('ThreadNavigationIntentService session readiness and fencing', () => {
           useValue: { revision: signal(0), find: () => ({ threadId: 7 }) },
         },
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: { navigationReady, items },
         },
         {

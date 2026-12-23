@@ -4,8 +4,13 @@ import {
   computed,
   input,
 } from '@angular/core';
-import type { FileMedia } from './chat-item';
 import { categorize, fileExt } from './file-meta.util';
+
+/** File decoration needs metadata only, never message identity or media state. */
+export interface FileIconMetadata {
+  name: string;
+  mimeType: string;
+}
 
 /** Unknown formats are valid files, not missing attachment metadata. */
 @Component({
@@ -106,7 +111,7 @@ import { categorize, fileExt } from './file-meta.util';
   `,
 })
 export class FileIconComponent {
-  readonly media = input.required<FileMedia>();
+  readonly media = input.required<FileIconMetadata>();
   readonly large = input(false);
   readonly category = computed(() => categorize(this.media().mimeType));
   readonly extension = computed(() => fileExt(this.media().name));
