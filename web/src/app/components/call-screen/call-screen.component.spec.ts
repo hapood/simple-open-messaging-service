@@ -22,7 +22,7 @@ import { UserService } from '../../services/user.service';
 import { ClientStorage } from '../../services/client-storage';
 import { BrowserClientStorage } from '../../services/browser-client-storage';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import type {
   ConversationItem,
   P2PConversationItem,
@@ -93,7 +93,7 @@ describe('CallScreenComponent', () => {
         },
         { provide: CallAdapterService, useValue: adapter },
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: { items: conversations },
         },
         { provide: CallRingtoneService, useValue: ringtone },

@@ -16,7 +16,7 @@ import { of } from 'rxjs';
 import type { Mock } from 'vitest';
 import { CspSafeIcuTranspiler } from '../../i18n/csp-safe-icu.transpiler';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { PopupType } from '../../services/dialog-contracts';
 import { DialogService } from '../../services/dialog.service';
 import { ForegroundPresentation } from '../../services/foreground-presentation.service';
@@ -42,14 +42,14 @@ import { ThreadListItemComponent } from './thread-list-item.component';
 import { ThreadListComponent } from './thread-list.component';
 
 /**
- * ThreadListComponent is a thin view over the shared ConversationListService. This spec covers the
+ * ThreadListComponent is a thin view over the shared ConversationService. This spec covers the
  * component's OWN logic only: the ngOnInit load-trigger guard, manual retry, local search filtering,
  * and the empty-state CTA. The list state machine itself (boot success / non-zero-code / network error
  * → status transitions, retry-clears-error) lives in ThreadRepository and is covered by
  * thread-store.service.spec.ts — driving it through the component would couple this spec to the repo's
  * boot choreography (IDB cache read + multiple HTTP requests).
  *
- * ConversationListService is stubbed with controllable signals so assertions stay at the component
+ * ConversationService is stubbed with controllable signals so assertions stay at the component
  * boundary. This also avoids instantiating the real repo → ClientStorage → WebsocketService chain: the
  * SSE worker is a `file://` cross-origin Worker that Karma cannot load from its `localhost:9876` origin.
  * Rendering tests cover row semantics and the bounded virtual window with deterministic viewport
@@ -69,7 +69,7 @@ describe('ThreadListComponent', () => {
     activeThreadId.set(undefined);
     focused.set(true);
     popupSpy = vi.fn().mockName('popupDlg');
-    loadSpy = vi.fn().mockName('load');
+    loadSpy = vi.fn().mockName('load').mockResolvedValue(undefined);
     items = signal<ConversationItem[]>([]);
     status = signal<ConversationLoadStatus>(ConversationLoadStatus.LOADING);
     TestBed.configureTestingModule({
@@ -103,7 +103,7 @@ describe('ThreadListComponent', () => {
         // Stub the facade with the signals/methods the component reads. status starts at LOADING (the
         // fresh-store state) so the ngOnInit guard can be exercised.
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: {
             items,
             status,

@@ -47,7 +47,7 @@ import {
       [attr.aria-label]="'settings.title' | transloco"
       cdkTrapFocus
       [cdkTrapFocusAutoCapture]="true"
-      (keydown.escape)="onEscape($event)"
+      (keydown)="onKeydown($event)"
     >
       <app-page-header
         [title]="(singleColumn() && detailOpen() ? selectedCategory()?.titleKey ?? 'settings.title' : 'settings.title') | transloco"
@@ -95,8 +95,9 @@ export class SettingsDialogComponent implements DialogLifecycle, OnInit {
     this.goBack();
   }
 
-  onEscape(event: KeyboardEvent): void {
-    if (event.defaultPrevented) return;
+  onKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     event.stopPropagation();
     this.requestBack();

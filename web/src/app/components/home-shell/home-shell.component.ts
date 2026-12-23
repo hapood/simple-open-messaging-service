@@ -20,7 +20,7 @@ import { ChatListPaneComponent } from '../desktop/chat-list-pane/chat-list-pane.
 import { WorkspaceComponent } from '../workspace/workspace.component';
 import { HomeHeaderComponent } from '../home-header/home-header.component';
 import { ConversationItem } from '../../services/model';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { PreferenceStore } from '../../services/preference-store.service';
 
@@ -80,7 +80,7 @@ export function crossesExpandedLayout(
 })
 export class HomeShellComponent {
   private readonly layout = inject(LayoutService);
-  private readonly convList = inject(ConversationListService);
+  private readonly convList = inject(ConversationService);
   private readonly navState = inject(NavStateMachineService);
   private readonly chatListPane = viewChild(ChatListPaneComponent);
   private readonly preferences = inject(PreferenceStore);

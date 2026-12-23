@@ -23,10 +23,8 @@ import {
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { NamespaceDomainPipe } from '../../pipes/namespace-domain.pipe';
 import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
-import {
-  ConversationListService,
-  ConversationLoadStatus,
-} from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
+import { ConversationLoadStatus } from '../../services/conversation-load-status';
 import { ChatboxActivationService } from '../../services/chatbox-activation.service';
 import { PopupType } from '../../services/dialog-contracts';
 import { DialogService } from '../../services/dialog.service';
@@ -50,9 +48,9 @@ import { hasUnreadGroupJoinRequests } from '../../services/group-join-request-st
 const THREAD_ROW_HEIGHT = 72;
 
 /**
- * Conversation list view. A thin view over the shared ConversationListService (the client-side source
- * of truth, also driven by mark-read and realtime SSE). Folder + local-search filtering stay here as
- * computeds over the shared items; the active row is the store's activeThreadId.
+ * Conversation list view over committed conversation facts. Visibility, local
+ * search and transient animation ordering are presentation concerns; active
+ * selection belongs to the chatbox activation owner.
  */
 @Component({
   selector: 'app-thread-list',
@@ -77,7 +75,7 @@ export class ThreadListComponent implements OnInit {
   readonly searchText = input('');
 
   private readonly routeService = inject(DialogService);
-  private readonly convList = inject(ConversationListService);
+  private readonly convList = inject(ConversationService);
 
   private readonly transloco = inject(TranslocoService);
   private readonly language = inject(LanguageService);
@@ -243,7 +241,7 @@ export class ThreadListComponent implements OnInit {
     });
   }
 
-  readonly items = this.convList.items;
+  readonly items = computed(() => this.convList.items().filter((item) => item.visible));
   readonly status = this.convList.status;
   readonly errorMsg = this.convList.error;
   readonly activeThreadId = inject(ChatboxActivationService).activeThreadId;
@@ -428,7 +426,9 @@ export class ThreadListComponent implements OnInit {
   }
 
   genThreadList() {
-    this.convList.load();
+    // Initialization is idempotent; later changes arrive through committed feeds.
+    // The domain ends the data lifetime and reports initialization failures.
+    void this.convList.load().catch(() => {});
   }
 
   /** True-empty-state CTA: open the friend-requests popup (same path as the icon rail). */
@@ -448,6 +448,6 @@ export class ThreadListComponent implements OnInit {
       this.status() === ConversationLoadStatus.LOADING &&
       this.items().length === 0
     )
-      this.convList.load();
+      this.genThreadList();
   }
 }

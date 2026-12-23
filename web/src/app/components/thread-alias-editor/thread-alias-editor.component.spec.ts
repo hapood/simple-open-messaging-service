@@ -4,7 +4,7 @@ import type { ThreadAliasApplied } from '../../../../../shared/thread-attention'
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { MsgService } from '../../services/message.service';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { ThreadAliasEditorComponent } from './thread-alias-editor.component';
 
 describe('ThreadAliasEditorComponent', () => {
@@ -24,7 +24,7 @@ describe('ThreadAliasEditorComponent', () => {
         provideZonelessChangeDetection(),
         { provide: MsgService, useValue: { setAlias: save } },
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: { items: signal([]), confirmThreadAlias: confirm },
         },
       ],

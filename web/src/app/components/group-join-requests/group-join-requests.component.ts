@@ -22,7 +22,7 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatTabsModule } from '@angular/material/tabs';
 import { GroupService } from '../../services/group.service';
 import type { User } from '../../services/model';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { NavStateMachineService } from '../../services/nav-state.service';
 import { PageHeaderComponent } from '../page-header/page-header.component';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
@@ -74,7 +74,7 @@ export class GroupJoinRequestsComponent implements OnInit, OnDestroy {
   readonly UserAvatarType = UserAvatarType;
   private readonly groups = inject(GroupService);
   private readonly destroyRef = inject(DestroyRef);
-  private readonly conversations = inject(ConversationListService);
+  private readonly conversations = inject(ConversationService);
   private readonly nav = inject(NavStateMachineService);
   private readonly toast = inject(ToastService);
   private readonly transloco = inject(TranslocoService);

@@ -10,14 +10,14 @@ import {
 import { EMPTY, of } from 'rxjs';
 import { ThreadListComponent } from '../app/components/thread-list/thread-list.component';
 import { ComposerDraftService } from '../app/services/composer-draft.service';
-import { ConversationListService } from '../app/services/conversation-list.service';
+import { ConversationService } from '../app/services/conversation.service';
 import { ConversationLoadStatus } from '../app/services/conversation-load-status';
 import { DialogService } from '../app/services/dialog.service';
 import type { ConversationItem } from '../app/services/model';
 import { ProfileNamespaceRepository } from '../app/services/profile-namespace-store.service';
 
 import { SendingTaskPresentation } from '../app/services/sending-task-presentation.service';
-import { UnreadPresentation } from '../app/services/unread-presentation.service';
+import { ChatboxActivationService } from '../app/services/chatbox-activation.service';
 import { thread } from './fixtures';
 
 const items = Array.from(
@@ -41,7 +41,7 @@ class ThreadWindowInputs {
   readonly error = signal('Preview: conversation list unavailable');
   readonly activeThreadId = signal<number | null>(null);
   readonly retries = signal(0);
-  load() {
+  async load(): Promise<void> {
     // Record the presentation request without loading a repository.
     this.retries.update((value) => value + 1);
   }
@@ -52,7 +52,7 @@ class ThreadWindowInputs {
   imports: [ThreadListComponent],
   providers: [
     ThreadWindowInputs,
-    { provide: ConversationListService, useExisting: ThreadWindowInputs },
+    { provide: ConversationService, useExisting: ThreadWindowInputs },
     {
       provide: SendingTaskPresentation,
       useValue: {
@@ -67,10 +67,7 @@ class ThreadWindowInputs {
       },
     },
     { provide: ComposerDraftService, useValue: { get: () => undefined } },
-    {
-      provide: UnreadPresentation,
-      useValue: { suppresses: () => false, report: () => {}, clear: () => {} },
-    },
+    { provide: ChatboxActivationService, useExisting: ThreadWindowInputs },
     { provide: DialogService, useValue: { popupDlg: () => {} } },
     {
       provide: ProfileNamespaceRepository,

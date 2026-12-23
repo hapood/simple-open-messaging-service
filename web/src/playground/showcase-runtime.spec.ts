@@ -1,4 +1,5 @@
 import { firstValueFrom } from 'rxjs';
+import { describe, expect, it } from 'vitest';
 import { ShowcaseRuntime } from './showcase-runtime';
 import {
   directShowcaseMessages,
@@ -8,112 +9,70 @@ import {
 import { thread } from './fixtures';
 
 describe('ShowcaseRuntime', () => {
-  it('opens the original conversation at its existing read position', async () => {
+  it('reads the local conversation in either direction with exclusive anchors', async () => {
     const runtime = new ShowcaseRuntime();
     runtime.reset(thread, directShowcaseMessages);
-    const source = runtime.createSource(thread, 0, {
-      onNewerAvailable: () => {},
-    });
-    expect((await source.prepareEntry()).lastReadSeq).toBe(2);
-    const rows = await source.loadWindow({ kind: 'cached', count: 20 });
-    expect(rows.map((row) => row.data)).toEqual(directShowcaseMessages);
-    source.destroy?.();
+    expect(await runtime.getMessageHead(1)).toBe(2);
+    expect(await runtime.getMessageRanges(1)).toEqual([
+      { threadId: 1, left: 0, right: 2, state: 'LOCAL_COVERED' },
+    ]);
+    expect(await runtime.queryCachedMessages(1, 'desc', 20, 2)).toEqual([
+      directShowcaseMessages[0],
+    ]);
+    expect(await runtime.queryCachedMessages(1, 'asc', 20, 1)).toEqual([
+      directShowcaseMessages[1],
+    ]);
   });
 
-  it('publishes a text send through the same source and returns a publication receipt', async () => {
+  it('publishes text and returns a receipt for the new committed coordinate', async () => {
     const runtime = new ShowcaseRuntime();
     runtime.reset(thread, directShowcaseMessages);
-    const available = vi.fn();
-    const source = runtime.createSource(thread, 0, {
-      onNewerAvailable: available,
-    });
-    const result = await runtime.sendIntent({
-      threadId: 1,
-      clientMessageId: 'demo-send',
-      item: {
-        type: 'PURE_TEXT',
-        content: JSON.stringify({
-          text: 'All checks passed.\nDeploying now 😄',
-        }),
-      },
-    });
+    const available = firstValueFrom(runtime.appended);
+    const result = await firstValueFrom(
+      runtime.sendIntent({
+        threadId: 1,
+        clientMessageId: 'demo-send',
+        item: {
+          type: 'PURE_TEXT',
+          content: JSON.stringify({ text: 'Deploying now 😄' }),
+        },
+      }),
+    );
     expect(result.data.message).toEqual({
       threadId: 1,
       seq: 3,
       clientMessageId: 'demo-send',
     });
-    expect(available).toHaveBeenCalledWith(3, 2);
-    const update = await firstValueFrom(source.requestNewer(2, 20));
-    expect(update.kind).toBe('items');
-    if (update.kind === 'items')
-      expect(update.items[0].data).toMatchObject({
-        name: 'Alice',
-        sender: { kind: 'snapshot', account: 'Alice' },
-      });
-    source.destroy?.();
+    expect(await available).toBe(3);
+    expect(await runtime.getCachedMessage(1, 3)).toMatchObject({
+      creator: { account: 'Alice' },
+      contentType: 'PURE_TEXT',
+      content: JSON.stringify({ text: 'Deploying now 😄' }),
+    });
   });
 
-  it('reports pending authors and retires them through history coverage', () => {
+  it('announces pending authors before publishing the original follow-up batch', async () => {
     const runtime = new ShowcaseRuntime();
-    runtime.reset(thread, directShowcaseMessages);
-    const head = vi.fn();
-    const subscription = runtime.historyHead$.subscribe(head);
-    const covered = vi.fn();
-    runtime.createSource(thread, 0, {
-      onNewerAvailable: () => {},
-      onHistoryIntervalStarted: () => covered,
-    });
-    runtime.announce(4, 'Noah');
-    expect(head).toHaveBeenCalledWith({
-      threadId: 1,
-      seq: 4,
+    runtime.reset({ ...thread, threadId: 2 }, groupShowcaseMessages);
+    const head = firstValueFrom(runtime.historyHead$);
+    runtime.announce(11, 'Noah');
+    expect(await head).toEqual({
+      threadId: 2,
+      seq: 11,
       author: { account: 'Noah', namespaceId: 0 },
     });
-    runtime.append([groupShowcaseMessages[0]]);
-    expect(covered).toHaveBeenCalledWith(4, 4);
-    subscription.unsubscribe();
-  });
-
-  it('does not publish reset data into the previous scene source', async () => {
-    const runtime = new ShowcaseRuntime();
-    runtime.reset(thread, directShowcaseMessages);
-    const available = vi.fn();
-    const oldSource = runtime.createSource(thread, 0, {
-      onNewerAvailable: available,
-    });
-    runtime.reset(thread, []);
-    runtime.append([groupShowcaseMessages[0]]);
-    expect(available).not.toHaveBeenCalled();
-    expect(
-      (await oldSource.loadWindow({ kind: 'cached', count: 20 })).length,
-    ).toBe(2);
-    oldSource.destroy?.();
-  });
-
-  it('retains the original follow-up batch rather than repeating the initial conversation', () => {
-    expect(groupShowcaseReplies.map((row) => row.text)).toEqual([
-      'Zero drops on EU node.',
-      'Scroll anchor stayed rock solid.',
-      'Android wake-up sync took 180ms.',
-      'Looks ready to tag v1!',
-    ]);
-    expect(groupShowcaseReplies.map((row) => row.msgId)).toEqual([
-      11, 12, 13, 14,
-    ]);
-  });
-
-  it('keeps the original group identities and avatar fixtures', () => {
-    expect(groupShowcaseMessages.map((row) => row.name)).toEqual([
+    expect(await runtime.getMessageHead(2)).toBe(10);
+    runtime.append(groupShowcaseReplies);
+    const replies = await runtime.queryCachedMessages(2, 'asc', 20, 10);
+    expect(replies.map((row) => row.seq)).toEqual([11, 12, 13, 14]);
+    expect(replies.map((row) => row.creator?.account)).toEqual([
       'Noah',
       'Liam',
       'Ivy',
       'Jordan',
-      'Noah',
-      'Liam',
-      'Alice',
     ]);
-    expect(groupShowcaseMessages[0].text).toBe(
-      'Morning team, federation v1 smoke test is starting.',
-    );
+    runtime.reset(thread, directShowcaseMessages);
+    expect(await runtime.queryCachedMessages(2, 'asc', 20)).toEqual([]);
+    expect(await runtime.getMessageHead(2)).toBe(0);
   });
 });

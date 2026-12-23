@@ -12,7 +12,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { PLATFORM } from '../../services/platform-bridge';
+import { injectPlatform } from '../../services/platform-bridge';
 import type {
   NativeLogSource,
   PlatformDiagnostics,
@@ -667,7 +667,7 @@ export class DebugLogOverlayComponent implements OnDestroy {
   private readonly store = inject(DebugLogStore);
   private readonly reports = inject(DiagnosticsReportService);
 
-  private readonly platform = inject(PLATFORM);
+  private readonly platform = injectPlatform();
   readonly rustAvailable = this.platform.diagnostics.sources.includes('rust');
   readonly kotlinAvailable = this.platform.diagnostics.sources.includes('kotlin');
 
@@ -1094,7 +1094,7 @@ export class DebugLogOverlayComponent implements OnDestroy {
 
   private async writeClipboard(text: string): Promise<boolean> {
     try {
-      await navigator.clipboard.writeText(text);
+      await this.platform.clipboard.writeText(text);
       return true;
     } catch {
       this.showNotice('Clipboard unavailable');

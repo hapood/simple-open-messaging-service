@@ -3,7 +3,7 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
 import { Subject } from 'rxjs';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { DIALOG_REF } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
 import { GroupService, GrpCreateInfo } from '../../services/group.service';
@@ -26,7 +26,7 @@ describe('NewGroupComponent', () => {
         { provide: DialogService, useValue: {} },
         { provide: DIALOG_REF, useValue: { close: vi.fn() } },
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: { items: signal([]) },
         },
         { provide: HttpClient, useValue: {} },
@@ -72,7 +72,7 @@ describe('NewGroupComponent', () => {
         { provide: DialogService, useValue: {} },
         { provide: DIALOG_REF, useValue: dialogRef },
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: { items: signal([]) },
         },
         { provide: HttpClient, useValue: {} },

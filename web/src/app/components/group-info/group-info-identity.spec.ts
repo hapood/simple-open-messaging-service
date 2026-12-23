@@ -3,7 +3,7 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
 import { Subject } from 'rxjs';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { PanelDialogController } from '../../services/panel-dialog.service';
 import { DIALOG_REF } from '../../services/dialog-lifecycle';
 import { provideDialogComponents } from '../../services/dialog-component-registry';
@@ -86,7 +86,7 @@ describe('GroupInfoComponent reactive display identity', () => {
           },
         },
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: { items, activeThreadId },
         },
         { provide: ProfileNamespaceRepository, useValue: { resolve } },

@@ -29,7 +29,7 @@ export interface SessionDetailsDialogData {
       [class.narrow]="layout.mode() === 'compact'"
       cdkTrapFocus
       [cdkTrapFocusAutoCapture]="true"
-      (keydown.escape)="onEscape($event)"
+      (keydown)="onKeydown($event)"
     >
     <h2>{{ data().device }}</h2>
     <div class="content">
@@ -111,8 +111,9 @@ export class SessionDetailsDialogComponent implements DialogLifecycle {
   private readonly ref = inject(DialogRef);
   // CDK owns local focus capture/restoration, not window ownership. Escape only
   // bubbles from this card; lower inert windows must not listen on document.
-  onEscape(event: KeyboardEvent): void {
-    if (event.defaultPrevented) return;
+  onKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     event.stopPropagation();
     this.close();

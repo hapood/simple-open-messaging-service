@@ -16,16 +16,12 @@ import {
   viewChild,
 } from '@angular/core';
 import { BehaviorSubject } from 'rxjs';
-import { DIALOG_REF } from '../../app/services/dialog-lifecycle';
+import { DialogRef } from '../../app/services/dialog-lifecycle';
 import { UploadFixtureTickets } from '../upload-task-fixture';
 
-import type {
-  ContactCardMessageItem,
-  FileMessageItem,
-  MediaMessageItem,
-  TextMessageItem,
-} from '../../app/components/message-cards/chat-item';
-
+import { fixtureMessage } from '../fixtures';
+import { showcaseMessage } from '../showcase-fixtures';
+import type { Message } from '../../app/services/model';
 import { ContactPickerDialogComponent } from '../../app/components/contact-picker-dialog/contact-picker-dialog.component';
 
 import { HomeHeaderComponent } from '../../app/components/home-header/home-header.component';
@@ -33,7 +29,8 @@ import { ThreadListItemComponent } from '../../app/components/thread-list/thread
 
 import { ConfirmDialogComponent } from '../../app/components/confirm-dialog/confirm-dialog.component';
 import { AppIconType } from '../../app/components/icon/model';
-import { MessageThreadComponent } from '../../app/components/message-thread/friend-message.component';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ChatboxComponent } from '../../app/components/message-thread/chatbox.component';
 import { UploadDetailDialogComponent } from '../../app/components/upload-detail-dialog/upload-detail-dialog.component';
 import { BrowserSendFiles } from '../../app/services/browser-send-files.service';
 import {
@@ -167,233 +164,112 @@ function demoScene(seed: number): string {
 
 const DEMO_SCENES = [0, 1, 2, 3, 4, 5, 6, 7].map(demoScene);
 
-function makeTextMsg(
-  id: number,
-  sender: string,
-  text: string,
-  time: string,
-  isSelf = false,
-): TextMessageItem {
-  const key = isSelf ? 'alice' : sender.toLowerCase();
-  return {
-    type: 'msg',
-    contentType: 'PURE_TEXT',
-    msgId: id,
-    creator: key,
-    isSelf,
-    name: isSelf ? 'Alice' : sender,
-    sender: {
-      kind: 'snapshot',
-      name: isSelf ? 'Alice' : sender,
-      imageUrl: playgroundAvatars[key] ?? null,
-      account: isSelf ? 'Alice' : sender,
-      domainSource: { type: 'namespace', namespaceId: 0 },
-    },
-    senderDisplayContext: 'direct',
-    text,
-    time,
-    createdAtMs: 1735727040000 + id * 1000,
-    images: null,
-    file: null,
-  };
-}
-
-const HISTORY_MESSAGES: readonly TextMessageItem[] = [
-  makeTextMsg(
-    101,
+const HISTORY_MESSAGES: readonly Message[] = [
+  showcaseMessage(
+    1,
     'Maya',
     'The staging notes from last night are in the shared folder.',
     '09:40',
   ),
-  makeTextMsg(
-    102,
+  showcaseMessage(
+    2,
     'Alice',
     'I saw them. The migration section still needs the rollback steps.',
     '09:42',
-    true,
   ),
-  makeTextMsg(
-    103,
+  showcaseMessage(
+    3,
     'Maya',
     'Can you add those before we tag the release?',
     '09:44',
   ),
-  makeTextMsg(
-    104,
+  showcaseMessage(
+    4,
     'Alice',
     'Already drafting them. I will send the PDF once it is clean.',
     '09:46',
-    true,
   ),
-  makeTextMsg(
-    105,
+  showcaseMessage(
+    5,
     'Maya',
     'Perfect. Screenshots of the new header would help too.',
     '09:48',
   ),
-  makeTextMsg(
-    106,
+  showcaseMessage(
+    6,
     'Alice',
     'I will grab those after the scroll check.',
     '09:50',
-    true,
   ),
-  makeTextMsg(
-    107,
+  showcaseMessage(
+    7,
     'Maya',
     'No rush on the screenshots if the notes are ready first.',
     '09:52',
   ),
-  makeTextMsg(108, 'Alice', 'Notes first, then the album.', '09:54', true),
-  makeTextMsg(
-    1,
+  showcaseMessage(8, 'Alice', 'Notes first, then the album.', '09:54'),
+  showcaseMessage(
+    9,
     'Maya',
     'Morning! Did the build finish on the staging runner?',
     '10:12',
-    false,
   ),
-  makeTextMsg(
-    2,
+  showcaseMessage(
+    10,
     'Alice',
     'Yep, all checks passed about ten minutes ago.',
     '10:13',
-    true,
   ),
-  makeTextMsg(
-    3,
+  showcaseMessage(
+    11,
     'Maya',
     'Nice. We should double-check the migration notes before tagging.',
     '10:15',
-    false,
   ),
-  makeTextMsg(
-    4,
+  showcaseMessage(
+    12,
     'Alice',
     'I cleaned up the changelog and added the upgrade steps.',
     '10:17',
-    true,
   ),
-  makeTextMsg(
-    5,
+  showcaseMessage(
+    13,
     'Maya',
     'Awesome, that will save everyone a lot of guesswork.',
     '10:19',
-    false,
   ),
-  makeTextMsg(
-    6,
+  showcaseMessage(
+    14,
     'Maya',
     'Can you send over the latest release notes and screenshots?',
     '10:22',
-    false,
   ),
 ];
-
-// Fixture sequences follow chronological order, like persisted production history.
-const ORDERED_HISTORY_MESSAGES = HISTORY_MESSAGES.map((message, index) => ({
-  ...message,
-  msgId: index + 1,
-}));
 
 const SEPARATE_PHOTO_COUNT = 6;
 
 function albumImage(index: number) {
   return {
-    kind: 'image' as const,
-    src: DEMO_SCENES[index],
+    url: DEMO_SCENES[index],
     w: index % 3 === 0 ? 480 : 640,
     h: index % 3 === 0 ? 640 : 420,
     name: `release-preview-${index + 1}.png`,
     size: 900_000 + index * 80_000,
     mimeType: 'image/png',
-    msgId: 901 + index,
-    senderName: 'Alice',
-    sentAt: 1735727040000,
   };
 }
 
-function makeSingleImageMsg(index: number): MediaMessageItem {
-  const image = albumImage(index);
-  return {
-    type: 'msg',
-    contentType: 'IMAGE',
-    msgId: image.msgId,
-    creator: 'alice',
-    isSelf: true,
-    name: 'Alice',
-    sender: {
-      kind: 'snapshot',
-      name: 'Alice',
-      imageUrl: playgroundAvatars['alice'] ?? null,
-      account: 'Alice',
-      domainSource: { type: 'namespace', namespaceId: 0 },
-    },
-    senderDisplayContext: 'direct',
-    text: '',
-    time: '10:24',
-    createdAtMs: 1735727040000 + image.msgId * 1000,
-    file: null,
-    images: [image],
-  };
+function makeSingleImageMsg(index: number): Message {
+  return fixtureMessage(901 + index, 'Alice', 'IMAGE', albumImage(index));
 }
 
-function makeAlbumMsg(
-  id: number,
-  count = DEMO_SCENES.length,
-): MediaMessageItem {
-  const images = Array.from({ length: count }, (_, index) => albumImage(index));
-  return {
-    type: 'msg',
-    contentType: images.length > 1 ? 'GALLERY' : 'IMAGE',
-    msgId: id,
-    creator: 'alice',
-    isSelf: true,
-    name: 'Alice',
-    sender: {
-      kind: 'snapshot',
-      name: 'Alice',
-      imageUrl: playgroundAvatars['alice'] ?? null,
-      account: 'Alice',
-      domainSource: { type: 'namespace', namespaceId: 0 },
-    },
-    senderDisplayContext: 'direct',
-    text: '',
-    time: '10:24',
-    createdAtMs: 1735727040000 + id * 1000,
-    file: null,
-    images,
-  };
-}
-
-function makeContactCard(id: number): ContactCardMessageItem {
-  return {
-    type: 'msg',
-    contentType: 'CONTACT_CARD',
-    msgId: id,
-    creator: 'alice',
-    isSelf: true,
-    name: 'Alice',
-    sender: {
-      kind: 'snapshot',
-      name: 'Alice',
-      imageUrl: playgroundAvatars['alice'] ?? null,
-      account: 'Alice',
-      domainSource: { type: 'namespace', namespaceId: 0 },
-    },
-    senderDisplayContext: 'direct',
-    text: JSON.stringify({
-      account: 'Noah',
-      domain: 'soms.example',
-      publicKey: 'demo-noah-public-key',
-      displayName: 'Noah',
-      bio: 'Federation sync',
-      avatar: playgroundAvatars['noah'],
-    }),
-    time: '10:25',
-    createdAtMs: 1735727040000 + id * 1000,
-    images: null,
-    file: null,
-  };
+function makeAlbumMsg(id: number): Message {
+  return fixtureMessage(id, 'Alice', 'GALLERY', {
+    items: DEMO_SCENES.map((_, index) => ({
+      kind: 'IMAGE',
+      ...albumImage(index),
+    })),
+  });
 }
 
 function makeFileMsg(
@@ -401,33 +277,13 @@ function makeFileMsg(
   name: string,
   size: number,
   mimeType = 'application/pdf',
-): FileMessageItem {
-  return {
-    type: 'msg',
-    contentType: 'FILE',
-    msgId: id,
-    creator: 'alice',
-    isSelf: true,
-    name: 'Alice',
-    sender: {
-      kind: 'snapshot',
-      name: 'Alice',
-      imageUrl: playgroundAvatars['alice'] ?? null,
-      account: 'Alice',
-      domainSource: { type: 'namespace', namespaceId: 0 },
-    },
-    senderDisplayContext: 'direct',
-    text: '',
-    time: '10:24',
-    createdAtMs: 1735727040000 + id * 1000,
-    images: null,
-    file: {
-      name,
-      size,
-      url: '',
-      mimeType,
-    },
-  };
+): Message {
+  return fixtureMessage(id, 'Alice', 'FILE', {
+    name,
+    size,
+    url: `https://soms.example/${name}`,
+    mimeType,
+  });
 }
 
 @Injectable()
@@ -595,7 +451,7 @@ class DemoUploadTransferState {
 @Component({
   selector: 'app-upload-showcase',
   imports: [
-    MessageThreadComponent,
+    ChatboxComponent,
     ContactPickerDialogComponent,
 
     ThreadListItemComponent,
@@ -761,7 +617,7 @@ class DemoUploadTransferState {
       deps: [DemoConfirmBridge],
     },
     {
-      provide: DIALOG_REF,
+      provide: DialogRef,
       useFactory: (bridge: DemoConfirmBridge) => ({
         close: (
           result?:
@@ -817,9 +673,6 @@ class DemoUploadTransferState {
                 [unreadCount]="row.unreadCount"
                 [active]="false"
                 [uploadCount]="row.item.threadId === 1 ? listUploadCount() : 0"
-                [publishedSeq]="
-                  row.item.threadId === 1 ? listPublishedSeq() : 0
-                "
                 [failedCount]="0"
               />
             }
@@ -832,11 +685,7 @@ class DemoUploadTransferState {
           [class.view--active]="view() === 'chat'"
           [attr.aria-hidden]="view() !== 'chat'"
         >
-          <app-message-thread [workspaceActive]="isActive"
-            [threadId]="1"
-            [userMsgTrd]="threadRows()[0].item"
-            [nativeComposerActive]="view() === 'chat'"
-          />
+          <app-chatbox />
         </div>
 
         <!-- Production Upload Detail Dialog -->
@@ -895,7 +744,6 @@ class DemoUploadTransferState {
   `,
 })
 export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
-  readonly isActive = () => true;
   readonly AppIconType = AppIconType;
   readonly mode = input<UploadDemoMode>('merged');
   /** Interactions page replays itself. Home advances to the next demo instead. */
@@ -904,12 +752,10 @@ export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
 
   private readonly state = inject(DemoUploadTransferState);
   readonly listUploadCount = computed(() => this.state.uploadCount());
-  readonly listPublishedSeq = computed(() => this.state.publishedSeq());
   readonly confirmBridge = inject(DemoConfirmBridge);
-  private readonly productionThread = viewChild(MessageThreadComponent);
+  private readonly productionThread = viewChild(ChatboxComponent);
   private readonly runtime = inject(ShowcaseRuntime);
-  private previousRows: readonly import('../../app/components/message-cards/chat-item').ChatItemData[] =
-    [];
+  private previousRows: readonly Message[] = [];
   private initialized = false;
   private readonly replayRevision = signal(0);
   private appliedReplayRevision = -1;
@@ -934,6 +780,11 @@ export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
   }
 
   constructor() {
+    this.runtime.appended
+      .pipe(takeUntilDestroyed())
+      .subscribe((seq) =>
+        this.productionThread()?.jumpTo({ kind: 'local', seq }),
+      );
     effect(() => {
       const contact = this.confirmBridge.selectedContact();
       if (!contact) return;
@@ -950,7 +801,7 @@ export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
       const album = this.albumMsg();
       const contact = this.contactMsg();
       const rows = [
-        ...ORDERED_HISTORY_MESSAGES,
+        ...HISTORY_MESSAGES,
         ...this.looseImages(),
         ...(album ? [album] : []),
         ...this.fileMsgs(),
@@ -963,8 +814,9 @@ export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
         this.previousRows.some((row, index) => row !== rows[index]);
       if (reset) {
         this.runtime.reset(this.threadRows()[0].item, rows);
-        if (this.initialized) thread.reload();
-        else thread.bind();
+        if (this.initialized) thread.unbind();
+        thread.bind({ kind: 'chat', threadId: 1, readSeq: null });
+        thread.activate();
         this.initialized = true;
       } else {
         this.runtime.append(rows.slice(this.previousRows.length));
@@ -980,10 +832,10 @@ export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
   readonly detailOpen = signal(false);
   readonly pickerCaption = signal<string | null>(null);
   readonly combineCount = signal(8);
-  readonly looseImages = signal<readonly MediaMessageItem[]>([]);
-  readonly albumMsg = signal<MediaMessageItem | null>(null);
-  readonly fileMsgs = signal<readonly FileMessageItem[]>([]);
-  readonly contactMsg = signal<ContactCardMessageItem | null>(null);
+  readonly looseImages = signal<readonly Message[]>([]);
+  readonly albumMsg = signal<Message | null>(null);
+  readonly fileMsgs = signal<readonly Message[]>([]);
+  readonly contactMsg = signal<Message | null>(null);
   readonly contactPickerOpen = signal(false);
   readonly tapPos = signal<{ x: number; y: number } | null>(null);
 
@@ -1147,10 +999,7 @@ export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
       this.schedule(run, 5600 + index * 700, () => {
         const incoming = makeSingleImageMsg(index);
         if (
-          this.state.complete(
-            `release-preview-${index + 1}.png`,
-            incoming.msgId,
-          )
+          this.state.complete(`release-preview-${index + 1}.png`, incoming.seq)
         )
           this.looseImages.update((images) => [...images, incoming]);
       });
@@ -1370,11 +1219,23 @@ export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
     });
     this.schedule(run, 12300, () => {
       const rest = [
-        makeFileMsg(93, 'design-system.zip', 14_800_000, 'application/zip'),
-        makeFileMsg(94, 'architecture.svg', 840_000, 'image/svg+xml'),
-      ].filter((message) =>
-        this.state.complete(message.file!.name, message.msgId),
-      );
+        {
+          seq: 93,
+          name: 'design-system.zip',
+          size: 14_800_000,
+          mimeType: 'application/zip',
+        },
+        {
+          seq: 94,
+          name: 'architecture.svg',
+          size: 840_000,
+          mimeType: 'image/svg+xml',
+        },
+      ]
+        .filter(({ seq, name }) => this.state.complete(name, seq))
+        .map(({ seq, name, size, mimeType }) =>
+          makeFileMsg(seq, name, size, mimeType),
+        );
       this.fileMsgs.update((list) => [...list, ...rest]);
     });
 
@@ -1445,7 +1306,9 @@ export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
   }
 
   private scrollMessagesToTop(): void {
-    this.productionThread()?.scrollToTop();
+    this.screenEl()
+      ?.nativeElement.querySelector('.msg-viewport')
+      ?.scrollTo({ top: 0 });
   }
 
   private schedule(runId: number, delayMs: number, fn: () => void): void {

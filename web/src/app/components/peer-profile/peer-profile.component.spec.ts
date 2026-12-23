@@ -11,7 +11,7 @@ import { provideTransloco, TranslocoPipe } from '@jsverse/transloco';
 import type { Mock } from 'vitest';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { NamespaceDomainPipe } from '../../pipes/namespace-domain.pipe';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { DIALOG_REF } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
 import { MsgService } from '../../services/message.service';
@@ -144,12 +144,12 @@ describe('PeerProfileComponent', () => {
           },
         },
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: {
             activeThreadId,
             items,
             applyThreadMeta,
-          } as unknown as ConversationListService,
+          } as unknown as ConversationService,
         },
         {
           provide: NavStateMachineService,

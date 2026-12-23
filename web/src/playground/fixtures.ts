@@ -1,59 +1,87 @@
-import type { TextMessageItem } from '../app/components/message-cards/chat-item';
-import type { ConversationItem } from '../app/services/model';
+import { signal } from '@angular/core';
+import { createP2PConversation, type Message } from '../app/services/model';
+import {
+  parseSourceMessage,
+  type SourceMessage,
+} from '../app/components/message-thread/source-message';
+import type { MessageEntry } from '../app/lib/chat-box/chatbox-entry.contract';
+import {
+  serializeAudienceMention,
+  serializeUserMention,
+} from '../app/lib/message-entity';
 
-export function message(
-  id: number,
-  self = false,
-  mention?: 'me' | 'all' | 'other',
-): TextMessageItem {
+export function fixtureMessage(
+  seq: number,
+  account: string,
+  contentType: Message['contentType'],
+  content: object,
+  createdAt = 1735727040000,
+  threadId = 1,
+): Message {
   return {
-    type: 'msg',
-    contentType: 'PURE_TEXT',
-    msgId: id,
-    creator: self ? 'you' : 'alex',
-    isSelf: self,
-    name: self ? 'You' : 'Alex',
-    senderDisplayContext: 'group',
-    text: `Message ${id} — ${id % 4 === 0 ? 'A longer message to inspect wrapping and stable scroll position. '.repeat(3) : 'A small moment, rendered by the real message component.'}`,
-    time: '10:24',
-    createdAtMs: 1735727040000,
-    images: null,
-    file: null,
-    ...(mention
-      ? {
-          mentionState: mention === 'other' ? ('none' as const) : mention,
-          textSegments: [
-            {
-              kind: 'mention' as const,
-              target: mention,
-              text:
-                mention === 'all'
-                  ? '@everyone'
-                  : mention === 'me'
-                    ? '@you'
-                    : '@Sam',
-            },
-            { kind: 'text' as const, text: ' Please check this message.' },
-          ],
-        }
-      : {}),
+    seq,
+    originSeq: seq,
+    threadId,
+    namespaceId: 0,
+    publisherNamespaceId: 0,
+    profileNamespaceId: 0,
+    profileRev: 1,
+    creator: { account, namespaceId: 0 },
+    createdAt,
+    updatedAt: createdAt,
+    isDeleted: false,
+    localState: 'READY',
+    contentType,
+    content: JSON.stringify(content),
   };
 }
 
-export const thread: ConversationItem = {
-  type: 'P2P',
+export function messageEntry(
+  source: SourceMessage,
+  isSelf: boolean,
+): MessageEntry {
+  return {
+    kind: 'message',
+    renderId: `preview-${source.threadId}-${source.seq}`,
+    message: source,
+    selections: signal<ReadonlySet<number>>(new Set()),
+    view: {
+      isSelf,
+      isShowHead: true,
+      isGroupStart: true,
+      groupPosition: 'single',
+    },
+  };
+}
+
+export function message(
+  seq: number,
+  isSelf = false,
+  mentionState?: 'me' | 'all' | 'other' | 'none',
+): MessageEntry {
+  const mention =
+    mentionState === 'all'
+      ? serializeAudienceMention('everyone', 'all')
+      : mentionState === 'me'
+        ? serializeUserMention('you', 0, 'you')
+        : mentionState === 'other'
+          ? serializeUserMention('Sam', 0, 'Sam')
+          : null;
+  const text = mention
+    ? `${mention} Please check this message.`
+    : `Message ${seq} — ${seq % 4 === 0 ? 'A longer message to inspect wrapping and stable scroll position. '.repeat(3) : 'A small moment, rendered by the real message component.'}`;
+  return messageEntry(
+    parseSourceMessage(
+      fixtureMessage(seq, isSelf ? 'you' : 'alex', 'PURE_TEXT', { text }),
+    ),
+    isSelf,
+  );
+}
+
+export const thread = createP2PConversation({
   threadId: 1,
   publisherNamespaceId: 0,
   account: 'alex',
   profileRev: 0,
   profile: { name: 'Alex', bio: '', avatarDigest: null },
-  selfMentionNamespaceId: null,
-  role: null,
-  lastMessageAt: null,
-  messageEndSeq: 0,
-  groupMetaFeedEndId: null,
-  muted: false,
-  pinned: false,
-  pinnedAt: null,
-  unreadCount: 0,
-};
+});

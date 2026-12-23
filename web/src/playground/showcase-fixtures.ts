@@ -1,7 +1,5 @@
-import type {
-  ChatItemData,
-  TextMessageItem,
-} from '../app/components/message-cards/chat-item';
+import { fixtureMessage } from './fixtures';
+import type { Message } from '../app/services/model';
 import { playgroundAvatars } from './playground-avatars';
 import { createP2PConversation } from '../app/services/model';
 
@@ -35,38 +33,24 @@ export function showcaseMessage(
   text: string,
   time: string,
   group = false,
-): TextMessageItem {
-  return {
-    type: 'msg',
-    contentType: 'PURE_TEXT',
-    msgId: id,
-    creator: sender,
-    isSelf: sender === 'Alice',
-    name: sender,
-    sender: {
-      kind: 'snapshot',
-      name: sender,
-      account: sender,
-      imageUrl: playgroundAvatars[sender.toLowerCase()] ?? null,
-      domainSource: { type: 'namespace', namespaceId: 0 },
-    },
-    senderDisplayContext: group ? 'group' : 'direct',
-    text,
-    time,
-    createdAtMs: 1735727040000 + id * 1000,
-    images: null,
-    file: null,
-  };
+): Message {
+  const [hours, minutes] = time.split(':').map(Number);
+  return fixtureMessage(
+    id,
+    sender,
+    'PURE_TEXT',
+    { text },
+    new Date(2025, 0, 1, hours, minutes).getTime(),
+    group ? 2 : 1,
+  );
 }
 
-export const directShowcaseMessages: readonly ChatItemData[] = [
-  {
-    type: 'system',
-    contentType: 'SYSTEM',
-    msgId: 1,
-    isSelf: false,
-    name: 'System',
-    text: JSON.stringify({
+export const directShowcaseMessages: readonly Message[] = [
+  fixtureMessage(
+    1,
+    'Maya',
+    'SYSTEM',
+    {
       type: 'FRIEND_ADDED',
       participants: [
         {
@@ -82,12 +66,9 @@ export const directShowcaseMessages: readonly ChatItemData[] = [
           profileRev: 1,
         },
       ],
-    }),
-    time: '10:20',
-    createdAtMs: 1735726920000,
-    images: null,
-    file: null,
-  },
+    },
+    1735726920000,
+  ),
   showcaseMessage(
     2,
     'Maya',
@@ -96,7 +77,7 @@ export const directShowcaseMessages: readonly ChatItemData[] = [
   ),
 ];
 
-export const groupShowcaseReplies: readonly TextMessageItem[] = [
+export const groupShowcaseReplies: readonly Message[] = [
   showcaseMessage(11, 'Noah', 'Zero drops on EU node.', '10:25', true),
   showcaseMessage(
     12,
@@ -109,7 +90,7 @@ export const groupShowcaseReplies: readonly TextMessageItem[] = [
   showcaseMessage(14, 'Jordan', 'Looks ready to tag v1!', '10:26', true),
 ];
 
-export const groupShowcaseMessages: readonly TextMessageItem[] = [
+export const groupShowcaseMessages: readonly Message[] = [
   showcaseMessage(
     4,
     'Noah',

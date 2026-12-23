@@ -4,7 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
 import { ContactCardShareService } from '../../services/contact-card-share.service';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { PopupType } from '../../services/dialog-contracts';
 import { DIALOG_REF } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
@@ -75,7 +75,7 @@ describe.each(['new', 'existing'] as const)(
             useValue: { resolve: () => of(null) },
           },
           {
-            provide: ConversationListService,
+            provide: ConversationService,
             useValue: {
               activeThreadId: signal(7),
               items: signal([

@@ -1,5 +1,5 @@
 import { computed, type Signal } from '@angular/core';
-import { ConversationListService } from './conversation-list.service';
+import { ConversationService } from './conversation.service';
 import {
   conversationAvatarProfile,
   type AvatarProfileRef,
@@ -19,7 +19,7 @@ export interface CallPeerPresentationState {
  * strings are never used. Missing thread records leave terminal placeholders to the renderer.
  */
 export function callPeerPresentation(
-  conversations: ConversationListService,
+  conversations: ConversationService,
   callState: Signal<CallPeerPresentationState>,
 ) {
   const peerThread = computed(() => {

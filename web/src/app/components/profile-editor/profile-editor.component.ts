@@ -14,6 +14,7 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { TranslocoService, TranslocoPipe } from '@jsverse/transloco';
+import { injectPlatform } from '../../services/platform-bridge';
 import { UserService } from '../../services/user.service';
 import { SessionStateService } from '../../services/session-state.service';
 import { LocalDomainService } from '../../services/local-domain.service';
@@ -61,6 +62,7 @@ import {
   styleUrl: './profile-editor.component.scss',
 })
 export class ProfileEditorComponent {
+  private readonly platform = injectPlatform();
   private readonly userService = inject(UserService);
   private readonly sessionState = inject(SessionStateService);
   private readonly localDomain = inject(LocalDomainService);
@@ -271,7 +273,7 @@ export class ProfileEditorComponent {
     const address = this.accountAddress();
     if (!address) return;
     try {
-      await navigator.clipboard.writeText(address);
+      await this.platform.clipboard.writeText(address);
       this.accountCopied.set(true);
       clearTimeout(this.accountCopiedTimer);
       this.accountCopiedTimer = setTimeout(

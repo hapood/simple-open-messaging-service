@@ -13,7 +13,7 @@ import type {
 } from '../../../../../shared/relationship-request';
 import { GroupJoinRequestsComponent } from './group-join-requests.component';
 import { GroupService } from '../../services/group.service';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { NavStateMachineService } from '../../services/nav-state.service';
 import { ToastService } from '../../services/toast.service';
 import { IdentitySearchStatus } from '../../services/identity-search';
@@ -150,7 +150,7 @@ describe('GroupJoinRequestsComponent', () => {
         { provide: GroupService, useValue: groups },
         { provide: HttpClient, useValue: http },
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: {
             activeThreadId,
             items: () => [thread],

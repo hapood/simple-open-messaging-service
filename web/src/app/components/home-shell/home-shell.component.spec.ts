@@ -7,7 +7,7 @@ import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
 import { HomeShellComponent } from './home-shell.component';
 import { LayoutService, type LayoutMode } from '../../services/layout.service';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { NavStateMachineService } from '../../services/nav-state.service';
 import { PreferenceStore } from '../../services/preference-store.service';
 import { ToastService } from '../../services/toast.service';
@@ -35,7 +35,7 @@ describe('HomeShell presentation lifecycle', () => {
           },
         },
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: {
             activeThreadId,
             navigationReady: () => false,

@@ -5,14 +5,26 @@ import {
   signal,
 } from '@angular/core';
 import { TextRowComponent } from '../../app/components/message-cards/text-row/text-row.component';
-import { TailActivityRowComponent } from '../../app/components/message-thread/tail-activity-row.component';
+import { EMPTY } from 'rxjs';
+import {
+  QuoteBlockComponent,
+  type QuotePreview,
+} from '../../app/components/message-cards/quote-block/quote-block.component';
+import {
+  ActivityEntryComponent,
+  type ActivitySource,
+} from '../../app/components/message-thread/activity-entry.component';
+import type {
+  ActivityEntry,
+  ActivityPeer,
+} from '../../app/components/message-thread/activity-entry';
 import { ThreadListItemComponent } from '../../app/components/thread-list/thread-list-item.component';
 import { PageNotFoundComponent } from '../../app/pages/page-not-found/page-not-found.component';
 import { ForbiddenPageComponent } from '../../app/pages/forbidden-page/forbidden-page.component';
 import { MessageWindowStatusComponent } from '../../app/components/message-thread/message-window-status.component';
 import { AvatarComponent } from '../../app/components/user-avatar/avatar.component';
 import { UserAvatarType } from '../../app/components/user-avatar/model';
-import { SendingTaskIndicatorComponent } from '../../app/components/message-header/sending-task-indicator.component';
+import { OutboxIndicatorComponent } from '../../app/components/message-header/outbox-indicator.component';
 import { UserService } from '../../app/services/user.service';
 import { pulseVisibleMention } from '../../app/components/message-thread/mention-pulse';
 import { MessageSceneComponent } from '../message-scene.component';
@@ -37,13 +49,14 @@ import { TransferSceneComponent } from '../transfer-scene.component';
     MediaSceneComponent,
     StickyDateSceneComponent,
     TextRowComponent,
-    TailActivityRowComponent,
+    QuoteBlockComponent,
+    ActivityEntryComponent,
     ThreadListItemComponent,
     PageNotFoundComponent,
     ForbiddenPageComponent,
     MessageWindowStatusComponent,
     AvatarComponent,
-    SendingTaskIndicatorComponent,
+    OutboxIndicatorComponent,
     MessageSceneComponent,
     LoginSceneComponent,
     LoginGateSceneComponent,
@@ -74,7 +87,7 @@ import { TransferSceneComponent } from '../transfer-scene.component';
           Messages & scrolling
         </button>
         <button type="button" (click)="scrollTo('activity')">
-          3-dot activity
+          Tail activity
         </button>
         <button type="button" (click)="scrollTo('sticky-date')">
           Sticky dates
@@ -115,7 +128,7 @@ import { TransferSceneComponent } from '../transfer-scene.component';
         </section>
         <section id="messages">
           <h2>Messages & scrolling</h2>
-          <code>app-message-thread</code>
+          <code>MessageRowComponent</code>
           <app-message-scene />
         </section>
         <section id="sticky-date">
@@ -128,12 +141,12 @@ import { TransferSceneComponent } from '../transfer-scene.component';
         </section>
         <section id="sticky-avatar">
           <h2>Sticky avatar handoff</h2>
-          <code>app-message-thread</code>
+          <code>MessageRowComponent</code>
           <app-sticky-avatar-scene />
         </section>
         <section id="album-scroll">
           <h2>Album growth and scroll compensation</h2>
-          <code>app-message-thread</code>
+          <code>MessageRowComponent</code>
           <app-album-scroll-scene />
         </section>
         <section id="media">
@@ -147,8 +160,8 @@ import { TransferSceneComponent } from '../transfer-scene.component';
           <app-editor-scene />
         </section>
         <section id="activity">
-          <h2>Tail activity · 3-dot</h2>
-          <code>TailActivityRowComponent</code>
+          <h2>Tail activity & outbox</h2>
+          <code>ActivityEntryComponent + OutboxIndicatorComponent</code>
           <div class="controls">
             <button (click)="peer.set(!peer())">Toggle incoming</button
             ><button (click)="self.set(!self())">Toggle sending</button>
@@ -176,34 +189,27 @@ import { TransferSceneComponent } from '../transfer-scene.component';
             </button>
           </div>
           <div class="preview activity">
-            <app-msg-text-row [data]="sample" [isShowHead]="true" />
-            <app-tail-activity-row
-              [enabled]="true"
-              [peerVisible]="peer()"
-              [selfVisible]="self()"
-              [selfStatus]="status()"
-              [groupConversation]="group()"
-              [overlapPeers]="visiblePeers()"
-              [hasOverflow]="overlap() > 3"
-              [peerContinuation]="continuation()"
-              [selfContinuation]="continuation()"
-              [hasPreviousMessage]="true"
-              primaryPeerAccount="alex"
-              [primaryPeerNamespaceId]="0"
-              (openPanel)="detail.set(!detail())"
+            <app-msg-text-row
+              [entry]="sample"
+              [tombs]="tombs"
+              [bindingSignal]="binding.signal"
+            />
+            <app-activity-entry
+              [entry]="activity()"
+              [source]="activitySource"
+              [tombs]="tombs"
+              [bindingSignal]="binding.signal"
             />
           </div>
-          <app-sending-task-indicator
-            identity="alex"
-            bio="A short bio from the real header indicator."
-            [composerActive]="composer()"
-            [messageCount]="messageTasks()"
-            [uploadCount]="uploadTasks()"
-            [failedCount]="failedTasks()"
-            (openPanel)="detail.set(true)"
-          />
+          @if (messageTasks() || uploadTasks() || failedTasks()) {
+            <app-outbox-indicator
+              [messageCount]="messageTasks()"
+              [uploadCount]="uploadTasks()"
+              [failedCount]="failedTasks()"
+              (openPanel)="detail.set(!detail())"
+            />
+          }
           <div class="controls">
-            <button (click)="composer.set(!composer())">Composer active</button>
             <button (click)="messageTasks.set(messageTasks() ? 0 : 2)">
               Message tasks
             </button>
@@ -221,9 +227,9 @@ import { TransferSceneComponent } from '../transfer-scene.component';
             </button>
           </div>
           <p>
-            These are presentation states, not a fake send pipeline. The
-            indicator and sending dots emit the real detail action. The transfer
-            dialog itself is in the Transfers section.
+            These are presentation states, not a fake send pipeline. The outbox
+            indicator emits the real detail action. The transfer dialog itself
+            is in the Transfers section.
           </p>
           @if (detail()) {
             <output
@@ -235,23 +241,27 @@ import { TransferSceneComponent } from '../transfer-scene.component';
         <section id="mentions">
           <h2>Mentions & quotes</h2>
           <code>TextRowComponent + production visibility cue</code>
-          @for (item of mentions; track item.msgId) {
+          @for (item of mentions; track item.entry.renderId) {
             <div class="controls">
-              <button (click)="pulse(item, preview)">
-                Replay
-                {{
-                  item.mentionState === 'none'
-                    ? '@other (no pulse)'
-                    : '@' + item.mentionState
-                }}
+              <button (click)="pulse(item.entry, preview)">
+                Replay {{ item.label }}
               </button>
             </div>
             <div #preview class="preview">
-              <app-msg-text-row [data]="item" [isShowHead]="true" />
+              <app-msg-text-row
+                [entry]="item.entry"
+                [tombs]="tombs"
+                [bindingSignal]="binding.signal"
+              />
             </div>
           }
           <div class="preview">
-            <app-msg-text-row [data]="quoted" [isShowHead]="true" />
+            <app-msg-quote-block [quote]="quote" [isSelf]="true" />
+            <app-msg-text-row
+              [entry]="reply"
+              [tombs]="tombs"
+              [bindingSignal]="binding.signal"
+            />
           </div>
         </section>
         <section id="threads">
@@ -361,19 +371,65 @@ export class EffectsPageComponent {
   readonly narrow = signal(false);
   readonly group = signal(false);
   readonly overlap = signal(0);
-  readonly peers = ['Sam', 'Taylor', 'Robin', 'Jordan'].map((account) => ({
+  readonly tombs = EMPTY;
+  readonly binding = new AbortController();
+  private readonly peers = [
+    'alex',
+    'Sam',
+    'Taylor',
+    'Robin',
+    'Jordan',
+  ].map<ActivityPeer>((account) => ({
     key: account,
-    account,
-    namespaceId: 0,
+    author: { account, namespaceId: 0 },
+    profile: undefined,
+    domainSource: { type: 'namespace', namespaceId: 0 },
   }));
-  readonly visiblePeers = computed(() => this.peers.slice(0, this.overlap()));
+  // The preview has no history to fetch, only applied presentation state.
+  readonly activitySource: ActivitySource = {
+    async requestActivity(request) {
+      return {
+        kind: 'activity-result',
+        request,
+        items: [],
+        coveredAfter: request.end,
+        hasMore: false,
+      };
+    },
+  };
+  readonly activity = computed<ActivityEntry>(() => {
+    const peers = this.peer()
+      ? this.peers.slice(0, 1 + (this.group() ? this.overlap() : 0))
+      : [];
+    return {
+      kind: 'activity',
+      renderId: 'effects-activity',
+      start: 1,
+      end: 1,
+      pending: [],
+      facts: [],
+      sending: new Map(),
+      self: { visible: this.self(), status: this.status() },
+      view: {
+        mode: this.group() ? 'group' : 'direct',
+        primary: peers[0],
+        trailing: peers.slice(1, 3),
+        overflow: peers.length > 3,
+        peerVisible: this.peer(),
+        selfVisible: this.self(),
+        peerContinuation: this.continuation(),
+        selfContinuation: this.continuation(),
+        hasPrevious: true,
+        showSelfAvatar: false,
+      },
+    };
+  });
   readonly peer = signal(false);
   readonly self = signal(false);
   readonly status = signal<'normal' | 'mixed' | 'failed'>('normal');
   readonly continuation = signal(false);
   readonly detail = signal(false);
-  readonly composer = signal(false);
-  readonly messageTasks = signal(0);
+  readonly messageTasks = signal(2);
   readonly uploadTasks = signal(0);
   readonly failedTasks = signal(0);
   readonly thread = signal(thread);
@@ -396,18 +452,21 @@ export class EffectsPageComponent {
   };
   readonly sample = message(1);
   readonly mentions = [
-    message(2, false, 'me'),
-    message(3, false, 'all'),
-    message(4, false, 'other'),
+    { entry: message(2, false, 'me'), label: '@me' },
+    { entry: message(3, false, 'all'), label: '@all' },
+    { entry: message(4, false, 'other'), label: '@other (no pulse)' },
   ];
-  readonly quoted = {
-    ...message(5, true),
-    quote: {
-      kind: 'snapshot' as const,
-      author: 'Alex',
-      body: 'A quoted message with its production presentation.',
-    },
+  readonly reply = message(5, true);
+  readonly quote: QuotePreview = {
+    kind: 'snapshot',
+    author: 'Alex',
+    body: 'A quoted message with its production presentation.',
   };
+  private readonly cleanups = new Map<HTMLElement, () => void>();
+  ngOnDestroy() {
+    this.binding.abort();
+    for (const cleanup of this.cleanups.values()) cleanup();
+  }
   toggle(key: 'pinned' | 'muted') {
     this.thread.update((value) => ({ ...value, [key]: !value[key] }));
     if (key === 'pinned') this.pinToken.update((value) => value + 1);
@@ -421,7 +480,10 @@ export class EffectsPageComponent {
   }
   pulse(item: typeof this.sample, preview: HTMLElement) {
     const host = preview.querySelector('app-msg-text-row');
-    if (host instanceof HTMLElement) pulseVisibleMention(item, host);
+    if (host instanceof HTMLElement) {
+      this.cleanups.get(host)?.();
+      this.cleanups.set(host, pulseVisibleMention(item, host));
+    }
   }
   scrollTo(sectionId: string) {
     document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });

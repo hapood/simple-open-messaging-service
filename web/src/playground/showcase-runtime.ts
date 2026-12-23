@@ -1,40 +1,14 @@
 import { Injectable, signal } from '@angular/core';
-import { Subject } from 'rxjs';
-import type { ChatItemData } from '../app/components/message-cards/chat-item';
-import type { ConversationItem } from '../app/services/model';
-import type {
-  MessageThreadLiveCallbacks,
-  MessageThreadSource,
-} from '../app/components/message-thread/message-thread-adapter';
-import { FiniteWindowSource } from './finite-message-source';
-import { showcaseMessage } from './showcase-fixtures';
+import { of, Subject } from 'rxjs';
+import type { ConversationItem, Message } from '../app/services/model';
+import type { MessageRange } from '../app/services/message-range';
+import type { MsgService } from '../app/services/message.service';
+import { fixtureMessage } from './fixtures';
 import { playgroundAvatars } from './playground-avatars';
 import { requireTextMessageContent } from '../../../shared/text-message-content';
 import type { ThreadAuthor } from '../../../shared/thread-author';
-import type { StoredNonMediaSendContent } from '../app/services/send-outbox-storage';
 
-class ShowcaseSource
-  extends FiniteWindowSource<ChatItemData>
-  implements MessageThreadSource
-{
-  constructor(
-    rows: readonly ChatItemData[],
-    private readonly lastReadSeq: number,
-  ) {
-    super(rows.map((data) => ({ id: data.msgId!, data })));
-  }
-  async prepareEntry() {
-    return {
-      lastReadSeq: this.lastReadSeq,
-      hasCachedMessages: this.rows.length > 0,
-      hasCachedHead: true,
-      seamReady: true,
-      empty: this.rows.length === 0,
-    };
-  }
-}
-
-/** Fixture facts only. Production owns window selection, grouping, measurement and scrolling. */
+/** A local committed history. Production HttpItemSource owns decoding and paging. */
 @Injectable()
 export class ShowcaseRuntime {
   readonly conversation = signal<ConversationItem | undefined>(undefined);
@@ -43,72 +17,77 @@ export class ShowcaseRuntime {
     seq: number;
     author: ThreadAuthor;
   }>();
-  private rows: readonly ChatItemData[] = [];
-  private source?: ShowcaseSource;
-  private callbacks?: MessageThreadLiveCallbacks;
+  readonly appended = new Subject<number>();
+  private rows: readonly Message[] = [];
 
-  reset(conversation: ConversationItem, rows: readonly ChatItemData[]): void {
-    this.source = undefined;
-    this.callbacks = undefined;
+  reset(conversation: ConversationItem, rows: readonly Message[]): void {
     this.rows = rows;
     this.conversation.set({
       ...conversation,
-      messageEndSeq: rows.at(-1)?.msgId ?? 0,
+      messageEndSeq: rows.at(-1)?.seq ?? 0,
     });
   }
 
-  createSource = (
-    _conversation: ConversationItem,
-    _entry: number,
-    callbacks: MessageThreadLiveCallbacks,
-  ): MessageThreadSource => {
-    this.callbacks = callbacks;
-    this.source = new ShowcaseSource(this.rows, this.rows.at(-1)?.msgId ?? 0);
-    return this.source;
-  };
+  async getMessageHead(threadId: number): Promise<number> {
+    return this.conversation()?.threadId === threadId
+      ? (this.rows.at(-1)?.seq ?? 0)
+      : 0;
+  }
 
-  async sendIntent(task: {
-    clientMessageId: string;
-    threadId: number;
-    item: StoredNonMediaSendContent;
-  }) {
-    if (task.item.type !== 'PURE_TEXT' && task.item.type !== 'CONTACT_CARD')
+  async getMessageRanges(threadId: number): Promise<MessageRange[]> {
+    const right = await this.getMessageHead(threadId);
+    return right ? [{ threadId, left: 0, right, state: 'LOCAL_COVERED' }] : [];
+  }
+
+  async queryCachedMessages(
+    threadId: number,
+    order: 'asc' | 'desc',
+    take: number,
+    anchor?: number,
+  ): Promise<Message[]> {
+    const rows = this.rows.filter(
+      (row) =>
+        row.threadId === threadId &&
+        (anchor === undefined ||
+          (order === 'asc' ? row.seq > anchor : row.seq < anchor)),
+    );
+    return (order === 'asc' ? rows : rows.reverse()).slice(0, take);
+  }
+
+  async getCachedMessage(threadId: number, seq: number) {
+    return this.rows.find(
+      (row) => row.threadId === threadId && row.seq === seq,
+    );
+  }
+
+  sendIntent({
+    item,
+    threadId,
+    clientMessageId,
+  }: Parameters<MsgService['sendIntent']>[0]) {
+    if (item.type !== 'PURE_TEXT' && item.type !== 'CONTACT_CARD')
       throw new Error('Unsupported showcase publication type');
-    const seq = (this.rows.at(-1)?.msgId ?? 0) + 1;
-    const text =
-      task.item.type === 'PURE_TEXT'
-        ? requireTextMessageContent(task.item.content).text
-        : JSON.stringify({
-            account: task.item.target.account,
+    if (threadId !== this.conversation()?.threadId)
+      throw new Error('Inactive showcase thread');
+    const seq = (this.rows.at(-1)?.seq ?? 0) + 1;
+    const content =
+      item.type === 'PURE_TEXT'
+        ? requireTextMessageContent(item.content)
+        : {
+            account: item.target.account,
             domain: 'soms.example',
             publicKey: 'demo-noah-public-key',
-            displayName: task.item.target.account,
+            displayName: item.target.account,
             bio: 'Federation sync',
-            avatar: playgroundAvatars[task.item.target.account.toLowerCase()],
-          });
+            avatar: playgroundAvatars[item.target.account.toLowerCase()],
+          };
     this.append([
-      {
-        ...showcaseMessage(
-          seq,
-          'Alice',
-          text,
-          '10:24',
-          this.conversation()?.type === 'GROUP',
-        ),
-        contentType: task.item.type,
-        threadId: task.threadId,
-      },
+      fixtureMessage(seq, 'Alice', item.type, content, 1735727040000, threadId),
     ]);
-    return {
+    return of({
       code: 0,
-      data: {
-        message: {
-          threadId: task.threadId,
-          seq,
-          clientMessageId: task.clientMessageId,
-        },
-      },
-    };
+      data: { message: { threadId, seq, clientMessageId } },
+    });
   }
 
   announce(seq: number, account: string): void {
@@ -121,14 +100,10 @@ export class ShowcaseRuntime {
       });
   }
 
-  append(rows: readonly ChatItemData[]): void {
-    const covered = this.callbacks?.onHistoryIntervalStarted?.();
-    const previous = this.rows.at(-1)?.msgId;
+  append(rows: readonly Message[]): void {
+    const last = rows.at(-1);
+    if (!last) return;
     this.rows = [...this.rows, ...rows];
-    this.source?.pushLive(rows.map((data) => ({ id: data.msgId!, data })));
-    if (rows.length) {
-      covered?.(rows[0].msgId!, rows.at(-1)!.msgId!);
-      this.callbacks?.onNewerAvailable(rows.at(-1)!.msgId!, previous);
-    }
+    this.appended.next(last.seq);
   }
 }

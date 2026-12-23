@@ -1,7 +1,7 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { ConversationListService } from '../../services/conversation-list.service';
-import { DIALOG_REF } from '../../services/dialog-lifecycle';
+import { ConversationService } from '../../services/conversation.service';
+import { DialogRef } from '../../services/dialog-lifecycle';
 import { ContactPickerDialogComponent } from './contact-picker-dialog.component';
 
 import {
@@ -34,14 +34,23 @@ describe('ContactPickerDialogComponent', () => {
     TestBed.configureTestingModule({
       providers: [
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: { items: signal(threads) },
         },
-        { provide: DIALOG_REF, useValue: { close: closeDialog } },
+        { provide: DialogRef, useValue: { close: closeDialog } },
       ],
     }).overrideComponent(ContactPickerDialogComponent, {
       set: { template: '' },
     });
+  });
+
+  it('offers visible peers and groups without exposing hidden conversation rows', () => {
+    const store = signal([...threads, { ...threads[0], threadId: 9, visible: false }]);
+    TestBed.overrideProvider(ConversationService, { useValue: { items: store } });
+    const component = TestBed.createComponent(ContactPickerDialogComponent).componentInstance;
+    expect(component.items()).toEqual(threads);
+    store.set([{ ...threads[1], visible: false }, threads[0]]);
+    expect(component.items()).toEqual([threads[0]]);
   });
 
   it.each(threads)(

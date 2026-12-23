@@ -14,7 +14,7 @@ import { CallPresentationService } from '../../services/call-presentation.servic
 import { AppIconType, IconComponent } from '../icon/icon.component';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType } from '../user-avatar/model';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { callPeerPresentation } from '../../services/call-peer-presentation';
 
 @Component({
@@ -197,7 +197,7 @@ export class CallBannerComponent {
   readonly events = inject(CallEventService);
   readonly adapter = inject(CallAdapterService);
   readonly presentation = inject(CallPresentationService);
-  private readonly conversations = inject(ConversationListService);
+  private readonly conversations = inject(ConversationService);
   private readonly transloco = inject(TranslocoService);
   readonly state = computed(() => this.events.callState());
   // The peer identity/name comes from the shared thread-record resolver — the same source as the

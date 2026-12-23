@@ -5,12 +5,18 @@ import {
   signal,
 } from '@angular/core';
 import { MediaRowComponent } from '../app/components/message-cards/media-row/media-row.component';
+import { NEVER } from 'rxjs';
+import type { GalleryEntry } from '../app/components/message-cards/media-content';
+import { toggleSelectedSeqs } from '../app/lib/chat-box/message-selection';
+import {
+  parseSourceMessage,
+  type SourceMessage,
+} from '../app/components/message-thread/source-message';
 import type {
-  AlbumMedia,
-  MediaMessageItem,
-  ImageMedia,
-} from '../app/components/message-cards/chat-item';
-import { message } from './fixtures';
+  AlbumEntry,
+  EntryView,
+  MessageEntry,
+} from '../app/lib/chat-box/chatbox-entry.contract';
 import { MediaDownloadOverlayComponent } from '../app/components/message-cards/media-row/media-download-overlay.component';
 import { MediaThumbnailComponent } from '../app/components/message-cards/media-row/media-thumbnail.component';
 import type { MediaFileProgress } from '../app/services/media-file-progress.service';
@@ -31,38 +37,54 @@ const preview =
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="controls">
-      <button (click)="mixed.set(false); count.set(1)">Single image</button>
-      <button (click)="mixed.set(false); count.set(3)">
-        Three-image album
-      </button>
-      <button (click)="mixed.set(false); count.set(8)">
-        Eight-image album
-      </button>
-      <button (click)="count.set(Math.min(12, count() + 1))">
+      <button (click)="showImages(1)">Single image</button>
+      <button (click)="showImages(3)">Three-image album</button>
+      <button (click)="showImages(8)">Eight-image album</button>
+      <button (click)="showImages(Math.min(12, count() + 1))">
         Append album image
       </button>
       <button (click)="portrait.set(!portrait())">
         Change image aspect ratios
       </button>
       <button (click)="self.set(!self())">Self / peer media</button>
-      <button (click)="gallery.set(!gallery())">Album / gallery card</button>
-      <button (click)="mixed.set(!mixed())">Mixed media album</button>
+      <button (click)="resetPreview(); gallery.set(!gallery())">
+        Album / gallery card
+      </button>
+      <button (click)="resetPreview(); mixed.set(!mixed())">
+        Mixed media album
+      </button>
+      <button
+        [attr.aria-pressed]="selectionMode()"
+        (click)="selectionMode.set(!selectionMode())"
+      >
+        {{ selectionMode() ? 'Exit selection mode' : 'Select media' }}
+      </button>
+      <button (click)="clearSelection()">Clear selection</button>
     </div>
     <p>
-      Real MediaRowComponent and layoutAlbum geometry. Local image assets
-      require no download-service replacement. Click a cell to inspect its
-      navigation output.
+      Click an image to inspect its navigation coordinates. In selection mode,
+      click cells to select or deselect them. Compare an album of separate
+      messages with a gallery carried by one message.
     </p>
     <div class="album-preview">
       <app-msg-media-row
-        [data]="album()"
-        [isShowHead]="true"
-        (openImage)="selected.set($event.index)"
+        [entry]="entry()"
+        [tombs]="tombs"
+        [bindingSignal]="bindingSignal"
+        [selectionMode]="selectionMode()"
+        (openImage)="opened.set($event)"
+        (selectionChange)="toggleSelection($event)"
       />
     </div>
-    <output class="album-output" aria-live="polite"
-      >{{ count() }} images · selected cell: {{ selected() ?? 'none' }}</output
-    >
+    <output class="album-output" aria-live="polite">
+      {{ items().length }} items · last opened:
+      @if (opened(); as image) {
+        seq {{ image.seq }}, index {{ image.index }}
+      } @else {
+        none
+      }
+      · selected: {{ selectionSummary() }}
+    </output>
     <div class="controls">
       <button (click)="setStatus('pending')">Waiting for download</button>
       <button (click)="progress(25)">Download 25%</button>
@@ -154,70 +176,125 @@ export class MediaSceneComponent {
   readonly self = signal(false);
   readonly gallery = signal(false);
   readonly mixed = signal(false);
-  readonly selected = signal<number | null>(null);
-  readonly album = computed<MediaMessageItem>(() => ({
-    ...message(100, this.self()),
-    contentType: this.gallery() ? 'GALLERY' : 'IMAGE',
-    images: this.mixed() ? this.mixedMedia() : this.imageMedia(),
-  }));
-  private imageMedia(): ImageMedia[] {
-    return Array.from({ length: this.count() }, (_, index) => ({
-      kind: 'image',
-      src: preview,
-      name: `Landscape ${index + 1}.svg`,
-      size: 1024,
-      mimeType: 'image/svg+xml',
-      senderName: 'Alex',
-      sentAt: 1735727040000,
-      msgId: 100 + index,
-      w: this.portrait() || index % 3 === 1 ? 360 : 640,
-      h: this.portrait() || index % 3 === 1 ? 640 : 360,
-    }));
-  }
-  private mixedMedia(): AlbumMedia[] {
-    const base = {
-      src: preview,
-      size: 1024,
-      senderName: 'Alex',
-      sentAt: 1735727040000,
-    };
-    return [
-      {
+  readonly tombs = NEVER;
+  readonly bindingSignal = new AbortController().signal;
+  readonly selectionMode = signal(false);
+  readonly selection = signal<ReadonlySet<number>>(new Set());
+  readonly opened = signal<{ seq: number; index: number } | null>(null);
+  readonly items = computed<GalleryEntry[]>(() => {
+    const base = { url: preview, size: 1024 };
+    const image = (index: number): GalleryEntry => {
+      const portrait = this.portrait() || index % 3 === 1;
+      return {
         ...base,
-        kind: 'image',
-        name: 'Photo.svg',
+        kind: 'IMAGE',
+        name: `Landscape ${index + 1}.svg`,
         mimeType: 'image/svg+xml',
-        msgId: 201,
-        w: 640,
-        h: 360,
-      },
+        w: portrait ? 360 : 640,
+        h: portrait ? 640 : 360,
+      };
+    };
+    if (!this.mixed()) {
+      return Array.from({ length: this.count() }, (_, index) => image(index));
+    }
+    return [
+      image(0),
       {
         ...base,
-        kind: 'video',
+        kind: 'VIDEO',
         name: 'Clip.mp4',
         mimeType: 'video/mp4',
-        msgId: 202,
         w: 640,
         h: 360,
         duration: 12,
       },
       {
         ...base,
-        kind: 'audio',
+        kind: 'AUDIO',
         name: 'Voice.webm',
         mimeType: 'audio/webm',
-        msgId: 203,
         duration: 8,
       },
-      {
-        ...base,
-        kind: 'file',
-        name: 'Notes.pdf',
-        mimeType: 'application/pdf',
-        msgId: 204,
-      },
+      { ...base, kind: 'FILE', name: 'Notes.pdf', mimeType: 'application/pdf' },
     ];
+  });
+  readonly entry = computed<MessageEntry | AlbumEntry>(() => {
+    const view: EntryView = {
+      isSelf: this.self(),
+      isShowHead: true,
+      isGroupStart: true,
+      groupPosition: 'single',
+    };
+    const base = {
+      view,
+      selections: this.selection,
+      renderId: 'media-preview',
+    };
+    const items = this.items();
+    if (this.gallery()) {
+      return {
+        ...base,
+        kind: 'message',
+        message: this.source(100, 'GALLERY', { items }),
+      };
+    }
+    const [first, ...rest] = items.map(({ kind, ...content }, index) =>
+      this.source(100 + index, kind, content),
+    );
+    if (!first) throw new Error('Media preview requires at least one item');
+    return rest.length
+      ? { ...base, kind: 'album', messages: [first, ...rest] }
+      : { ...base, kind: 'message', message: first };
+  });
+
+  readonly selectionSummary = computed(
+    () =>
+      Array.from(this.selection(), (seq) => `seq ${seq}`).join('; ') || 'none',
+  );
+
+  showImages(count: number) {
+    this.resetPreview();
+    this.mixed.set(false);
+    this.count.set(count);
   }
+
+  resetPreview() {
+    this.clearSelection();
+    this.opened.set(null);
+  }
+
+  toggleSelection(seqs: readonly number[]) {
+    this.selectionMode.set(true);
+    this.selection.update((value) => toggleSelectedSeqs(value, seqs));
+  }
+
+  clearSelection() {
+    this.selection.set(new Set());
+  }
+
+  private source(
+    seq: number,
+    contentType: GalleryEntry['kind'] | 'GALLERY',
+    content: object,
+  ): SourceMessage {
+    return parseSourceMessage({
+      seq,
+      originSeq: seq,
+      threadId: 1,
+      namespaceId: 0,
+      publisherNamespaceId: 0,
+      profileNamespaceId: 0,
+      profileRev: 0,
+      creator: { account: this.self() ? 'you' : 'alex', namespaceId: 0 },
+      createdAt: 1735727040000,
+      updatedAt: 1735727040000,
+      isDeleted: false,
+      localState: 'READY',
+      contentType,
+      content: JSON.stringify(content),
+    });
+  }
+
   readonly preview = preview;
   readonly invalidImage = 'data:image/png;base64,AA==';
   readonly broken = signal(false);

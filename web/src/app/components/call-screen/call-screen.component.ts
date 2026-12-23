@@ -19,7 +19,7 @@ import { CallPresentationService } from '../../services/call-presentation.servic
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType } from '../user-avatar/model';
 import { AppIconType, IconComponent } from '../icon/icon.component';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { callPeerPresentation } from '../../services/call-peer-presentation';
 
 /**
@@ -849,7 +849,7 @@ export class CallScreenComponent implements OnDestroy {
   private readonly transloco = inject(TranslocoService);
   private readonly ringtone = inject(CallRingtoneService);
   readonly presentation = inject(CallPresentationService);
-  private readonly conversations = inject(ConversationListService);
+  private readonly conversations = inject(ConversationService);
   readonly miniIconSize = { width: '22px', height: '22px' };
 
   readonly snap = computed(() => this.events.callState());

@@ -1,5 +1,5 @@
 import { effect, inject, Injectable } from '@angular/core';
-import { ConversationListService } from './conversation-list.service';
+import { ConversationService } from './conversation.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { UserService } from './user.service';
 import { PLATFORM } from './platform-bridge';
@@ -10,7 +10,7 @@ export class DesktopBadgeService {
   constructor() {
     const platform = inject(PLATFORM);
     if (platform.kind !== 'desktop') return;
-    const conversations = inject(ConversationListService);
+    const conversations = inject(ConversationService);
     const user = inject(UserService);
     const lifecycle = inject(SessionLifecycleService);
     effect(() => {

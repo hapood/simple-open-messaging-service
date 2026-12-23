@@ -15,7 +15,6 @@ import { firstValueFrom } from 'rxjs';
 import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
 import { GroupService } from '../../services/group.service';
 
-import { ConversationListService } from '../../services/conversation-list.service';
 import { PageHeaderComponent } from '../page-header/page-header.component';
 
 /** Conversation-scoped, plain-text announcement. Acknowledgement is tied to
@@ -143,7 +142,6 @@ export class GroupAnnouncementComponent implements OnDestroy, DialogLifecycle {
   );
   readonly failed = signal(false);
   private readonly group = inject(GroupService);
-  private readonly conversations = inject(ConversationListService);
   private pending = false;
   private destroyed = false;
   private frame: number | null = null;
@@ -168,7 +166,7 @@ export class GroupAnnouncementComponent implements OnDestroy, DialogLifecycle {
   }
 
   async acknowledge(): Promise<void> {
-    if (this.pending) return;
+    if (this.pending || this.destroyed || this.dialogRef.signal.aborted) return;
     this.pending = true;
     this.failed.set(false);
     try {
@@ -176,12 +174,10 @@ export class GroupAnnouncementComponent implements OnDestroy, DialogLifecycle {
         this.group.markAnnouncementRead(this.threadId(), Number(this.feedId())),
       );
       if (result.code !== 0) throw new Error('announcement read rejected');
-      this.conversations.markAnnouncementReadLocally(
-        this.threadId(),
-        result.data?.announcementReadFeedId ?? Number(this.feedId()),
-      );
+      // The acknowledgement is not a local projection commit. The shared
+      // conversation feed owns the read marker, including other open surfaces.
     } catch {
-      this.failed.set(true);
+      if (!this.destroyed && !this.dialogRef.signal.aborted) this.failed.set(true);
     } finally {
       this.pending = false;
     }

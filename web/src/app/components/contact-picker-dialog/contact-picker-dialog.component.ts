@@ -1,6 +1,6 @@
-import { ChangeDetectionStrategy,Component,inject } from '@angular/core';
+import { ChangeDetectionStrategy,Component,computed,inject } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
 import { displayThreadName,type ConversationItem } from '../../services/model';
 
@@ -25,8 +25,8 @@ export class ContactPickerDialogComponent implements DialogLifecycle {
 
   requestBack(): void { this.dialogRef.close(); }
 
-  private readonly conversations = inject(ConversationListService);
-  readonly items = this.conversations.items;
+  private readonly conversations = inject(ConversationService);
+  readonly items = computed(() => this.conversations.items().filter((item) => item.visible));
   readonly displayName = displayThreadName;
   readonly avatarType = conversationAvatarType;
   readonly avatarAccount = conversationAvatarAccount;

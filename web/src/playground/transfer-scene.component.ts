@@ -12,7 +12,7 @@ import {
 BrowserSendFiles,
 SendAttachmentUnavailableError,
 } from '../app/services/browser-send-files.service';
-import { DIALOG_REF } from '../app/services/dialog-lifecycle';
+import { DialogRef } from '../app/services/dialog-lifecycle';
 import {
 MediaTransferService,
 type UploadTaskEvent,
@@ -148,7 +148,7 @@ const textTask: SendingTask = {
       },
     },
     {
-      provide: DIALOG_REF,
+      provide: DialogRef,
       useFactory: () => {
         const preview = inject(TransferPreviewInputs);
         return { close: () => preview.action.set('close') };

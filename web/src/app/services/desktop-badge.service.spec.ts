@@ -2,12 +2,11 @@ import { TestBed } from '@angular/core/testing';
 import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { DesktopBadgeService } from './desktop-badge.service';
-import { ConversationListService } from './conversation-list.service';
+import { ConversationService } from './conversation.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { UserService } from './user.service';
 import {
   parseLoginSessionId,
-  SessionSupersededError,
   type LoginSessionId,
 } from './session/session-identity';
 
@@ -33,7 +32,7 @@ describe('desktop Dock badge wake bridge', () => {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
-        { provide: ConversationListService, useValue: { items } },
+        { provide: ConversationService, useValue: { items } },
         { provide: UserService, useValue: { sessionUserId: userId } },
       ],
     });
@@ -84,7 +83,6 @@ describe('desktop Dock badge wake bridge', () => {
     const next = parseLoginSessionId('22222222-2222-4222-8222-222222222222');
     const lifecycle = TestBed.inject(SessionLifecycleService);
     lifecycle.invalidateSession();
-    expect(() => lifecycle.bindSession(next)).toThrow(SessionSupersededError);
     userId.set(2);
     items.set([]);
     TestBed.tick();

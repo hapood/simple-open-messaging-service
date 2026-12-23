@@ -1,10 +1,10 @@
 import { signal } from '@angular/core';
-import { NEVER, of } from 'rxjs';
+import { ChatboxActivationService } from '../app/services/chatbox-activation.service';
 import { ShowcaseRuntime } from './showcase-runtime';
-import { showcasePeers } from './showcase-fixtures';
-import { MESSAGE_THREAD_ADAPTER } from '../app/components/message-thread/message-thread-adapter';
 import { MessageRepository } from '../app/services/message-repository.service';
-import { ConversationListService } from '../app/services/conversation-list.service';
+import { MsgService } from '../app/services/message.service';
+import { showcasePeers } from './showcase-fixtures';
+import { ConversationService } from '../app/services/conversation.service';
 import { SessionStateService } from '../app/services/session-state.service';
 import { WebsocketService } from '../app/services/websocket.service';
 import { MediaTransferService } from '../app/services/media-transfer.service';
@@ -20,6 +20,9 @@ import { playgroundSceneProviders } from './playground-host';
 export const showcaseProviders = [
   ...playgroundSceneProviders,
   ShowcaseRuntime,
+  ChatboxActivationService,
+  { provide: MessageRepository, useExisting: ShowcaseRuntime },
+  { provide: MsgService, useExisting: ShowcaseRuntime },
   {
     provide: LayoutService,
     useValue: { mode: () => 'compact', reflowFrozen: () => false },
@@ -48,26 +51,12 @@ export const showcaseProviders = [
     useValue: { latestRequest: () => undefined },
   },
   {
-    provide: MessageRepository,
-    useFactory: (runtime: ShowcaseRuntime) => ({
-      historyHead$: runtime.historyHead$,
-    }),
-    deps: [ShowcaseRuntime],
-  },
-  {
-    provide: ConversationListService,
+    provide: ConversationService,
     useFactory: (runtime: ShowcaseRuntime) => ({
       items: () => [
         ...(runtime.conversation() ? [runtime.conversation()!] : []),
         ...showcasePeers,
       ],
-      activeThreadId: () => runtime.conversation()?.threadId,
-      latestSeq: () => runtime.conversation()?.messageEndSeq,
-      entryReadSeq: () => runtime.conversation()?.messageEndSeq ?? 0,
-      captureUnreadEntryBoundary: () => null,
-      resetUnreadEntryBoundary: () => {},
-      markReadStable: () => {},
-      markAnnouncementRead: () => {},
     }),
     deps: [ShowcaseRuntime],
   },
@@ -77,7 +66,8 @@ export const showcaseProviders = [
       rows: signal([]),
       enqueue: async () => {},
       setPhase: () => {},
-      confirmPublished: async () => {},
+      forThread: () => [],
+      confirm: async () => {},
       get: () => undefined,
     },
   },
@@ -95,20 +85,5 @@ export const showcaseProviders = [
         uploadCount: 0,
       }),
     },
-  },
-  {
-    provide: MESSAGE_THREAD_ADAPTER,
-    useFactory: (runtime: ShowcaseRuntime) => ({
-      createSource: runtime.createSource,
-      sendIntent: runtime.sendIntent.bind(runtime),
-      deletedLive$: NEVER,
-      getMessageDeletions: async () => [],
-      scrollerConfig: () => undefined,
-      configureScroller: () => {},
-      searchMessages: () => of({ code: 0, data: [] }),
-      forwardTargets: () => [],
-      syncWithdrawalsAfterMutation: () => false,
-    }),
-    deps: [ShowcaseRuntime],
   },
 ];

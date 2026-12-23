@@ -11,7 +11,6 @@ import { TranslocoModule } from '@jsverse/transloco';
 import { uuid } from '../../lib/uuid';
 import { CallAdapterService } from '../../services/call-adapter.service';
 import { CallEventService } from '../../services/call-event.service';
-import { ConversationListService } from '../../services/conversation-list.service';
 import { PopupType } from '../../services/dialog-contracts';
 import { DialogService } from '../../services/dialog.service';
 import { currentGroupAnnouncement } from '../../services/group-announcement';
@@ -26,7 +25,6 @@ import { AppIconType, IconComponent } from '../icon/icon.component';
 import { MessageSearchComponent } from '../message-search/message-search.component';
 import { TextFaceComponent } from '../text-face/text-face.component';
 import { OutboxIndicatorComponent } from './outbox-indicator.component';
-import { TextFaceComponent } from '../text-face/text-face.component';
 
 /**
  * Chat surface header: back (mobile), the centered thread title, and the top-right MORE button.
@@ -43,7 +41,6 @@ import { TextFaceComponent } from '../text-face/text-face.component';
     TranslocoModule,
     MessageSearchComponent,
     OutboxIndicatorComponent,
-    TextFaceComponent,
     TextFaceComponent,
   ],
   templateUrl: './message-header.component.html',
@@ -84,7 +81,6 @@ export class MessageHeaderComponent {
   readonly searchJump = output<number>();
   private readonly nav = inject(NavStateMachineService);
   private readonly layout = inject(LayoutService);
-  private readonly convList = inject(ConversationListService);
   private readonly callAdapter = inject(CallAdapterService);
   private readonly callEvents = inject(CallEventService);
   readonly callActive = computed(

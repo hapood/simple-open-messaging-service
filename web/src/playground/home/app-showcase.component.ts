@@ -11,7 +11,8 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { MessageThreadComponent } from '../../app/components/message-thread/friend-message.component';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ChatboxComponent } from '../../app/components/message-thread/chatbox.component';
 import { ThreadListItemComponent } from '../../app/components/thread-list/thread-list-item.component';
 import { HomeHeaderComponent } from '../../app/components/home-header/home-header.component';
 import {
@@ -30,11 +31,7 @@ export type ShowcaseScene = 'direct' | 'group';
 
 @Component({
   selector: 'app-showcase',
-  imports: [
-    MessageThreadComponent,
-    ThreadListItemComponent,
-    HomeHeaderComponent,
-  ],
+  imports: [ChatboxComponent, ThreadListItemComponent, HomeHeaderComponent],
   providers: showcaseProviders,
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './app-showcase.component.scss',
@@ -65,11 +62,7 @@ export type ShowcaseScene = 'direct' | 'group';
           [class.view--active]="view() === 'chat'"
           [attr.inert]="view() !== 'chat' ? '' : null"
         >
-          <app-message-thread [workspaceActive]="isActive"
-            [threadId]="runtime.conversation()?.threadId"
-            [userMsgTrd]="runtime.conversation()"
-            [nativeComposerActive]="view() === 'chat'"
-          />
+          <app-chatbox />
         </div>
       </div>
       <div class="home-indicator" aria-hidden="true"><span></span></div>
@@ -77,7 +70,6 @@ export type ShowcaseScene = 'direct' | 'group';
   `,
 })
 export class AppShowcaseComponent implements AfterViewInit, OnDestroy {
-  readonly isActive = () => true;
   readonly scene = input<ShowcaseScene>('direct');
   readonly chain = input(true);
   readonly sceneChange = output<ShowcaseScene>();
@@ -86,13 +78,16 @@ export class AppShowcaseComponent implements AfterViewInit, OnDestroy {
   readonly runtime = inject(ShowcaseRuntime);
   readonly view = signal<'list' | 'chat'>('list');
   readonly activeScene = signal<ShowcaseScene>('direct');
-  private readonly thread = viewChild(MessageThreadComponent);
+  private readonly thread = viewChild(ChatboxComponent);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private generation = 0;
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private boundConversation?: object;
 
   constructor() {
+    this.runtime.appended
+      .pipe(takeUntilDestroyed())
+      .subscribe((seq) => this.thread()?.jumpTo({ kind: 'local', seq }));
     afterRenderEffect(() => {
       const conversation = this.runtime.conversation();
       const thread = this.thread();
@@ -100,8 +95,13 @@ export class AppShowcaseComponent implements AfterViewInit, OnDestroy {
         return;
       const replay = this.boundConversation !== undefined;
       this.boundConversation = conversation;
-      if (replay) thread.reload();
-      else thread.bind();
+      if (replay) thread.unbind();
+      thread.bind({
+        kind: 'chat',
+        threadId: conversation.threadId,
+        readSeq: null,
+      });
+      thread.activate();
     });
   }
 

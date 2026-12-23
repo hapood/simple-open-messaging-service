@@ -5,7 +5,7 @@ import { of, Subject } from 'rxjs';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { ProfileRepository } from '../../services/profile-store.service';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { UserService } from '../../services/user.service';
 import { AvatarComponent } from '../user-avatar/avatar.component';
 import { FriendRequestCardComponent } from './friend-request-card.component';
@@ -22,7 +22,7 @@ describe('FriendRequestCardComponent sent snapshot', () => {
             config: { availableLangs: ['en'], defaultLang: 'en' },
             loader: InlineTranslocoLoader,
           }),
-          { provide: ConversationListService, useValue: { items: () => [] } },
+          { provide: ConversationService, useValue: { items: () => [] } },
           { provide: ProfileRepository, useValue: { resolve } },
           {
             provide: UserService,

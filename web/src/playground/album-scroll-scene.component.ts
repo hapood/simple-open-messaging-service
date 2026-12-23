@@ -1,32 +1,28 @@
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
-import { MessageThreadComponent } from '../app/components/message-thread/friend-message.component';
-import { ShowcaseRuntime } from './showcase-runtime';
-import { showcaseProviders } from './showcase-providers';
+import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { MediaSceneComponent } from './media-scene.component';
+import { MessageSceneComponent } from './message-scene.component';
+import { message } from './fixtures';
 
 @Component({
   selector: 'app-album-scroll-scene',
-  imports: [MessageThreadComponent],
-  providers: showcaseProviders,
+  imports: [MediaSceneComponent, MessageSceneComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <app-message-thread
-      [workspaceActive]="isActive"
-      [threadId]="runtime.conversation()?.threadId"
-      [userMsgTrd]="runtime.conversation()"
-    />
+    <app-media-scene />
+    @for (row of rows; track row.renderId) {
+      <app-message-scene [entry]="row" />
+    }
   `,
   styles: `
     :host {
       display: block;
       height: 640px;
-    }
-    app-message-thread {
-      display: block;
-      height: 100%;
+      overflow: auto;
     }
   `,
 })
 export class AlbumScrollSceneComponent {
-  readonly isActive = () => true;
-  readonly runtime = inject(ShowcaseRuntime);
+  readonly rows = Array.from({ length: 12 }, (_, i) =>
+    message(i + 1, i % 2 === 0),
+  );
 }

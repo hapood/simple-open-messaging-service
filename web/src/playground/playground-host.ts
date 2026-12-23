@@ -1,5 +1,5 @@
 import { NEVER, of } from 'rxjs';
-import { ConversationListService } from '../app/services/conversation-list.service';
+import { ConversationService } from '../app/services/conversation.service';
 import { LayoutService } from '../app/services/layout.service';
 import { ComposerDraftService } from '../app/services/composer-draft.service';
 import { PreferenceStore } from '../app/services/preference-store.service';
@@ -15,11 +15,9 @@ import { ProfileNamespaceRepository } from '../app/services/profile-namespace-st
  */
 export const playgroundSceneProviders = [
   {
-    provide: ConversationListService,
+    provide: ConversationService,
     useValue: {
       items: () => [],
-      activeThreadId: () => 0,
-      markAnnouncementRead: () => {},
     },
   },
   {
@@ -43,7 +41,7 @@ export const playgroundSceneProviders = [
   },
   {
     provide: ClientStorage,
-    useValue: { downloadRecords: async () => [] },
+    useValue: { downloadRecords: async () => [], tombstoneCommitted$: NEVER },
   },
   {
     provide: MemberProfileRepository,

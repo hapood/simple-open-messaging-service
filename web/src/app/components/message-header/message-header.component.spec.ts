@@ -11,7 +11,7 @@ import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { CallAdapterService } from '../../services/call-adapter.service';
 import { IDLE_CALL } from '../../services/call-adapter';
 import { CallEventService } from '../../services/call-event.service';
-import { ConversationListService } from '../../services/conversation-list.service';
+import { ConversationService } from '../../services/conversation.service';
 import { PopupType } from '../../services/dialog-contracts';
 import { DIALOG_REF } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
@@ -31,7 +31,7 @@ import { UserService } from '../../services/user.service';
 import { MessageHeaderComponent } from './message-header.component';
 
 /**
- * Covers the header's local computed state and action dispatch. ConversationListService is stubbed with controllable
+ * Covers the header's local computed state and action dispatch. ConversationService is stubbed with controllable
  * signals (mirrors thread-list.component.spec.ts); every other dep is an empty stub since no field
  * initializer the badge touches reads them. No detectChanges — only the component's computeds are read
  * (rendering the template would pull in transloco + child components + CDK overlay unnecessarily).
@@ -95,7 +95,7 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
         }),
         provideTranslocoTranspiler(CspSafeIcuTranspiler),
         {
-          provide: ConversationListService,
+          provide: ConversationService,
           useValue: { items, activeThreadId },
         },
         {

@@ -33,8 +33,9 @@ wizard, or simulated send pipeline.
 | Errors | Production 404/403 pages | Inert page previews |
 
 Fixtures supply inputs, never replacement component templates or animations.
-`FiniteMessageSource` implements only the scroll kernel's data contract over a
-finite local array. It does not emulate a server or own business state.
+`ShowcaseRuntime` provides fixed-input local storage and observable transport
+fixtures for presentation scenes without emulating a live backend or owning
+persistent account state.
 
 ## Remaining coverage
 
