@@ -1,5 +1,14 @@
 import { ClientStorageLifetime } from './client-storage-lifetime';
-import type { ClientStorage } from './client-storage';
+import type {
+  ClientStorage,
+  QuoteEvidence,
+  QuoteTarget,
+  SparseCommit,
+} from './client-storage';
+import type {
+  HistoryAnchor,
+  QuoteOutcome,
+} from '../../../../shared/quote-chain';
 import {
   ProfileSnapshot,
   ProfileResolutionAttempt,
@@ -324,7 +333,12 @@ export interface BrowserClientSchema extends DBSchema {
     value: CachedMessage;
     indexes: {
       byOrigin: [number, number, number];
+      byLocalOrigin: [number, number, number, number];
     };
+  };
+  quoteEvidence: {
+    key: QuoteKey;
+    value: QuoteOutcome | { kind: 'tomb' };
   };
   messageRanges: {
     key: [number, number];
@@ -334,7 +348,18 @@ export interface BrowserClientSchema extends DBSchema {
     };
   };
 }
-const IDB_FORMAT_VERSION = 3;
+const IDB_FORMAT_VERSION = 4;
+type QuoteKey = [threadId: number, namespaceId: number, seq: number];
+function quoteKey(threadId: number, anchor: HistoryAnchor): QuoteKey {
+  return anchor.kind === 'local'
+    ? [threadId, 0, anchor.seq]
+    : [threadId, anchor.namespaceId, anchor.originSeq];
+}
+
+function remoteAlias(row: Message): QuoteKey | undefined {
+  if (!row.publisherNamespaceId || row.originSeq == null) return undefined;
+  return [row.threadId, row.publisherNamespaceId, row.originSeq];
+}
 function idbAvailable(): boolean {
   return typeof indexedDB !== 'undefined';
 }
@@ -781,7 +806,7 @@ export class BrowserClientStorage
       throw e;
     }
   }
-  /** Cold-start path: validate an existing cache without creating, migrating, or replacing it. */
+  /** Cold-start path: never create or replace a cache; allow additive upgrades. */
   async openExistingForUser(
     userId: string,
   ): Promise<IDBPDatabase<BrowserClientSchema> | null> {
@@ -898,6 +923,7 @@ export class BrowserClientStorage
         throw unreadableCache(name, error);
       throw new LocalCacheUnavailableError(`unreadable local cache: ${name}`);
     }
+    if (db.version === 3) db = await this.upgradeQuoteEvidence(db);
     this.observeCacheDeletion(db);
     if (db.version !== IDB_FORMAT_VERSION) {
       db.close();
@@ -913,21 +939,42 @@ export class BrowserClientStorage
     db.close();
     throw invalidCache(name);
   }
-  /** Cache formats are replaced, never migrated across versions. */
+  /** Version 3 already has all message and account data. Never rebuild on upgrade failure. */
+  private async upgradeQuoteEvidence(db: IDBPDatabase<BrowserClientSchema>) {
+    db.close();
+    return openDB<BrowserClientSchema>(db.name, IDB_FORMAT_VERSION, {
+      upgrade(next, oldVersion, _version, tx) {
+        if (oldVersion !== 3) {
+          // The cache disappeared or was replaced between opens.
+          void tx.done.catch(() => undefined);
+          tx.abort();
+          return;
+        }
+        next.createObjectStore('quoteEvidence');
+        tx.objectStore('messages').createIndex('byLocalOrigin', [
+          'threadId',
+          'seq',
+          'publisherNamespaceId',
+          'originSeq',
+        ]);
+      },
+    });
+  }
   private async openValidatedOrRecreate(
     name: string,
   ): Promise<IDBPDatabase<BrowserClientSchema>> {
     const binding = this.binding;
     let existing: IDBPDatabase<BrowserClientSchema> | undefined;
-    let valid = false;
     try {
       existing = await openDB<BrowserClientSchema>(name);
-      valid =
-        existing.version === IDB_FORMAT_VERSION &&
-        (await this.isCurrentSchema(existing));
     } catch {
       // Unreadable caches follow the same one-shot rebuild as obsolete formats.
     }
+    if (existing?.version === 3)
+      existing = await this.upgradeQuoteEvidence(existing);
+    const valid =
+      existing?.version === IDB_FORMAT_VERSION &&
+      (await this.isCurrentSchema(existing));
     if (this.isStaleBinding(binding)) {
       existing?.close();
       throw new Error('webdb: cache invalidated during schema validation');
@@ -960,6 +1007,7 @@ export class BrowserClientStorage
       'threads',
       'threadResourceSync',
       'messages',
+      'quoteEvidence',
       'messageRanges',
       'groupMeta',
       'threadPreviews',
@@ -976,6 +1024,7 @@ export class BrowserClientStorage
         state.stateFeedTarget >= 0 &&
         db.transaction('accountState').store.keyPath === null &&
         db.transaction('messages').store.indexNames.contains('byOrigin') &&
+        db.transaction('messages').store.indexNames.contains('byLocalOrigin') &&
         db
           .transaction('messageRanges')
           .store.indexNames.contains('byThreadRight')
@@ -1023,6 +1072,13 @@ export class BrowserClientStorage
           'publisherNamespaceId',
           'originSeq',
         ]);
+        messages.createIndex('byLocalOrigin', [
+          'threadId',
+          'seq',
+          'publisherNamespaceId',
+          'originSeq',
+        ]);
+        db.createObjectStore('quoteEvidence');
         const ranges = db.createObjectStore('messageRanges', {
           keyPath: ['threadId', 'left'],
         });
@@ -1221,11 +1277,12 @@ export class BrowserClientStorage
     if (this.currentUserId == null)
       throw new Error('message db: no active user');
     const tx = (await this.databaseHandle()).transaction(
-      ['messages', 'messageRanges'],
+      ['messages', 'messageRanges', 'quoteEvidence'],
       'readwrite',
     );
     await this.evictMessageBodies(tx.objectStore('messages'));
     await tx.objectStore('messageRanges').clear();
+    await this.evictQuoteEvidence(tx.objectStore('quoteEvidence'));
     await tx.done;
   }
   // ---- core sync-state store: keyed synchronization cursors ------------------------------
@@ -2691,55 +2748,131 @@ export class BrowserClientStorage
       return changed;
     });
   }
-  async putCachedMessages(messages: MessageQueryRow[]): Promise<void> {
+  /** Reconcile against actual persisted slots, including rows skipped by coverage. */
+  private async reconcileQuoteAliases(
+    store: Pick<
+      IDBPObjectStore<
+        BrowserClientSchema,
+        ['quoteEvidence'],
+        'quoteEvidence',
+        'readwrite'
+      >,
+      'get' | 'put' | 'delete'
+    >,
+    messages: Message[],
+    slots: Map<string, CachedMessage | undefined>,
+  ): Promise<void> {
+    const writes: Promise<unknown>[] = [];
+    for (const message of messages) {
+      const row = slots.get(`${message.threadId}:${message.seq}`);
+      if (!row) continue;
+      if (isCachedMessageBody(row)) {
+        writes.push(store.delete([row.threadId, 0, row.seq]));
+        const origin = remoteAlias(row);
+        if (origin)
+          writes.push(
+            store.get(origin).then(async (evidence) => {
+              if (evidence && evidence.kind !== 'tomb')
+                await store.delete(origin);
+            }),
+          );
+      } else {
+        // The tomb itself resolves local lookups, but has no byOrigin entry.
+        const origin = remoteAlias(message);
+        if (origin) writes.push(store.put({ kind: 'tomb' }, origin));
+      }
+    }
+    await Promise.all(writes);
+  }
+  async putCachedMessages(
+    messages: MessageQueryRow[],
+    evidence?: QuoteEvidence,
+  ): Promise<SparseCommit> {
     return this.runMessageOperation(async () => {
-      if (messages.length === 0) return;
+      if (messages.length === 0 && !evidence) return { messages: [] };
+      validateMessageRows(messages);
       const userId = this.currentUserId;
       const binding = this.binding;
-      for (const threadId of new Set(
-        messages.map((message) => message.threadId),
-      )) {
-        await this.withMessageThreadCommit(threadId, async () => {
-          const rows = messages.filter(
-            (message) => message.threadId === threadId,
+      const byThread = new Map<number, MessageQueryRow[]>();
+      const coordinates = new Set<string>();
+      for (const row of messages) {
+        const key = `${row.threadId}:${row.seq}`;
+        if (coordinates.has(key))
+          throw new Error('duplicate cached message coordinate');
+        coordinates.add(key);
+        const rows = byThread.get(row.threadId) ?? [];
+        rows.push(row);
+        byThread.set(row.threadId, rows);
+      }
+      if (evidence && !byThread.has(evidence.threadId))
+        byThread.set(evidence.threadId, []);
+      // Acquire locks in stable order before opening the shared transaction.
+      const threads = [...byThread.keys()].sort((a, b) => a - b);
+      const commit = async (index: number): Promise<SparseCommit> => {
+        if (index < threads.length)
+          return this.withMessageThreadCommit(threads[index], () =>
+            commit(index + 1),
           );
-          validateMessageRows(rows);
-          const tx = (await this.db()).transaction(
-            ['messages', 'messageRanges'],
-            'readwrite',
-          );
-          try {
+        const tx = (await this.db()).transaction(
+          ['messages', 'messageRanges', 'quoteEvidence'],
+          'readwrite',
+        );
+        try {
+          const store = tx.objectStore('messages');
+          const quotes = tx.objectStore('quoteEvidence');
+          for (const [threadId, rows] of byThread) {
+            if (!rows.length) continue;
             const ranges = await tx
               .objectStore('messageRanges')
               .getAll(
                 IDBKeyRange.bound([threadId, -Infinity], [threadId, Infinity]),
               );
-            await this.writeMessageCandidates(
-              tx.objectStore('messages'),
-              rows,
-              ranges,
-            );
-            await tx.done;
-          } catch (error) {
-            try {
-              tx.abort();
-            } catch {
-              /* Already finished. */
-            }
-            await tx.done.catch(() => undefined);
-            throw error;
+            await this.writeMessageCandidates(store, rows, ranges);
           }
-        });
-      }
+          const slots = await readCachedMessageBatch(store, messages);
+          await this.reconcileQuoteAliases(quotes, messages, slots);
+          const result: SparseCommit = {
+            messages: [...slots.values()].filter(
+              (row): row is CachedMessageBody =>
+                !!row && isCachedMessageBody(row),
+            ),
+          };
+          if (evidence) {
+            const { threadId, outcome } = evidence;
+            const current = await this.resolveQuoteTarget(
+              store,
+              quotes,
+              threadId,
+              outcome.target,
+            );
+            if (
+              !current ||
+              (outcome.kind === 'missing' && current.kind !== 'missing')
+            ) {
+              await quotes.put(outcome, quoteKey(threadId, outcome.target));
+              result.target = outcome;
+            } else result.target = current;
+          }
+          await tx.done;
+          return result;
+        } catch (error) {
+          try {
+            tx.abort();
+          } catch {
+            /* Already finished. */
+          }
+          await tx.done.catch(() => undefined);
+          throw error;
+        }
+      };
+      const live = await commit(0);
       if (!this.isStaleBinding(binding) && userId === this.currentUserId) {
-        for (const threadId of new Set(
-          messages.map((message) => message.threadId),
-        )) {
+        for (const threadId of threads) {
           this.messageDbCommitted.next({ userId: Number(userId), threadId });
-          if (messages.some((row) => row.threadId === threadId))
-            this.wakeTombstoneCutoff(threadId);
+          this.wakeTombstoneCutoff(threadId);
         }
       }
+      return live;
     });
   }
   /** Count visible message slots in (afterSeq, throughSeq].
@@ -2890,7 +3023,7 @@ export class BrowserClientStorage
       IDBKeyRange.bound([threadId, -Infinity], [threadId, Infinity]),
     );
   }
-  async commitBrowserMessagePage(
+  async commitMessagePage(
     input: CommitMessagePageInput,
     lifetime?: AbortSignal,
   ): Promise<CommittedMessagePage> {
@@ -2898,13 +3031,13 @@ export class BrowserClientStorage
       () =>
         this.withMessageThreadCommit(
           input.threadId,
-          () => this.commitBrowserMessagePageInternal(input),
+          () => this.commitMessagePageInternal(input),
           lifetime,
         ),
       lifetime,
     );
   }
-  private async commitBrowserMessagePageInternal(
+  private async commitMessagePageInternal(
     input: CommitMessagePageInput,
   ): Promise<CommittedMessagePage> {
     const userId = this.currentUserId;
@@ -2924,7 +3057,7 @@ export class BrowserClientStorage
       input.messages.map((message) => message.seq),
     );
     const tx = (await this.db()).transaction(
-      ['messages', 'messageRanges', 'threads'],
+      ['messages', 'messageRanges', 'threads', 'quoteEvidence'],
       'readwrite',
     );
     let ranges: MessageRange[];
@@ -2963,6 +3096,11 @@ export class BrowserClientStorage
         tx.objectStore('messages'),
         input.messages,
       );
+      await this.reconcileQuoteAliases(
+        tx.objectStore('quoteEvidence'),
+        input.messages,
+        slots,
+      );
       committedMessages = [...slots.values()].filter(
         (row): row is CachedMessageBody => !!row && isCachedMessageBody(row),
       );
@@ -2993,52 +3131,58 @@ export class BrowserClientStorage
       this.getMessageInternal(threadId, seq),
     );
   }
-  /** Read a cached origin target without changing timeline coverage. */
-  async getMessageByOrigin(
+  async readQuoteTarget(
     threadId: number,
-    namespaceId: number,
-    originSeq: number,
-  ): Promise<Message | undefined> {
-    return this.runMessageOperation(async () => {
-      const db = await this.db();
-      const row =
-        namespaceId === 0
-          ? await db.get('messages', [threadId, originSeq])
-          : await db.getFromIndex('messages', 'byOrigin', [
-              threadId,
-              namespaceId,
-              originSeq,
-            ]);
-      if (!row || !isCachedMessageBody(row)) return undefined;
-      if (namespaceId !== 0 && row.publisherNamespaceId !== namespaceId)
-        return undefined;
-      return row;
-    });
-  }
-  /** Read only deletion coordinates and reasons for already-mounted rows. No identity or
-   * body is returned, and an absent cache row must never be inferred to be deleted. */
-  async getMessageDeletions(
-    threadId: number,
-    seqs: number[],
-  ): Promise<
-    Array<{
-      seq: number;
-      type: MessageDeletionType;
-    }>
-  > {
-    return this.runMessageOperation(async () => {
-      if (seqs.length === 0) return [];
-      const tx = (await this.db()).transaction('messages', 'readonly');
-      const rows = await Promise.all(
-        [...new Set(seqs)].map((seq) => tx.store.get([threadId, seq])),
+    anchor: HistoryAnchor,
+  ): Promise<QuoteTarget> {
+    return this.runMessageOperation<QuoteTarget>(async () => {
+      const tx = (await this.db()).transaction(['messages', 'quoteEvidence']);
+      const target = await this.resolveQuoteTarget(
+        tx.objectStore('messages'),
+        tx.objectStore('quoteEvidence'),
+        threadId,
+        anchor,
       );
       await tx.done;
-      return rows.flatMap((row) =>
-        row && row.isDeleted && row.contentType === 'TOMB'
-          ? [{ seq: row.seq, type: row.deletionType }]
-          : [],
-      );
+      return target;
     });
+  }
+  private async resolveQuoteTarget(
+    messages: {
+      get(key: [number, number]): Promise<CachedMessage | undefined>;
+      index(name: 'byOrigin'): {
+        get(key: QuoteKey): Promise<CachedMessage | undefined>;
+      };
+    },
+    quotes: Pick<
+      IDBPObjectStore<
+        BrowserClientSchema,
+        ['quoteEvidence'],
+        'quoteEvidence',
+        'readonly'
+      >,
+      'get'
+    >,
+    threadId: number,
+    anchor: HistoryAnchor,
+  ): Promise<QuoteTarget> {
+    const key = quoteKey(threadId, anchor);
+    const evidence = await quotes.get(key);
+    if (evidence?.kind === 'tomb' || evidence?.kind === 'missing')
+      return { kind: 'missing', target: anchor };
+    const row =
+      key[1] === 0
+        ? await messages.get([threadId, key[2]])
+        : await messages.index('byOrigin').get(key);
+    if (!row) return evidence;
+    if (!isCachedMessageBody(row)) return { kind: 'missing', target: anchor };
+    // Visibility denial applies to either selector for the same cached body.
+    const alias: QuoteKey | undefined =
+      key[1] === 0 ? remoteAlias(row) : [threadId, 0, row.seq];
+    const other = alias && (await quotes.get(alias));
+    if (other?.kind === 'missing' || other?.kind === 'tomb')
+      return { kind: 'missing', target: anchor };
+    return { kind: 'message', message: row };
   }
   async getTombstoneCutoff(threadId: number): Promise<number> {
     return this.runMessageOperation(async () => {
@@ -3094,7 +3238,7 @@ export class BrowserClientStorage
         throw new Error('deleted-message page contains invalid coordinates');
       await this.withMessageThreadCommit(threadId, async () => {
         const tx = (await this.db()).transaction(
-          ['threads', 'messages'],
+          ['threads', 'messages', 'quoteEvidence'],
           'readwrite',
         );
         try {
@@ -3106,6 +3250,25 @@ export class BrowserClientStorage
           // Observe each request before issuing the next one: a synchronous put
           // failure must not strand pending promises when the transaction aborts.
           for (const item of items) {
+            // Preserve the remote alias without loading private message content.
+            const cursor = await messageStore
+              .index('byLocalOrigin')
+              .openKeyCursor(
+                IDBKeyRange.bound(
+                  [threadId, item.messageSeq, 1],
+                  [threadId, item.messageSeq, Infinity],
+                ),
+              );
+            const quotes = tx.objectStore('quoteEvidence');
+            if (cursor) {
+              const [, , namespaceId, originSeq] = cursor.key;
+              await quotes.put({ kind: 'tomb' }, [
+                threadId,
+                namespaceId,
+                originSeq,
+              ]);
+            }
+            await quotes.delete([threadId, 0, item.messageSeq]);
             await messageStore.put({
               threadId,
               seq: item.messageSeq,
@@ -3180,11 +3343,15 @@ export class BrowserClientStorage
     threadId: number,
   ): Promise<void> {
     const tx = (await this.db()).transaction(
-      ['messages', 'messageRanges'],
+      ['messages', 'messageRanges', 'quoteEvidence'],
       'readwrite',
     );
     await this.evictMessageBodies(
       tx.objectStore('messages'),
+      IDBKeyRange.bound([threadId, -Infinity], [threadId, Infinity]),
+    );
+    await this.evictQuoteEvidence(
+      tx.objectStore('quoteEvidence'),
       IDBKeyRange.bound([threadId, -Infinity], [threadId, Infinity]),
     );
     await tx
@@ -3192,10 +3359,25 @@ export class BrowserClientStorage
       .delete(IDBKeyRange.bound([threadId, -Infinity], [threadId, Infinity]));
     await tx.done;
   }
+  private async evictQuoteEvidence(
+    store: IDBPObjectStore<
+      BrowserClientSchema,
+      ['messages', 'messageRanges', 'quoteEvidence'],
+      'quoteEvidence',
+      'readwrite'
+    >,
+    range?: IDBKeyRange,
+  ): Promise<void> {
+    let cursor = await store.openCursor(range);
+    while (cursor) {
+      if (cursor.value.kind !== 'tomb') await cursor.delete();
+      cursor = await cursor.continue();
+    }
+  }
   private async evictMessageBodies(
     store: IDBPObjectStore<
       BrowserClientSchema,
-      ['messages', 'messageRanges'],
+      ['messages', 'messageRanges', 'quoteEvidence'],
       'messages',
       'readwrite'
     >,

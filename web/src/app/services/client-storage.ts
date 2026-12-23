@@ -36,6 +36,26 @@ import type {
   CommitMessagePageInput,
   CommittedMessagePage,
 } from './client-storage.types';
+import type {
+  HistoryAnchor,
+  QuoteOutcome,
+} from '../../../../shared/quote-chain';
+
+export type QuoteTarget =
+  | { kind: 'message'; message: Message }
+  | QuoteOutcome
+  | undefined;
+export interface SparseCommit {
+  /** Effective live slots in input order, excluding suppressed candidates. */
+  messages: Message[];
+  /** Effective terminal coordinate in the same transaction, only for evidence writes. */
+  target?: NonNullable<QuoteTarget>;
+}
+export interface QuoteEvidence {
+  threadId: number;
+  outcome: QuoteOutcome;
+}
+
 export interface StorageLifecycle {
   bindSessionCache(value: SessionCacheDescriptor): void;
   initializeSessionCache(): Promise<void>;
@@ -180,7 +200,15 @@ export interface MessageStorage {
     seq: number,
     status: import('./model').MediaStatus,
   ): Promise<boolean>;
-  putCachedMessages(messages: MessageQueryRow[]): Promise<void>;
+  /** Return persisted live input slots in request order without extending coverage. */
+  readQuoteTarget(
+    threadId: number,
+    anchor: HistoryAnchor,
+  ): Promise<QuoteTarget>;
+  putCachedMessages(
+    messages: MessageQueryRow[],
+    evidence?: QuoteEvidence,
+  ): Promise<SparseCommit>;
   countUnreadMessageSlots(
     threadId: number,
     afterSeq: number,
@@ -190,20 +218,11 @@ export interface MessageStorage {
   getMessageRanges(threadId: number): Promise<MessageRange[]>;
   getMessageHead(threadId: number): Promise<number | undefined>;
   putMessageHead(threadId: number, knownNewestSeq: number): Promise<void>;
-  commitBrowserMessagePage(
+  commitMessagePage(
     input: CommitMessagePageInput,
     lifetime?: AbortSignal,
   ): Promise<CommittedMessagePage>;
   getMessage(threadId: number, seq: number): Promise<Message | undefined>;
-  getMessageByOrigin(
-    threadId: number,
-    namespaceId: number,
-    originSeq: number,
-  ): Promise<Message | undefined>;
-  getMessageDeletions(
-    threadId: number,
-    seqs: number[],
-  ): Promise<Array<{ seq: number; type: MessageDeletionType }>>;
   getDeletedHwm(threadId: number): Promise<number>;
   applyDeletedMessages(
     threadId: number,

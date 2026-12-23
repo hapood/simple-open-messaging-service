@@ -37,7 +37,7 @@ pub(crate) mod watch_ipc;
 pub(crate) use client_state::chrono_millis;
 #[cfg(test)]
 use messages::{
-    history_gap_is_owned, reduce_message_ranges, validate_message_ranges, HistoryDirection,
+    reduce_message_ranges, validate_message_ranges,
     MessageInterval, MessageRange, MessageRangeState, ServerMessageRange,
 };
 
@@ -526,7 +526,23 @@ fn validate_cache_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+// Additive to existing login caches: do not discard pending sends or history on upgrade.
+fn initialize_quote_evidence(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS quote_evidence (
+           user_id INTEGER NOT NULL,
+           thread_id INTEGER NOT NULL,
+           namespace_id INTEGER NOT NULL,
+           seq INTEGER NOT NULL,
+           outcome_json TEXT NOT NULL,
+           PRIMARY KEY(user_id, thread_id, namespace_id, seq)
+         ) WITHOUT ROWID;",
+    )
+    .map_err(|e| format!("initialize quote evidence: {e}"))
+}
+
 fn create_cache_schema(conn: &Connection) -> Result<(), String> {
+    initialize_quote_evidence(conn)?;
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS profile_namespaces (
@@ -900,6 +916,7 @@ pub(crate) async fn native_db_validate_cache() -> Result<(), String> {
         owner
             .with_initialization_database(|conn| {
                 validate_cache_schema(conn)?;
+                initialize_quote_evidence(conn)?;
                 crate::send_outbox::SendOutboxStorage::initialize(conn)?;
                 crate::download_history::DownloadHistoryStorage::initialize(conn)?;
                 Ok(())
@@ -934,6 +951,7 @@ pub(crate) async fn native_db_recreate_messages() -> Result<(), String> {
                SELECT * FROM messages WHERE json_extract(payload_json, '$.contentType') = 'TOMB';
              DROP TABLE messages;
              DROP TABLE IF EXISTS message_ranges;
+             DROP TABLE IF EXISTS quote_evidence;
              CREATE TABLE messages (
                user_id INTEGER NOT NULL,
                thread_id INTEGER NOT NULL,
@@ -963,6 +981,7 @@ pub(crate) async fn native_db_recreate_messages() -> Result<(), String> {
                ON message_ranges(user_id, thread_id, right_inclusive);",
                 )
                 .map_err(|e| format!("recreate message cache: {e}"))?;
+                initialize_quote_evidence(&tx)?;
                 tx.commit()
                     .map_err(|e| format!("commit message cache recreation: {e}"))
             })
@@ -1023,6 +1042,7 @@ pub(crate) async fn native_db_clear_user(user_id: i64) -> Result<(), String> {
                     "account_state",
                     "messages",
                     "message_ranges",
+                    "quote_evidence",
                 ] {
                     tx.execute(
                         &format!("DELETE FROM {table} WHERE user_id = ?1"),
@@ -1137,6 +1157,7 @@ pub(crate) async fn native_db_clear_all() -> Result<(), String> {
                  DELETE FROM account_state;
                  DELETE FROM messages;
                  DELETE FROM message_ranges;
+                 DELETE FROM quote_evidence;
                  VACUUM;",
                 )
                 .map_err(|e| format!("clear native db: {e}"))?;

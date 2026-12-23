@@ -154,6 +154,7 @@ export interface StoredLogin {
 }
 
 export interface PlatformBridge {
+  readonly clipboard: { writeText(text: string): Promise<void> };
   readonly recording: NativeRecording;
   readonly httpStream: HttpStreamTransport;
   readonly nativeSession: NativeSession;

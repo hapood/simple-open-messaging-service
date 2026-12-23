@@ -1,22 +1,10 @@
 //! Per-consumer native history tasks. Cancelling one task drops its history
 //! future (and owned HTTP), never the login or another consumer's work.
-use super::messages::{
-    evaluate_native_entry_seam, project_native_local_interval, EntrySeamEvaluation,
-    HistoryDirection, HistoryIntervalEvent, NativeHistoryDemand, NativeHistoryIntent,
-    NativeHistoryResult, ProjectedLocalItem,
-};
+use super::messages::{HistoryIntervalEvent, NativeHistoryIntent};
 use crate::ServerSessionState;
-use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use tokio_util::sync::CancellationToken;
-
-#[derive(Serialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
-pub(crate) enum HistoryEvent {
-    Ready { result: NativeHistoryResult },
-    Failed { reason: String },
-}
 
 #[derive(Default)]
 struct HistoryTasks(Mutex<HashMap<String, CancellationToken>>);
@@ -59,7 +47,18 @@ fn tasks() -> &'static HistoryTasks {
     TASKS.get_or_init(HistoryTasks::default)
 }
 
-struct Registration(String);
+pub(super) struct Registration(String);
+
+pub(super) fn register_commit(
+    token: CancellationToken,
+    registered: tauri::ipc::Channel<String>,
+) -> Result<Registration, String> {
+    let registration = Registration(tasks().register_token(token));
+    registered
+        .send(registration.0.clone())
+        .map_err(|e| e.to_string())?;
+    Ok(registration)
+}
 impl Drop for Registration {
     fn drop(&mut self) {
         tasks().finish(&self.0);
@@ -78,59 +77,22 @@ pub(super) async fn run_until_cancelled<T>(
 }
 
 #[tauri::command]
-pub(crate) fn native_message_history_start(
-    app: tauri::AppHandle,
-    proxy: tauri::State<'_, ServerSessionState>,
-    user_id: i64,
-    thread_id: i64,
-    demand: NativeHistoryDemand,
-    known_newest_seq: Option<i64>,
-    events: tauri::ipc::Channel<HistoryEvent>,
-) -> Result<String, String> {
-    let mut intent = NativeHistoryIntent::capture(Some(&app), &proxy, user_id, thread_id)?;
-    // Register before spawning: an immediate result cannot leave a stale entry,
-    // and cancellation received before the task is first polled is retained.
-    let token = intent.isolate_consumer();
-    let id = tasks().register_token(token.clone());
-    let registration = Registration(id.clone());
-    tauri::async_runtime::spawn(async move {
-        let _registration = registration;
-        if let Some(result) =
-            run_until_cancelled(&token, intent.get_with_head(demand, known_newest_seq)).await
-        {
-            let event = match result {
-                Ok(result) => HistoryEvent::Ready { result },
-                Err(reason) => HistoryEvent::Failed { reason },
-            };
-            let _ = events.send(event);
-        }
-    });
-    Ok(id)
-}
-
-#[tauri::command]
-pub(crate) fn native_message_history_interval_start(
-    app: tauri::AppHandle,
+pub(crate) fn native_message_history_interval_observe(
     proxy: tauri::State<'_, ServerSessionState>,
     user_id: i64,
     thread_id: i64,
     left: i64,
     right: i64,
-    direction: HistoryDirection,
     events: tauri::ipc::Channel<HistoryIntervalEvent>,
 ) -> Result<String, String> {
-    let mut intent = NativeHistoryIntent::capture(Some(&app), &proxy, user_id, thread_id)?;
+    let mut intent = NativeHistoryIntent::capture(&proxy, user_id, thread_id)?;
     let token = intent.isolate_consumer();
     let id = tasks().register_token(token.clone());
     let registration = Registration(id.clone());
     tauri::async_runtime::spawn(async move {
         let _registration = registration;
         if let Some(Err(reason)) =
-            run_until_cancelled(
-                &token,
-                intent.watch_interval(left, right, direction, events.clone()),
-            )
-            .await
+            run_until_cancelled(&token, intent.observe_interval(left, right, events.clone())).await
         {
             let _ = events.send(HistoryIntervalEvent::Failed { reason });
         }
@@ -140,49 +102,31 @@ pub(crate) fn native_message_history_interval_start(
 }
 
 #[tauri::command]
-pub(crate) fn native_message_history_interval_observe(
-    app: tauri::AppHandle,
+pub(crate) fn native_message_quote_origin_observe(
     proxy: tauri::State<'_, ServerSessionState>,
     user_id: i64,
     thread_id: i64,
-    left: i64,
-    right: i64,
+    namespace_id: i64,
+    origin_seq: i64,
     events: tauri::ipc::Channel<HistoryIntervalEvent>,
 ) -> Result<String, String> {
-    let mut intent = NativeHistoryIntent::capture(Some(&app), &proxy, user_id, thread_id)?;
+    let mut intent = NativeHistoryIntent::capture(&proxy, user_id, thread_id)?;
     let token = intent.isolate_consumer();
     let id = tasks().register_token(token.clone());
     let registration = Registration(id.clone());
     tauri::async_runtime::spawn(async move {
         let _registration = registration;
         if let Some(Err(reason)) = run_until_cancelled(
-            &token, intent.observe_interval(left, right, events.clone()),
-        ).await {
+            &token,
+            intent.observe_origin(namespace_id, origin_seq, events.clone()),
+        )
+        .await
+        {
             let _ = events.send(HistoryIntervalEvent::Failed { reason });
         }
         token.cancel();
     });
     Ok(id)
-}
-
-#[tauri::command]
-pub(crate) async fn native_project_local_interval(
-    user_id: i64,
-    thread_id: i64,
-    left: i64,
-    right: i64,
-) -> Result<Vec<ProjectedLocalItem>, String> {
-    project_native_local_interval(user_id, thread_id, left, right).await
-}
-
-#[tauri::command]
-pub(crate) async fn native_evaluate_entry_seam(
-    user_id: i64,
-    thread_id: i64,
-    read_seq: i64,
-    known_end_seq: Option<i64>,
-) -> Result<EntrySeamEvaluation, String> {
-    evaluate_native_entry_seam(user_id, thread_id, read_seq, known_end_seq).await
 }
 
 #[tauri::command]

@@ -627,13 +627,16 @@ describe('shared background storage', () => {
         hasMore: false,
       },
     });
-    const committed = vi.fn();
+    const foregroundComplete = vi.fn();
+    const backgroundComplete = vi.fn();
     try {
       await Promise.all([
-        syncThreadFeed(storage, 1, request, committed),
-        syncThreadFeed(background, 1, request, committed),
+        syncThreadFeed(storage, 1, request, foregroundComplete),
+        syncThreadFeed(background, 1, request, backgroundComplete),
       ]);
-      expect(committed).toHaveBeenCalledExactlyOnceWith(1);
+      // One page fetch, but each host completes its own synchronization round.
+      expect(foregroundComplete).toHaveBeenCalledExactlyOnceWith(1);
+      expect(backgroundComplete).toHaveBeenCalledExactlyOnceWith(1);
       expect(request).toHaveBeenCalledOnce();
       expect(lock.mock.calls.map((call) => call[0])).toEqual([
         'soms-thread-feed-' + userId,

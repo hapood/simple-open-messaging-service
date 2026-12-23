@@ -446,12 +446,23 @@ describe('ClientStorage', () => {
         1,
       );
       const db = await webdb.db();
-      await db.put('messages', {
+      const live: Message = {
         threadId: 42,
         seq: 5,
+        namespaceId: 0,
+        publisherNamespaceId: 0,
+        profileNamespaceId: 0,
+        originSeq: 5,
+        creator: { account: 'alice', namespaceId: 0 },
+        profileRev: 1,
+        createdAt: 100,
+        updatedAt: 100,
+        contentType: 'PURE_TEXT',
         isDeleted: false,
         content: 'body',
-      } as Message);
+        localState: 'READY',
+      };
+      await webdb.putCachedMessages([live]);
       await webdb.applyDeletedMessages(
         42,
         [
@@ -466,12 +477,13 @@ describe('ClientStorage', () => {
         ],
         2,
       );
-      expect(await webdb.getMessageDeletions(42, [4, 4, 5, 6, 7])).toEqual([
-        { seq: 4, type: 'USER_RETRACTION' },
-        { seq: 6, type: 'MODERATION_REMOVAL' },
+      expect(await db.getAll('messages')).toEqual([
+        createMessageDeletionMarker(42, 4, 'USER_RETRACTION'),
+        live,
+        createMessageDeletionMarker(42, 6, 'MODERATION_REMOVAL'),
       ]);
-      expect(await webdb.getMessageDeletions(99, [4, 6])).toEqual([]);
-      expect(await webdb.getMessageDeletions(42, [])).toEqual([]);
+      expect(await db.get('messages', [99, 4])).toBeUndefined();
+      expect(await db.get('messages', [42, 7])).toBeUndefined();
     });
 
     it.each(['USER_RETRACTION', 'MODERATION_REMOVAL'] as const)(
@@ -515,7 +527,19 @@ describe('ClientStorage', () => {
           })),
           2,
         );
-        await webdb.putCachedMessages([message, later]);
+        const stored = { ...message, seq: 6 };
+        const other = { ...message, threadId: 99 };
+        expect(await webdb.putCachedMessages([stored])).toEqual({ messages: [stored] });
+        expect(
+          await webdb.putCachedMessages([
+            message,
+            other,
+            later,
+            { ...stored, content: 'replacement' },
+          ]),
+        ).toEqual({ messages: [other, stored] });
+        expect(await webdb.getMessageRanges(42)).toEqual([]);
+        expect(await webdb.getMessageRanges(99)).toEqual([]);
         const db = await webdb.db();
         expect(await db.get('messages', [42, 4])).toEqual(
           createMessageDeletionMarker(42, 4, type),
@@ -525,10 +549,6 @@ describe('ClientStorage', () => {
         );
         expect(await webdb.getMessage(42, 4)).toBeUndefined();
         expect(await webdb.getMessage(42, 5)).toBeUndefined();
-        expect(await webdb.getMessageDeletions(42, [4, 5])).toEqual([
-          { seq: 4, type },
-          { seq: 5, type },
-        ]);
       },
     );
 
@@ -550,16 +570,36 @@ describe('ClientStorage', () => {
         isDeleted: false,
         localState: 'READY',
       };
-      const reads: Promise<Message | undefined>[] = [];
+      const reads: Promise<unknown>[] = [];
       const sub = webdb.messageDbCommitted$.subscribe((event) => {
         expect(event).toEqual({ userId: 1, threadId: 42 });
-        reads.push(webdb.getMessageByOrigin(42, 3, 4));
+        reads.push(
+          webdb.readQuoteTarget(42, {
+            kind: 'origin',
+            namespaceId: 3,
+            originSeq: 4,
+          }),
+        );
       });
       await webdb.putCachedMessages([message]);
-      expect(await Promise.all(reads)).toEqual([message]);
-      expect(await webdb.getMessageByOrigin(99, 3, 4)).toBeUndefined();
-      expect(await webdb.getMessageByOrigin(42, 9, 4)).toBeUndefined();
-      expect(await webdb.getMessageByOrigin(42, 0, 104)).toEqual(message);
+      expect(await Promise.all(reads)).toEqual([{ kind: 'message', message }]);
+      expect(
+        await webdb.readQuoteTarget(99, {
+          kind: 'origin',
+          namespaceId: 3,
+          originSeq: 4,
+        }),
+      ).toBeUndefined();
+      expect(
+        await webdb.readQuoteTarget(42, {
+          kind: 'origin',
+          namespaceId: 9,
+          originSeq: 4,
+        }),
+      ).toBeUndefined();
+      expect(
+        await webdb.readQuoteTarget(42, { kind: 'local', seq: 104 }),
+      ).toEqual({ kind: 'message', message });
       sub.unsubscribe();
       await webdb.mergeThreadStates([
         threadFeedSnapshot(42, {
@@ -582,10 +622,19 @@ describe('ClientStorage', () => {
         ],
         1,
       );
-      expect(await webdb.getMessageByOrigin(42, 3, 4)).toBeUndefined();
-      expect(await webdb.getMessageDeletions(42, [104])).toEqual([
-        { seq: 104, type: 'USER_RETRACTION' },
-      ]);
+      expect(
+        await webdb.readQuoteTarget(42, {
+          kind: 'origin',
+          namespaceId: 3,
+          originSeq: 4,
+        }),
+      ).toEqual({
+        kind: 'missing',
+        target: { kind: 'origin', namespaceId: 3, originSeq: 4 },
+      });
+      expect(await (await webdb.db()).get('messages', [42, 104])).toEqual(
+        createMessageDeletionMarker(42, 104, 'USER_RETRACTION'),
+      );
     });
 
     it('stores coordinate-only tombs and rejects stale history bodies for prior deletions', async () => {
@@ -643,7 +692,7 @@ describe('ClientStorage', () => {
         2,
       );
       const live = { ...message, seq: 6 };
-      const committed = await webdb.commitBrowserMessagePage({
+      const committed = await webdb.commitMessagePage({
         threadId: 42,
         scan: { left: 3, right: 6 },
         messages: [message, { ...message, seq: 5 }, live],
@@ -659,10 +708,6 @@ describe('ClientStorage', () => {
         createMessageDeletionMarker(42, 4, 'USER_RETRACTION'),
       );
       expect(await db.get('messages', [42, 5])).toEqual(tomb);
-      expect(await webdb.getMessageDeletions(42, [4, 5, 6])).toEqual([
-        { seq: 4, type: 'USER_RETRACTION' },
-        { seq: 5, type: 'MODERATION_REMOVAL' },
-      ]);
     });
 
     it('counts visible unread slots but not deletions, own messages, or gaps', async () => {
@@ -882,11 +927,12 @@ describe('ClientStorage', () => {
         'profileNamespaces',
         'profileTombs',
         'profiles',
+        'quoteEvidence',
         'threadPreviews',
         'threadResourceSync',
         'threads',
       ]);
-      expect((await webdb.db()).version).toBe(3);
+      expect((await webdb.db()).version).toBe(4);
       expect(await webdb.readAccountState()).not.toHaveProperty(
         'schemaVersion',
       );
@@ -908,7 +954,7 @@ describe('ClientStorage', () => {
 
       await webdb.openForUser('1');
 
-      expect((await webdb.db()).version).toBe(3);
+      expect((await webdb.db()).version).toBe(4);
       expect((await webdb.readAccountState()).intentRequestEndId).toBeNull();
     });
 
@@ -981,7 +1027,7 @@ describe('ClientStorage', () => {
         isDeleted: false,
       });
       await webdb.close();
-      const newer = await openDB(session.indexedDbName, 4);
+      const newer = await openDB(session.indexedDbName, 5);
       newer.close();
 
       await expect(webdb.openExistingForUser('1')).rejects.toThrowError(
@@ -1067,12 +1113,12 @@ describe('ClientStorage', () => {
         isDeleted: false,
       });
       await webdb.close();
-      const newer = await openDB(session.indexedDbName, 4);
+      const newer = await openDB(session.indexedDbName, 5);
       newer.close();
 
       await webdb.openForUser('1');
 
-      expect((await webdb.db()).version).toBe(3);
+      expect((await webdb.db()).version).toBe(4);
       expect(await webdb.readAccountState()).not.toHaveProperty(
         'schemaVersion',
       );
@@ -1099,7 +1145,7 @@ describe('ClientStorage', () => {
           profileRev: 1,
         }),
       ]);
-      const page = await webdb.commitBrowserMessagePage({
+      const page = await webdb.commitMessagePage({
         threadId: 7,
         scan: { left: 9, right: 50 },
         messages: [
@@ -1124,7 +1170,7 @@ describe('ClientStorage', () => {
       await webdb.openForUser('1');
 
       await expect(
-        webdb.commitBrowserMessagePage({
+        webdb.commitMessagePage({
           threadId: 7,
           scan: { left: 9, right: 30 },
           messages: [{ threadId: 7, seq: 20 } as Message],
@@ -1171,11 +1217,11 @@ describe('ClientStorage', () => {
         gaps: [],
         knownNewestSeq: 1,
       };
-      const pending = webdb.commitBrowserMessagePage(input, lifetime.signal);
+      const pending = webdb.commitMessagePage(input, lifetime.signal);
       await entered;
       lifetime.abort();
       const rejected = expect(
-        webdb.commitBrowserMessagePage(input, lifetime.signal),
+        webdb.commitMessagePage(input, lifetime.signal),
       ).rejects.toThrow('message cache lifetime expired');
       release();
       await pending;
@@ -1203,7 +1249,7 @@ describe('ClientStorage', () => {
         return liveDb;
       });
 
-      const first = webdb.commitBrowserMessagePage({
+      const first = webdb.commitMessagePage({
         threadId: 7,
         scan: { left: 0, right: 1 },
         messages: [
@@ -1212,7 +1258,7 @@ describe('ClientStorage', () => {
         gaps: [],
       });
       await Promise.resolve();
-      const second = webdb.commitBrowserMessagePage({
+      const second = webdb.commitMessagePage({
         threadId: 7,
         scan: { left: 1, right: 2 },
         messages: [
@@ -1244,7 +1290,7 @@ describe('ClientStorage', () => {
             profileRev: 1,
           }),
         ]);
-        await webdb.commitBrowserMessagePage({
+        await webdb.commitMessagePage({
           threadId,
           scan: { left: 0, right: 1 },
           messages: [
@@ -1953,7 +1999,7 @@ describe('ClientStorage', () => {
         bio: '',
         avatarBase64: 'eA==',
       });
-      await webdb.commitBrowserMessagePage({
+      await webdb.commitMessagePage({
         threadId: 7,
         scan: { left: 0, right: 1 },
         messages: [{ threadId: 7, seq: 1 } as never],
@@ -1975,7 +2021,7 @@ describe('ClientStorage', () => {
     it('evicts message bodies atomically without retiring the shared session lifetime', async () => {
       await webdb.openForUser('1');
       const lifetime = TestBed.inject(SessionLifecycleService).capture().signal;
-      await webdb.commitBrowserMessagePage({
+      await webdb.commitMessagePage({
         threadId: 7,
         scan: { left: 0, right: 1 },
         messages: [],
@@ -1985,7 +2031,7 @@ describe('ClientStorage', () => {
       expect(lifetime.aborted).toBe(false);
       expect(webdb.ready()).toBe(true);
       expect(await webdb.getMessageRanges(7)).toEqual([]);
-      await webdb.commitBrowserMessagePage(
+      await webdb.commitMessagePage(
         {
           threadId: 7,
           scan: { left: 0, right: 2 },
@@ -2008,7 +2054,7 @@ describe('ClientStorage', () => {
       await webdb.recreateMessageCache();
 
       await expect(
-        webdb.commitBrowserMessagePage(
+        webdb.commitMessagePage(
           {
             threadId: 7,
             scan: { left: 0, right: 1 },

@@ -1,12 +1,24 @@
 import { DestroyRef, inject } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ClientStorageLifetime } from './client-storage-lifetime';
-import type { ClientStorage } from './client-storage';
+import type {
+  HistoryAnchor,
+  QuoteOutcome,
+} from '../../../../shared/quote-chain';
+import type {
+  ClientStorage,
+  QuoteEvidence,
+  QuoteTarget,
+  SparseCommit,
+} from './client-storage';
 import type { SessionLifecycleService } from './session-lifecycle.service';
 import { NativeCommitEventsService } from './native-commit-events.service';
 import type { StoredDownloadRecord } from './download-history-storage';
 import type { StoredSendTask } from './send-outbox-storage';
-import { tauriInvoke } from './platform/internal/native-ipc';
+import {
+  requireNativeChannel,
+  tauriInvoke,
+} from './platform/internal/native-ipc';
 import { invokeAccountState } from './account-state-ipc';
 import { nativeProfileRequest } from './native-profile-request';
 import type {
@@ -19,7 +31,6 @@ import type {
   ProfileKey,
 } from '../../../../shared/profile-demand';
 import type { LocalThreadAttention } from '../../../../shared/thread-attention';
-import type { MessageDeletionType } from '../../../../shared/message-tomb';
 import type {
   ConversationFeedRequest,
   ConversationFeedPage,
@@ -38,6 +49,7 @@ import {
 } from './session/session-identity';
 import {
   AccountCacheEndedError,
+  type ClientCacheBinding,
   type ProfileSnapshot,
   type ProfileResolutionAttempt,
   type ProfileNamespaceBinding,
@@ -184,9 +196,15 @@ export class NativeClientStorage
   /** Explicit native initialization; browser initialization belongs to schema creation. */
   async initializeAccountState(): Promise<void> {
     return this.runAccountOperation(async () => {
-      await invokeAccountState('native_db_initialize_account_state', {
-        userId: Number(this.currentUserId),
-      });
+      const binding = this.binding;
+      const sessionId = await invokeAccountState(
+        'native_db_initialize_account_state',
+        {
+          userId: Number(this.currentUserId),
+        },
+      );
+      if (this.isStaleBinding(binding)) throw new AccountCacheEndedError();
+      this.historySession = { binding, sessionId };
     });
   }
 
@@ -454,8 +472,7 @@ export class NativeClientStorage
     take: number,
     anchor?: number,
   ): Promise<Message[]> {
-    return tauriInvoke<Message[]>('native_db_query_messages', {
-      userId: Number(this.currentUserId),
+    return this.historyInvoke<Message[]>('native_db_query_messages', {
       threadId,
       anchor: anchor ?? null,
       orderBy,
@@ -514,16 +531,31 @@ export class NativeClientStorage
     });
   }
 
-  async putCachedMessages(messages: MessageQueryRow[]): Promise<void> {
+  async readQuoteTarget(
+    threadId: number,
+    anchor: HistoryAnchor,
+  ): Promise<QuoteTarget> {
     return this.runMessageOperation(async () => {
-      if (messages.length === 0) return;
-      const userId = this.currentUserId;
-      const binding = this.binding;
-      await tauriInvoke('native_db_put_cached_messages', {
-        userId: Number(this.currentUserId),
-        messages,
+      const target = await this.historyInvoke<
+        { kind: 'message'; message: Message } | QuoteOutcome | null
+      >('native_db_read_quote_target', {
+        threadId,
+        anchor,
       });
-      return;
+      return target ?? undefined;
+    });
+  }
+
+  async putCachedMessages(
+    messages: MessageQueryRow[],
+    evidence?: QuoteEvidence,
+  ): Promise<SparseCommit> {
+    return this.runMessageOperation(async () => {
+      if (messages.length === 0 && !evidence) return { messages: [] };
+      return this.historyInvoke<SparseCommit>('native_db_put_cached_messages', {
+        messages,
+        ...(evidence && { evidence }),
+      });
     });
   }
 
@@ -565,23 +597,17 @@ export class NativeClientStorage
   }
 
   async getMessageRanges(threadId: number): Promise<MessageRange[]> {
-    return this.runMessageOperation(() =>
-      this.getMessageRangesInternal(threadId),
-    );
-  }
-
-  private async getMessageRangesInternal(
-    threadId: number,
-  ): Promise<MessageRange[]> {
-    throw new Error('native message ranges belong to the native source walker');
+    return this.historyInvoke<MessageRange[]>('native_db_get_message_ranges', {
+      threadId,
+    });
   }
 
   async getMessageHead(threadId: number): Promise<number | undefined> {
-    return this.runMessageOperation(async () => {
-      throw new Error(
-        'native message head belongs to the native source walker',
-      );
-    });
+    return (
+      (await this.historyInvoke<number | null>('native_db_get_message_head', {
+        threadId,
+      })) ?? undefined
+    );
   }
 
   async putMessageHead(
@@ -591,8 +617,7 @@ export class NativeClientStorage
     if (!Number.isSafeInteger(knownNewestSeq) || knownNewestSeq < 0)
       throw new Error('known newest message sequence is invalid');
     return this.runMessageOperation(async () => {
-      await tauriInvoke('native_db_put_message_head', {
-        userId: Number(this.currentUserId),
+      await this.historyInvoke('native_db_put_message_head', {
         threadId,
         knownNewestSeq,
       });
@@ -614,56 +639,11 @@ export class NativeClientStorage
     seq: number,
   ): Promise<Message | undefined> {
     return (
-      (await tauriInvoke<Message | null>('native_db_get_message', {
-        userId: Number(this.currentUserId),
+      (await this.historyInvoke<Message | null>('native_db_get_message', {
         threadId,
         seq,
       })) ?? undefined
     );
-  }
-
-  /** Read a cached origin target without changing timeline coverage. */
-  async getMessageByOrigin(
-    threadId: number,
-    namespaceId: number,
-    originSeq: number,
-  ): Promise<Message | undefined> {
-    return this.runMessageOperation(async () => {
-      return (
-        (await tauriInvoke<Message | null>('native_db_get_message_by_origin', {
-          userId: Number(this.currentUserId),
-          threadId,
-          namespaceId,
-          originSeq,
-        })) ?? undefined
-      );
-    });
-  }
-
-  /** Read only deletion coordinates and reasons for already-mounted rows. No identity or
-   * body is returned, and an absent cache row must never be inferred to be deleted. */
-  async getMessageDeletions(
-    threadId: number,
-    seqs: number[],
-  ): Promise<
-    Array<{
-      seq: number;
-      type: MessageDeletionType;
-    }>
-  > {
-    return this.runMessageOperation(async () => {
-      if (seqs.length === 0) return [];
-      return tauriInvoke<
-        Array<{
-          seq: number;
-          type: MessageDeletionType;
-        }>
-      >('native_db_get_message_deletions', {
-        userId: Number(this.currentUserId),
-        threadId,
-        seqs,
-      });
-    });
   }
 
   async getDeletedHwm(threadId: number): Promise<number> {
@@ -900,13 +880,58 @@ export class NativeClientStorage
       this.deleteMessagesByThreadInternal(threadId),
     );
   }
-  async commitBrowserMessagePage(
-    _input: CommitMessagePageInput,
-    _lifetime?: AbortSignal,
+  private historySession?: { binding: ClientCacheBinding; sessionId: string };
+
+  private async historyInvoke<T>(
+    command: string,
+    args: Record<string, unknown>,
+  ): Promise<T> {
+    const binding = this.requireAdmittedBinding();
+    const session = this.historySession;
+    if (session?.binding !== binding || !session.sessionId)
+      throw new AccountCacheEndedError();
+    const result = await tauriInvoke<T>(command, {
+      ...args,
+      sessionId: session.sessionId,
+      userId: Number(this.currentUserId),
+    });
+    if (this.isStaleBinding(binding)) throw new AccountCacheEndedError();
+    return result;
+  }
+
+  async commitMessagePage(
+    input: CommitMessagePageInput,
+    lifetime?: AbortSignal,
   ): Promise<CommittedMessagePage> {
-    throw new Error(
-      'Native message coverage belongs to the Rust source walker',
-    );
+    const binding = this.requireAdmittedBinding();
+    const signal = lifetime
+      ? AbortSignal.any([binding.signal, lifetime])
+      : binding.signal;
+    signal.throwIfAborted();
+    const Channel = requireNativeChannel();
+    let requestId: string | undefined;
+    const cancel = () => {
+      if (!requestId) return;
+      void tauriInvoke('native_message_history_cancel', { requestId }).catch(
+        () => undefined,
+      );
+    };
+    // Rust acknowledges only after registering the child cancellation token.
+    const registered = new Channel<string>((id) => {
+      requestId = id;
+      if (signal.aborted) cancel();
+    });
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      return await this.historyInvoke<CommittedMessagePage>(
+        'native_db_commit_message_page',
+        { input, registered },
+      );
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      if (this.isStaleBinding(binding)) throw new AccountCacheEndedError();
+      signal.throwIfAborted();
+    }
   }
   async pullProfileNamespaceChanges(_anchor?: number): Promise<void> {
     this.assertAppDataActive();

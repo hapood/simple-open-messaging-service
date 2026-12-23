@@ -110,24 +110,32 @@ pub(crate) fn prepare_session_account(
     account: &crate::login_session_store::SessionAccount,
 ) -> Result<(), String> {
     account.validate()?;
-    let other: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM account_state WHERE user_id != ?1)",
-        [account.user_id], |row| row.get(0),
-    ).map_err(|e| format!("validate session account storage: {e}"))?;
+    let other: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM account_state WHERE user_id != ?1)",
+            [account.user_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("validate session account storage: {e}"))?;
     if other {
         return Err("native session account storage mismatch".into());
     }
     conn.execute(
         "INSERT INTO account_state(user_id) VALUES(?1) ON CONFLICT(user_id) DO NOTHING",
         [account.user_id],
-    ).map_err(|e| format!("prepare session account storage: {e}"))?;
+    )
+    .map_err(|e| format!("prepare session account storage: {e}"))?;
     Ok(())
 }
 
 /** Explicit initialization is separate from strict reads; it creates no observed heads. */
 #[tauri::command]
-pub(crate) async fn native_db_initialize_account_state(user_id: i64) -> Result<(), String> {
-    super::spawn_login_database(move |conn| {
+pub(crate) async fn native_db_initialize_account_state(
+    user_id: i64,
+) -> Result<crate::login_session_store::LoginSessionId, String> {
+    let work = super::capture_database_work()?;
+    let id = work.owner().id().clone();
+    super::spawn_owned_database(Ok(work), move |conn| {
         if user_id <= 0 {
             return Err("invalid account ID".into());
         }
@@ -137,7 +145,7 @@ pub(crate) async fn native_db_initialize_account_state(user_id: i64) -> Result<(
             [user_id],
         )
         .map_err(|error| format!("initialize account state: {error}"))?;
-        Ok(())
+        Ok(id)
     })
     .await
     .map_err(|error| format!("join account initialization: {error}"))?
@@ -257,12 +265,25 @@ mod tests {
         let state = read(&conn, account.user_id).unwrap();
         assert!(state.self_profile.is_none());
         assert!(state.self_identity.is_none());
-        conn.execute("UPDATE account_state SET state_feed_id=17 WHERE user_id=?1", [account.user_id]).unwrap();
+        conn.execute(
+            "UPDATE account_state SET state_feed_id=17 WHERE user_id=?1",
+            [account.user_id],
+        )
+        .unwrap();
         prepare_session_account(&conn, &account).unwrap();
-        assert_eq!(read(&conn, account.user_id).unwrap().state_feed_id, Some(17));
-        let other = crate::login_session_store::SessionAccount { user_id: 2, ..account.clone() };
+        assert_eq!(
+            read(&conn, account.user_id).unwrap().state_feed_id,
+            Some(17)
+        );
+        let other = crate::login_session_store::SessionAccount {
+            user_id: 2,
+            ..account.clone()
+        };
         assert!(prepare_session_account(&conn, &other).is_err());
-        assert_eq!(read(&conn, account.user_id).unwrap().state_feed_id, Some(17));
+        assert_eq!(
+            read(&conn, account.user_id).unwrap().state_feed_id,
+            Some(17)
+        );
         assert!(read(&conn, other.user_id).is_err());
     }
 

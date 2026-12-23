@@ -8,7 +8,7 @@ import type {
 export interface AccountStateCommands {
   native_db_initialize_account_state: {
     args: { userId: number };
-    result: void;
+    result: string;
   };
   native_db_read_account_state: {
     args: { userId: number };

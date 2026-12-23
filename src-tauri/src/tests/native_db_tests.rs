@@ -1,6 +1,6 @@
 use super::messages::load_message_ranges;
 use super::{
-    history_gap_is_owned, reduce_message_ranges, validate_message_ranges, HistoryDirection,
+    reduce_message_ranges, validate_message_ranges,
     MessageInterval, MessageRange, MessageRangeState, ServerMessageRange,
 };
 use rusqlite::{params, Connection};
@@ -97,14 +97,6 @@ fn native_message_range_reducer_never_changes_unrequested_coordinates() {
             }
         }
     }
-}
-
-#[test]
-fn native_history_gap_item_is_owned_by_the_right_hand_page() {
-    assert!(!history_gap_is_owned(HistoryDirection::Older, 26, 30));
-    assert!(history_gap_is_owned(HistoryDirection::Newer, 25, 30));
-    assert!(history_gap_is_owned(HistoryDirection::Older, 26, 25));
-    assert!(!history_gap_is_owned(HistoryDirection::Newer, 25, 25));
 }
 
 #[test]
@@ -703,34 +695,6 @@ fn deleting_a_thread_clears_its_state_preview_and_meta_together() {
             .unwrap();
         assert_eq!(count, 0, "{table} retained an orphan row");
     }
-}
-
-#[test]
-fn quote_tombstones_are_scoped_to_user_and_thread() {
-    let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch(
-        r#"CREATE TABLE messages (
-        user_id INTEGER, thread_id INTEGER, seq INTEGER, payload_json TEXT,
-        PRIMARY KEY(user_id, thread_id, seq)
-    );
-    INSERT INTO messages VALUES (1, 42, 4, '{"isDeleted":true,"contentType":"TOMB","deletionType":"USER_RETRACTION"}');
-    INSERT INTO messages VALUES (1, 42, 5, '{"isDeleted":false,"content":"body"}');
-    INSERT INTO messages VALUES (1, 42, 6, '{"isDeleted":true,"contentType":"TOMB","deletionType":"MODERATION_REMOVAL"}');
-    INSERT INTO messages VALUES (2, 42, 7, '{"isDeleted":true,"contentType":"TOMB","deletionType":"USER_RETRACTION"}');
-    INSERT INTO messages VALUES (1, 99, 8, '{"isDeleted":true,"contentType":"TOMB","deletionType":"USER_RETRACTION"}');"#,
-    )
-    .unwrap();
-    assert_eq!(
-        serde_json::to_value(
-            super::messages::load_message_deletions(&conn, 1, 42, vec![4, 4, 5, 6, 7, 8, 9],)
-                .unwrap()
-        )
-        .unwrap(),
-        serde_json::json!([
-            {"seq":4,"type":"USER_RETRACTION"},
-            {"seq":6,"type":"MODERATION_REMOVAL"},
-        ])
-    );
 }
 
 fn profile_cache_db() -> Connection {

@@ -11,6 +11,18 @@ import { ClientStorage } from './client-storage';
 export class MessageRepository {
   private readonly database = inject(ClientStorage);
 
+  commitTargets(...args: Parameters<ClientStorage['putCachedMessages']>) {
+    return this.database.putCachedMessages(...args);
+  }
+
+  getCachedMessage(threadId: number, seq: number) {
+    return this.database.getMessage(threadId, seq);
+  }
+
+  readQuoteTarget(...args: Parameters<ClientStorage['readQuoteTarget']>) {
+    return this.database.readQuoteTarget(...args);
+  }
+
   queryCachedMessages(
     ...args: Parameters<ClientStorage['queryCachedMessages']>
   ): ReturnType<ClientStorage['queryCachedMessages']> {
@@ -30,37 +42,8 @@ export class MessageRepository {
   }
 
   commitMessagePage(
-    ...args: Parameters<ClientStorage['commitBrowserMessagePage']>
-  ): ReturnType<ClientStorage['commitBrowserMessagePage']> {
-    return this.database.commitBrowserMessagePage(...args);
+    ...args: Parameters<ClientStorage['commitMessagePage']>
+  ): ReturnType<ClientStorage['commitMessagePage']> {
+    return this.database.commitMessagePage(...args);
   }
-
-  putCachedMessages(
-    ...args: Parameters<ClientStorage['putCachedMessages']>
-  ): ReturnType<ClientStorage['putCachedMessages']> {
-    return this.database.putCachedMessages(...args);
-  }
-
-  getMessageByOrigin(
-    ...args: Parameters<ClientStorage['getMessageByOrigin']>
-  ): ReturnType<ClientStorage['getMessageByOrigin']> {
-    return this.database.getMessageByOrigin(...args);
-  }
-
-  getMessage(
-    ...args: Parameters<ClientStorage['getMessage']>
-  ): ReturnType<ClientStorage['getMessage']> {
-    return this.database.getMessage(...args);
-  }
-
-  getMessageDeletions(
-    ...args: Parameters<ClientStorage['getMessageDeletions']>
-  ): ReturnType<ClientStorage['getMessageDeletions']> {
-    return this.database.getMessageDeletions(...args);
-  }
-
-  deleteByThread(threadId: number): Promise<void> {
-    return this.database.deleteMessagesByThread(threadId);
-  }
-
 }

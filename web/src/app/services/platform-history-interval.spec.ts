@@ -4,7 +4,11 @@ import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY } from 'rxjs';
 import { GapIntervalService } from '../components/message-cards/gap-interval.service';
-import { browserHistoryInterval } from './history-interval';
+import {
+  browserHistoryInterval,
+  nativeGapInterval,
+  type NativeIntervalEvent,
+} from './history-interval';
 import { injectPlatform, PLATFORM } from './platform-bridge';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { SessionStateService } from './session-state.service';
@@ -117,6 +121,113 @@ describe('unified history interval platform', () => {
       });
     },
   );
+
+  it('waits for matching reference readiness and forwards later browser notifications', () => {
+    const open = vi.fn();
+    const close = vi.fn();
+    const stream = new EventTarget();
+    vi.stubGlobal(
+      'EventSource',
+      class {
+        constructor(url: string, options: EventSourceInit) {
+          open(url, options);
+        }
+        addEventListener = stream.addEventListener.bind(stream);
+        close = close;
+      },
+    );
+    const target = { threadId: 7, namespaceId: 0, originSeq: 79 };
+    const abort = new AbortController();
+    const next = vi.fn();
+    const events = TestBed.inject(PLATFORM).historyInterval.observeOrigin(
+      target,
+      abort.signal,
+      42,
+    );
+    expect(open).not.toHaveBeenCalled();
+    events.subscribe(next);
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      `${API_PREFIX}/message/quote-origin?threadId=7&namespaceId=0&originSeq=79`,
+      { withCredentials: true },
+    );
+    const emit = (value: unknown) =>
+      stream.dispatchEvent(
+        new MessageEvent('quote-origin', { data: JSON.stringify(value) }),
+      );
+    emit({ ...target, threadId: 8 });
+    emit({ ...target, namespaceId: 1 });
+    emit({ ...target, originSeq: 80 });
+    expect(next).not.toHaveBeenCalled();
+    emit(target);
+    emit(target);
+    abort.abort();
+    emit(target);
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it.each(['desktop', 'android'] as const)(
+    'registers %s origin observation and cancels late registration',
+    async (kind) => {
+      host(kind);
+      const invoke = vi.fn(async () => 'origin-request');
+      class Channel<T> {
+        constructor(public onmessage: (message: T) => void = () => {}) {}
+      }
+      window.__TAURI__ = nativeTauriFixture({ core: { Channel, invoke } });
+      const target = { threadId: 7, namespaceId: 0, originSeq: 79 };
+      const next = vi.fn();
+      const subscription = TestBed.inject(PLATFORM)
+        .historyInterval.observeOrigin(target, new AbortController().signal, 42)
+        .subscribe(next);
+      expect(invoke).toHaveBeenCalledExactlyOnceWith(
+        'native_message_quote_origin_observe',
+        { ...target, userId: 42, events: expect.any(Channel) },
+      );
+      expect(next).not.toHaveBeenCalled();
+      subscription.unsubscribe();
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenLastCalledWith(
+          'native_message_history_cancel',
+          { requestId: 'origin-request' },
+        ),
+      );
+    },
+  );
+
+  it('forwards matching origin IPC events until transport failure', async () => {
+    let emit: (event: NativeIntervalEvent) => void = () => {};
+    const next = vi.fn();
+    const error = vi.fn();
+    const cancel = vi.fn(async () => {});
+    nativeGapInterval(
+      { threadId: 7, namespaceId: 0, originSeq: 79 },
+      new AbortController().signal,
+      async (receive) => {
+        emit = receive;
+        return 'reference-id';
+      },
+      cancel,
+    ).subscribe({ next, error });
+    await Promise.resolve();
+    const frame: NativeIntervalEvent = {
+      state: 'quoteOrigin',
+      thread_id: 7,
+      namespace_id: 0,
+      origin_seq: 79,
+    };
+    emit({ ...frame, namespace_id: 1 });
+    emit({ ...frame, origin_seq: 80 });
+    emit({ ...frame, thread_id: 8 });
+    expect(next).not.toHaveBeenCalled();
+    emit(frame);
+    emit(frame);
+    emit({ state: 'failed', reason: 'closed' });
+    emit(frame);
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(error).toHaveBeenCalledExactlyOnceWith(new Error('closed'));
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('reference-id');
+  });
 
   it('reports a missing native channel through the subscription without starting Rust work', async () => {
     host('desktop');

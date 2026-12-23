@@ -1,4 +1,5 @@
 import { deleteDB, openDB } from 'idb';
+import { createMessageDeletionMarker } from '../../../../shared/message-tomb';
 import type { DeletedMessageItem, Message } from './model';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { AppDataLifetime } from './app-data-lifetime.service';
@@ -49,7 +50,10 @@ describe('durable browser deletion state', () => {
   let session: SessionCacheDescriptor;
 
   beforeEach(async () => {
-    storage = new BrowserClientStorage(() => null, new SessionLifecycleService(new AppDataLifetime()));
+    storage = new BrowserClientStorage(
+      () => null,
+      new SessionLifecycleService(new AppDataLifetime()),
+    );
     session = await prepareTestSessionCache();
     storage.bindSessionCache(session);
     await storage.openForUser(userId);
@@ -58,6 +62,187 @@ describe('durable browser deletion state', () => {
   afterEach(async () => {
     await storage.closeAndDelete(userId);
   });
+
+  const local = { kind: 'local', seq: 4 } as const;
+  const remote = { kind: 'origin', namespaceId: 3, originSeq: 40 } as const;
+  const syncing = { kind: 'syncing', target: remote } as const;
+  const body = { ...message(), originSeq: 40 };
+
+  it('persists terminal-only quote pages across reopen without creating coverage', async () => {
+    expect(
+      await storage.putCachedMessages([], { threadId: 42, outcome: syncing }),
+    ).toEqual({ messages: [], target: syncing });
+    await storage.putCachedMessages([], {
+      threadId: 42,
+      outcome: { kind: 'missing', target: local },
+    });
+    await storage.close();
+    await storage.openExistingForUser(userId);
+    expect(await storage.readQuoteTarget(42, remote)).toEqual(syncing);
+    expect(
+      await storage.readQuoteTarget(42, {
+        kind: 'origin',
+        namespaceId: 0,
+        originSeq: 4,
+      }),
+    ).toEqual({
+      kind: 'missing',
+      target: { kind: 'origin', namespaceId: 0, originSeq: 4 },
+    });
+    expect(await storage.readQuoteTarget(43, remote)).toBeUndefined();
+    expect(await storage.getMessageRanges(42)).toEqual([]);
+    expect(await storage.getTombstoneCutoff(42)).toBe(0);
+    expect(await storage.countCachedMessages()).toBe(0);
+    await storage.putCachedMessages([], { threadId: 43, outcome: syncing });
+    await storage.deleteMessagesByThread(42);
+    expect(await storage.readQuoteTarget(42, remote)).toBeUndefined();
+    expect(await storage.readQuoteTarget(43, remote)).toEqual(syncing);
+    await storage.recreateMessageCache();
+    expect(await storage.readQuoteTarget(43, remote)).toBeUndefined();
+  });
+
+  it.each(['history', 'quote'])(
+    'clears stale evidence for both aliases on %s writes',
+    async (source) => {
+      await storage.putCachedMessages([], { threadId: 42, outcome: syncing });
+      await storage.putCachedMessages([], {
+        threadId: 42,
+        outcome: { kind: 'missing', target: local },
+      });
+      if (source === 'history') {
+        await storage.commitMessagePage({
+          threadId: 42,
+          scan: { left: 3, right: 4 },
+          gaps: [],
+          messages: [body],
+        });
+      } else {
+        await storage.putCachedMessages([body]);
+        expect(await storage.getMessageRanges(42)).toEqual([]);
+      }
+      await storage.putCachedMessages([], { threadId: 42, outcome: syncing });
+      expect(await (await storage.db()).count('quoteEvidence')).toBe(0);
+      for (const target of [local, remote])
+        expect(await storage.readQuoteTarget(42, target)).toEqual({
+          kind: 'message',
+          message: body,
+        });
+      expect(
+        await storage.readQuoteTarget(42, { ...remote, namespaceId: 0 }),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each(['before', 'after'])(
+    'resolves both tomb aliases when deletion arrives %s a quote body',
+    async (order) => {
+      await storage.mergeThreadStates([snapshot()]);
+      if (order === 'after') await storage.putCachedMessages([body]);
+      await storage.applyDeletedMessages(42, [deletion()], 8);
+      if (order === 'before')
+        expect(await storage.putCachedMessages([body])).toEqual({
+          messages: [],
+        });
+      expect(
+        await storage.putCachedMessages([], { threadId: 42, outcome: syncing }),
+      ).toEqual({ messages: [], target: { kind: 'missing', target: remote } });
+      await storage.deleteMessagesByThread(42);
+      await storage.recreateMessageCache();
+      await storage.close();
+      await storage.openExistingForUser(userId);
+      for (const target of [local, remote])
+        expect(await storage.readQuoteTarget(42, target)).toEqual({
+          kind: 'missing',
+          target,
+        });
+      expect(await storage.getMessageRanges(42)).toEqual([]);
+    },
+  );
+
+  it('resolves visibility denial over cached aliases and rejects syncing downgrades', async () => {
+    const missing = { kind: 'missing', target: remote } as const;
+    const live = { kind: 'message', message: body };
+    expect(
+      await storage.putCachedMessages([body], {
+        threadId: 42,
+        outcome: syncing,
+      }),
+    ).toEqual({ messages: [body], target: live });
+    for (const outcome of [missing, syncing]) {
+      expect(
+        await storage.putCachedMessages([], { threadId: 42, outcome }),
+      ).toEqual({ messages: [], target: missing });
+      expect(await storage.readQuoteTarget(42, local)).toEqual({
+        kind: 'missing',
+        target: local,
+      });
+      expect(await storage.readQuoteTarget(42, remote)).toEqual(missing);
+    }
+    expect(await storage.getMessage(42, 4)).toEqual(body);
+    await storage.putCachedMessages([body]);
+    expect(await storage.readQuoteTarget(42, remote)).toEqual(live);
+  });
+
+  it('rolls back the body together with uncloneable terminal evidence', async () => {
+    const outcome = {
+      kind: 'missing',
+      target: { kind: 'local', seq: 9 },
+      extra: () => undefined,
+    } as const;
+    await expect(
+      storage.putCachedMessages([body], { threadId: 42, outcome }),
+    ).rejects.toThrow();
+    expect(await storage.getMessage(42, 4)).toBeUndefined();
+    expect(
+      await storage.readQuoteTarget(42, { kind: 'local', seq: 9 }),
+    ).toBeUndefined();
+  });
+
+  it.each(['openForUser', 'openExistingForUser'] as const)(
+    'upgrades v3 in place via %s',
+    async (open) => {
+      const current = await storage.db();
+      const name = current.name;
+      const account = await storage.readAccountState();
+      const stores = [...current.objectStoreNames].filter(
+        (key) => key !== 'quoteEvidence',
+      );
+      await storage.close();
+      await deleteDB(name);
+      const legacy = await openDB(name, 3, {
+        upgrade(db) {
+          for (const key of stores) {
+            if (key === 'messages') {
+              db.createObjectStore(key, {
+                keyPath: ['threadId', 'seq'],
+              }).createIndex('byOrigin', [
+                'threadId',
+                'publisherNamespaceId',
+                'originSeq',
+              ]);
+            } else if (key === 'messageRanges') {
+              db.createObjectStore(key, {
+                keyPath: ['threadId', 'left'],
+              }).createIndex('byThreadRight', ['threadId', 'right']);
+            } else db.createObjectStore(key);
+          }
+        },
+      });
+      await legacy.put('messages', body);
+      await legacy.put(
+        'accountState',
+        { ...account, stateFeedTarget: 17 },
+        'account',
+      );
+      legacy.close();
+      await storage[open](userId);
+      expect((await storage.readAccountState()).stateFeedTarget).toBe(17);
+      expect(await storage.readQuoteTarget(42, remote)).toEqual({
+        kind: 'message',
+        message: body,
+      });
+    },
+  );
 
   it('explicitly recreates an obsolete cache without migrating bodies, deletion facts, or progress', async () => {
     const name = (await storage.db()).name;
@@ -92,7 +277,7 @@ describe('durable browser deletion state', () => {
     );
     await storage.mergeThreadStates([snapshot()]);
     expect(await storage.getDeletedHwm(42)).toBe(0);
-    expect(await storage.getMessageDeletions(42, [40])).toEqual([]);
+    expect(await db.get('messages', [42, 40])).toBeUndefined();
   });
 
   it.each([0, 7])(
@@ -171,7 +356,7 @@ describe('durable browser deletion state', () => {
     );
     expect(request).not.toHaveBeenCalled();
     expect(await (await storage.db()).get('threads', 42)).toBeUndefined();
-    expect(await storage.getMessageDeletions(42, [4])).toEqual([]);
+    expect(await (await storage.db()).get('messages', [42, 4])).toBeUndefined();
   });
 
   it('rejects a missing persisted HWM rather than repairing it from a later feed end', async () => {
@@ -193,14 +378,14 @@ describe('durable browser deletion state', () => {
     );
     expect(await db.get('threads', 42)).toEqual(corrupted);
     expect((await storage.readAccountState()).threadFeedCursor).toBe(1);
-    expect(await storage.getMessageDeletions(42, [4])).toEqual([]);
+    expect(await (await storage.db()).get('messages', [42, 4])).toBeUndefined();
   });
 
   it.each(['thread', 'database'] as const)(
     'preserves cursors and feed/history tomb guards after %s cache eviction',
     async (kind) => {
       await storage.mergeThreadStates([snapshot()], 1);
-      await storage.commitBrowserMessagePage({
+      await storage.commitMessagePage({
         threadId: 42,
         scan: { left: 3, right: 6 },
         messages: [message(), message(6)],
@@ -224,14 +409,14 @@ describe('durable browser deletion state', () => {
       expect(await storage.getMessageRanges(42)).toEqual([]);
       expect(await storage.getMessageHead(42)).toBe(10);
       expect(await storage.getDeletedHwm(42)).toBe(8);
-      expect(await storage.getMessageDeletions(42, [4, 5, 6])).toEqual([
-        { seq: 4, type: 'USER_RETRACTION' },
-        { seq: 5, type: 'MODERATION_REMOVAL' },
+      expect(await (await storage.db()).getAll('messages')).toEqual([
+        createMessageDeletionMarker(42, 4, 'USER_RETRACTION'),
+        createMessageDeletionMarker(42, 5, 'MODERATION_REMOVAL'),
       ]);
       await storage.close();
       await storage.openExistingForUser(userId);
       await storage.putCachedMessages([message(), message(5)]);
-      const committed = await storage.commitBrowserMessagePage({
+      const committed = await storage.commitMessagePage({
         threadId: 42,
         scan: { left: 3, right: 6 },
         messages: [message(), message(5), message(6)],
@@ -240,7 +425,16 @@ describe('durable browser deletion state', () => {
       });
       expect(committed.messages).toEqual([message(6)]);
       expect(await storage.getMessage(42, 4)).toBeUndefined();
-      expect(await storage.getMessageByOrigin(42, 3, 5)).toBeUndefined();
+      expect(
+        await storage.readQuoteTarget(42, {
+          kind: 'origin',
+          namespaceId: 3,
+          originSeq: 5,
+        }),
+      ).toEqual({
+        kind: 'missing',
+        target: { kind: 'origin', namespaceId: 3, originSeq: 5 },
+      });
       expect(await storage.getNewestMessages([42])).toEqual([message(6)]);
       expect(await storage.getMessageHead(42)).toBe(10);
       expect(await storage.getDeletedHwm(42)).toBe(8);
@@ -259,7 +453,7 @@ describe('durable browser deletion state', () => {
       await background.openExistingForUser(userId);
       const lock = vi.spyOn(navigator.locks, 'request');
       const live = () =>
-        storage.commitBrowserMessagePage({
+        storage.commitMessagePage({
           threadId: 42,
           scan: { left: 3, right: 4 },
           messages: [message()],
@@ -397,10 +591,9 @@ describe('durable browser deletion state', () => {
 
   it('keeps the first body for repeated identities and applies deletion batches in order', async () => {
     await storage.mergeThreadStates([snapshot()]);
+    await storage.putCachedMessages([message(1), message(2)]);
     await storage.putCachedMessages([
-      message(1),
       { ...message(1), updatedAt: 300 },
-      message(2),
       { ...message(2), content: 'latest body' },
     ]);
     await storage.applyDeletedMessages(
@@ -411,9 +604,9 @@ describe('durable browser deletion state', () => {
     expect(await storage.queryCachedMessages(42, 'asc', 10)).toEqual([
       message(2),
     ]);
-    expect(await storage.getMessageDeletions(42, [1])).toEqual([
-      { seq: 1, type: 'MODERATION_REMOVAL' },
-    ]);
+    expect(await (await storage.db()).get('messages', [42, 1])).toEqual(
+      createMessageDeletionMarker(42, 1, 'MODERATION_REMOVAL'),
+    );
     await storage.applyDeletedMessages(
       42,
       [deletion(2, 3), { ...deletion(2, 4), type: 'MODERATION_REMOVAL' }],
@@ -440,7 +633,7 @@ describe('durable browser deletion state', () => {
       const caller = new AbortController();
       const request = vi.spyOn(navigator.locks, 'request');
       try {
-        const pending = storage.commitBrowserMessagePage(
+        const pending = storage.commitMessagePage(
           {
             threadId: 42,
             scan: { left: 3, right: 4 },
@@ -473,12 +666,15 @@ describe('durable browser deletion state', () => {
     let release!: () => void;
     let acquired!: () => void;
     const entered = new Promise<void>((resolve) => (acquired = resolve));
-    const held = navigator.locks.request(`soms-message-commit-${userId}-42`, async () => {
-      acquired();
-      await new Promise<void>((resolve) => (release = resolve));
-    });
+    const held = navigator.locks.request(
+      `soms-message-commit-${userId}-42`,
+      async () => {
+        acquired();
+        await new Promise<void>((resolve) => (release = resolve));
+      },
+    );
     await entered;
-    const pending = storage.commitBrowserMessagePage({
+    const pending = storage.commitMessagePage({
       threadId: 42,
       scan: { left: 3, right: 4 },
       messages: [message()],
@@ -507,7 +703,7 @@ describe('durable browser deletion state', () => {
       });
     try {
       await expect(
-        storage.commitBrowserMessagePage(
+        storage.commitMessagePage(
           {
             threadId: 42,
             scan: { left: 3, right: 4 },
@@ -555,13 +751,12 @@ describe('durable browser deletion state', () => {
       expect(
         await (await storage.db()).get('messages', [42, 5]),
       ).toBeUndefined();
-      expect(await storage.getMessageDeletions(42, [4, 5])).toEqual([]);
     },
   );
 
   it('filters current local coverage before slot reads but accepts both server gap states', async () => {
     await storage.mergeThreadStates([snapshot()]);
-    await storage.commitBrowserMessagePage({
+    await storage.commitMessagePage({
       threadId: 42,
       scan: { left: 0, right: 4 },
       messages: [message(1)],
@@ -588,6 +783,12 @@ describe('durable browser deletion state', () => {
       [42, 2],
       [42, 3],
       [42, 5],
+      // Return persisted slots and reconcile aliases even for covered tombs.
+      [42, 1],
+      [42, 2],
+      [42, 3],
+      [42, 4],
+      [42, 5],
     ]);
     get.mockRestore();
     expect(await storage.getMessage(42, 4)).toBeUndefined();
@@ -602,7 +803,7 @@ describe('durable browser deletion state', () => {
       'SERVER_UNAVAILABLE',
       'LOCAL_COVERED',
     ]);
-    const committed = await storage.commitBrowserMessagePage({
+    const committed = await storage.commitMessagePage({
       threadId: 42,
       scan: { left: 0, right: 5 },
       messages: [1, 2, 3, 4, 5].map((seq) => ({
@@ -624,7 +825,7 @@ describe('durable browser deletion state', () => {
   it('returns only persisted input message slots, not other cached rows in the scan', async () => {
     await storage.mergeThreadStates([snapshot()]);
     await storage.putCachedMessages([message(3), message(6)]);
-    const committed = await storage.commitBrowserMessagePage({
+    const committed = await storage.commitMessagePage({
       threadId: 42,
       scan: { left: 2, right: 7 },
       messages: [message(7)],
@@ -633,7 +834,7 @@ describe('durable browser deletion state', () => {
     expect(committed.messages).toEqual([message(7)]);
     expect(committed.ranges).toEqual(await storage.getMessageRanges(42));
     expect(
-      await storage.commitBrowserMessagePage({
+      await storage.commitMessagePage({
         threadId: 42,
         scan: null,
         messages: [],
@@ -644,7 +845,7 @@ describe('durable browser deletion state', () => {
 
   it('returns zero rows for an empty committed page', async () => {
     await storage.mergeThreadStates([snapshot()]);
-    const committed = await storage.commitBrowserMessagePage({
+    const committed = await storage.commitMessagePage({
       threadId: 42,
       scan: { left: 0, right: 2 },
       messages: [],
@@ -658,7 +859,7 @@ describe('durable browser deletion state', () => {
 
   it('validates raw rows before filtering and rolls back bodies, ranges, and head on failure', async () => {
     await storage.mergeThreadStates([snapshot()]);
-    await storage.commitBrowserMessagePage({
+    await storage.commitMessagePage({
       threadId: 42,
       scan: { left: 0, right: 4 },
       messages: [],
@@ -666,7 +867,7 @@ describe('durable browser deletion state', () => {
       knownNewestSeq: 4,
     });
     await expect(
-      storage.commitBrowserMessagePage({
+      storage.commitMessagePage({
         threadId: 42,
         scan: { left: 0, right: 4 },
         messages: [message(4), message(4)],
@@ -685,7 +886,7 @@ describe('durable browser deletion state', () => {
       });
     try {
       await expect(
-        storage.commitBrowserMessagePage({
+        storage.commitMessagePage({
           threadId: 42,
           scan: { left: 4, right: 5 },
           messages: [message(5)],
@@ -703,7 +904,7 @@ describe('durable browser deletion state', () => {
     ]);
   });
 
-  it('returns only stored deletion coordinates and exact reasons for requested mounted slots', async () => {
+  it('preserves live slots and exact tomb reasons across reopen', async () => {
     await storage.mergeThreadStates([snapshot()]);
     await storage.putCachedMessages([message(1), message(2), message(3)]);
     await storage.applyDeletedMessages(
@@ -711,16 +912,12 @@ describe('durable browser deletion state', () => {
       [deletion(2, 1), { ...deletion(3, 2), type: 'MODERATION_REMOVAL' }],
       2,
     );
-    expect(await storage.getMessageDeletions(42, [])).toEqual([]);
-    expect(await storage.getMessageDeletions(99, [2, 3])).toEqual([]);
-    expect(await storage.getMessageDeletions(42, [1, 2, 2, 3, 4])).toEqual([
-      { seq: 2, type: 'USER_RETRACTION' },
-      { seq: 3, type: 'MODERATION_REMOVAL' },
-    ]);
     await storage.close();
     await storage.openExistingForUser(userId);
-    expect(await storage.getMessageDeletions(42, [3])).toEqual([
-      { seq: 3, type: 'MODERATION_REMOVAL' },
+    expect(await (await storage.db()).getAll('messages')).toEqual([
+      message(1),
+      createMessageDeletionMarker(42, 2, 'USER_RETRACTION'),
+      createMessageDeletionMarker(42, 3, 'MODERATION_REMOVAL'),
     ]);
     expect(await storage.countCachedMessages()).toBe(1);
     expect(await storage.queryCachedMessages(42, 'asc', 10)).toEqual([
@@ -758,6 +955,9 @@ describe('durable browser deletion state', () => {
     expect(await storage.getTombstoneCutoff(42)).toBe(20);
     await storage.deleteMessagesByThread(42);
     expect(await storage.getTombstoneCutoff(42)).toBe(5);
-    expect(await storage.getMessageDeletions(42, [4, 5])).toHaveLength(2);
+    expect(await db.getAll('messages')).toEqual([
+      createMessageDeletionMarker(42, 4, 'USER_RETRACTION'),
+      createMessageDeletionMarker(42, 5, 'USER_RETRACTION'),
+    ]);
   });
 });

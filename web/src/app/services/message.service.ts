@@ -1,3 +1,4 @@
+import type { QuoteChainPage, QuoteChainRequest } from '../../../../shared/quote-chain';
 import { injectPlatform } from './platform-bridge';
 import type { SendMessageResponse, StageMediaResponse, SendCompletedResponse } from '../../../../shared/message-publication';
 import type { UploadPartResult } from './upload-transport';
@@ -246,6 +247,22 @@ export class MsgService {
       `${apiPrefix()}/query-messages`,
       request,
     );
+  }
+
+  queryQuoteChain(request: QuoteChainRequest) {
+    return this.businessHttp.withWork(http =>
+      http.post<StandardResponse<QuoteChainPage<MessageQueryRow>>>(
+        `${apiPrefix()}/message/quote-chain`,
+        request,
+        new HttpContext().set(REPLAY_SAFE, true),
+      ),
+    );
+  }
+
+  queryBySeqs(threadId: number, seqs: readonly number[]) {
+    return this.businessHttp.withWork(http => http.post<StandardResponse<{messages: MessageQueryRow[]}>>(
+      `${apiPrefix()}/message/by-seqs`, { threadId, seqs }, new HttpContext().set(REPLAY_SAFE, true),
+    ));
   }
 
   queryDeletedMessages(params: {

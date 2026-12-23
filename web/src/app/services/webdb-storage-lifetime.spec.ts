@@ -64,8 +64,8 @@ describe('BrowserClientStorage terminal lifetime', () => {
       () => storage.openExistingForUser(userId),
       () => storage.clearPendingSends(),
       () => storage.getProfileAvatarBlob('invalid'),
-      () => storage.getMessageDeletions(7, []),
       () => storage.putCachedMessages([]),
+      () => storage.readQuoteTarget(42, { kind: 'local', seq: 1 }),
     ]) {
       await expect(operation()).rejects.toBeInstanceOf(AccountCacheEndedError);
     }

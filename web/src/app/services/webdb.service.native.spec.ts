@@ -9,6 +9,7 @@ import { SessionLifecycleService } from './session-lifecycle.service';
 import { AppDataLifetime } from './app-data-lifetime.service';
 
 describe('ClientStorage native SQLite routing', () => {
+  const sessionId = crypto.randomUUID();
   let service: ClientStorage;
   let calls: Array<{
     cmd: string;
@@ -34,7 +35,7 @@ describe('ClientStorage native SQLite routing', () => {
 
   beforeEach(async () => {
     calls = [];
-    responses = new Map();
+    responses = new Map([['native_db_initialize_account_state', sessionId]]);
     window.__TAURI_INTERNALS__ = {};
     window.__TAURI__ = nativeTauriFixture({
       core: {
@@ -72,7 +73,9 @@ describe('ClientStorage native SQLite routing', () => {
     resolve([]);
     await expect(pending).resolves.toEqual([]);
     calls.length = 0;
-    await expect(service.getThreads()).rejects.toThrow('account cache binding ended');
+    await expect(service.getThreads()).rejects.toThrow(
+      'account cache binding ended',
+    );
     await expect(service.openExistingForUser('42')).rejects.toThrow(
       'account cache binding ended',
     );
@@ -333,7 +336,28 @@ describe('ClientStorage native SQLite routing', () => {
     expect(await service.queryCachedMessages(9, 'desc', 20, 10)).toEqual([
       message,
     ]);
-    await service.putCachedMessages([message]);
+    const stored = { ...message, content: 'stored' };
+    responses.set('native_db_put_cached_messages', { messages: [stored] });
+    expect(await service.putCachedMessages([])).toEqual({ messages: [] });
+    expect(await service.putCachedMessages([message])).toEqual({
+      messages: [stored],
+    });
+    const anchor = { kind: 'local', seq: 3 } as const;
+    const outcome = { kind: 'missing', target: anchor } as const;
+    const evidence = { threadId: 9, outcome };
+    const commit = { messages: [], target: outcome };
+    responses.set('native_db_put_cached_messages', commit);
+    expect(await service.putCachedMessages([], evidence)).toEqual(commit);
+    expect(calls).toContainEqual(
+      expect.objectContaining({
+        cmd: 'native_db_put_cached_messages',
+        args: { sessionId, userId: 42, messages: [], evidence },
+      }),
+    );
+    responses.set('native_db_read_quote_target', outcome);
+    expect(await service.readQuoteTarget(9, anchor)).toEqual(outcome);
+    responses.set('native_db_read_quote_target', null);
+    expect(await service.readQuoteTarget(9, anchor)).toBeUndefined();
     await service.putMessageHead(9, 8);
     expect(await service.getMessage(9, 3)).toEqual(message);
     expect(await service.getNewestMessages([9])).toEqual([message]);
@@ -343,6 +367,7 @@ describe('ClientStorage native SQLite routing', () => {
       expect.objectContaining({
         cmd: 'native_db_query_messages',
         args: {
+          sessionId,
           userId: 42,
           threadId: 9,
           anchor: 10,
@@ -355,6 +380,7 @@ describe('ClientStorage native SQLite routing', () => {
       expect.objectContaining({
         cmd: 'native_db_put_cached_messages',
         args: {
+          sessionId,
           userId: 42,
           messages: [message],
         },
@@ -364,6 +390,7 @@ describe('ClientStorage native SQLite routing', () => {
       expect.objectContaining({
         cmd: 'native_db_put_message_head',
         args: {
+          sessionId,
           userId: 42,
           threadId: 9,
           knownNewestSeq: 8,
@@ -373,7 +400,7 @@ describe('ClientStorage native SQLite routing', () => {
     expect(calls).toContainEqual(
       expect.objectContaining({
         cmd: 'native_db_get_message',
-        args: { userId: 42, threadId: 9, seq: 3 },
+        args: { sessionId, userId: 42, threadId: 9, seq: 3 },
       }),
     );
     expect(calls).toContainEqual(

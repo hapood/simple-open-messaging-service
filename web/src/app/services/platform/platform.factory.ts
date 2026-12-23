@@ -173,6 +173,15 @@ function unsupported(capability: string): never {
   throw new UnsupportedCapabilityError(capability);
 }
 
+const webClipboard: PlatformBridge['clipboard'] = {
+  async writeText(text) {
+    const clipboard = globalThis.navigator?.clipboard;
+    if (typeof clipboard?.writeText !== 'function')
+      return unsupported('clipboard.writeText');
+    await clipboard.writeText(text);
+  },
+};
+
 function reject<T extends object>(prefix: string): T {
   return new Proxy({} as T, {
     get: (_target, prop) => {
@@ -212,6 +221,7 @@ const nativeOrigin = new NativeOrigin();
 const browserOrigin = new BrowserOrigin();
 
 class AndroidPlatformBridge implements PlatformBridge {
+  readonly clipboard = webClipboard;
   readonly recording: NativeRecording = {
     listen: (handler) => listenEvent<NativeVoiceReady>('native-voice-ready', ({ payload }) => handler(payload)),
   };
@@ -334,6 +344,7 @@ class AndroidPlatformBridge implements PlatformBridge {
 }
 
 class DesktopPlatformBridge implements PlatformBridge {
+  readonly clipboard = webClipboard;
   readonly recording = reject<NativeRecording>('recording');
   readonly nativeSession = nativeSession;
   readonly httpStream = nativeHttpStream;
@@ -396,6 +407,7 @@ class DesktopPlatformBridge implements PlatformBridge {
 }
 
 class UnavailablePlatformBridge implements PlatformBridge {
+  readonly clipboard = webClipboard;
   readonly recording = reject<NativeRecording>('recording');
   readonly nativeSession = reject<NativeSession>('nativeSession');
   readonly httpStream = consumeHttpStream;

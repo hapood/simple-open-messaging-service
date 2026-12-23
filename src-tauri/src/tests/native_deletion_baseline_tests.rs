@@ -156,7 +156,6 @@ async fn body_clear_preserves_cursor_and_stub_without_cancelling_parallel_work()
             let tomb: Value = serde_json::from_str(&raw).unwrap();
             assert_eq!(tomb["contentType"], "TEXT");
             assert!(tomb["isDeleted"].is_null());
-            assert_eq!(load_message_deletions(conn, 42, 7, vec![2])?.len(), 0);
             Ok(())
         })
         .unwrap();

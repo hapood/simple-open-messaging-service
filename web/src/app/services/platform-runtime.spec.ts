@@ -56,6 +56,35 @@ describe('unified runtime capabilities', () => {
     vi.restoreAllMocks();
   });
 
+  describe('clipboard', () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    function setClipboard(value: PlatformBridge['clipboard'] | undefined) {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value });
+    }
+    afterEach(() => {
+      if (original) Object.defineProperty(navigator, 'clipboard', original);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    });
+
+    it.each(['browser', 'desktop', 'android'] as const)(
+      'writes through the %s host clipboard',
+      async (kind) => {
+        host(kind);
+        const writeText = vi.fn(async (_text: string) => {});
+        setClipboard({ writeText });
+        await TestBed.inject(PLATFORM).clipboard.writeText('a\nb');
+        expect(writeText).toHaveBeenCalledWith('a\nb');
+      },
+    );
+
+    it('rejects explicitly when the clipboard is unavailable', async () => {
+      setClipboard(undefined);
+      await expect(bootstrapPlatform().clipboard.writeText('text')).rejects.toThrow(
+        new UnsupportedCapabilityError('clipboard.writeText'),
+      );
+    });
+  });
+
   it('shares the bootstrap facade and preserves the host of captured operations', () => {
     const platform = bootstrapPlatform();
     expect(TestBed.inject(PLATFORM)).toBe(platform);

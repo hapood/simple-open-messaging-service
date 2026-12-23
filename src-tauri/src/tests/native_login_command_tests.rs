@@ -2,6 +2,29 @@ use super::*;
 use futures_util::FutureExt;
 use serde_json::json;
 
+fn assert_retraction_slot(owner: &crate::login_connection::LoginConnection) {
+    owner
+        .with_database(|conn| {
+            let payload: String = conn
+                .query_row(
+                    "SELECT payload_json FROM messages WHERE user_id=42 AND thread_id=7 AND seq=8",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let slot: serde_json::Value = serde_json::from_str(&payload).unwrap();
+            assert_eq!(
+                slot,
+                json!({
+                    "threadId": 7, "seq": 8, "contentType": "TOMB",
+                    "isDeleted": true, "deletionType": "USER_RETRACTION",
+                })
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
 /// Exercise real IPC entry points on the lifecycle test's owner, including TEMP state that
 /// would be absent if any command silently opened another physical SQLite connection.
 pub(super) async fn verify_owned_local_commands() {
@@ -23,7 +46,10 @@ pub(super) async fn verify_owned_local_commands() {
             tx.commit().map_err(|e| e.to_string())
         })
         .unwrap();
-    messages::native_db_put_message_head(42, 7, 10)
+    assert_eq!(messages::native_db_get_message_head(owner.id().clone(), 42, 7).await.unwrap(), None);
+    assert!(messages::native_db_get_message_ranges(owner.id().clone(), 42, 7).await.unwrap().is_empty());
+    assert_eq!(messages::native_db_get_message_head(crate::login_session_store::LoginSessionId::new(), 42, 7).await.unwrap_err(), "native login superseded");
+    messages::native_db_put_message_head(owner.id().clone(), 42, 7, 10)
         .await
         .unwrap();
     messages::native_db_apply_deleted_messages(
@@ -37,21 +63,9 @@ pub(super) async fn verify_owned_local_commands() {
     .await
     .unwrap();
     assert_eq!(messages::native_db_get_deleted_hwm(42, 7).await.unwrap(), 1);
-    assert_eq!(
-        messages::native_db_get_message_deletions(42, 7, vec![8])
-            .await
-            .unwrap(),
-        vec![messages::MessageDeletion {
-            seq: 8,
-            deletion_type: messages::MessageDeletionType::UserRetraction,
-        }]
-    );
+    assert_retraction_slot(&owner);
     assert_eq!(native_db_count_messages(42).await.unwrap(), 0);
-    assert!(messages::native_db_get_message(42, 7, 8)
-        .await
-        .unwrap()
-        .is_none());
-    assert!(messages::native_db_get_message_by_origin(42, 7, 0, 8)
+    assert!(messages::native_db_get_message(owner.id().clone(), 42, 7, 8)
         .await
         .unwrap()
         .is_none());
@@ -60,7 +74,7 @@ pub(super) async fn verify_owned_local_commands() {
         .unwrap()
         .is_empty());
     assert!(
-        messages::native_db_query_messages(42, 7, None, "desc".into(), 20)
+        messages::native_db_query_messages(owner.id().clone(), 42, 7, None, "desc".into(), 20)
             .await
             .unwrap()
             .is_empty()
@@ -197,15 +211,7 @@ pub(super) async fn verify_owned_local_commands() {
         messages::native_db_get_deleted_hwm(42, 7).await.unwrap(),
         12
     );
-    assert_eq!(
-        messages::native_db_get_message_deletions(42, 7, vec![8])
-            .await
-            .unwrap(),
-        vec![messages::MessageDeletion {
-            seq: 8,
-            deletion_type: messages::MessageDeletionType::UserRetraction,
-        }]
-    );
+    assert_retraction_slot(&owner);
     owner
         .with_database(|conn| {
             let head: i64 = conn
@@ -367,12 +373,6 @@ pub(super) fn verify_queued_commands_end_before_sql() {
             .unwrap()
             .synchronize();
         let old_notifications = notifications::synchronize(&proxy, 42, 0);
-        let old_history = messages::NativeHistoryIntent::capture(None, &proxy, 42, 7)
-            .unwrap()
-            .get(messages::NativeHistoryDemand::Latest {
-                count: 1,
-                known_newest_seq: Some(8),
-            });
         let mut page_commit = Box::pin(messages::commit_native_message_page(
             owner.capture_database_work().unwrap(),
             42,
@@ -389,8 +389,8 @@ pub(super) fn verify_queued_commands_end_before_sql() {
             42,
             vec![],
         ));
-        let mut message_head = Box::pin(messages::native_db_put_message_head(42, 7, 99));
-        let mut message_read = Box::pin(messages::native_db_get_message(42, 7, 8));
+        let mut message_head = Box::pin(messages::native_db_put_message_head(owner.id().clone(), 42, 7, 99));
+        let mut message_read = Box::pin(messages::native_db_get_message(owner.id().clone(), 42, 7, 8));
         assert!(page_commit.as_mut().now_or_never().is_none());
         assert!(message_head.as_mut().now_or_never().is_none());
         assert!(message_read.as_mut().now_or_never().is_none());
@@ -422,7 +422,6 @@ pub(super) fn verify_queued_commands_end_before_sql() {
             old_notifications.await.err().unwrap(),
             "native login superseded"
         );
-        assert_eq!(old_history.await.unwrap_err(), "native login superseded");
         assert_eq!(page_commit.await.err().unwrap(), "native login superseded");
         assert_eq!(
             state_feed_sync::synchronize(&proxy, 42, 0).await.unwrap(),
@@ -448,7 +447,7 @@ pub(super) fn verify_queued_commands_end_before_sql() {
                     .query_row("SELECT COUNT(*) FROM threads", [], |row| row.get(0))
                     .map_err(|e| e.to_string())?;
                 assert_eq!(count, 0);
-                for table in ["messages", "message_ranges"] {
+                for table in ["messages", "message_ranges", "quote_evidence"] {
                     let count: i64 = conn
                         .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                             row.get(0)
