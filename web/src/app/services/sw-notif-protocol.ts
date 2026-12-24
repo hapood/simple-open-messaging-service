@@ -1,3 +1,5 @@
+import { assertThreadAuthor } from '../../../../shared/thread-author';
+import type { CommittedHead } from './committed-feed-contract';
 import { parseNotificationTarget, type NotificationTarget } from '../../../../shared/notification-target';
 import { parseNotificationIntent, type NotificationIntent } from '../../../../shared/notification-opening';
 
@@ -60,6 +62,7 @@ export type SwNotifMessage =
       loginSessionId: string;
       userId: number;
       feedId: number;
+      heads?: readonly CommittedHead[];
     };
 
 const coordinate = (value: unknown, minimum: number): value is number =>
@@ -81,12 +84,25 @@ export function parseSwNotifMessage(value: unknown): SwNotifMessage | null {
     typeof message['loginSessionId'] === 'string' &&
     coordinate(message['userId'], 1) &&
     coordinate(message['feedId'], 0)
-  )
+  ) {
+    const heads = message['heads'];
+    if (heads !== undefined) {
+      if (message['type'] !== SOMS_NOTIF_MSG.THREAD_COMMITTED || !Array.isArray(heads)) return null;
+      let previous = 0;
+      for (const head of heads) {
+        if (!head || !coordinate(head.threadId, 1) || !coordinate(head.seq, 1) ||
+            !coordinate(head.threadFeedId, previous + 1) || head.threadFeedId > message['feedId']) return null;
+        try { assertThreadAuthor(head.seq, head.author); } catch { return null; }
+        previous = head.threadFeedId;
+      }
+    }
     return {
+      ...(heads && { heads }),
       type: message['type'],
       loginSessionId: message['loginSessionId'],
       userId: message['userId'],
       feedId: message['feedId'],
     };
+  }
   return null;
 }

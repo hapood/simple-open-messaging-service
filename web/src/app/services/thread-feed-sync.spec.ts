@@ -74,7 +74,8 @@ function page(
 }
 
 describe('thread feed executor', () => {
-  const completed = vi.fn<(feedId: number) => void>();
+  const completed = vi.fn<Parameters<typeof syncThreadFeed>[3]>();
+  const heads = (seq: number) => [{ threadId: 7, threadFeedId: seq, seq, author: { account: 'peer', namespaceId: 0 } }];
 
   beforeEach(() => completed.mockClear());
   it('publishes completion only after each page commits its facts and cursor', async () => {
@@ -102,7 +103,7 @@ describe('thread feed executor', () => {
       .fn<Parameters<typeof syncThreadFeed>[2]>()
       .mockResolvedValueOnce(page(1, 2))
       .mockImplementationOnce(async () => {
-        expect(onCommitted).toHaveBeenCalledExactlyOnceWith(1);
+        expect(onCommitted).toHaveBeenCalledExactlyOnceWith(1, heads(1));
         return page(2, 2);
       });
     const syncing = syncThreadFeed(db, 2, request, onCommitted);
@@ -115,7 +116,7 @@ describe('thread feed executor', () => {
       cursor: 2,
       states: [{ ...snapshot(2), localReadSeq: 0 }],
     });
-    expect(onCommitted.mock.calls).toEqual([[1], [2]]);
+    expect(onCommitted.mock.calls).toEqual([[1, heads(1)], [2, heads(2)]]);
     expect(await Promise.all(observedCursors)).toEqual([1, 2]);
   });
 
@@ -267,7 +268,7 @@ describe('thread feed executor', () => {
       states: [{ threadFeedId: 1 }],
     });
     expect(request).toHaveBeenCalledTimes(2);
-    expect(completed).toHaveBeenCalledExactlyOnceWith(1);
+    expect(completed).toHaveBeenCalledExactlyOnceWith(1, heads(1));
     const resumed = vi.fn().mockResolvedValue(page(2, 2));
     expect(await syncThreadFeed(db, 2, resumed, completed)).toMatchObject({
       cursor: 2,

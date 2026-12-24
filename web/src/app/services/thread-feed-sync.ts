@@ -1,3 +1,4 @@
+import type { CommittedHead } from './committed-feed-contract';
 import type { AccountState } from '../../../../shared/account-state';
 import { coalesceQueuedTargets } from '../../../../shared/trailing-single-flight';
 import type {
@@ -36,7 +37,7 @@ export async function syncThreadFeed(
     take: number;
     previewCount: number;
   }) => Promise<unknown>,
-  onCommitted: (feedId: number) => void,
+  onCommitted: (feedId: number, heads?: readonly CommittedHead[]) => void,
 ): Promise<ThreadFeedSyncResult> {
   return storage.withThreadFeedLock(() =>
     syncThreadFeedUnlocked(storage, target, request, onCommitted),
@@ -47,7 +48,7 @@ async function syncThreadFeedUnlocked(
   storage: ThreadFeedSyncStorage,
   target: number,
   request: Parameters<typeof syncThreadFeed>[2],
-  onCommitted: (feedId: number) => void,
+  onCommitted: (feedId: number, heads?: readonly CommittedHead[]) => void,
 ): Promise<ThreadFeedSyncResult> {
   const initial = (await storage.readAccountState()).threadFeedCursor ?? 0;
   if (
@@ -111,7 +112,10 @@ async function syncThreadFeedUnlocked(
       ))
         states.set(state.threadId, state);
       cursor = page.scannedThrough;
-      onCommitted(cursor);
+      const heads = page.items.flatMap(({ threadId, threadFeedId, messageEndSeq, author }) =>
+        author ? [{ threadId, threadFeedId, seq: messageEndSeq, author }] : [],
+      );
+      onCommitted(cursor, heads);
       target = Math.max(target, page.threadFeedEndId);
     }
     // An already-consumed HELLO still completes the host's synchronization round.

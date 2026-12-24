@@ -1,5 +1,5 @@
 import { DestroyRef, inject, Injectable } from '@angular/core';
-import { Subject } from 'rxjs';
+import { map, mergeMap, Subject } from 'rxjs';
 import { AppDataLifetime } from '../app-data-lifetime.service';
 import type { CommittedThreadFeed } from '../committed-feed-contract';
 
@@ -8,8 +8,9 @@ import type { CommittedThreadFeed } from '../committed-feed-contract';
 @Injectable({ providedIn: 'root' })
 export class ConversationFeedCompletions {
   private readonly lifetime = inject(AppDataLifetime);
-  private readonly commits = new Subject<number>();
-  readonly committed$ = this.commits.asObservable();
+  private readonly commits = new Subject<CommittedThreadFeed>();
+  readonly committed$ = this.commits.pipe(map(commit => commit.feedId));
+  readonly heads$ = this.commits.pipe(mergeMap(commit => commit.heads ?? []));
 
   constructor() {
     const stop = () => this.commits.complete();
@@ -21,6 +22,6 @@ export class ConversationFeedCompletions {
   }
 
   deliver(commit: CommittedThreadFeed): void {
-    if (!this.lifetime.signal.aborted) this.commits.next(commit.feedId);
+    if (!this.lifetime.signal.aborted) this.commits.next(commit);
   }
 }

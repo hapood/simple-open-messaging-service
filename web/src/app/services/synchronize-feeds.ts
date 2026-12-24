@@ -141,12 +141,13 @@ export async function synchronizeFeeds(
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(body),
         });
-      const committed = (feedId: number) =>
+      const committed: Parameters<typeof syncThreadFeed>[3] = (feedId, heads) =>
         commit({
           type: SOMS_NOTIF_MSG.THREAD_COMMITTED,
           loginSessionId,
           userId,
           feedId,
+          ...(heads && { heads }),
         });
       for (const target of targets.filter(
         (target) => target.stream === 'thread',

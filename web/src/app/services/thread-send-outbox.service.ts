@@ -51,7 +51,7 @@ export class ThreadSendOutbox {
   private readonly publications = signal<ReadonlyMap<string, MessagePublicationReceipt>>(new Map());
   private readonly publicationHeads = signal<ReadonlyMap<number, number>>(new Map());
   readonly publishedSequences = this.publicationHeads.asReadonly();
-  /** Successful publications awaiting presentation convergence, never retryable tasks. */
+  /** Successful publications awaiting durable cleanup, never retryable tasks. */
   readonly published = computed(() => [...this.publications().values()]);
   readonly tasks = computed(() => [...this.projection().values()].filter(
     row => !this.publications().has(row.task.clientMessageId),
@@ -328,6 +328,15 @@ export class ThreadSendOutbox {
       next.delete(clientMessageId);
       return next;
     });
+    // Release only the terminal guard after durable deletion. The per-thread
+    // publication head remains available to independent display consumers.
+    if (this.publications().has(clientMessageId)) {
+      this.publications.update(previous => {
+        const next = new Map(previous);
+        next.delete(clientMessageId);
+        return next;
+      });
+    }
     this.cleanups.get(clientMessageId)?.cancel();
   }
 

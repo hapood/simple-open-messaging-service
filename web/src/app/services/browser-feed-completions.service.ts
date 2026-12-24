@@ -41,7 +41,7 @@ export class BrowserFeedCompletions {
     const scope = this.sessions.capture();
     if (message.loginSessionId !== scope.sessionId || !this.sessions.isCurrent(scope)) return;
     if (message.type === SOMS_NOTIF_MSG.THREAD_COMMITTED)
-      this.completions.deliver({ userId: message.userId, feedId: message.feedId });
+      this.completions.deliver(message);
     else this.stateCommits.next(message.feedId);
     // Completion subscribers may synchronously end the session.
     if (!this.sessions.isCurrent(scope)) return;

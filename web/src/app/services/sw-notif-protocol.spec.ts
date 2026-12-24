@@ -2,17 +2,26 @@ import { parseSwNotifMessage, SOMS_NOTIF_MSG } from './sw-notif-protocol';
 
 describe('Push worker message boundaries', () => {
   it('requires the complete committed coordinate', () => {
-    const message = { type: SOMS_NOTIF_MSG.COMMITTED, userId: 1, cursor: 0 };
+    const message = { type: SOMS_NOTIF_MSG.THREAD_COMMITTED, loginSessionId: 'session', userId: 1, feedId: 0 };
     expect(parseSwNotifMessage(message)).toEqual(message);
     expect(parseSwNotifMessage({ type: message.type, userId: 1 })).toBeNull();
-    expect(parseSwNotifMessage({ ...message, cursor: -1 })).toBeNull();
+    expect(parseSwNotifMessage({ ...message, feedId: -1 })).toBeNull();
+  });
+  it('preserves ordered committed heads and rejects mismatched coordinates or absent authors', () => {
+    const heads = [1, 2].map(threadFeedId => ({ threadFeedId, threadId: 7, seq: 4,
+      author: { account: 'peer', namespaceId: 1 } }));
+    const message = { type: SOMS_NOTIF_MSG.THREAD_COMMITTED, loginSessionId: 'session', userId: 1, feedId: 2, heads };
+    expect(parseSwNotifMessage(message)).toEqual(message);
+    expect(parseSwNotifMessage({ ...message, feedId: 1 })).toBeNull();
+    expect(parseSwNotifMessage({ ...message, heads: [{ ...heads[0], author: undefined }] })).toBeNull();
   });
   it('requires a validated target and positive session ID, never a flattened thread ID', () => {
     const message = {
       type: SOMS_NOTIF_MSG.OPEN,
       target: { kind: 'thread', threadId: 7 },
       latestSeq: 8,
-      sessionId: 11,
+      loginSessionId: '00000000-0000-0000-0000-000000000001',
+      notificationId: 'card',
     };
     expect(parseSwNotifMessage(message)).toEqual(message);
     for (const latestSeq of [0, 2147483647]) {
@@ -32,14 +41,15 @@ describe('Push worker message boundaries', () => {
         }),
       ).toBeNull();
       expect(
-        parseSwNotifMessage({ ...message, sessionId: invalid }),
+        parseSwNotifMessage({ ...message, loginSessionId: invalid }),
       ).toBeNull();
     }
     expect(
       parseSwNotifMessage({
         type: SOMS_NOTIF_MSG.OPEN,
         threadId: 7,
-        sessionId: 11,
+        loginSessionId: '00000000-0000-0000-0000-000000000001',
+        notificationId: 'card',
       }),
     ).toBeNull();
     expect(

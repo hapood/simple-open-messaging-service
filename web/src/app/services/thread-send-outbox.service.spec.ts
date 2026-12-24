@@ -132,7 +132,6 @@ describe('durable sending task projection', () => {
     read.resolve(task);
     expect(await retry).toBeNull();
     await publication;
-    outbox.acknowledgePreview(7, 12);
     expect(outbox.tasks()).toEqual([]);
     expect(await outbox.retry('cid')).toBeNull();
   });
@@ -267,18 +266,14 @@ describe('durable sending task projection', () => {
     expect(outbox.tasks()).toEqual([]);
   });
 
-  it('retires execution but retains successful publication until its preview catches up', async () => {
+  it('releases cleaned receipts but preserves the publication head without a preview', async () => {
     await outbox.enqueue(task);
     const receipt = { threadId: 7, seq: 12, clientMessageId: 'cid' };
     await outbox.confirmPublished(receipt);
     expect(outbox.tasks()).toEqual([]);
-    expect(outbox.published()).toEqual([receipt]);
-    outbox.acknowledgePreview(7, 11);
-    expect(outbox.published()).toEqual([receipt]);
-    outbox.acknowledgePreview(8, 20);
-    expect(outbox.published()).toEqual([receipt]);
-    outbox.acknowledgePreview(7, 13);
     expect(outbox.published()).toEqual([]);
+    expect(outbox.publishedSequences().get(7)).toBe(12);
+    expect(outbox.publishedSequences().has(8)).toBe(false);
   });
 
   it('automatically retries cleanup without failing publication or exposing a retryable task', async () => {
@@ -290,12 +285,10 @@ describe('durable sending task projection', () => {
     expect(outbox.get('cid')?.execution.phase).toBe('sending');
     expect(outbox.failures()).toEqual([]);
     expect(await outbox.retry('cid')).toBeNull();
-    outbox.acknowledgePreview(7, 12);
     expect(outbox.published()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(250);
     expect(database.removePendingSend).toHaveBeenCalledTimes(2);
     expect(outbox.get('cid')).toBeUndefined();
-    outbox.acknowledgePreview(7, 12);
     expect(outbox.published()).toEqual([]);
     expect(outbox.publishedSequences().get(7)).toBe(12);
   });
@@ -352,12 +345,10 @@ describe('durable sending task projection', () => {
     const first = outbox.confirmPublished(receipt);
     const second = outbox.confirmPublished(receipt);
     await vi.waitFor(() => expect(database.removePendingSend).toHaveBeenCalledTimes(1));
-    outbox.acknowledgePreview(7, 12);
     expect(outbox.published()).toEqual([receipt]);
     deletion.resolve();
     await Promise.all([first, second]);
     expect(database.removePendingSend).toHaveBeenCalledTimes(1);
-    outbox.acknowledgePreview(7, 12);
     expect(outbox.published()).toEqual([]);
   });
 
@@ -370,11 +361,9 @@ describe('durable sending task projection', () => {
     database.removePendingSend.mockRejectedValueOnce(new Error('busy'));
     await outbox.confirmPublished({ threadId: 7, seq: 14, clientMessageId: 'cid' });
     await outbox.confirmPublished({ threadId: 7, seq: 12, clientMessageId: 'other' });
-    outbox.acknowledgePreview(7, 12);
     expect(outbox.published()).toEqual([{ threadId: 7, seq: 14, clientMessageId: 'cid' }]);
     expect(outbox.publishedSequences().get(7)).toBe(14);
     await vi.advanceTimersByTimeAsync(250);
-    outbox.acknowledgePreview(7, 14);
     expect(outbox.published()).toEqual([]);
   });
 

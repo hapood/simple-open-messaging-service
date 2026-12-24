@@ -1,5 +1,5 @@
 import { computed, DestroyRef, ErrorHandler, inject, Injectable, signal, type Signal } from '@angular/core';
-import { Subscription } from 'rxjs';
+import { filter, fromEvent, Subscription, takeUntil } from 'rxjs';
 import { ConversationOperationState } from './conversation/operation-state';
 import { ConversationFeedCompletions } from './conversation/feed-completions.service';
 import { AppDataLifetime } from './app-data-lifetime.service';
@@ -256,6 +256,19 @@ export class ConversationService {
     );
   }
 
+  /** Transient commit facts, not reconstructed from the coalesced item selector. */
+  observeLatest(threadId: number, signal: AbortSignal) {
+    let through = this.threads.get(threadId)?.threadFeedId ?? 0;
+    return this.feedCompletions.heads$.pipe(
+      takeUntil(fromEvent(signal, 'abort')),
+      filter(head => {
+        if (signal.aborted || head.threadId !== threadId || head.threadFeedId <= through) return false;
+        through = head.threadFeedId;
+        return true;
+      }),
+    );
+  }
+
   // TODO: Add a binding-scoped observation capability after auditing the repository
   // notification payload. Subscribe before source initialization and deliver initial
   // state without a read/subscribe race. Distinguish loading/absent from explicit
@@ -266,14 +279,15 @@ export class ConversationService {
   // seqs, duplicate the repository projection or add a second global event relay.
   // Consumer abort stops only that subscription, not shared feed synchronization.
 
-  // TODO: Add immediate read reporting using existing local cursor advancement and
-  // server submission semantics. No dwell timer, flush/reset or display-boundary
-  // cache. Initial unread positioning is derived without retaining per-view state:
-  // use the effective read cursor (server/local reconciliation), not latest minus
-  // unreadCount because unreadCount excludes self messages. Preserve the no-cursor
-  // initial-position case and suppress divider when no unread remains. Legacy
-  // submission committed local progress before server submission; audit retry
-  // behavior rather than silently losing a failed server report.
+  /** Only a committed feed row advances the cursor and badge. A failed request
+   * therefore remains eligible on the next visibility observation. */
+  reportVisibleRead(threadId: number, seq: number): void {
+    const item = this.threads.get(threadId);
+    if (this.stopped || !item || !Number.isSafeInteger(seq) || seq <= (item.lastReadSeq ?? 0)) return;
+    this.subscriptions.add(this.markRead({ threadId, localReadHwm: seq }).subscribe({
+      error: error => this.errors.handleError(error),
+    }));
+  }
 
   // TODO: Integrate server-authoritative conversation commands in a later backend
   // audit: mute/pin/block, alias, group metadata and announcement/application read.
