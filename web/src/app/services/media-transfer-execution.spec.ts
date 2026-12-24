@@ -1,7 +1,9 @@
 import { PLATFORM } from './platform-bridge';
 import { TestBed } from '@angular/core/testing';
 import { HttpClient } from '@angular/common/http';
-import { NEVER, of, Subject, throwError } from 'rxjs';
+import { NEVER, of, Subject, throwError, type Observable } from 'rxjs';
+import type { StandardResponse } from './model';
+import type { UploadPartResult } from './upload-transport';
 import { MediaTransferService, type UploadTaskEvent, reduceUploadTasks } from './media-transfer.service';
 import { ThreadSendOutbox } from './thread-send-outbox.service';
 import { BrowserSendFiles } from './browser-send-files.service';
@@ -18,7 +20,7 @@ async function harness(native = false) {
   const messages = {
     sendMedia: vi.fn((_params: { clientMessageId: string }) => of({ code: 0, data: { status: 'STAGED', clientMessageId: _params.clientMessageId } })),
     sendCompletedUploadBatch: vi.fn(() => of({ code: 0, data: { sent: true, completed: 1, clientMessageId: 'cid', message: receipt } })),
-    uploadPart: vi.fn((_file: File, _identity: unknown, progress?: (loaded: number, total: number) => void) => {
+    uploadPart: vi.fn((_file: File, _identity: unknown, progress?: (loaded: number, total: number) => void): Observable<StandardResponse<UploadPartResult<unknown>>> => {
       progress?.(2, 4);
       return of(published);
     }),
@@ -156,9 +158,9 @@ describe('service-owned Web upload execution', () => {
     expect(h.outbox.get('cid')?.execution).toMatchObject({ phase: 'sending', loaded: 0, failure: null });
   });
 
-  it('stops gallery siblings locally on failure and preserves server parts', async () => {
+  it('serializes gallery parts within a stage and preserves prepared parts on failure', async () => {
     const h = await harness();
-    const first = new Subject<typeof published>();
+    const first = new Subject<StandardResponse<UploadPartResult<unknown>>>();
     const second = new Subject<typeof published>();
     const file = h.files.retain(new File(['next'], 'next.txt'), 'second');
     const task = { ...h.task, item: { type: 'GALLERY' as const, files: [
@@ -168,7 +170,10 @@ describe('service-owned Web upload execution', () => {
     h.messages.uploadPart.mockReturnValueOnce(first).mockReturnValueOnce(second);
     const running = h.service.execute(task);
     const rejected = expect(running).rejects.toThrow();
-    await vi.waitFor(() => expect(h.messages.uploadPart).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(first.observed).toBe(true));
+    expect(second.observed).toBe(false);
+    first.next({ code: 0, message: 'success', data: { status: 'PREPARED', result: {} } });
+    await vi.waitFor(() => expect(second.observed).toBe(true));
     second.error(new Error('second part failed'));
     await rejected;
     expect(first.observed).toBe(false);

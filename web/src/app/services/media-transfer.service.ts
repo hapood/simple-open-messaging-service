@@ -118,9 +118,11 @@ export class MediaTransferService {
       assertActive();
       const receipts: MessagePublicationReceipt[] = [];
       const loaded = new Map<number, number>();
-      const failures: unknown[] = [];
-      await Promise.allSettled(parts.map(async part => {
-        try {
+      // The server admits one operation per stage, shared by all gallery parts.
+      // Independent messages still run concurrently through the upload queue.
+      // TODO: Allow bounded parallel parts only after the server supports per-file
+      // execution with batch cancellation and exactly-once atomic publication.
+      for (const part of parts) {
         assertActive();
         const response = await firstValueFrom(part.upload(value => {
           if (!this.lifecycle.isCurrent(scope) || localAbort.signal.aborted || !this.isUploading(cid)) return;
@@ -133,13 +135,7 @@ export class MediaTransferService {
           assertPublicationReceipt(response.data.message, cid, threadId);
           receipts.push(response.data.message);
         } else if (response.data.status !== 'PREPARED') throw new Error('Invalid upload result');
-        } catch (error) {
-          if (failures.length === 0) failures.push(error);
-          localAbort.abort();
-          throw error;
-        }
-      }));
-      if (failures.length !== 0) throw failures[0];
+      }
       assertActive();
       const receipt = receipts[0];
       if (!receipt) throw new Error('Upload parts prepared without message publication');
