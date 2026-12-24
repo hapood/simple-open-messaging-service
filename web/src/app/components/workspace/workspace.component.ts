@@ -320,8 +320,7 @@ export class WorkspaceComponent {
         return;
       }
       untracked(() => {
-        const seq = thread.lastReadSeq;
-        this.open({ ...page, readSeq: seq && seq > 0 ? seq : null });
+        this.open({ ...page, readSeq: thread.lastReadSeq ?? null });
         this.show();
       });
     });

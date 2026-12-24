@@ -3,19 +3,8 @@
 <div
   class="msg-row msg-{{ side() }} msg-grp-{{ view.groupPosition }}"
   [class.msg-group-start]="view.isGroupStart"
-  [class.msg-has-avatar]="view.isShowHead"
-  [class.msg-avatar-column]="view.hasAvatarColumn ?? view.isShowHead"
   [class.msg-row--full-bleed-media]="!isAudioOnly()"
 >
-  @if (view.isShowHead) {
-    <div class="msg-avatar">
-      <app-demand-avatar
-        [profile]="profile()"
-        [account]="first().creator.account"
-        [type]="avatarType()"
-      />
-    </div>
-  }
   <div class="msg-col msg-{{ side() }}">
     <div
       class="msg-media-frame"

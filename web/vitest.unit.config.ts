@@ -14,6 +14,7 @@ export default defineConfig({
       'src/playground/sha256-fallback.spec.ts',
       'src/playground/showcase-runtime.spec.ts',
       'src/app/components/message-thread/chatbox-relative-player.spec.ts',
+      'src/app/components/message-thread/chatbox-follow.spec.ts',
       'src/app/lib/chat-box/message-subscription.spec.ts',
       'src/app/lib/keyed-projection-scheduler.spec.ts',
       'src/app/lib/bounded-request-scheduler.spec.ts',

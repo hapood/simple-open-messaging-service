@@ -128,8 +128,11 @@ and positioning, not just the source query. `jumpTo(target)` is the shared Chatb
 navigation entry, not a boolean-returning compatibility wrapper. Highlight remains
 a separate change submitted after successful completion. `applyChanges` has no independent completion
 callback. Do not add a deferred reanchor timer or independent scheduler. Initial
-unread boundary remains separate from live read progress. Read reporting measures
-now and submits through conversation once.
+unread boundary remains separate from live read progress. Foreground browser
+read checks coalesce over 100ms after activation, layout commits and motion
+settlement. Hit-test the effective viewport bottom and validate the Entry identity.
+Only structural hits walk back to a visible message. No hit means no report;
+submit through Conversation without changing the server-owned badge locally.
 
 Each operation settles once. Release its operation ownership before invoking its
 callback so reentrant navigation cannot settle a successor. Validate binding and
@@ -500,7 +503,18 @@ records. Structural maps consumed together belong to the same captured batch and
 share one success-only cleanup point. Preserve the batch on failure, and preserve
 deferred keys and newer same-key reentrant records on success. Tail spinner and 3dot are mutually exclusive,
 with both absent also valid; the top spinner is independent and spinners occur
-only at window edges. The current Entry union/render consumers still need migration.
+only at window edges. While a bottom spinner is mounted, PendingChanges retains
+latest notifications and outbox changes. A spinner owns only paging data. The
+final page admits the deferred facts against the new boundary. When trim or a
+partial catch-up replaces Activity with a spinner, return its outstanding facts
+before newer queued notifications; never carry an old request into the new row.
+
+Applied Entries have a mandatory groupId. Transform assigns stable sender groups;
+structural rows use their own identity. The flat list remains authoritative for
+anchor partitioning, including date and unread rows. The computed layout adds day
+and sender containers for native CSS sticky positioning. Activity renders outside
+both, with independent self/peer continuation spacing and non-sticky avatars.
+DOM positioning queries the rendered identity rather than a direct child index.
 
 Trim measures inner all-Entry content, not outer padding. For each direction, use
 the actual Chatbox viewport height H: trigger beyond 3H and retain complete Entries
@@ -596,8 +610,10 @@ late events from an old subscription cannot affect a rebound Chatbox.
 ## Unread display state
 
 The Chatbox render controller owns one applied `unreadSeq: number | null`, specified
-by ChatboxDisplayState. This is a state contract only; the legacy Chatbox has not
-instantiated it. Pending unread changes are separate unconsumed commands, not a
+by ChatboxDisplayState. The binding captures the last read sequence (zero is
+valid; a missing cursor warns and defaults to zero). Only a real message or album
+strictly beyond that boundary can introduce a divider; never append a trailing
+divider. Pending unread changes are separate unconsumed commands, not a
 second applied position: undefined means no update, while a change with seq null
 removes the divider. On admission, update the applied position and pass it through
 TransformContext.unreadSeq on every traversal. Transform computes divider placement

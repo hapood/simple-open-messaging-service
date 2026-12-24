@@ -202,6 +202,7 @@ export class QuoteChainEntries {
         view: {
           isSelf: this.isSelf(message),
           isShowHead: true,
+          hasAvatarColumn: true,
           isGroupStart: true,
           groupPosition: 'single',
         },

@@ -48,6 +48,7 @@ export function messageEntry(
     view: {
       isSelf,
       isShowHead: true,
+      hasAvatarColumn: true,
       isGroupStart: true,
       groupPosition: 'single',
     },

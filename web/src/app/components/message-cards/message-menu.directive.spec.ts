@@ -64,7 +64,7 @@ class Host {
     kind: 'album',
     messages: [message(3), message(5)],
     renderId: 'r',
-    view: { isShowHead: false, isGroupStart: true, groupPosition: 'single' },
+    view: { isShowHead: false, hasAvatarColumn: false, isGroupStart: true, groupPosition: 'single' },
     selections: signal(new Set<number>()),
   };
 }

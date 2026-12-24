@@ -1,3 +1,45 @@
+import type { ListEntry } from '../../lib/chat-box/chatbox-entry.contract';
+
+/** The day starts at the date's natural position even while its label is pinned. */
+export function entryTop(row: HTMLElement): number {
+  return row.classList.contains('msg-entry-date') ? row.parentElement!.offsetTop : row.offsetTop;
+}
+
+export function entryElement(container: HTMLElement, renderId: string) {
+  return container.querySelector<HTMLElement>(`[data-render-id="${CSS.escape(renderId)}"]`);
+}
+
+/** Entries are ordered by seq. A partially visible album represents its members
+ * together; structural rows and pending Activity never advance the cursor. */
+export function visibleReadSeq(
+  entries: readonly ListEntry[],
+  container: HTMLElement,
+  x: number,
+  top: number,
+  bottom: number,
+): number | undefined {
+  if (bottom <= top) return;
+  const hit = container.ownerDocument.elementFromPoint(x, bottom - 1);
+  const row = hit?.closest<HTMLElement>('.msg-entry[data-render-id]');
+  if (!row || !container.contains(row)) return;
+  const index = Number(row.dataset['entryIndex']);
+  if (entries[index]?.renderId !== row.dataset['renderId']) return;
+  // Direct hit in the common case. Only structural hits (including gaps) need
+  // to step back, and only while the preceding row can still be visible.
+  let node = row;
+  for (let i = index; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.kind === 'message') return entry.message.seq;
+    if (entry.kind === 'album') return entry.messages.at(-1)?.seq;
+    if (node.getBoundingClientRect().top <= top) return;
+    if (!i) return;
+    const previous = entryElement(container, entries[i - 1].renderId);
+    if (!previous) return;
+    node = previous;
+  }
+  return undefined;
+}
+
 export function motionGeometry(
   viewport: HTMLElement,
   content: HTMLElement,
@@ -35,28 +77,31 @@ export interface RowBoundary {
 }
 
 /** Probe in layout coordinates so overlays and animated transforms cannot intercept the hit. */
-export function midpointBoundary(entries: HTMLElement, position: number, height: number): RowBoundary | undefined {
-  const rows = entries.children;
-  if (!rows.length) return;
+export function midpointBoundary(entries: HTMLElement, position: number, height: number, flat?: readonly ListEntry[]): RowBoundary | undefined {
+  const count = flat?.length ?? entries.children.length;
+  if (!count) return;
+  const rowAt = (index: number) => flat
+    ? entryElement(entries, flat[index].renderId)!
+    : entries.children[index] as HTMLElement;
   const midpoint = position + height / 2;
   let low = 0;
-  let high = rows.length - 1;
+  let high = count - 1;
   while (low < high) {
     const middle = (low + high + 1) >>> 1;
-    const row = rows[middle] as HTMLElement;
-    if (row.offsetTop <= midpoint) low = middle;
+    const row = rowAt(middle);
+    if (entryTop(row) <= midpoint) low = middle;
     else high = middle - 1;
   }
-  const row = rows[low] as HTMLElement;
+  const row = rowAt(low);
   const renderId = row.dataset['renderId'];
   if (!renderId) throw new Error('Missing chat entry identity');
-  return { renderId, top: row.offsetTop - position };
+  return { renderId, top: entryTop(row) - position };
 }
 
 /** If the entire right side disappeared, its boundary is the end of the list. */
 export function boundaryPosition(entries: HTMLElement, firstRight: string | undefined, top: number) {
   if (!firstRight) return entries.offsetTop + entries.offsetHeight - top;
-  const row = entries.querySelector<HTMLElement>(`:scope > [data-render-id="${CSS.escape(firstRight)}"]`);
+  const row = entryElement(entries, firstRight);
   if (!row) throw new Error('Missing rendered right boundary');
-  return row.offsetTop - top;
+  return entryTop(row) - top;
 }

@@ -1,6 +1,6 @@
 import type { Signal } from '@angular/core';
 import type { HistoryAnchor } from '../../../../../shared/quote-chain';
-import type { ActivityEntry, ActivityState } from '../../components/message-thread/activity-entry';
+import type { ActivityEntry } from '../../components/message-thread/activity-entry';
 import type { SourceMessage } from '../../components/message-thread/source-message';
 import type { SpinnerData } from '../../components/message-thread/chatbox-auxiliary.contract';
 import type {
@@ -12,7 +12,7 @@ export interface EntryView {
   readonly isSelf?: boolean;
   readonly isShowHead: boolean;
   /** Applied avatar-column policy, including continuation rows without a head. */
-  readonly hasAvatarColumn?: boolean;
+  readonly hasAvatarColumn: boolean;
   readonly isGroupStart: boolean;
   readonly groupPosition: 'single' | 'head' | 'body' | 'tail';
 }
@@ -69,7 +69,6 @@ export interface UnreadEntry {
 /** The Entry itself is the immutable request snapshot; no duplicate UUID field. */
 export interface SpinnerEntry extends SpinnerData {
   readonly kind: 'spinner';
-  readonly activity?: ActivityState;
 }
 
 export type { ActivityEntry };
@@ -82,6 +81,9 @@ export type ListEntry =
   | DateEntry
   | UnreadEntry
   | SpinnerEntry;
+
+/** Only transformed chat windows carry group identity. Structural rows group alone. */
+export type AppliedEntry = ListEntry & { readonly groupId: string };
 
 // Dates/unread separators are emitted in the same forward neighbour traversal.
 // Unchanged albums retain their object/member-array identity. Local splits retain

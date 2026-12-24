@@ -9,6 +9,9 @@ export interface SendActivitySender {
 /** Task identity prevents an earlier completion from clearing a later send. */
 export interface SendActivitySelfPresentation {
   readonly visible: boolean;
+  /** Publication may precede the corresponding committed conversation head. */
+  readonly publishedSeq?: number;
+  readonly tasksVisible?: boolean;
   readonly status: 'normal' | 'mixed' | 'failed';
 }
 

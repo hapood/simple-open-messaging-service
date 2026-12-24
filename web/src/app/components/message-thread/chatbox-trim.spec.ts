@@ -2,7 +2,7 @@ import { signal } from '@angular/core';
 import { describe, expect, it } from 'vitest';
 import { directShowcaseMessages } from '../../../playground/showcase-fixtures';
 import type {
-  ListEntry,
+  AppliedEntry,
   MessageEntry,
 } from '../../lib/chat-box/chatbox-entry.contract';
 import { presentMedia, type PresentationContext } from './chatbox-presentation';
@@ -17,10 +17,13 @@ const context: PresentationContext = {
   unread: null,
 };
 
+type AppliedMessage = MessageEntry & AppliedEntry;
+
 function rows() {
   const raw = Array.from(
     { length: 6 },
-    (_, i): MessageEntry => ({
+    (_, i): AppliedMessage => ({
+      groupId: 'group',
       kind: 'message',
       renderId: String(i),
       selections: context.selections,
@@ -31,12 +34,12 @@ function rows() {
         content: null,
         quoteTarget: undefined,
       },
-      view: { isGroupStart: false, isShowHead: false, groupPosition: 'body' },
+      view: { isGroupStart: false, isShowHead: false, hasAvatarColumn: true, groupPosition: 'body' },
     }),
   );
   return raw.map(
     (row, i) =>
-      presentMedia(raw[i - 1], row, raw[i + 1], false, context) as MessageEntry,
+      presentMedia(raw[i - 1], row, raw[i + 1], false, context) as AppliedMessage,
   );
 }
 
@@ -77,15 +80,16 @@ describe('local trim presentation', () => {
   it('keeps an album whole and drops dangling labels at the bottom', () => {
     const original = rows();
     const messages = [original[1].message, original[2].message] as const;
-    const album: ListEntry = {
+    const album: AppliedEntry = {
       kind: 'album',
       renderId: 'album',
+      groupId: 'album-group',
       messages,
       selections: context.selections,
       view: original[1].view,
     };
     const cut = trimEdges(
-      [original[0], album, { kind: 'unread', renderId: 'u' }, original[3]],
+      [original[0], album, { kind: 'unread', renderId: 'u', groupId: 'u' }, original[3]],
       1,
       3,
       context,
@@ -126,9 +130,10 @@ describe('local trim presentation', () => {
 
   it('keeps gap anchors above the newly inserted date and unread labels', () => {
     const original = rows();
-    const gap: ListEntry = {
+    const gap: AppliedEntry = {
       kind: 'gap',
       renderId: 'g',
+      groupId: 'g',
       data: { kind: 'serverGap', left: 1, right: 2, state: 'SERVER_PENDING' },
     };
     const cut = trimEdges([original[0], gap, original[2], original[3]], 1, 4, {
@@ -149,23 +154,27 @@ describe('local trim presentation', () => {
     ]);
   });
 
-  it('does not cut away a spinner carrying pending activity', () => {
-    const entries: ListEntry[] = [
+  it('replaces the bottom paging request without storing activity on the spinner', () => {
+    const entries: AppliedEntry[] = [
       ...rows(),
       {
         kind: 'spinner',
         slot: 'bottom-spinner',
         direction: 'newer',
         renderId: 's',
+        groupId: 's',
         requestId: 'r',
         cursor: 6,
-        activity: {
-          pending: [],
-          sending: new Map(),
-          self: { visible: false, status: 'normal' },
-        },
       },
     ];
-    expect(trimEdges(entries, 0, 3, context)).toBeUndefined();
+    const cut = trimEdges(entries, 0, 3, context)!;
+    const next = cut.entries.at(-1)!;
+    expect(cut.bottom).toBe(true);
+    expect(next).toMatchObject({ kind: 'spinner', cursor: 3, slot: 'bottom-spinner' });
+    expect(next.renderId).not.toBe('s');
+    const previous = entries.at(-1)!;
+    if (next.kind !== 'spinner' || previous.kind !== 'spinner') throw new Error('Expected spinners');
+    expect(next).not.toHaveProperty('activity');
+    expect(next.requestId).not.toBe(previous.requestId);
   });
 });

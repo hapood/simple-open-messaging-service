@@ -54,7 +54,7 @@ describe('SystemRowComponent', () => {
     kind: 'message',
     renderId: 'system',
     selections: signal(new Set<number>()),
-    view: { isShowHead: false, isGroupStart: true, groupPosition: 'single' },
+    view: { isShowHead: false, hasAvatarColumn: false, isGroupStart: true, groupPosition: 'single' },
     message: parseSourceMessage({
       seq: 1,
       originSeq: 91,

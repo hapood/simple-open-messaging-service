@@ -1,4 +1,4 @@
-import type { ActivityFacts } from './activity-entry';
+import type { ActivityFacts, ActivityState } from './activity-entry';
 import type {
   EntryChange,
   QuotePreviewChange,
@@ -79,6 +79,27 @@ export class ChatboxPendingChanges {
     }
   }
 
+  /** Restore older applied facts ahead of notifications queued during rendering.
+   * A retired request cannot deliver results to the next Activity instance. */
+  deferActivity(previous?: ActivityState): void {
+    if (previous) this.latest.unshift(...previous.pending);
+    const queued = this.auxiliary.get('activity');
+    const facts = queued?.kind === 'activity-facts' ? queued.facts : [];
+    if (!previous && !facts.length) {
+      this.auxiliary.delete('activity');
+      return;
+    }
+    this.auxiliary.set('activity', {
+      kind: 'activity-facts',
+      facts: previous ? [
+        ...previous.sending.values(),
+        { kind: 'self-presentation', presentation: previous.self },
+        ...facts,
+      ] : facts,
+      results: [],
+    });
+  }
+
   /** Capture only this transform's structural admission group, before traversal.
    * Unmounting and UUID matching never acknowledge records. */
   capture(plan: ReadonlySet<ChangeCategory>) {
@@ -131,13 +152,18 @@ export class ChatboxPendingChanges {
       ),
       // One completion point for all structural maps selected in this round.
       // Call only after successful rendering/positioning, including unmatched UUIDs.
-      consume: () => {
+      consume: (deferActivity = false) => {
         if (this.composer === composer) this.composer = undefined;
         if (this.unread === unread) this.unread = undefined;
         if (this.avatar === avatar) this.avatar = undefined;
         this.highlights.splice(0, highlights.length);
         consumeRecords(this.entries, entries);
         consumeRecords(this.quotePreviews, quotePreviews);
+        if (deferActivity) {
+          auxiliary.delete('activity');
+          consumeRecords(this.auxiliary, auxiliary);
+          return;
+        }
         const newer = this.auxiliary.get('activity');
         if (
           activity?.kind === 'activity-facts' &&

@@ -26,6 +26,7 @@ import {
 } from '../../lib/chat-box/message-selection';
 import { uuid } from '../../lib/uuid';
 import { ChatboxPopupComponent } from '../chatbox-popup/chatbox-popup.component';
+import { MessageGroupComponent } from '../message-thread/message-group.component';
 import { MessageRowComponent } from '../message-cards/message-row.component';
 import { MessageForwardController } from '../message-thread/message-forward.controller';
 import { ChatboxCheckSchedule } from '../message-thread/chatbox-check-schedule';
@@ -47,6 +48,7 @@ import {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     QuoteChainDemandComponent,
+    MessageGroupComponent,
     MessageRowComponent,
     ChatboxPopupComponent,
     TranslocoPipe,
@@ -105,6 +107,7 @@ import {
             >
               @switch (entry.kind) {
                 @case ('message') {
+                  <app-message-group [first]="entry" [last]="entry">
                   <app-message-row
                     [entry]="entry"
                     [selectionMode]="selected().size > 0"
@@ -114,6 +117,7 @@ import {
                     (selectionChange)="toggle($event)"
                     (forward)="forward($event)"
                   />
+                  </app-message-group>
                 }
                 @case ('missing') {
                   <div class="missing">

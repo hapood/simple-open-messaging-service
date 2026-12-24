@@ -68,8 +68,7 @@
   }
 }
 
-// Dedicated paint-only interaction layer. Its geometry deliberately begins after the incoming avatar
-// column (or at the message edge for self rows), so jump/selection feedback never tints the avatar.
+// The group reserves the sender rail outside the row.
 .msg-highlight-layer {
   position: absolute;
   z-index: -1;
@@ -79,10 +78,6 @@
   left: var(--chat-timeline-inset-inline);
   border-radius: var(--app-radius-md);
   pointer-events: none;
-}
-
-.msg-row.msg-other .msg-highlight-layer {
-  left: calc(var(--chat-timeline-inset-inline) + 48px);
 }
 
 .msg-row.msg-group-start {
@@ -97,21 +92,6 @@
 // .cb-pending preserves layout while the kernel measures offsetHeight, then is
 // removed synchronously. Messages have no host-level entry or exit effect.
 
-// Avatar slot (40px industry standard; appears on group-start, self right / other left).
-// It owns layout only — the size/alignment/col-margin contract is fixed (so virtual-scroll height measurement stays
-// stable); visuals (squircle + colors + initial letter) are delegated to the inner <app-avatar>, reusing the
-// same component as the list/drawer/panel.
-.msg-avatar {
-  width: 40px;
-  height: 40px;
-  flex: 0 0 auto;
-  align-self: flex-start;
-  // This slot belongs to one measured Entry, not the entire sender group.
-  // Keep it in normal flow until the host supplies a genuine group-spanning
-  // containing block for the real avatar. Row-local sticky is not group sticky;
-  // do not simulate that range with clones or scroll-driven positioning.
-}
-
 .msg-col {
   min-width: 0;
   max-width: min(76%, 560px);
@@ -123,28 +103,6 @@
   &.msg-other {
     align-items: flex-start;
   }
-}
-// Group-start shows the avatar (has-avatar); in-group cols yield the avatar column (40 avatar + 8 gap = 48) to align
-// with the group-start bubble edge.
-.msg-row.msg-other .msg-col {
-  margin-left: 8px;
-}
-.msg-row.msg-other:not(.msg-has-avatar) .msg-col {
-  margin-left: 48px;
-}
-.msg-row.msg-self .msg-col {
-  margin-right: 0;
-}
-// Visibility and continuation spacing come from the applied Entry, never a
-// global preference selector that could change measured layout before a check.
-.msg-row.msg-self.msg-avatar-column .msg-col {
-  margin-right: 8px;
-}
-.msg-row.msg-self.msg-avatar-column:not(.msg-has-avatar) .msg-col {
-  margin-right: 48px;
-}
-.msg-row.msg-self .msg-avatar {
-  order: 1;
 }
 
 .msg-name {

@@ -4,6 +4,12 @@ import type { WorkspaceTabContent } from '../../services/workspace-tab';
 
 export type ConversationBindingInput = Extract<WorkspaceTabContent, { kind: 'chat' }>;
 
+export function normalizeReadSeq(seq: number | null | undefined): number {
+  if (seq != null) return seq;
+  console.warn('Missing conversation readSeq; using 0');
+  return 0;
+}
+
 /** Conversation identity and cancellation shared by one-shot bound capabilities.
  * Each capability owns its subscriptions and releases them on this signal's abort.
  * Foreground changes do not end the binding or control workspace animations. */
@@ -12,7 +18,7 @@ export type ConversationBindingInput = Extract<WorkspaceTabContent, { kind: 'cha
 export interface ChatSurfaceBinding {
   readonly threadId: number;
   /** Captured on bind; live read acknowledgements never rewrite this value. */
-  readonly initialReadSeq: number | null;
+  readonly initialReadSeq: number;
   readonly signal: AbortSignal;
 }
 
@@ -45,7 +51,7 @@ export class ChatSurfaceLifecycle {
     this.abort = new AbortController();
     const binding: ChatSurfaceBinding = {
       threadId: input.threadId,
-      initialReadSeq: input.readSeq,
+      initialReadSeq: normalizeReadSeq(input.readSeq),
       signal: this.abort.signal,
     };
     this.publish({ phase: 'bound', binding });

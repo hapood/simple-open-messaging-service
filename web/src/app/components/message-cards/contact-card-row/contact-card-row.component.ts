@@ -7,7 +7,6 @@ import {
 import { DatePipe } from '@angular/common';
 import { CardRow } from '../card-row';
 import { MessageEntryDirective } from '../message-entry.directive';
-import { DemandAvatarComponent } from '../../user-avatar/demand-avatar.component';
 import { ContactCardContentComponent } from './contact-card-content.component';
 import { PopupType } from '../../../services/dialog-contracts';
 import { DialogService } from '../../../services/dialog.service';
@@ -18,7 +17,7 @@ import { DialogService } from '../../../services/dialog.service';
   hostDirectives: [
     { directive: MessageEntryDirective, inputs: ['tombs', 'bindingSignal'] },
   ],
-  imports: [DemandAvatarComponent, DatePipe, ContactCardContentComponent],
+  imports: [DatePipe, ContactCardContentComponent],
   templateUrl: './contact-card-row.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './contact-card-row.component.scss',

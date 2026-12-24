@@ -1,21 +1,8 @@
 <div
   class="msg-row msg-{{ side() }} msg-grp-{{ entry().view.groupPosition }}"
-  [class.msg-has-avatar]="entry().view.isShowHead"
-  [class.msg-avatar-column]="
-    entry().view.hasAvatarColumn ?? entry().view.isShowHead
-  "
   [class.msg-group-start]="entry().view.isGroupStart"
   [class.msg-selected]="selected()"
 >
-  @if (entry().view.isShowHead) {
-    <div class="msg-avatar">
-      <app-demand-avatar
-        [profile]="profile()"
-        [account]="entry().message.creator.account"
-        [type]="avatarType()"
-      />
-    </div>
-  }
   <div class="msg-col msg-{{ side() }}">
     <button
       type="button"

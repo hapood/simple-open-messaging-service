@@ -1,4 +1,4 @@
-// Text message row: reuses only the shared rules (msg-row/avatar/col/name/bubble/time/tail).
+// Text message row: reuses only the shared rules (msg-row/col/name/bubble/time/tail).
 @use '../row-base' as *;
 
 // The shared bubble is a horizontal flex container because most message cards contain a single row.

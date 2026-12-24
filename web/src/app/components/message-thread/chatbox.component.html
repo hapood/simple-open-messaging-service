@@ -39,100 +39,142 @@
       <div class="msg-content" #content role="list">
         <div #topPadding aria-hidden="true" style="height: 0px"></div>
         <div #entriesContainer class="msg-entries">
-          @for (entry of entries(); track entry.renderId) {
-            <div
-              class="msg-entry"
-              [attr.data-render-id]="entry.renderId"
-              role="listitem"
-            >
-              @switch (entry.kind) {
-                @case ('message') {
-                  @if (entry.message.quoteTarget && source) {
-                    <app-quote-preview
-                      [entry]="entry"
-                      [source]="source"
-                      [bindingSignal]="renderBindingSignal()"
-                      (previewChange)="enqueueChange($event)"
-                      (openQuote)="openQuoteChain($event)"
-                    />
-                  }
-                  <app-message-row
-                    [entry]="entry"
-                    [selectionMode]="selectionMode()"
-                    [tombs]="messageTombs()"
-                    [bindingSignal]="renderBindingSignal()"
-                    (selectionChange)="toggleSelection($event)"
-                    (forward)="openSelectedForwardDialog('DIRECT', $event)"
-                    (entryChange)="
-                      enqueueChange({ kind: 'entry', change: $event })
-                    "
-                  />
+          @for (day of renderLayout().days; track day.date?.renderId) {
+            <div class="msg-day">
+              @if (day.date; as date) {
+                <div
+                  class="msg-entry msg-entry-date"
+                  role="listitem"
+                  [attr.data-render-id]="date.renderId"
+                  [attr.data-entry-index]="day.start"
+                >
+                  <app-msg-date-row [entry]="date" />
+                </div>
+              }
+              @for (group of day.groups; track group.id) {
+                @if (group.kind === 'group') {
+                  <app-message-group [first]="group.entries[0]" [last]="group.entries[group.entries.length - 1]">
+                    @for (entry of group.entries; track entry.renderId) {
+                      <div class="msg-entry" [attr.data-render-id]="entry.renderId" [attr.data-entry-index]="group.start + $index" role="listitem">
+                        @switch (entry.kind) {
+                          @case ('message') {
+                            @if (entry.message.quoteTarget && source) {
+                              <app-quote-preview
+                                [entry]="entry"
+                                [source]="source"
+                                [bindingSignal]="renderBindingSignal()"
+                                (previewChange)="enqueueChange($event)"
+                                (openQuote)="openQuoteChain($event)"
+                              />
+                            }
+                            <app-message-row
+                              [entry]="entry"
+                              [selectionMode]="selectionMode()"
+                              [tombs]="messageTombs()"
+                              [bindingSignal]="renderBindingSignal()"
+                              (selectionChange)="toggleSelection($event)"
+                              (forward)="
+                                openSelectedForwardDialog('DIRECT', $event)
+                              "
+                              (entryChange)="
+                                enqueueChange({ kind: 'entry', change: $event })
+                              "
+                            />
+                          }
+                          @case ('album') {
+                            <app-msg-media-row
+                              [messageMenu]="entry"
+                              [selecting]="selectionMode()"
+                              (menuSelection)="toggleSelection($event)"
+                              (menuForward)="
+                                openSelectedForwardDialog('DIRECT', $event)
+                              "
+                              [entry]="entry"
+                              [selectionMode]="selectionMode()"
+                              [tombs]="messageTombs()"
+                              [bindingSignal]="renderBindingSignal()"
+                              (selectionChange)="toggleSelection($event)"
+                              (entryChange)="
+                                enqueueChange({ kind: 'entry', change: $event })
+                              "
+                            />
+                          }
+                        }
+                      </div>
+                    }
+                  </app-message-group>
+                } @else {
+                  @let entry = group.entry;
+                  <div class="msg-entry" [attr.data-render-id]="entry.renderId" [attr.data-entry-index]="group.start" role="listitem">
+                    @switch (entry.kind) {
+                      @case ('gap') {
+                        @if (source; as gapSource) {
+                          <app-gap-row
+                            [entry]="entry"
+                            [source]="gapSource"
+                            [threadId]="userMsgTrd()!.threadId"
+                            [tombs]="messageTombs()"
+                            [bindingSignal]="renderBindingSignal()"
+                            (change)="
+                              enqueueChange({
+                                kind: 'entry',
+                                change: $event,
+                              })
+                            "
+                          />
+                        }
+                      }
+                      @case ('spinner') {
+                        @if (source; as spinnerSource) {
+                          <app-spinner-entry
+                            [data]="entry"
+                            [source]="spinnerSource"
+                            [tombs]="messageTombs()"
+                            [bindingSignal]="renderBindingSignal()"
+                            (change)="
+                              enqueueChange({
+                                kind: 'spinner',
+                                change: $event,
+                              })
+                            "
+                          />
+                        }
+                      }
+                      @case ('unread') {
+                        <div
+                          class="cb-unread-divider"
+                          role="separator"
+                          [attr.aria-label]="
+                            'chat.unreadDivider' | transloco
+                          "
+                        >
+                          <span>{{
+                            'chat.unreadDivider' | transloco
+                          }}</span>
+                        </div>
+                      }
+                    }
+                  </div>
                 }
-                @case ('album') {
-                  <app-msg-media-row
-                    [messageMenu]="entry"
-                    [selecting]="selectionMode()"
-                    (menuSelection)="toggleSelection($event)"
-                      (menuForward)="openSelectedForwardDialog('DIRECT', $event)"
-                    [entry]="entry"
-                    [selectionMode]="selectionMode()"
-                    [tombs]="messageTombs()"
-                    [bindingSignal]="renderBindingSignal()"
-                    (selectionChange)="toggleSelection($event)"
-                    (entryChange)="
-                      enqueueChange({ kind: 'entry', change: $event })
-                    "
-                  />
-                }
-                @case ('gap') {
-                  @if (source; as gapSource) {
-                    <app-gap-row
-                      [entry]="entry"
-                      [source]="gapSource"
-                      [threadId]="userMsgTrd()!.threadId"
-                      [tombs]="messageTombs()"
-                      [bindingSignal]="renderBindingSignal()"
-                      (change)="
-                        enqueueChange({ kind: 'entry', change: $event })
-                      "
-                    />
-                  }
-                }
-                @case ('activity') {
-                  @if (source; as activitySource) {
-                    <app-activity-entry
-                      [entry]="entry"
-                      [source]="activitySource"
-                      [tombs]="messageTombs()"
-                      [bindingSignal]="renderBindingSignal()"
-                      (change)="
-                        enqueueChange({
-                          kind: 'activity-result',
-                          change: $event,
-                        })
-                      "
-                    />
-                  }
-                }
-                @case ('spinner') {
-                  @if (source; as spinnerSource) {
-                    <app-spinner-entry
-                      [data]="entry"
-                      [source]="spinnerSource"
-                      [tombs]="messageTombs()"
-                      [bindingSignal]="renderBindingSignal()"
-                      (change)="
-                        enqueueChange({ kind: 'spinner', change: $event })
-                      "
-                    />
-                  }
-                }
-                @case ('date') {
-                  <app-msg-date-row [entry]="entry" />
-                }
-                @case ('unread') {
-                  <span>{{ 'chat.unreadDivider' | transloco }}</span>
-                }
+              }
+            </div>
+          }
+          @for (entry of renderLayout().activity; track entry.renderId) {
+            <div class="msg-entry" role="listitem" [attr.data-render-id]="entry.renderId" [attr.data-entry-index]="entries().length - 1">
+              @if (source; as activitySource) {
+                <app-activity-entry
+                  (openPanel)="openUploadDetails()"
+                  [entry]="entry"
+                  [source]="activitySource"
+                  [tombs]="messageTombs()"
+                  [bindingSignal]="renderBindingSignal()"
+                  (change)="
+                    enqueueChange({
+                      kind: 'activity-result',
+                      change: $event,
+                    })
+                  "
+                />
               }
             </div>
           }
@@ -179,10 +221,6 @@
         </app-message-window-status>
       }
     </div>
-
-    <!-- The floating date pill always tracks the topmost visible message. Search now lives inside the
-         header (no added height), so it never collides with the pill and the pill stays visible during
-         search — preserving date context while jumping between matches. -->
 
     <div class="msg-latest-layer">
       <!-- TODO: Unread jump uses conversation-provided boundary and viewport geometry. -->

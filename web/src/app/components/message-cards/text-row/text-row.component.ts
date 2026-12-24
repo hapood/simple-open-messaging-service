@@ -12,9 +12,6 @@ import type {
   EntryChange,
   MessageEntry,
 } from '../../../lib/chat-box/chatbox-entry.contract';
-import { DemandAvatarComponent } from '../../user-avatar/demand-avatar.component';
-import { messageAuthorAvatarProfile } from '../../../services/avatar-profile-ref';
-import { UserAvatarType } from '../../user-avatar/model';
 import { parseMessageEntities } from '../../../lib/message-entity';
 import { LinkCardService } from '../../../services/link-card.service';
 import { ExternalLinkService } from '../../../services/external-link.service';
@@ -27,7 +24,7 @@ import { DialogService } from '../../../services/dialog.service';
   hostDirectives: [
     { directive: MessageEntryDirective, inputs: ['tombs', 'bindingSignal'] },
   ],
-  imports: [DemandAvatarComponent, DatePipe],
+  imports: [DatePipe],
   templateUrl: './text-row.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './text-row.component.scss',
@@ -38,12 +35,6 @@ export class TextRowComponent {
   readonly entryChange = output<EntryChange>();
   readonly selected = computed(() =>
     this.entry().selections().has(this.entry().message.seq),
-  );
-  readonly profile = computed(() =>
-    messageAuthorAvatarProfile(this.entry().message),
-  );
-  readonly avatarType = computed(() =>
-    this.entry().view.isSelf ? UserAvatarType.SELF : UserAvatarType.OTHER,
   );
   readonly side = computed(() => (this.entry().view.isSelf ? 'self' : 'other'));
   readonly text = computed(() => {

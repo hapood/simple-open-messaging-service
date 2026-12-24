@@ -2,7 +2,6 @@ import { Component, computed, ChangeDetectionStrategy } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { CardRow } from '../card-row';
 import { MessageEntryDirective } from '../message-entry.directive';
-import { DemandAvatarComponent } from '../../user-avatar/demand-avatar.component';
 import { ForwardCardContentComponent } from './forward-content.component';
 
 @Component({
@@ -11,7 +10,7 @@ import { ForwardCardContentComponent } from './forward-content.component';
   hostDirectives: [
     { directive: MessageEntryDirective, inputs: ['tombs', 'bindingSignal'] },
   ],
-  imports: [DemandAvatarComponent, DatePipe, ForwardCardContentComponent],
+  imports: [DatePipe, ForwardCardContentComponent],
   templateUrl: './forward-row.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './forward-row.component.scss',

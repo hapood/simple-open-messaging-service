@@ -41,7 +41,7 @@ export function crossesUnread(
   b: Message,
   unread: number | null,
 ): boolean {
-  return unread !== null && a.seq < unread && b.seq >= unread;
+  return unread !== null && a.seq <= unread && b.seq > unread;
 }
 
 export function compactNeighbours(

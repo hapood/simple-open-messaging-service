@@ -68,7 +68,7 @@ function mount(gallery: boolean) {
     ...entry,
     renderId: 'a',
     selections: selection,
-    view: { isShowHead: false, groupPosition: 'single', isGroupStart: true },
+    view: { isShowHead: false, hasAvatarColumn: false, groupPosition: 'single', isGroupStart: true },
   });
   fixture.componentRef.setInput('selectionMode', true);
   fixture.componentRef.setInput('bindingSignal', new AbortController().signal);

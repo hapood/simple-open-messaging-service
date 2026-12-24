@@ -1,4 +1,5 @@
 import { signal } from '@angular/core';
+import { filter, fromEvent, takeUntil } from 'rxjs';
 import { ChatboxActivationService } from '../app/services/chatbox-activation.service';
 import { ShowcaseRuntime } from './showcase-runtime';
 import { MessageRepository } from '../app/services/message-repository.service';
@@ -53,6 +54,10 @@ export const showcaseProviders = [
   {
     provide: ConversationService,
     useFactory: (runtime: ShowcaseRuntime) => ({
+      reportVisibleRead: () => {},
+      observeLatest: (threadId: number, signal: AbortSignal) => runtime.historyHead$.pipe(
+        filter(head => head.threadId === threadId), takeUntil(fromEvent(signal, 'abort')),
+      ),
       items: () => [
         ...(runtime.conversation() ? [runtime.conversation()!] : []),
         ...showcasePeers,

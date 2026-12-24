@@ -15,7 +15,6 @@ import { formatDateSeparator } from '../date-format';
 @Component({
   selector: 'app-msg-date-row',
   standalone: true,
-  host: { '[attr.data-render-id]': 'entry().renderId' },
   template: `
     <div class="msg-date">
       <span>{{ label() }}</span>

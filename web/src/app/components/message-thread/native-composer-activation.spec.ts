@@ -45,7 +45,7 @@ function setup() {
   const create = () =>
     TestBed.runInInjectionContext(() => new NativeComposerActivation());
   const abort = new AbortController();
-  const binding = { threadId: 8, initialReadSeq: null, signal: abort.signal };
+  const binding = { threadId: 8, initialReadSeq: 0, signal: abort.signal };
   return {
     shell,
     get,

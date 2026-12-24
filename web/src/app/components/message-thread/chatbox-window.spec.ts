@@ -10,20 +10,23 @@ import { thread } from '../../../playground/fixtures';
 import { directShowcaseMessages } from '../../../playground/showcase-fixtures';
 import { GlobalDialogController } from '../../services/dialog-controller';
 import { ChatboxComponent } from './chatbox.component';
+import { ComposerActivation } from './composer-activation';
 
-function setup(readSeq: number | null) {
+function setup(readSeq: number | null, historyLength?: number) {
   TestBed.configureTestingModule({
     imports: [ChatboxComponent],
-    providers: [...playgroundConfig.providers, ...showcaseProviders, GlobalDialogController],
+    providers: [...playgroundConfig.providers, ...showcaseProviders, GlobalDialogController, ComposerActivation],
   });
   const runtime = TestBed.inject(ShowcaseRuntime);
-  runtime.reset(thread, Array.from({ length: 64 }, (_, i) => ({
+  runtime.reset(thread, Array.from({ length: historyLength ?? 64 }, (_, i) => ({
     ...directShowcaseMessages[0], seq: i + 1,
   })).filter(row => row.seq !== 31));
   const older = new Subject<MessagePageResult>();
   const newer = new Subject<MessagePageResult>();
-  vi.spyOn(HttpItemSource.prototype, 'requestOlder').mockReturnValue(older);
-  vi.spyOn(HttpItemSource.prototype, 'requestNewer').mockReturnValue(newer);
+  if (historyLength === undefined) {
+    vi.spyOn(HttpItemSource.prototype, 'requestOlder').mockReturnValue(older);
+    vi.spyOn(HttpItemSource.prototype, 'requestNewer').mockReturnValue(newer);
+  }
   const fixture = TestBed.createComponent(ChatboxComponent);
   const host = fixture.componentInstance;
   const root: HTMLElement = fixture.nativeElement;
@@ -38,6 +41,119 @@ function setup(readSeq: number | null) {
 afterEach(() => vi.restoreAllMocks());
 
 describe('mounted conversation window', () => {
+  it('pages through a long history in both directions without duplicates after trim', async () => {
+    const { host, viewport } = setup(130, 260);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    const seqs = () => host.entries().flatMap(row => row.kind === 'message' ? [row.message.seq] : []);
+    for (const older of [true, false]) {
+      const edge = () => older ? seqs()[0] : seqs().at(-1);
+      const target = older ? 1 : 260;
+      for (let page = 0; page < 18 && edge() !== target; page++) {
+        const before = edge();
+        viewport.scrollTop = older ? 0 : viewport.scrollHeight;
+        host.onViewportScroll();
+        host.onViewportScrollEnd();
+        await vi.waitFor(() => expect(edge()).not.toBe(before), { timeout: 2000 });
+        const mounted = seqs();
+        expect(mounted).toEqual([...new Set(mounted)].sort((a, b) => a - b));
+        expect(mounted.length).toBeLessThan(130);
+      }
+      expect(edge()).toBe(target);
+    }
+  }, 20000);
+
+  it('splits a mounted album at the read boundary and rejoins it when fully read', async () => {
+    const { host } = setup(64);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    const images = host['buildEntries']([1, 2, 3, 4].map(seq => ({
+      ...directShowcaseMessages[0], seq, contentType: 'IMAGE' as const, content: null, quoteTarget: undefined,
+    })));
+    const project = (rows: typeof images, seq: number) => {
+      host['pending'].enqueue({ kind: 'unread', seq });
+      return host['stageWindow'](rows, true, host['pending'].capture(new Set(['ordinary'])), null).entries;
+    };
+    const joined = project(images, 4);
+    expect(joined.map(row => row.kind)).toEqual(['date', 'album']);
+    const split = project(joined, 2);
+    expect(split.map(row => row.kind)).toEqual(['date', 'album', 'unread', 'album']);
+    expect(split.flatMap(row => row.kind === 'album' ? [row.messages.map(m => m.seq)] : [])).toEqual([[1, 2], [3, 4]]);
+    const restored = project(split, 4);
+    expect(restored.map(row => row.kind)).toEqual(['date', 'album']);
+    expect(restored[1].renderId).toBe(joined[1].renderId);
+  });
+
+  it('retains exact heads received during loading and detaches on unbind', async () => {
+    const { host } = setup(64);
+    const runtime = TestBed.inject(ShowcaseRuntime);
+    const facts = [65, 68].map(seq => ({ seq, author: { account: `peer${seq}`, namespaceId: 0 } }));
+    for (const fact of facts) runtime.historyHead$.next({ threadId: thread.threadId, ...fact });
+    expect(host['pending'].latest).toEqual(facts);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    expect(host.entries().at(-1)).toMatchObject({ kind: 'activity', start: 68, end: 64, facts });
+    host.unbind();
+    expect(runtime.historyHead$.observed).toBe(false);
+  });
+
+  it('keeps the two-sided activity outside sender groups while the last sender changes', async () => {
+    const request = vi.spyOn(HttpItemSource.prototype, 'requestActivity').mockImplementation(() => new Promise<never>(() => {}));
+    const { host, viewport } = setup(64);
+    const runtime = TestBed.inject(ShowcaseRuntime);
+    const self = host['presentationContext']().account!;
+    for (const [seq, account] of [[65, 'peer65'], [66, self]] as const) {
+      runtime.historyHead$.next({ threadId: thread.threadId, seq, author: { account, namespaceId: 0 } });
+    }
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    const activity = viewport.querySelector('app-activity-entry')!;
+    expect(activity.closest('app-message-group')).toBeNull();
+    expect(activity.querySelectorAll('.dots i')).toHaveLength(6);
+    const openPanel = vi.spyOn(host, 'openUploadDetails').mockImplementation(() => {});
+    activity.querySelector<HTMLButtonElement>('.tail-self button.dots')!.click();
+    expect(openPanel).toHaveBeenCalledOnce();
+    expect(getComputedStyle(activity.querySelector('.tail-avatar-slot')!).position).toBe('static');
+    const last = host.entries().at(-2)!;
+    expect(last.kind).toBe('message');
+    host.enqueueChange({ kind: 'entry', change: { kind: 'remove', renderId: last.renderId } });
+    host['checkChanges']();
+    expect(host.entries().at(-2)?.renderId).not.toBe(last.renderId);
+    expect(viewport.querySelector('app-activity-entry')).toBe(activity);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a finite publication request without inventing a conversation author', async () => {
+    const { host } = setup(64);
+    const tasks = host['sendingTasks'];
+    const initial = tasks.forThread(thread.threadId);
+    host.unbind();
+    vi.spyOn(tasks, 'forThread').mockReturnValue({ ...initial, publishedSeq: 66 });
+    host.bind({ kind: 'chat', threadId: thread.threadId, readSeq: 64 });
+    host.activate();
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    expect(host.entries().at(-1)).toMatchObject({ kind: 'activity', start: 66, end: 64, facts: [], self: { visible: true } });
+  });
+  it.each([
+    [null, 1],
+    [0, 1],
+    [2, 3],
+    [30, 32],
+    [31, 32],
+    [64, null],
+  ] as const)('renders a divider only before the first message after readSeq %s', async (seq, next) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { host, viewport } = setup(seq);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    expect(host.initialLoadFailed()).toBe(false);
+    expect(host.lifecycle.binding?.initialReadSeq).toBe(seq ?? 0);
+    expect(warn.mock.calls.filter(([text]) => String(text).includes('Missing conversation readSeq')))
+      .toHaveLength(seq === null ? 1 : 0);
+    const entries = host.entries();
+    expect(entries.filter(entry => entry.kind === 'unread')).toHaveLength(next === null ? 0 : 1);
+    expect(viewport.querySelectorAll('.cb-unread-divider')).toHaveLength(next === null ? 0 : 1);
+    if (next !== null) {
+      const after = entries[entries.findIndex(entry => entry.kind === 'unread') + 1];
+      expect(after).toMatchObject({ kind: 'message', message: { seq: next } });
+    }
+  });
+
   it('applies pending changes before measuring the initial window without an anchor', async () => {
     const { host, viewport } = setup(null);
     host.requestPadding({ side: 'top', deltaPx: 37 });
@@ -86,6 +202,21 @@ describe('mounted conversation window', () => {
     expect(padding.current).toBe(applied);
     expect((container.previousElementSibling as HTMLElement).offsetHeight).toBe(applied.top);
     expect((container.nextElementSibling as HTMLElement).offsetHeight).toBe(applied.bottom);
+  });
+
+  it('keeps a regenerated divider on its original side of the anchor', async () => {
+    const { host } = setup(31);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    const rows = host.entries();
+    const at = rows.findIndex(row => row.kind === 'unread');
+    expect(at).toBeGreaterThan(0);
+    const divider = rows[at];
+    const next = rows[at + 1];
+    const batch = host['pending'].capture(new Set(['ordinary']));
+    expect(host['transform'](batch, divider.renderId).firstRight).toBe(divider.renderId);
+    expect(host['transform'](batch, next.renderId).firstRight).toBe(next.renderId);
+    const date = rows.find(row => row.kind === 'date')!;
+    expect(host['transform'](batch, date.renderId).firstRight).toBe(date.renderId);
   });
 
   it('positions the first surviving right row at the deleted midpoint edge', async () => {
@@ -149,6 +280,44 @@ describe('mounted conversation window', () => {
     expect(travel).not.toHaveBeenCalled();
     expect(host['overscroll']).toBe(0);
     expect(host['pending'].unread).toBeUndefined();
+  });
+
+  it('returns captured and newer heads to PendingChanges when catch-up needs paging', async () => {
+    const request = vi.spyOn(HttpItemSource.prototype, 'requestActivity')
+      .mockImplementation(() => new Promise<never>(() => {}));
+    const { host } = setup(64);
+    const notices = [90, 91].map(seq => ({ seq, author: { namespaceId: 0, account: `peer${seq}` } }));
+    host.enqueueChange({ kind: 'latest-seq', notification: notices[0] });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    const [snapshot] = request.mock.calls[0];
+    host.enqueueChange({ kind: 'latest-seq', notification: notices[1] });
+    host.enqueueChange({ kind: 'activity-result', change: {
+      kind: 'activity-result', request: snapshot, items: [], coveredAfter: 80, hasMore: true,
+    } });
+    host['checkChanges']();
+    const spinner = host.entries().at(-1)!;
+    expect(spinner).toMatchObject({ kind: 'spinner', direction: 'newer', cursor: 64 });
+    expect(spinner).not.toHaveProperty('activity');
+    expect(host['pending'].latest).toEqual(notices);
+    expect(host.entries().some(row => row.kind === 'activity')).toBe(false);
+  });
+
+  it('defers latest facts outside the paging spinner until the final page', async () => {
+    const { host, newer, fixture } = setup(0);
+    await vi.waitFor(() => expect(newer.observed).toBe(true));
+    const tail = host.entries().at(-1)!;
+    expect(tail.kind).toBe('spinner');
+    const notice = { seq: 70, author: { namespaceId: 0, account: 'Maya' } };
+    host.enqueueChange({ kind: 'latest-seq', notification: notice });
+    host['checkChanges']();
+    expect(host['pending'].latest).toEqual([notice]);
+    expect(host.entries().at(-1)).toBe(tail);
+    expect(tail).not.toHaveProperty('activity');
+    expect(host.entries().some(row => row.kind === 'activity')).toBe(false);
+    fixture.nativeElement.style.height = '10000px';
+    newer.next({ kind: 'items', items: [], hasMore: false });
+    await vi.waitFor(() => expect(host.entries().at(-1)).toMatchObject({ kind: 'activity', facts: [notice] }));
+    expect(host['pending'].latest).toEqual([]);
   });
 
   it('consumes a short-window bottom result on activation without any scroll event', async () => {

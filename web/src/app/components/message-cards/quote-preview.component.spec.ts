@@ -91,7 +91,7 @@ function setup(
     message: { ...text(9), quoteTarget: anchor },
     previewData: initial,
     selections: signal(new Set<number>()),
-    view: { isShowHead: false, isGroupStart: true, groupPosition: 'single' },
+    view: { isShowHead: false, hasAvatarColumn: false, isGroupStart: true, groupPosition: 'single' },
   };
   fixture.componentRef.setInput('entry', entry);
   const apply = (previewData: QuotePreviewData) => {

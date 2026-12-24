@@ -17,9 +17,6 @@ import type {
 } from '../../../lib/chat-box/chatbox-entry.contract';
 import type { SourceMessage } from '../../message-thread/source-message';
 import type { GalleryEntry } from '../media-content';
-import { DemandAvatarComponent } from '../../user-avatar/demand-avatar.component';
-import { messageAuthorAvatarProfile } from '../../../services/avatar-profile-ref';
-import { UserAvatarType } from '../../user-avatar/model';
 import { layoutAlbum } from './layout';
 import { formatBytes } from '../file-meta.util';
 import { AlbumMediaCellComponent } from './album-media-cell.component';
@@ -45,12 +42,7 @@ function attachments(message: SourceMessage): readonly GalleryEntry[] {
   hostDirectives: [
     { directive: MessageEntryDirective, inputs: ['tombs', 'bindingSignal'] },
   ],
-  imports: [
-    DatePipe,
-    DemandAvatarComponent,
-    TranslocoPipe,
-    AlbumMediaCellComponent,
-  ],
+  imports: [DatePipe, TranslocoPipe, AlbumMediaCellComponent],
   templateUrl: './media-row.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './media-row.component.scss',
@@ -73,10 +65,6 @@ export class MediaRowComponent {
   });
   readonly first = computed(() => this.messages()[0]);
   readonly gallery = computed(() => this.first().contentType === 'GALLERY');
-  readonly profile = computed(() => messageAuthorAvatarProfile(this.first()));
-  readonly avatarType = computed(() =>
-    this.entry().view.isSelf ? UserAvatarType.SELF : UserAvatarType.OTHER,
-  );
   readonly side = computed(() => (this.entry().view.isSelf ? 'self' : 'other'));
   readonly members = computed(() =>
     this.messages().flatMap((message) => {

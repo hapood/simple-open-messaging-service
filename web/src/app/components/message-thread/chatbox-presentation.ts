@@ -1,4 +1,5 @@
 import type {
+  AppliedEntry,
   ListEntry,
   MessageEntry,
   AlbumEntry,
@@ -6,7 +7,6 @@ import type {
   UnreadEntry,
 } from '../../lib/chat-box/chatbox-entry.contract';
 import type { ActivityEntry, ActivityPeer } from './activity-entry';
-import { uuid } from '../../lib/uuid';
 import { sameDay } from '../message-cards/date-format';
 import {
   firstMessage,
@@ -14,7 +14,48 @@ import {
   compactNeighbours,
 } from '../message-cards/transform-chat-entries';
 
+import { uuid } from '../../lib/uuid';
+
 type MediaEntry = MessageEntry | AlbumEntry;
+
+export function applied(row: ListEntry, groupId = row.renderId): AppliedEntry {
+  return 'groupId' in row && row.groupId === groupId
+    ? row as AppliedEntry
+    : { ...row, groupId };
+}
+
+export function existingGroup(row: ListEntry): string | undefined {
+  return 'groupId' in row && typeof row.groupId === 'string' ? row.groupId : undefined;
+}
+
+/** First surviving member owns a merged group. A split can claim its old ID only once. */
+export function groupWriter(output: AppliedEntry[]) {
+  const claimed = new Set<string>();
+  let start = 0;
+  let id: string | undefined;
+  let provisional = false;
+  return (row: ListEntry) => {
+    if (row.kind !== 'message' && row.kind !== 'album') {
+      output.push(applied(row));
+      return;
+    }
+    const prior = existingGroup(row);
+    if (row.view.isGroupStart || !id) {
+      start = output.length;
+      provisional = !prior || claimed.has(prior);
+      id = prior && !claimed.has(prior) ? prior : uuid();
+      claimed.add(id);
+    } else if (provisional && prior && !claimed.has(prior)) {
+      // Only the newly prepended prefix needs repair, never the retained suffix.
+      provisional = false;
+      id = prior;
+      claimed.add(id);
+      for (let i = start; i < output.length; i++) output[i] = applied(output[i], id);
+    }
+    output.push(applied(row, id));
+  };
+}
+
 export interface PresentationContext {
   readonly account: string | undefined;
   readonly group: boolean;
@@ -24,27 +65,39 @@ export interface PresentationContext {
   readonly showSelf: boolean;
 }
 
+// UUIDv8: encode the local midnight or read boundary directly, with distinct
+// variants of the payload for dates and unread. No dependency on mounted rows.
+function separatorId(value: number, unread: boolean, occurrence = 0): string {
+  const key = BigInt.asUintN(64, BigInt(value)).toString(16).padStart(16, '0');
+  const ordinal = occurrence.toString(16).padStart(8, '0');
+  return `${key.slice(0, 8)}-${key.slice(8, 12)}-8000-800${unread ? 1 : 0}-${key.slice(12)}${ordinal}`;
+}
+
 export function separators(
   current: MediaEntry,
   previous: ReturnType<typeof lastMessage>,
   unread: number | null,
   oldDate?: DateEntry,
   oldUnread?: UnreadEntry,
+  occurrences?: Map<number, number>,
 ) {
   const first = firstMessage(current)!;
-  const date =
-    !previous || !sameDay(previous.createdAt, first.createdAt)
-      ? (oldDate ?? {
-          kind: 'date' as const,
-          renderId: uuid(),
-          timestamp: first.createdAt,
-        })
-      : undefined;
+  let date: DateEntry | undefined;
+  if (!previous || !sameDay(previous.createdAt, first.createdAt)) {
+    const day = new Date(first.createdAt).setHours(0, 0, 0, 0);
+    const occurrence = occurrences?.get(day) ?? 0;
+    occurrences?.set(day, occurrence + 1);
+    date = oldDate ?? {
+      kind: 'date',
+      renderId: separatorId(day, false, occurrence),
+      timestamp: first.createdAt,
+    };
+  }
   const divider =
     unread !== null &&
-    first.seq >= unread &&
-    (!previous || previous.seq < unread)
-      ? (oldUnread ?? { kind: 'unread' as const, renderId: uuid() })
+    first.seq > unread &&
+    (!previous || previous.seq <= unread)
+      ? (oldUnread ?? { kind: 'unread' as const, renderId: separatorId(unread, true) })
       : undefined;
   return { date, divider };
 }
@@ -60,19 +113,9 @@ export function presentMedia(
   const { unread, showSelf } = context;
   const head =
     divider || !compactNeighbours(lastMessage(previous), first, unread);
-  const activityContinuation =
-    lookahead?.kind === 'activity' &&
-    (lookahead.pending.some(
-      (fact) =>
-        fact.author.account === first.creator.account &&
-        fact.author.namespaceId === first.creator.namespaceId,
-    ) ||
-      (lookahead.self.visible &&
-        first.creator.namespaceId === 0 &&
-        first.creator.account === context.account));
-  const tail =
-    !activityContinuation &&
-    !compactNeighbours(lastMessage(current), firstMessage(lookahead), unread);
+  // Activity simulates continuation on its own two sides, never extending a
+  // sender's sticky range or taking the last real message's avatar.
+  const tail = !compactNeighbours(lastMessage(current), firstMessage(lookahead), unread);
   const self =
     first.creator.namespaceId === 0 &&
     first.creator.account === context.account;

@@ -33,7 +33,7 @@ describe('single-message card bindings', () => {
       kind: 'message',
       renderId: 'card',
       selections: signal(new Set([11])),
-      view: { isGroupStart: true, isShowHead: false, groupPosition: 'single' },
+      view: { isGroupStart: true, isShowHead: false, hasAvatarColumn: false, groupPosition: 'single' },
       message: parseSourceMessage({
         seq: 7,
         originSeq: 11,

@@ -3,8 +3,6 @@ import type {
   EntryChange,
   MessageEntry,
 } from '../../lib/chat-box/chatbox-entry.contract';
-import { messageAuthorAvatarProfile } from '../../services/avatar-profile-ref';
-import { UserAvatarType } from '../user-avatar/model';
 import { MessageEntryDirective } from './message-entry.directive';
 
 /** Shared bindings for single-message cards. The Chatbox owns the DOM anchor. */
@@ -15,12 +13,6 @@ export abstract class CardRow {
   readonly entryChange = output<EntryChange>();
   readonly selected = computed(() =>
     this.entry().selections().has(this.entry().message.seq),
-  );
-  readonly profile = computed(() =>
-    messageAuthorAvatarProfile(this.entry().message),
-  );
-  readonly avatarType = computed(() =>
-    this.entry().view.isSelf ? UserAvatarType.SELF : UserAvatarType.OTHER,
   );
   readonly side = computed(() => (this.entry().view.isSelf ? 'self' : 'other'));
   private readonly tombs = inject(MessageEntryDirective);

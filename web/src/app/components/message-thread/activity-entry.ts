@@ -36,7 +36,7 @@ export interface ActivityFacts {
   readonly results: readonly ActivityResult[];
 }
 
-/** Tail-owned facts survive spinner replacement without a second host cache. */
+/** Applied activity facts return to PendingChanges when paging replaces the tail. */
 export interface ActivityState {
   readonly pending: readonly LatestMessageNotification[];
   readonly sending: ReadonlyMap<string, Exclude<SendActivityChange, { kind: 'self-presentation' | 'settled' }>>;

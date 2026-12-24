@@ -1,10 +1,12 @@
 import type {
+  AppliedEntry,
   ListEntry,
   SpinnerEntry,
 } from '../../lib/chat-box/chatbox-entry.contract';
 import { uuid } from '../../lib/uuid';
 import { entryBoundary } from '../message-cards/transform-chat-entries';
 import {
+  applied,
   presentMedia,
   separators,
   type PresentationContext,
@@ -36,18 +38,11 @@ function afterLabels(entries: readonly ListEntry[], index: number) {
 
 /** Repair only the two cuts in the committed window. Outer padding stays mounted. */
 export function trimEdges(
-  entries: readonly ListEntry[],
+  entries: readonly AppliedEntry[],
   start: number,
   end: number,
   context: PresentationContext,
 ) {
-  const tail = entries.at(-1);
-  if (
-    tail?.kind === 'activity' ||
-    (tail?.kind === 'spinner' && tail.activity)
-  ) {
-    end = entries.length;
-  }
   const top = start > 0;
   const bottom = end < entries.length;
   if (!top && !bottom) return;
@@ -77,20 +72,20 @@ export function trimEdges(
         date?.kind === 'date' ? date : undefined,
         unread?.kind === 'unread' ? unread : undefined,
       );
-      const prefix: ListEntry[] = [];
-      if (labels.date) prefix.push(labels.date);
-      if (labels.divider) prefix.push(labels.divider);
-      retained[index] = presentMedia(
+      const prefix: AppliedEntry[] = [];
+      if (labels.date) prefix.push(applied(labels.date));
+      if (labels.divider) prefix.push(applied(labels.divider));
+      retained[index] = applied(presentMedia(
         undefined,
         first,
         retained[afterLabels(retained, index + 1)],
         !!labels.divider,
         context,
-      );
+      ), first.groupId);
       retained.splice(labelStart, index - labelStart, ...prefix);
       headIndex = start + index;
     }
-    retained.unshift(spinner(true, cursor));
+    retained.unshift(applied(spinner(true, cursor)));
   }
   if (bottom) {
     const cursor = entryBoundary(last, false);
@@ -102,15 +97,15 @@ export function trimEdges(
       (last.kind === 'message' || last.kind === 'album')
     ) {
       const previous = retained[beforeLabels(retained, index) - 1];
-      retained[index] = presentMedia(
+      retained[index] = applied(presentMedia(
         previous,
         last,
         undefined,
         retained[index - 1]?.kind === 'unread',
         context,
-      );
+      ), last.groupId);
     }
-    retained.push(spinner(false, cursor));
+    retained.push(applied(spinner(false, cursor)));
   }
   return { entries: retained, bottom };
 }

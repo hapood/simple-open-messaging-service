@@ -222,6 +222,7 @@ export class MediaSceneComponent {
     const view: EntryView = {
       isSelf: this.self(),
       isShowHead: true,
+      hasAvatarColumn: true,
       isGroupStart: true,
       groupPosition: 'single',
     };

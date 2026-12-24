@@ -7,7 +7,6 @@ import {
 import { DatePipe } from '@angular/common';
 import { CardRow } from '../card-row';
 import { MessageEntryDirective } from '../message-entry.directive';
-import { DemandAvatarComponent } from '../../user-avatar/demand-avatar.component';
 import { injectPlatform } from '../../../services/platform-bridge';
 import { ExternalLinkService } from '../../../services/external-link.service';
 import { DialogService } from '../../../services/dialog.service';
@@ -20,7 +19,7 @@ import { LinkCardContentComponent } from '../link-card-content/link-card-content
   hostDirectives: [
     { directive: MessageEntryDirective, inputs: ['tombs', 'bindingSignal'] },
   ],
-  imports: [DemandAvatarComponent, DatePipe, LinkCardContentComponent],
+  imports: [DatePipe, LinkCardContentComponent],
   templateUrl: './link-row.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './link-row.component.scss',

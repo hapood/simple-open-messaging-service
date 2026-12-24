@@ -1,20 +1,25 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 import { NEVER } from 'rxjs';
+import { MessageGroupComponent } from '../app/components/message-thread/message-group.component';
 import { TextRowComponent } from '../app/components/message-cards/text-row/text-row.component';
 import type { MessageEntry } from '../app/lib/chat-box/chatbox-entry.contract';
 import { message } from './fixtures';
 
 @Component({
   selector: 'app-sticky-avatar-scene',
-  imports: [TextRowComponent],
+  imports: [MessageGroupComponent, TextRowComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @for (row of rows; track row.renderId) {
-      <app-msg-text-row
-        [entry]="row"
-        [tombs]="tombs"
-        [bindingSignal]="bindingSignal"
-      />
+    @for (group of groups; track group[0].renderId) {
+      <app-message-group [first]="group[0]" [last]="group[group.length - 1]">
+        @for (row of group; track row.renderId) {
+          <app-msg-text-row
+            [entry]="row"
+            [tombs]="tombs"
+            [bindingSignal]="bindingSignal"
+          />
+        }
+      </app-message-group>
     }
   `,
   styles: `
@@ -42,4 +47,5 @@ export class StickyAvatarSceneComponent {
       },
     };
   });
+  readonly groups = Array.from({ length: 4 }, (_, i) => this.rows.slice(i * 8, i * 8 + 8));
 }

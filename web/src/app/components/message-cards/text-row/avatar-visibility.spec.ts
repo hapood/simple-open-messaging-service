@@ -1,13 +1,5 @@
 import { NEVER } from 'rxjs';
-import {
-  Component,
-  signal,
-  input,
-  provideZonelessChangeDetection,
-} from '@angular/core';
-import { DemandAvatarComponent } from '../../user-avatar/demand-avatar.component';
-import type { AvatarProfileRef } from '../../../services/avatar-profile-ref';
-import { UserAvatarType } from '../../user-avatar/model';
+import { signal, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { DialogService } from '../../../services/dialog.service';
 import { ExternalLinkService } from '../../../services/external-link.service';
@@ -15,15 +7,7 @@ import { LinkCardService } from '../../../services/link-card.service';
 import type { MessageEntry } from '../../../lib/chat-box/chatbox-entry.contract';
 import { TextRowComponent } from './text-row.component';
 
-@Component({ selector: 'app-demand-avatar', template: '' })
-class AvatarStubComponent {
-  readonly profile = input<AvatarProfileRef>();
-  readonly account = input<string>();
-  readonly type = input(UserAvatarType.OTHER);
-}
-
-// Exercise the production raw Entry template and styles; stub only avatar loading.
-describe('TextRowComponent applied avatar layout', () => {
+describe('TextRowComponent content-only layout', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
@@ -33,18 +17,9 @@ describe('TextRowComponent applied avatar layout', () => {
         { provide: DialogService, useValue: {} },
       ],
     });
-    // Avatar media loading is independent of the row's layout contract.
-    TestBed.overrideComponent(TextRowComponent, {
-      remove: { imports: [DemandAvatarComponent] },
-      add: { imports: [AvatarStubComponent] },
-    });
   });
 
-  afterEach(() =>
-    document.documentElement.removeAttribute('data-show-self-avatar'),
-  );
-
-  it('uses applied flags for visibility and spacing despite a conflicting global preference', () => {
+  it('preserves group spacing without rendering or reserving a sender avatar', () => {
     const fixture = TestBed.createComponent(TextRowComponent);
     fixture.componentRef.setInput('bindingSignal', new AbortController().signal);
     fixture.componentRef.setInput('tombs', NEVER);
@@ -55,22 +30,9 @@ describe('TextRowComponent applied avatar layout', () => {
     host.style.setProperty('--chat-timeline-gap-item', '6px');
     host.style.setProperty('--chat-timeline-inset-inline', '16px');
     try {
-      for (const preference of ['true', 'false']) {
-        document.documentElement.setAttribute(
-          'data-show-self-avatar',
-          preference,
-        );
-        for (const [self, position, head, column, margin, padding] of [
-          [true, 'single', true, true, '8px', '12px'],
-          [true, 'head', true, true, '8px', '12px'],
-          [true, 'body', false, true, '48px', '2px'],
-          [true, 'tail', false, true, '48px', '2px'],
-          [true, 'single', false, false, '0px', '12px'],
-          [true, 'tail', false, false, '0px', '2px'],
-          [false, 'head', true, true, '8px', '12px'],
-          [false, 'body', false, true, '48px', '2px'],
-          [false, 'tail', false, true, '48px', '2px'],
-        ] as const) {
+      for (const isSelf of [true, false]) {
+        for (const groupPosition of ['single', 'head', 'body', 'tail'] as const) {
+          const isGroupStart = groupPosition === 'single' || groupPosition === 'head';
           fixture.componentRef.setInput('entry', {
             kind: 'message',
             renderId: 'one',
@@ -92,31 +54,23 @@ describe('TextRowComponent applied avatar layout', () => {
               localState: 'READY',
             },
             view: {
-              isSelf: self,
-              isShowHead: head,
-              hasAvatarColumn: column,
-              isGroupStart: position === 'single' || position === 'head',
-              groupPosition: position,
+              isSelf,
+              isShowHead: isGroupStart,
+              hasAvatarColumn: true,
+              isGroupStart,
+              groupPosition,
             },
           } satisfies MessageEntry);
           fixture.detectChanges();
-          const avatar = host.querySelector<HTMLElement>('.msg-avatar');
-          expect(!!avatar).toBe(head);
-          if (avatar) {
-            expect(getComputedStyle(avatar).display).not.toBe('none');
-            expect(getComputedStyle(avatar).position).toBe('static');
-          }
+          expect(host.querySelector('.msg-avatar, app-demand-avatar')).toBeNull();
           const col = getComputedStyle(host.querySelector('.msg-col')!);
-          expect(self ? col.marginRight : col.marginLeft).toBe(margin);
-          expect(host.children.length).toBe(1);
+          expect(col.marginLeft).toBe('0px');
+          expect(col.marginRight).toBe('0px');
           const row = host.querySelector<HTMLElement>('.msg-row')!;
-          expect(getComputedStyle(row).paddingTop).toBe(padding);
-          expect(row.classList.contains(`msg-grp-${position}`)).toBe(true);
-          expect(
-            host
-              .querySelector('.msg-bubble')!
-              .classList.contains(`msg-${position}`),
-          ).toBe(true);
+          expect(row.matches('.msg-has-avatar, .msg-avatar-column')).toBe(false);
+          expect(getComputedStyle(row).paddingTop).toBe(isGroupStart ? '12px' : '2px');
+          expect(row.classList.contains(`msg-grp-${groupPosition}`)).toBe(true);
+          expect(row.querySelector(`.msg-bubble.msg-${groupPosition}`)?.textContent).toContain('Hello');
         }
       }
     } finally {

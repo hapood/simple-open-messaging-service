@@ -15,8 +15,9 @@ import {
   firstMessage,
   lastMessage,
 } from '../message-cards/transform-chat-entries';
-import { presentMedia, presentActivity, separators, type PresentationContext } from './chatbox-presentation';
+import { applied, existingGroup, groupWriter, presentMedia, presentActivity, separators, type PresentationContext } from './chatbox-presentation';
 import { trimEdges } from './chatbox-trim';
+import { buildRenderGroups } from './render-groups';
 import { ChatAppearanceService } from '../../services/chat-appearance.service';
 import { DateRowComponent } from '../message-cards/date-row/date-row.component';
 import { GapRowComponent } from '../message-cards/gap-row.component';
@@ -33,13 +34,15 @@ import { MessageRepository } from '../../services/message-repository.service';
 import type { SourceWindowResult } from '../../lib/chat-box/cb-source';
 import { ChatboxPendingChanges, type ChangeCategory, type CapturedChanges } from './chatbox-pending-changes';
 import * as chatGeometry from './chatbox-geometry';
+import { atAppliedBottom, ChatboxFollow, followDistance } from './chatbox-follow';
+import { ForegroundPresentation } from '../../services/foreground-presentation.service';
 import { ChatboxPadding, type ChatboxPaddingHeights } from './chatbox-padding';
 import { ChatboxKeyboardPadding } from './chatbox-keyboard-padding';
 import { ComposerActivation } from './composer-activation';
 import { KeyboardInsetService } from '../../services/keyboard-inset.service';
 import type { ChatboxChange } from './chatbox-change.contract';
 import type { PaddingChange } from './chatbox-padding.contract';
-import type { ListEntry } from '../../lib/chat-box/chatbox-entry.contract';
+import type { AppliedEntry, ListEntry } from '../../lib/chat-box/chatbox-entry.contract';
 import type { SpinnerSlot } from './chatbox-auxiliary.contract';
 import type { SourceMessage } from './source-message';
 import type { MessageInput } from '../message-cards/message-input';
@@ -56,6 +59,7 @@ import {
   effect,
   ElementRef,
   HostListener,
+  Injector,
   inject,
   isDevMode,
   OnDestroy,
@@ -117,6 +121,7 @@ import {
 import { NavStateMachineService } from '../../services/nav-state.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { SessionStateService } from '../../services/session-state.service';
+import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
 import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
 import { ToastService } from '../../services/toast.service';
 import { UserService } from '../../services/user.service';
@@ -131,9 +136,11 @@ import {
   conversationAvatarType,
 } from '../user-avatar/conversation-avatar.util';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
+import { MessageGroupComponent } from './message-group.component';
 import { UserAvatarType } from '../user-avatar/model';
 import {
   ChatSurfaceLifecycle,
+  normalizeReadSeq,
   type ChatSurfaceBinding,
   type ConversationBindingInput,
 } from './chat-surface-lifecycle';
@@ -172,7 +179,7 @@ import {
 import { ThreadSendRetryController } from './thread-send-retry.controller';
 
 interface EntryCommit {
-  entries?: readonly ListEntry[];
+  entries?: readonly AppliedEntry[];
   padding?: { heights: ChatboxPaddingHeights; previous: ChatboxPaddingHeights };
   position?: () => void;
 }
@@ -210,6 +217,7 @@ interface EntryCommit {
     KbdOffsetDirective,
     ChatboxPopupComponent,
     DemandAvatarComponent,
+    MessageGroupComponent,
     TranslocoModule,
   ],
   templateUrl: './chatbox.component.html',
@@ -228,13 +236,15 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   };
   private readonly changeDetector = inject(ChangeDetectorRef);
   private readonly keyboard = inject(KeyboardInsetService);
-  readonly entries = signal<readonly ListEntry[]>([]);
+  readonly entries = signal<readonly AppliedEntry[]>([]);
+  readonly renderLayout = computed(() => buildRenderGroups(this.entries()));
   readonly renderBindingSignal = signal(new AbortController().signal);
   private pending = new ChatboxPendingChanges();
   private padding = new ChatboxPadding();
   private changeSchedule?: ChatboxCheckSchedule;
   private paddingSchedule?: ChatboxCheckSchedule;
   private trimSchedule?: ChatboxCheckSchedule;
+  private readSchedule?: ChatboxCheckSchedule;
   private trimRevision = 0;
   private trimmedRevision = 0;
   private rendering = false;
@@ -253,7 +263,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     reducedMotion: () => matchMedia('(prefers-reduced-motion: reduce)').matches,
     settled: () => {
       this.scrolling = false;
-      if (!this.finishingMotion && this.interactionActive()) this.retryChecks();
+      if (!this.finishingMotion && this.interactionActive()) {
+        this.retryChecks();
+        this.reportVisibleRead();
+      }
     },
   });
 
@@ -277,6 +290,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     } finally {
       this.finishingMotion = false;
     }
+    this.reportVisibleRead();
   }
 
   scrollToMessage(
@@ -288,6 +302,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       complete({ status: 'cancelled' });
       return;
     }
+    this.stopFollow();
     const pendingWindow = this.windowOperation;
     this.windowOperation = undefined;
     pendingWindow?.complete({ status: 'cancelled' });
@@ -305,9 +320,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
         : entry.kind === 'album' &&
           entry.messages.some((message) => message.seq === seq),
     );
-    const element = this.entriesRef()!.nativeElement.children[index] as
-      | HTMLElement
-      | undefined;
+    const element = index < 0 ? null : chatGeometry.entryElement(
+      this.entriesRef()!.nativeElement, this.entries()[index].renderId,
+    );
     if (!element) {
       complete({ status: 'cancelled' });
       return;
@@ -326,6 +341,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   }
 
   onMotionInterrupt(): void {
+    this.follow.cancel();
     this.player.cancel();
     const operation = this.windowOperation;
     this.windowOperation = undefined;
@@ -396,9 +412,14 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       plan.add('padding');
       if (trigger) {
         // onViewportScroll has already checked proximity to this edge.
-        if (!this.highlightAnimating) plan.add(trigger);
+        if (!this.highlightAnimating) {
+          plan.add(trigger);
+          const page = this.pending.auxiliary.get(trigger);
+          if (trigger === 'bottom-spinner' && page?.kind === 'spinner-result' && !page.hasMore)
+            plan.add('activity');
+        }
       } else {
-        plan.add('activity');
+        if (!this.hasBottomSpinner()) plan.add('activity');
         if (!this.scrolling && !this.highlightAnimating) plan.add('ordinary');
       }
     }
@@ -418,20 +439,35 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
           cut = this.prepareTrim(edge.direction === 'older' ? 'bottom' : 'top');
         }
       }
+      const boundaryId = anchor?.renderId ?? null;
       const result = cut
-        ? this.stageWindow(cut.entries, !cut.bottom && this.noNewer, batch, anchor?.renderId)
-        : this.transform(batch, anchor?.renderId);
+        ? this.stageWindow(cut.entries, !cut.bottom && this.noNewer, batch, boundaryId)
+        : this.transform(batch, boundaryId);
+      const live = !spinner && (batch.latest.length || batch.activity?.kind === 'activity-facts');
+      const follow = live && this.followEligible() && this.noNewer && !this.windowOperation &&
+        (this.follow.collecting || this.following || atAppliedBottom(this.noNewer, this.motionGeometry()));
+      const prior = follow && result.arrived ? this.tailBoundary() : undefined;
       this.commitBatch(batch, {
         entries: result.entries,
         position: anchor && this.restoreBoundary(result.firstRight, anchor.top),
       });
       this.noNewer = cut?.bottom ? false : result.noNewer;
+      if (!this.noNewer) this.stopFollow();
+      else if (follow) {
+        const growth = prior === undefined ? 0 : Math.max(0, this.tailBoundary() - prior);
+        this.follow.add(growth, value => this.acceptFollow(value));
+      }
+      this.publishBottom();
       if (batch.entries.size || batch.quotePreviews.size || spinner) this.markTrimNeeded();
     } else if (batch.padding && (batch.composer || this.padding.hasPending)) {
       this.commitBatch(batch);
+      this.publishBottom();
     }
     this.completeBatch(batch);
-    if (trigger !== 'highlight') this.recoverOffset();
+    if (trigger !== 'highlight') {
+      this.recoverOffset();
+      this.reportVisibleRead();
+    }
   }
 
   private recoverOffset(): void {
@@ -450,10 +486,15 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     if (batch.composer) this.composerHeight.set(batch.composer.heightPx);
   }
 
+  private hasBottomSpinner(): boolean {
+    const tail = this.entries().at(-1);
+    return tail?.kind === 'spinner' && tail.direction === 'newer';
+  }
+
   private completeBatch(batch: CapturedChanges): void {
     if (batch.unread) this.unreadSeq = batch.unread.seq;
     if (batch.avatar) this.showSelfAvatar = batch.avatar.showSelfAvatar;
-    batch.consume();
+    batch.consume(this.hasBottomSpinner());
     if (!batch.highlights.length) return;
     this.rendering = true;
     try {
@@ -463,36 +504,30 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     }
   }
 
-  /** Stage the replacement synchronously, keeping the committed window for rollback. */
-  private stageWindow(entries: readonly ListEntry[], noNewer: boolean, batch: CapturedChanges, boundaryId?: string) {
-    const previous = this.entries();
-    const previousNoNewer = this.noNewer;
-    this.entries.set(entries);
-    this.noNewer = noNewer;
-    try {
-      return this.transform(batch, boundaryId);
-    } finally {
-      this.entries.set(previous);
-      this.noNewer = previousNoNewer;
-    }
+  /** Stage raw replacements without publishing them as applied entries. */
+  private stageWindow(entries: readonly ListEntry[], noNewer: boolean, batch: CapturedChanges, boundaryId: string | null) {
+    const prior = this.entries().at(-1);
+    const activity = prior?.kind === 'activity' ? prior : undefined;
+    return this.transform(batch, boundaryId, activity, entries, noNewer);
   }
 
-  private transform(batch: CapturedChanges, boundaryId?: string) {
-    const current = this.entries();
+  private transform(batch: CapturedChanges, boundaryId: string | null, carried?: ActivityState,
+    current: readonly ListEntry[] = this.entries(), noNewer = this.noNewer) {
     const { entries: records, spinner, activity, unread, avatar } = batch;
     const unreadSeq = unread ? unread.seq : this.unreadSeq;
     const showSelfAvatar = avatar ? avatar.showSelfAvatar : this.showSelfAvatar;
     const left = new WeakSet<ListEntry>();
-    let onLeft = boundaryId !== undefined;
+    let onLeft = boundaryId !== null;
     const owner = this;
-    let noNewer = this.noNewer;
     let tailSeen = false;
+    let liveAfter: number | undefined;
+    let arrived = false;
     let boundary = 0;
     const activityFacts = activity?.kind === 'activity-facts' ? activity : undefined;
-    function tail(entry?: ActivityEntry | Extract<ListEntry, { kind: 'spinner' }>, completedSpinner?: ActivityState): ListEntry[] {
+    function tail(entry: ActivityEntry | null): ListEntry[] {
       const output: ListEntry[] = [];
       tailSeen = true;
-      const prior = completedSpinner ?? (entry?.kind === 'activity' ? entry : entry?.activity);
+      const prior = entry ?? carried;
       const state: ActivityState = {
         pending: [...(prior?.pending ?? []), ...batch.latest],
         sending: new Map(prior?.sending),
@@ -505,7 +540,8 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
         else if (fact.kind === 'settled') sending.delete(fact.clientMessageId);
         else sending.set(fact.clientMessageId, fact);
       }
-      let pending = state.pending;
+      // Already covered heads (including reentrant repeats) never open an empty interval.
+      let pending = state.pending.filter(fact => fact.seq > boundary);
       let result = entry?.kind === 'activity' ? activityFacts?.results.at(-1) : undefined;
       if (result && (entry?.kind !== 'activity' ||
         result.request.renderId !== entry.renderId || result.request.start !== entry.start ||
@@ -522,26 +558,26 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
           output.push({
             kind: 'spinner', renderId: uuid(), requestId: uuid(),
             slot: 'bottom-spinner', direction: 'newer', cursor: result.request.end,
-            activity: { pending, sending, self },
           });
           return output;
         }
         pending = pending.filter((fact) => !covered.has(fact));
+        liveAfter = result.request.end;
         output.push(...owner.buildEntries(result.items));
         boundary = result.request.start;
       }
-      if (entry?.kind === 'spinner') {
-        output.push({ ...entry, activity: { pending, sending, self } });
-        return output;
-      }
+      pending = pending.filter(fact => fact.seq > boundary);
+      const tasksVisible = self.tasksVisible ?? self.visible;
+      const publication = self.publishedSeq ?? 0;
+      self = { ...self, tasksVisible, visible: tasksVisible || publication > boundary };
       if (!pending.length && !sending.size && !self.visible) return output;
       const captureInput = () => ({
-        start: pending.reduce((value, fact) => Math.max(value, fact.seq), boundary),
+        start: pending.reduce((value, fact) => Math.max(value, fact.seq), Math.max(boundary, publication)),
         end: boundary,
         facts: pending.slice(),
       });
       if (entry?.kind === 'activity' && !result) {
-        if (!entry.facts.length && pending.length) {
+        if (entry.start === entry.end && (pending.length || publication > boundary)) {
           // First loadable facts reuse the display and capture one complete request.
           output.push({ ...entry, ...captureInput(), pending, sending, self });
         } else {
@@ -569,6 +605,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
         // post-render target: the first surviving right output owns that edge.
         if (entry.renderId === boundaryId) onLeft = false;
         const output: ListEntry[] = [];
+        if (entry.kind === 'date' || entry.kind === 'unread') {
+          if (onLeft) left.add(entry);
+          return [entry];
+        }
         const change = records.get(entry.renderId);
         const emit = (values: readonly ListEntry[]) => {
           for (let value of values) {
@@ -630,16 +670,17 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
             emit([continuation]);
           emit(replacements);
           if (entry.direction === 'newer') {
-            if (continuation?.kind === 'spinner') emit(tail(continuation));
-            else {
+            if (continuation) {
+              tailSeen = true;
+              emit([continuation]);
+            } else {
               boundary = cursor;
-              // Convert state directly, without constructing a fake Activity
-              // predecessor whose identities would immediately be discarded.
-              emit(tail(undefined, entry.activity));
+              emit(tail(null));
             }
           }
         } else if (entry.kind === 'spinner' && entry.direction === 'newer') {
-          emit(tail(entry));
+          tailSeen = true;
+          emit([entry]);
         } else emit([entry]);
         return output;
     };
@@ -650,10 +691,13 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       left,
       {
         admit,
-        finish: () => !tailSeen && (activityFacts || batch.latest.length) ? tail() : [],
+        finish: () => !tailSeen && (carried || activityFacts || batch.latest.length) ? tail(null) : [],
+        media: row => {
+          if (liveAfter !== undefined && lastMessage(row)!.seq > liveAfter) arrived = true;
+        },
       },
     );
-    return { ...projected, noNewer };
+    return { ...projected, noNewer, arrived };
   }
 
   private paintHighlights(
@@ -666,9 +710,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
           : entry.kind === 'album' &&
             entry.messages.some((message) => message.seq === request.change.seq),
       );
-      const element = this.entriesRef()!.nativeElement.children[index] as
-        | HTMLElement
-        | undefined;
+      const element = index < 0 ? null : chatGeometry.entryElement(
+        this.entriesRef()!.nativeElement, this.entries()[index].renderId,
+      );
       if (!element) continue;
       for (const animation of element.getAnimations()) animation.cancel();
       this.highlights.track(
@@ -709,12 +753,14 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     changes: {
       admit: (entry: ListEntry, index: number) => readonly ListEntry[];
       finish: () => readonly ListEntry[];
+      media: (row: ListEntry, index: number) => void;
     },
   ) {
-    const output: ListEntry[] = [];
+    const output: AppliedEntry[] = [];
+    const writeGroup = groupWriter(output);
     const context = this.presentationContext(unread, showSelf);
-    const dates = new Map<number, Extract<ListEntry, {kind: 'date'}>>();
-    let oldUnread: Extract<ListEntry, {kind: 'unread'}> | undefined;
+    const occurrences = new Map<number, number>();
+    const labelSides = new Map<string, boolean>();
     type MediaEntry = Extract<ListEntry, { kind: 'message' | 'album' }>;
     const piece = (
       entry: Extract<ListEntry, { kind: 'album' }>,
@@ -731,8 +777,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       const result: MediaEntry = rest.length
         ? { ...common, kind: 'album', messages: [first, ...rest] }
         : { ...common, kind: 'message', message: first };
-      if (left.has(entry)) left.add(result);
-      return result;
+      const id = existingGroup(entry);
+      const split = id && !start ? applied(result, id) as MediaEntry : result;
+      if (left.has(entry)) left.add(split);
+      return split;
     };
     // Consume one source Entry at a time. Only that Entry's replacements and
     // affected album pieces are buffered; no window-wide flatten/preprocessing.
@@ -760,12 +808,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
           }
           entry = replacements[replacementIndex++];
         }
-        if (entry.kind === 'date') {
-          dates.set(new Date(entry.timestamp).setHours(0, 0, 0, 0), entry);
-          continue;
-        }
-        if (entry.kind === 'unread') {
-          oldUnread = entry;
+        if (entry.kind === 'date' || entry.kind === 'unread') {
+          // Discard old derived content, retaining only its source-side evidence.
+          labelSides.set(entry.renderId, left.has(entry));
           continue;
         }
         if (entry.kind === 'album') {
@@ -790,7 +835,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     let firstRight: string | undefined;
     const append = (row: ListEntry, onLeft: boolean) => {
       if (!onLeft) firstRight ??= row.renderId;
-      output.push(row);
+      writeGroup(row);
     };
     while (current) {
       let beforeBaseline = left.has(current);
@@ -832,13 +877,16 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
           lookahead.kind === 'album' ? lookahead.messages : [first];
         const take = Math.min(ALBUM_MAX - members.length, incoming.length);
         beforeBaseline &&= left.has(lookahead);
+        const groupId: string | undefined = existingGroup(current) ?? existingGroup(lookahead);
         current = {
+          ...(groupId ? { groupId } : {}),
           kind: 'album',
           renderId: current.renderId,
           messages: [head, ...members.slice(1), ...incoming.slice(0, take)],
           selections: this.selectedMessageIds,
           view: {
             isShowHead: true,
+            hasAvatarColumn: true,
             isGroupStart: true,
             groupPosition: 'single',
           },
@@ -852,13 +900,13 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       // A merged row spanning the split starts at the baseline; no identity is
       // promoted to an anchor. Entirely-left output stacks before that baseline.
       if (current.kind === 'message' || current.kind === 'album') {
-        const day = new Date(firstMessage(current)!.createdAt).setHours(0, 0, 0, 0);
-        const { date, divider } = separators(current, previousMessage, unreadPlaced ? null : unread, dates.get(day), oldUnread);
-        if (date) append(date, dates.has(day) ? left.has(date) : beforeBaseline);
+        const { date, divider } = separators(current, previousMessage, unreadPlaced ? null : unread, undefined, undefined, occurrences);
+        if (date) append(date, labelSides.get(date.renderId) ?? beforeBaseline);
         if (divider) {
-          append(divider, oldUnread ? left.has(divider) : beforeBaseline);
+          append(divider, labelSides.get(divider.renderId) ?? beforeBaseline);
           unreadPlaced = true;
         }
+        changes.media(current, output.length);
         current = presentMedia(previous, current, lookahead, !!divider, context);
         previousMessage = lastMessage(current);
       } else if (current.kind === 'activity') {
@@ -878,6 +926,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       this.entriesRef()!.nativeElement,
       viewport.scrollTop + this.overscroll,
       viewport.clientHeight,
+      this.entries(),
     );
   }
 
@@ -891,6 +940,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     const viewport = this.viewportRef()!.nativeElement;
     const content = this.contentRef()!.nativeElement;
     this.overscroll = chatGeometry.positionGeometry(viewport, content, position);
+    if (!this.rendering) this.publishBottom();
   }
 
   private spinnerNeighbourMatches(
@@ -941,7 +991,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
         message,
         previewData,
         selections: this.selectedMessageIds,
-        view: { isShowHead: true, isGroupStart: true, groupPosition: 'single' },
+        view: { isShowHead: true, hasAvatarColumn: true, isGroupStart: true, groupPosition: 'single' },
       };
     });
   }
@@ -952,6 +1002,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     const position = viewport.scrollTop + this.overscroll;
     const previous = next ? this.entries() : undefined;
     const setPadding = (value: ChatboxPaddingHeights) => {
+      viewport.style.setProperty('--chat-date-sticky-top', `${value.top}px`);
       this.topPaddingRef()!.nativeElement.style.height = `${value.top}px`;
       this.bottomPaddingRef()!.nativeElement.style.height = `${value.bottom}px`;
     };
@@ -968,9 +1019,8 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       if (place) {
         place();
       } else if (next && next.length) {
-        const first = this.entriesRef()!.nativeElement
-          .children[0] as HTMLElement;
-        this.positionGeometry(first.offsetTop - viewport.clientHeight);
+        const first = chatGeometry.entryElement(this.entriesRef()!.nativeElement, next[0].renderId)!;
+        this.positionGeometry(chatGeometry.entryTop(first) - viewport.clientHeight);
       } else {
         // Padding-only work never reads item geometry.
         this.positionGeometry(
@@ -979,6 +1029,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
               ? padding.heights.top - padding.previous.top
               : 0),
         );
+      }
+      const oldTail = previous?.at(-1);
+      if (next && this.hasBottomSpinner() && oldTail?.kind === 'activity') {
+        this.pending.deferActivity(oldTail);
       }
     } catch (error) {
       if (this.lifecycle.binding === binding && !binding.signal.aborted) {
@@ -995,33 +1049,43 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     }
   }
 
+  private tailBoundary(): number {
+    const container = this.entriesRef()!.nativeElement;
+    const last = this.entries().at(-1);
+    const end = last?.kind === 'activity'
+      ? chatGeometry.entryElement(container, last.renderId)!.offsetTop
+      : this.bottomPaddingRef()!.nativeElement.offsetTop;
+    return end - container.offsetTop;
+  }
+
   private trimRange(side?: 'top' | 'bottom'): [number, number] {
     const viewport = this.viewportRef()!.nativeElement;
-    const children = Array.from(
-      this.entriesRef()!.nativeElement.children,
-    ) as HTMLElement[];
+    const container = this.entriesRef()!.nativeElement;
     const height = viewport.clientHeight;
-    if (height <= 0 || !children.length) return [0, children.length];
     let start = 0;
-    let end = children.length;
-    const first = children[0].offsetTop;
-    const last = children[children.length - 1];
+    let end = this.entries().length;
+    if (height <= 0 || !end) return [start, end];
+    const first = container.offsetTop;
+    const rowTop = (index: number) => chatGeometry.entryTop(chatGeometry.entryElement(
+      container, this.entries()[index].renderId,
+    )!);
+    const listEnd = this.bottomPaddingRef()!.nativeElement.offsetTop;
     if (side !== 'bottom' && viewport.scrollTop - first > 3 * height) {
       while (
         start + 1 < end &&
-        children[start].offsetTop + children[start].offsetHeight <
+        rowTop(start + 1) <
           viewport.scrollTop - 2 * height
       )
         start++;
     }
     if (
       side !== 'top' &&
-      last.offsetTop + last.offsetHeight - viewport.scrollTop - height >
+      listEnd - viewport.scrollTop - height >
         3 * height
     ) {
       while (
         end - 1 > start &&
-        children[end - 1].offsetTop > viewport.scrollTop + 3 * height
+        rowTop(end - 1) > viewport.scrollTop + 3 * height
       )
         end--;
     }
@@ -1047,7 +1111,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
         position: anchor && this.restoreBoundary(anchor.renderId, anchor.top),
       });
       if (cut.bottom) this.noNewer = false;
+      this.publishBottom();
       this.recoverOffset();
+      this.reportVisibleRead();
     }
     this.trimmedRevision = revision;
   }
@@ -1055,7 +1121,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   onViewportScroll(arrival?: SpinnerSlot): void {
     if (!this.interactionActive()) return;
     // A result rechecks its own edge without starting a scroll or admitting ordinary work.
-    if (!arrival) this.scrolling = true;
+    if (!arrival) {
+      this.scrolling = true;
+      this.publishBottom();
+    }
     const viewport = this.viewportRef()?.nativeElement;
     if (!viewport || viewport.clientHeight <= 0) return;
     if (arrival !== 'bottom-spinner' && viewport.scrollTop <= viewport.clientHeight)
@@ -1075,6 +1144,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     if (this.interactionActive()) this.player.recover();
     this.scrolling = this.player.running;
     this.retryChecks();
+    this.reportVisibleRead();
   }
 
   private initializeChecks(binding: ChatSurfaceBinding): void {
@@ -1091,6 +1161,8 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.renderBindingSignal.set(binding.signal);
     this.unreadSeq = binding.initialReadSeq;
     this.noNewer = false;
+    this.atBottom.set(false);
+    binding.signal.addEventListener('abort', () => this.follow.cancel(), { once: true });
     this.showSelfAvatar = this.appearance.showSelfAvatar();
     this.padding = new ChatboxPadding();
     this.composerHeight.set(0);
@@ -1102,6 +1174,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     if (this.bottomPaddingRef())
       this.bottomPaddingRef()!.nativeElement.style.height = '0px';
     this.scrolling = false;
+    this.viewportRef()?.nativeElement.style.removeProperty('--chat-date-sticky-top');
     this.trimRevision = this.trimmedRevision = 0;
     this.changeSchedule = new ChatboxCheckSchedule(binding.signal, () =>
       this.checkChanges(),
@@ -1109,6 +1182,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.paddingSchedule = new ChatboxCheckSchedule(binding.signal, () =>
       this.checkPadding(),
     );
+    this.readSchedule = new ChatboxCheckSchedule(binding.signal, () => this.measureVisibleRead());
     this.trimSchedule = new ChatboxCheckSchedule(binding.signal, () =>
       this.checkTrim(),
     );
@@ -1155,6 +1229,8 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   private readonly layout = inject(LayoutService);
   private readonly galleryViewer = inject(GalleryViewerService);
   private readonly nav = inject(NavStateMachineService);
+  private readonly sendingTasks = inject(SendingTaskPresentation);
+  private readonly bindingInjector = inject(Injector);
   private readonly convList = inject(ConversationService);
   private readonly transfers = inject(MediaTransferService);
   private readonly nativeUploads = inject(NativeUploadService);
@@ -1293,6 +1369,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   activate(): void {
     if (!this.lifecycle.binding || this.lifetime.aborted) return;
     this.registration.activate();
+    this.publishBottom();
     this.applyComposer();
     this.changeDetector.detectChanges();
     this.applyLoadedWindow();
@@ -1301,6 +1378,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
 
   deactivate(): void {
     if (!this.active()) return;
+    this.stopFollow();
     this.finishAnimation();
     this.composerSurface.disable(this.info);
     this.registration.deactivate();
@@ -1335,9 +1413,61 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   );
   // Follow-bottom policy belongs to the scroller, not a copied Chatbox signal.
   // Clear it on focus loss; focus gain evaluates geometry instead of restoring pin.
-  // TODO: Conversation binding supplies the frozen unread boundary to transform.
+  // The binding supplies the frozen unread boundary to transform.
   // No divider-ready flag or imperative divider application path.
-  readonly atBottom = signal(true);
+  readonly atBottom = signal(false);
+  private readonly foreground = inject(ForegroundPresentation).focused;
+  private readonly followEligible = computed(() => this.platform.kind === 'browser' &&
+    this.interactionActive() && this.foreground() && !this.blockedPeer());
+  private readonly follow = new ChatboxFollow();
+  private following = false;
+
+  private publishBottom(): void {
+    this.atBottom.set(this.noNewer && !!this.viewportRef()?.nativeElement.clientHeight &&
+      atAppliedBottom(true, this.motionGeometry()));
+  }
+
+  // Native read commands require Rust admission. Motion state never gates hit testing.
+  private readonly readOwner = computed(() => this.platform.kind === 'browser' &&
+    this.interactionActive() && this.foreground() && this.presentation() === 'history' &&
+    !this.blockedPeer() ? this.lifecycle.binding : undefined);
+
+  private reportVisibleRead(): void {
+    if (this.readOwner()) this.readSchedule?.request();
+  }
+
+  private measureVisibleRead(): void {
+    const binding = this.readOwner();
+    if (!binding || binding.signal.aborted) return;
+    const viewport = this.viewportRef()?.nativeElement;
+    const container = this.entriesRef()?.nativeElement;
+    if (!viewport || !container || !viewport.clientHeight) return;
+    const rect = viewport.getBoundingClientRect();
+    const seq = chatGeometry.visibleReadSeq(this.entries(), container,
+      rect.left + viewport.clientWidth / 2,
+      rect.top + this.padding.current.top,
+      rect.top + viewport.clientHeight - this.padding.current.bottom);
+    if (seq !== undefined) this.convList.reportVisibleRead(binding.threadId, seq);
+  }
+
+  private stopFollow(): void {
+    this.follow.cancel();
+    if (this.following) this.player.cancel();
+  }
+
+  private acceptFollow(growth: number): void {
+    if (!this.canRender() || !this.followEligible() || !this.noNewer || this.windowOperation ||
+        (this.player.running && !this.following)) return;
+    const height = this.viewportRef()!.nativeElement.clientHeight;
+    if (!height) return;
+    const distance = followDistance(this.motionGeometry(), height, growth);
+    if (!distance) return;
+    this.scrolling = true;
+    this.player.travel(distance, () => { this.following = false; });
+    this.following = this.player.running;
+    this.scrolling = this.player.running;
+  }
+
   /** Initial window operation state, independent of workspace activation/motion.
    * Chatbox owns loading presentation; the kernel never fetches history. */
   readonly windowJumpState = signal<'idle' | 'loading' | 'missing' | 'failed'>(
@@ -1459,6 +1589,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
 
   constructor() {
     effect(() => {
+      if (!this.followEligible()) untracked(() => this.stopFollow());
+    });
+    effect(() => {
       const settings = this.composerSettings();
       untracked(() => {
         const current = this.composerSurface.context();
@@ -1476,14 +1609,6 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     });
     // Notification suppression consumes unified focusedThread, not active/pinned
     // mirrors; it neither controls divider rendering nor acknowledges server reads.
-    // TODO: Feed outbox facts through admitted change keys into the all-Entry
-    // transform. ActivityEntry seq/author/avatar decisions belong in that traversal;
-    // no independent tail cache, auxiliary renderer or requestSendActivityChange API.
-    // TODO: Observe showSelfAvatar in the binding and enqueue avatar-preference.
-    // Store the latest pending value and consume it with other non-loader changes
-    // through the change-owned 100ms check. Transform owns the resulting avatar
-    // presentation; components do not independently subscribe to the preference.
-    // Seed initial presentation without closing/rebinding the workspace.
     effect(() => {
       const thread = this.userMsgTrd();
       const active = this.active();
@@ -1533,8 +1658,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       if (this.presentation() === 'history' && this.interactionActive())
         this.returnToLatest();
     });
-    // TODO: On activation/render/scroll, measure visible seqs immediately and report
-    // once through the conversation provider. No read timer or pending cursor cache.
+    effect(() => {
+      if (this.readOwner()) this.reportVisibleRead();
+      else this.readSchedule?.cancel();
+    });
     // TODO: Consume explicit workspace layout/stability events in the scene.
 
   }
@@ -1695,9 +1822,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   // Seed blocked state; updates disable composer without suppressing context or
   // activation. Preserve teardown facts and exact seq/author associations; enqueue
   // notifications without routing them through source or collapsing to max(seq).
-  // TODO: Stop follow on deactivation or unified focusedThread loss. Focus gain
-  // evaluates applied bottom geometry and policy, never forces a jump. No player/
-  // follow implementation is connected yet; do not add another active-state mirror.
+  // Focus gain evaluates applied bottom geometry and never forces a jump.
   // finishAnimation settles accepted relative motion without consuming pending checks.
   // It must not consume queued changes or fabricate a player completion.
   // Activation retries eligible work through independent change/padding/trim checks,
@@ -1716,6 +1841,27 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   private initializeBinding(): void {
     const binding = this.lifecycle.binding;
     if (!binding || binding.signal.aborted) return;
+    this.convList.observeLatest(binding.threadId, binding.signal).subscribe(({ seq, author }) => {
+      if (this.lifecycle.binding === binding && !binding.signal.aborted)
+        this.enqueueChange({ kind: 'latest-seq', notification: { seq, author } });
+    });
+    const presentation = computed(() => {
+      const { messageCount, uploadCount, failedCount, publishedSeq } = this.sendingTasks.forThread(binding.threadId);
+      const running = messageCount + uploadCount > 0;
+      const status = failedCount ? running ? 'mixed' : 'failed' : 'normal';
+      return { visible: running || failedCount > 0, status, publishedSeq } as const;
+    }, { equal: (a, b) => a.visible === b.visible && a.status === b.status && a.publishedSeq === b.publishedSeq });
+    let last = untracked(presentation);
+    if (last.visible || last.publishedSeq)
+      this.enqueueChange({ kind: 'activity', change: { kind: 'self-presentation', presentation: last } });
+    const sending = effect(() => {
+      const current = presentation();
+      if (current === last) return;
+      last = current;
+      if (this.lifecycle.binding === binding && !binding.signal.aborted)
+        untracked(() => this.enqueueChange({ kind: 'activity', change: { kind: 'self-presentation', presentation: current } }));
+    }, { injector: this.bindingInjector });
+    binding.signal.addEventListener('abort', () => sending.destroy(), { once: true });
     const source = new HttpItemSource(
       binding.threadId, this.messageRepository, this.sendOutbox, binding.signal,
       this.database.tombstoneCommitted$, this.messages,
@@ -1732,9 +1878,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.loadInitialWindow(binding, binding.initialReadSeq);
   }
 
-  private initialTarget: ChatboxWindowTarget = { kind: 'read', seq: null };
+  private initialTarget: ChatboxWindowTarget = { kind: 'read', seq: 0 };
 
-  private loadInitialWindow(binding: ChatSurfaceBinding, seq: number | null): void {
+  private loadInitialWindow(binding: ChatSurfaceBinding, seq: number): void {
     this.initialTarget = { kind: 'read', seq };
     this.requestInitialWindow(binding);
   }
@@ -1761,7 +1907,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     target: ChatboxWindowTarget,
     onComplete: WindowCompletionCallback,
   ): void {
-    // TODO: Implement this operation with explicit target and required callback.
+    this.stopFollow();
     // Binding initialization and unmounted jumps share this operation
     // on the existing source. Source returns data; Chatbox applies the window,
     // renders and positions it before settling the required callback exactly once.
@@ -1871,7 +2017,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     const batch = this.pending.capture(
       new Set<ChangeCategory>(['ordinary', 'activity', 'padding', 'highlight']),
     );
-    const transformed = this.stageWindow(next, !result.hasNew, batch);
+    const transformed = this.stageWindow(next, !result.hasNew, batch, null);
     const rendered = transformed.entries;
     const intent = operation.target;
     const seq = windowSeq(intent);
@@ -1886,7 +2032,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     const position = () => {
       const viewport = this.viewportRef()!.nativeElement;
       const { maximum } = this.motionGeometry();
-      const element = this.entriesRef()!.nativeElement.children[index] as HTMLElement | undefined;
+      const element = index < 0 ? null : chatGeometry.entryElement(
+        this.entriesRef()!.nativeElement, rendered[index].renderId,
+      );
       const target = element
         ? Math.max(0, Math.min(maximum, element.offsetTop - viewport.clientHeight / 2))
         : intent.kind === 'latest' ? maximum : 0;
@@ -1895,6 +2043,8 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.commitBatch(batch, { entries: rendered, position });
     if (this.windowOperation !== operation || operation.binding.signal.aborted) return;
     this.noNewer = transformed.noNewer;
+    this.publishBottom();
+    this.reportVisibleRead();
     this.completeBatch(batch);
     this.confirmedEmpty.set(
       items.length === 0 && !result.hasOld && !result.hasNew,
@@ -2025,18 +2175,6 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
           [...this.selectedMessageIds()].every(seq => selected.has(seq))) this.exitSelectionMode();
     });
   }
-
-  // TODO: Publish atBottom directly after scroll, render positioning and padding
-  // application: actual bottom geometry AND applied noNewer. Queued notifications
-  // do not participate. Do not restore a kernel scroll-info callback/snapshot.
-  // Measure/report visible seqs immediately through the conversation provider and
-  // derive unread-jump visibility from its boundary and current DOM geometry.
-  // Account for overscroll and tolerate only numeric rounding, not a proximity zone.
-
-  // TODO: Native Entry avatars use CSS sticky within their intended group extent.
-  // Preserve self-avatar preference and group head/tail presentation without copied
-  // overlay avatars, mounted-geometry scans or source-avatar hiding. Verify sticky
-  // containing blocks and integer-pixel top reserve in the shared positioning div.
 
   scrollToUnread(): void {
     // TODO: Pass the conversation provider's entry target to the window-load path.
@@ -2411,7 +2549,8 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       complete({ status: 'cancelled' });
       return;
     }
-    if (!this.noNewer) {
+    this.stopFollow();
+    if (this.pending.latest.length || !this.noNewer) {
       this.loadWindow({ kind: 'latest' }, complete);
       return;
     }
@@ -2488,12 +2627,13 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.requestInitialWindow(this.lifecycle.binding);
   }
 
-  reopen(readSeq: number | null): void {
+  reopen(seq: number | null): void {
     const binding = this.lifecycle.binding;
     if (!binding || !this.source || !this.active()) return;
+    const readSeq = normalizeReadSeq(seq);
     this.enqueueChange({ kind: 'unread', seq: readSeq });
     if (!this.initializedWindow) this.loadInitialWindow(binding, readSeq);
-    else if (readSeq !== null && this.entries().some(entry => entry.kind === 'message'
+    else if (this.entries().some(entry => entry.kind === 'message'
       ? entry.message.seq === readSeq
       : entry.kind === 'album' && entry.messages.some(message => message.seq === readSeq))) {
       this.jumpTo({ kind: 'local', seq: readSeq });

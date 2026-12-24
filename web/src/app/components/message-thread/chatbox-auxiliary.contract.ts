@@ -108,5 +108,5 @@ export interface SpinnerChange {
 // Activity admission requires active/common guards but not scroll/highlight stability.
 // hasMore:true alone switches Activity to a new bottom spinner. Current partial-page
 // policy deliberately inserts no result items and consumes no facts in that case;
-// the spinner retains all tail facts and resumes at the captured request end.
+// PendingChanges retains all tail facts; the spinner only resumes paging at the captured end.
 // Source queryHistory remains unimplemented and must not fabricate scan success.
