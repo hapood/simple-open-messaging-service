@@ -105,8 +105,7 @@ glyphs as action icons.
 - The microphone morphs into the send action once trimmed text is non-empty.
 - Enter inserts a newline. Sending is an explicit button action on touch Android.
 - The input grows to five lines without moving its bottom edge.
-- Sending clears the native draft only after Web acknowledges that it accepted
-  the send intent.
+- Sending emits a text snapshot and clears the draft immediately.
 
 ### Attachment
 
@@ -159,11 +158,10 @@ do not match.
 ```ts
 interface NativeComposerContext {
   version: 1;
-  contextId: number;
+  contextId: string;
   threadId: string;
   placeholder: string;
   initialDraft: string;
-  sending: boolean;
   canRecord: boolean;
   canUpload: boolean;
   theme: 'light' | 'dark' | 'system';
@@ -172,12 +170,11 @@ interface NativeComposerContext {
 interface SomsShell {
   showComposer(contextJson: string): void;
   updateComposer(patchJson: string): void;
-  acknowledgeComposerAction(actionId: number, accepted: boolean): void;
-  hideComposer(contextId: number): void;
+  hideComposer(contextId: string): void;
 }
 ```
 
-`updateComposer` may update `placeholder`, `sending`, permissions, draft, reply
+`updateComposer` may update `placeholder`, `enabled`, permissions, draft, reply
 context, and theme without destroying or recreating the native view.
 
 ## Native to JS events
@@ -188,15 +185,13 @@ Native publishes a single ordered event stream:
 type NativeComposerEvent =
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'geometry';
-      occupiedHeightPx: number;
+      composerHeightPx: number;
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'draft';
       text: string;
       selectionStart: number;
@@ -204,27 +199,21 @@ type NativeComposerEvent =
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'sendText';
-      actionId: number;
       text: string;
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'pickAttachment';
-      actionId: number;
       source: 'gallery' | 'file';
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'recording';
       phase: 'started' | 'cancelled' | 'completed' | 'failed';
-      actionId: number;
       durationMs?: number;
       error?: string;
     };
@@ -234,14 +223,12 @@ Install `window.__SOMS_COMPOSER_EVENT__` before Angular bootstrap, following the
 existing eager IME bridge pattern. Native retains the latest geometry snapshot
 so a WebView reload can restore padding without a visible jump.
 
-Send actions use acknowledgement rather than optimistic native clearing:
-
-1. Native emits a unique `actionId`.
-2. Web validates the current context and accepts or rejects the intent.
-3. Web calls `acknowledgeComposerAction`.
-4. Native clears the draft only when accepted.
-
-This protects drafts from route races and transient bridge failures.
+Each application assigns a UUID to the receiver and its callbacks before invoking the bridge.
+A refresh carries the current `contextId` and `nextContextId` to rotate the UUID without
+replaying the draft. First and subsequent measurements use the same `geometry` event.
+Native callbacks retain the UUID of their originating context. Web rejects events for
+any other UUID or inactive binding. Sending does not wait for a response; delivery
+and failure reporting belong to the send pipeline.
 
 Show and hide use a 140ms slide-down fade shared with the browser composer, over a
 static Web silhouette; see
@@ -256,7 +243,7 @@ Include:
 - recent emoji;
 - gallery/file selection through existing native uploads;
 - hold-to-record and cancel;
-- send acknowledgement;
+- immediate send intent submission;
 - rotation, dark theme, accessibility, and process/WebView recreation.
 
 Defer:

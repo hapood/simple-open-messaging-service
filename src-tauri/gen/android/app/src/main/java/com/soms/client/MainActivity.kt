@@ -234,8 +234,11 @@ class MainActivity : TauriActivity() {
 
     /** The visible composer becomes the outgoing face. A new composer takes the next thread. */
     internal fun openComposer(contextJson: String) {
-        val nextThread = runCatching { JSONObject(contextJson).optString("threadId").toLongOrNull() ?: 0L }
-            .getOrDefault(0L)
+        val context = runCatching { JSONObject(contextJson) }.getOrNull() ?: return
+        if (context.optInt("version") != 1) return
+        val id = composerUuid(context.opt("contextId")) ?: return
+        val nextThread = context.optString("threadId").toLongOrNull() ?: 0L
+        cancelComposerVoice()
         val current = composer()
         if (current.isShowingThreadOtherThan(nextThread)) {
             outgoingComposer?.destroy()
@@ -243,7 +246,7 @@ class MainActivity : TauriActivity() {
             outgoingComposer = current
             current.holdAsOutgoing()
         }
-        composer().show(contextJson)
+        composer().show(context, id)
     }
     private val callFloat by lazy { CallInAppFloat(this) }
     private var nativeVoiceRecorder: MediaRecorder? = null
@@ -251,7 +254,7 @@ class MainActivity : TauriActivity() {
     private var nativeVoiceStartedAt = 0L
     private var nativeVoiceDurationMs = 0L
     private var nativeVoiceCapTask: Runnable? = null
-    private var nativeVoiceContextId = 0L
+    private var nativeVoiceContextId = ""
     private var nativeVoiceThreadId = 0L
     private var pendingVoiceStart: (() -> Unit)? = null
 
@@ -1349,7 +1352,7 @@ class MainActivity : TauriActivity() {
         launchOverlay = null
         pendingNotificationPermissionRequest = false
         if (activeLaunchActivity?.get() === this) activeLaunchActivity = null
-        finishNativeVoiceRecording(cancel = true)
+        cancelComposerVoice()
         composer().destroy()
         outgoingComposer?.destroy()
         // Drop the webview reference so a destroyed activity can be GC'd; the FCM service may keep
@@ -1365,19 +1368,27 @@ class MainActivity : TauriActivity() {
         super.onDestroy()
     }
 
-    internal fun nativeVoiceRecording(): Boolean = nativeVoiceFile != null
+    internal fun nativeVoiceRecording(id: String): Boolean = nativeVoiceFile != null && nativeVoiceContextId == id
+
+    internal fun cancelComposerVoice() {
+        cancelPendingNativeVoiceStart()
+        finishNativeVoiceRecording(cancel = true)
+    }
 
     internal fun cancelPendingNativeVoiceStart() {
         pendingVoiceStart = null
     }
 
     internal fun beginNativeVoiceRecording(
-        contextId: Long,
+        contextId: String,
         threadId: Long,
-        @Suppress("UNUSED_PARAMETER") actionId: Long,
     ) {
         if (nativeVoiceFile != null || threadId <= 0L) return
-        val start = { startNativeVoiceRecorder(contextId, threadId) }
+        val start = {
+            if (composerSlot?.isInteractiveContext(contextId) == true && nativeVoiceFile == null) {
+                startNativeVoiceRecorder(contextId, threadId)
+            }
+        }
         if (
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
@@ -1390,7 +1401,7 @@ class MainActivity : TauriActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun startNativeVoiceRecorder(contextId: Long, threadId: Long) {
+    private fun startNativeVoiceRecorder(contextId: String, threadId: Long) {
         val directory = File(cacheDir, "pending-uploads")
         val file = File(directory, "voice-${UUID.randomUUID()}.m4a")
         val recorder = MediaRecorder()
@@ -1414,7 +1425,8 @@ class MainActivity : TauriActivity() {
             nativeVoiceThreadId = threadId
             composer().onVoiceRecordingStarted()
             nativeVoiceCapTask = Runnable {
-                val active = nativeVoiceRecorder ?: return@Runnable
+                if (nativeVoiceRecorder !== recorder || nativeVoiceContextId != contextId) return@Runnable
+                val active = recorder
                 nativeVoiceDurationMs = VoiceRecordingGesture.MAX_DURATION_MS
                 nativeVoiceRecorder = null
                 runCatching { active.stop() }
@@ -2109,14 +2121,7 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
-        fun acknowledgeComposerAction(actionId: Long, accepted: Boolean) {
-            activityRef.get()?.runOnUiThread {
-                activityRef.get()?.composer()?.acknowledge(actionId, accepted)
-            }
-        }
-
-        @JavascriptInterface
-        fun hideComposer(contextId: Long) {
+        fun hideComposer(contextId: String) {
             activityRef.get()?.runOnUiThread {
                 activityRef.get()?.composer()?.hide(contextId)
             }

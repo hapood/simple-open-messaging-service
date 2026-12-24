@@ -5,8 +5,7 @@ import type { NativeComposerEvent } from './native-composer.service';
 describe('composer input normalization', () => {
   const draft: Extract<NativeComposerEvent, { kind: 'draft' }> = {
     version: 1,
-    contextId: 7,
-    sequence: 1,
+    contextId: '22fd4301-d9cb-485b-9244-9dbf4caec3dc',
     kind: 'draft',
     text: '😀a',
     selectionStart: 2,
@@ -17,8 +16,7 @@ describe('composer input normalization', () => {
     expect(normalizeNativeComposerInput(draft)).toEqual({
       kind: 'draft',
       source: 'native',
-      contextId: 7,
-      sequence: 1,
+      contextId: draft.contextId,
       text: '😀a',
       composition: 'unknown',
       selection: { kind: 'known', unit: 'utf16', anchor: 2, head: 3 },
@@ -36,13 +34,11 @@ describe('composer input normalization', () => {
     }
   });
 
-  it('keeps send action identity and acknowledgement inputs separate from draft facts', () => {
+  it('forwards the original send event without normalizing it as a draft', () => {
     const event: NativeComposerEvent = {
       version: 1,
-      contextId: 7,
-      sequence: 2,
+      contextId: draft.contextId,
       kind: 'sendText',
-      actionId: 19,
       text: 'hello',
     };
     const normalized = normalizeNativeComposerInput(event);

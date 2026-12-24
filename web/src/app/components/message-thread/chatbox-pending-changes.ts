@@ -1,10 +1,21 @@
 import type { ActivityFacts } from './activity-entry';
-import type { EntryChange, QuotePreviewChange } from '../../lib/chat-box/chatbox-entry.contract';
+import type {
+  EntryChange,
+  QuotePreviewChange,
+} from '../../lib/chat-box/chatbox-entry.contract';
 import type { SpinnerChange, SpinnerSlot } from './chatbox-auxiliary.contract';
 import type {
   ChatboxChange,
   LatestMessageNotification,
 } from './chatbox-change.contract';
+
+export type ChangeCategory =
+  | 'ordinary'
+  | 'activity'
+  | 'padding'
+  | 'highlight'
+  | SpinnerSlot;
+export type CapturedChanges = ReturnType<ChatboxPendingChanges['capture']>;
 
 /** Next records only. Applied presentation and traversal belong to Chatbox. */
 export class ChatboxPendingChanges {
@@ -19,8 +30,15 @@ export class ChatboxPendingChanges {
   unread?: Extract<ChatboxChange, { kind: 'unread' }>;
   avatar?: Extract<ChatboxChange, { kind: 'avatar-preference' }>;
 
+  composer?: Extract<ChatboxChange, { kind: 'composer-height' }>;
+
   enqueue(change: ChatboxChange): void {
     switch (change.kind) {
+      case 'composer-height':
+        if (!Number.isSafeInteger(change.heightPx) || change.heightPx < 0)
+          throw new Error('Invalid composer height');
+        this.composer = change;
+        break;
       case 'quote-preview':
         this.quotePreviews.set(change.renderId, change);
         break;
@@ -63,29 +81,69 @@ export class ChatboxPendingChanges {
 
   /** Capture only this transform's structural admission group, before traversal.
    * Unmounting and UUID matching never acknowledge records. */
-  captureStructural(ordinary: boolean, slot?: SpinnerSlot, admitActivity = !slot) {
+  capture(plan: ReadonlySet<ChangeCategory>) {
+    const composer = plan.has('padding') ? this.composer : undefined;
+    const ordinary = plan.has('ordinary');
+    const admitActivity = plan.has('activity');
+    const slot = plan.has('top-spinner')
+      ? 'top-spinner'
+      : plan.has('bottom-spinner')
+        ? 'bottom-spinner'
+        : undefined;
+    const unread = ordinary ? this.unread : undefined;
+    const avatar = ordinary ? this.avatar : undefined;
+    const highlights = plan.has('highlight') ? this.highlights.slice() : [];
     const entries = ordinary
       ? new Map(this.entries)
       : new Map<string, EntryChange>();
-    const quotePreviews = ordinary ? new Map(this.quotePreviews) : new Map<string, QuotePreviewChange>();
-    const auxiliary = new Map<SpinnerSlot | 'activity', SpinnerChange | ActivityFacts>();
+    const quotePreviews = ordinary
+      ? new Map(this.quotePreviews)
+      : new Map<string, QuotePreviewChange>();
+    const auxiliary = new Map<
+      SpinnerSlot | 'activity',
+      SpinnerChange | ActivityFacts
+    >();
     const activity = admitActivity ? this.auxiliary.get('activity') : undefined;
     if (activity) auxiliary.set('activity', activity);
     const latest = admitActivity ? this.latest.slice() : [];
     const spinner = slot ? this.auxiliary.get(slot) : undefined;
-    if (slot && spinner?.kind === 'spinner-result') auxiliary.set(slot, spinner);
+    if (slot && spinner?.kind === 'spinner-result')
+      auxiliary.set(slot, spinner);
     return {
       entries,
       quotePreviews,
-      auxiliary,
+      activity,
+      spinner: spinner?.kind === 'spinner-result' ? spinner : undefined,
       latest,
+      unread,
+      avatar,
+      highlights,
+      padding: plan.has('padding'),
+      composer,
+      structural: !!(
+        entries.size ||
+        quotePreviews.size ||
+        activity ||
+        spinner ||
+        latest.length ||
+        unread ||
+        avatar
+      ),
       // One completion point for all structural maps selected in this round.
       // Call only after successful rendering/positioning, including unmatched UUIDs.
       consume: () => {
+        if (this.composer === composer) this.composer = undefined;
+        if (this.unread === unread) this.unread = undefined;
+        if (this.avatar === avatar) this.avatar = undefined;
+        this.highlights.splice(0, highlights.length);
         consumeRecords(this.entries, entries);
         consumeRecords(this.quotePreviews, quotePreviews);
         const newer = this.auxiliary.get('activity');
-        if (activity?.kind === 'activity-facts' && newer?.kind === 'activity-facts' && newer !== activity) {
+        if (
+          activity?.kind === 'activity-facts' &&
+          newer?.kind === 'activity-facts' &&
+          newer !== activity
+        ) {
           this.auxiliary.set('activity', {
             kind: 'activity-facts',
             facts: newer.facts.slice(activity.facts.length),
@@ -99,7 +157,7 @@ export class ChatboxPendingChanges {
   }
 
   get hasPending(): boolean {
-    return this.ordinaryPending || this.auxiliary.size > 0;
+    return !!this.composer || this.ordinaryPending || this.auxiliary.size > 0;
   }
 
   get ordinaryPending(): boolean {

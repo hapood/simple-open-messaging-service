@@ -14,11 +14,10 @@ import {
 describe('NativeComposerService global geometry', () => {
   const context: NativeComposerContext = {
     version: 1,
-    contextId: 7,
+    contextId: '22fd4301-d9cb-485b-9244-9dbf4caec3dc',
     threadId: '11',
     placeholder: 'Message',
     initialDraft: '',
-    sending: false,
     canRecord: true,
     canUpload: true,
     mentionsEnabled: true,
@@ -62,7 +61,6 @@ describe('NativeComposerService global geometry', () => {
       setImeVisible: vi.fn(),
       setComposerBounds: vi.fn(),
       updateComposer: vi.fn(),
-      acknowledgeComposerAction: vi.fn(),
       clearWebViewCache: vi.fn(),
       backgroundTask: vi.fn(),
     } satisfies NonNullable<Window['SomsShell']>;
@@ -103,7 +101,9 @@ describe('NativeComposerService global geometry', () => {
     root.style.removeProperty('--soms-snackbar-bottom-offset');
   });
 
-  it('delivers every same-turn event and rejects stale context/sequence callbacks', () => {
+  const nextContextId = '3dee06d9-856c-4f68-98e2-9ce3edb941bb';
+
+  it('delivers every same-turn event only for the visible context', () => {
     const service = TestBed.inject(NativeComposerService);
     const received: string[] = [];
     const subscription = service.events$.subscribe((event) =>
@@ -112,37 +112,60 @@ describe('NativeComposerService global geometry', () => {
     service.show(context);
     const draft = {
       version: 1 as const,
-      contextId: 7,
-      sequence: 1,
+      contextId: context.contextId,
       kind: 'draft' as const,
       text: 'hello',
       selectionStart: 5,
       selectionEnd: 5,
     };
     window.__SOMS_COMPOSER_EVENT__?.(draft);
-    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, sequence: 2 });
+    window.__SOMS_COMPOSER_EVENT__?.(draft);
     window.__SOMS_COMPOSER_EVENT__?.({
       version: 1,
-      contextId: 7,
-      sequence: 3,
+      contextId: context.contextId,
       kind: 'sendText',
-      actionId: 9,
       text: 'hello',
     });
-    window.__SOMS_COMPOSER_EVENT__?.(draft);
-    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, sequence: 4.5 });
-    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, contextId: 8, sequence: 10 });
+    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, contextId: nextContextId });
     expect(received).toEqual(['draft', 'draft', 'sendText']);
     service.hideActive();
-    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, sequence: 4 });
+    window.__SOMS_COMPOSER_EVENT__?.(draft);
     expect(received).toHaveLength(3);
-    service.show({ ...context, contextId: 8 });
-    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, contextId: 8 });
-    expect(received).toHaveLength(4);
-    // The native show command resets its sequence even for the same context.
-    service.show({ ...context, contextId: 8 });
-    window.__SOMS_COMPOSER_EVENT__?.({ ...draft, contextId: 8 });
-    expect(received).toHaveLength(5);
+    subscription.unsubscribe();
+  });
+
+  it('switches owners before synchronous refresh callbacks and ignores stale geometry', () => {
+    const service = TestBed.inject(NativeComposerService);
+    const received = vi.fn();
+    const subscription = service.events$.subscribe(received);
+    service.show(context);
+    const { contextId } = context;
+    const update = vi.mocked(window.SomsShell!.updateComposer);
+    service.refresh(nextContextId, contextId, {});
+    expect(update).not.toHaveBeenCalled();
+    const geometry = {
+      version: 1 as const,
+      kind: 'geometry' as const,
+      composerHeightPx: 72,
+      contextId: nextContextId,
+    };
+    update.mockImplementationOnce(() => {
+      window.__SOMS_COMPOSER_EVENT__?.(geometry);
+      window.__SOMS_COMPOSER_EVENT__?.({ ...geometry, contextId, composerHeightPx: 0 });
+    });
+    service.refresh(contextId, nextContextId, { theme: 'dark', requestGeometry: false });
+    expect(JSON.parse(update.mock.calls[0][0])).toEqual({
+      version: 1,
+      contextId,
+      nextContextId,
+      theme: 'dark',
+      requestGeometry: true,
+    });
+    expect(service.owns(nextContextId)).toBe(true);
+    expect(received).toHaveBeenCalledExactlyOnceWith(geometry);
+    expect(setLayoutOverride).toHaveBeenCalledTimes(1);
+    expect(service.composerHeight()).toBe(72);
+    expect(css('--soms-composer-height')).toBe('72px');
     subscription.unsubscribe();
   });
 
@@ -166,7 +189,6 @@ describe('NativeComposerService global geometry', () => {
     window.__SOMS_COMPOSER_EVENT__?.({
       version: 1,
       contextId: context.contextId,
-      sequence: 1,
       kind: 'geometry',
       composerHeightPx: 60.9,
     });
@@ -183,7 +205,6 @@ describe('NativeComposerService global geometry', () => {
     window.__SOMS_COMPOSER_EVENT__?.({
       version: 1,
       contextId: context.contextId,
-      sequence: 1,
       kind: 'geometry',
       composerHeightPx: 64,
     });

@@ -38,8 +38,7 @@ export interface PlatformShell {
   showComposer(contextJson: string): void;
   setComposerBounds(boundsJson: string): void;
   updateComposer(patchJson: string): void;
-  acknowledgeComposerAction(actionId: number, accepted: boolean): void;
-  hideComposer(contextId: number): void;
+  hideComposer(contextId: string): void;
   clearWebViewCache(): void;
   getSafeInsets(): string;
 }

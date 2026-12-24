@@ -17,11 +17,12 @@ struct Callback {
     object: GlobalRef,
 }
 impl Sink for Callback {
-    fn results(&self, context: i64, request: i64, metadata: String, avatars: Vec<Vec<u8>>) {
+    fn results(&self, context: &str, request: i64, metadata: String, avatars: Vec<Vec<u8>>) {
         let Ok(mut env) = self.vm.attach_current_thread() else {
             return;
         };
         let result = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+            let context = JObject::from(env.new_string(context)?);
             let metadata = JObject::from(env.new_string(metadata)?);
             let images = env.new_object_array(avatars.len() as i32, "[B", JObject::null())?;
             for (index, bytes) in avatars.iter().enumerate() {
@@ -32,9 +33,9 @@ impl Sink for Callback {
             env.call_method(
                 self.object.as_obj(),
                 "onResults",
-                "(JJLjava/lang/String;[[B)V",
+                "(Ljava/lang/String;JLjava/lang/String;[[B)V",
                 &[
-                    JValue::Long(context),
+                    JValue::Object(&context),
                     JValue::Long(request),
                     JValue::Object(&metadata),
                     JValue::Object(&JObject::from(images)),
@@ -81,7 +82,7 @@ pub extern "system" fn Java_com_soms_client_RustMentionBridge_query(
     lease: jlong,
     user_id: jlong,
     thread_id: jlong,
-    context: jlong,
+    context: JString,
     request: jlong,
     query: JString,
     all_label: JString,
@@ -94,6 +95,7 @@ pub extern "system" fn Java_com_soms_client_RustMentionBridge_query(
             .get(&(lease as u64))
             .cloned()
             .ok_or("mention owner closed")?;
+        let context: String = env.get_string(&context).map_err(|e| e.to_string())?.into();
         let query: String = env.get_string(&query).map_err(|e| e.to_string())?.into();
         let all_label: String = env
             .get_string(&all_label)

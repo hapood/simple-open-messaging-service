@@ -43,7 +43,12 @@ import android.widget.ImageView
 import androidx.appcompat.widget.ListPopupWindow
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.atomic.AtomicLong
+import java.util.UUID
+
+internal fun composerUuid(value: Any?): String? {
+    if (value !is String || value.length != 36) return null
+    return value.takeIf { runCatching { UUID.fromString(it).toString().equals(it, true) }.getOrDefault(false) }
+}
 
 /** MIME families accepted from clipboard/IME content commits. Android 12 rejects a leading wildcard. */
 internal val COMPOSER_RECEIVE_MIME_TYPES = arrayOf(
@@ -75,7 +80,10 @@ class NativeComposerController(
     private var secondary = Color.rgb(84, 94, 99)
     private var hintColor = Color.rgb(121, 130, 135)
 
-    private val root = LinearLayout(activity).apply {
+    private val root = object : LinearLayout(activity) {
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+            !isEnabled || super.dispatchTouchEvent(event)
+    }.apply {
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
         clipChildren = false
@@ -215,7 +223,7 @@ class NativeComposerController(
     private var mentionAllLabel = ""
     @Volatile private var mentionDestroyed = false
     private val mentionLease = RustMentionBridge.open(object : RustMentionBridge.Callbacks {
-        override fun onResults(contextId: Long, requestId: Long, metadata: String, avatars: Array<ByteArray>) {
+        override fun onResults(contextId: String, requestId: Long, metadata: String, avatars: Array<ByteArray>) {
             if (mentionDestroyed) return
             val result = runCatching { JSONObject(metadata) }.getOrNull() ?: return
             // Decode platform images off the UI thread. Rust delivers binary bytes,
@@ -461,10 +469,9 @@ class NativeComposerController(
     }
 
     private var attached = false
-    private var contextId = 0L
+    private var contextId = ""
     private var heldAsOutgoing = false
     private var threadId = 0L
-    private var sequence = 0L
     private var visible = false
     private val emitLinkMarkers = Runnable {
         if (!visible) return@Runnable
@@ -497,8 +504,6 @@ class NativeComposerController(
     private var externalPickerSurface: KeyboardSurface? = null
     private var lastEmittedComposerHeightCss: Int? = null
     private var imeAnimationRunning = false
-    private val actionIds = AtomicLong(System.currentTimeMillis() * 1000)
-    private var pendingSend: Long? = null
     private var voiceCancelArmed = false
 
     init {
@@ -655,7 +660,7 @@ class NativeComposerController(
                     put("selectionStart", input.selectionStart)
                     put("selectionEnd", input.selectionEnd)
                 })
-                root.post(::emitGeometry)
+                postGeometry()
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
@@ -693,11 +698,7 @@ class NativeComposerController(
         }
         action.setOnLongClickListener {
             action.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            activity.beginNativeVoiceRecording(
-                contextId,
-                threadId,
-                actionIds.incrementAndGet(),
-            )
+            activity.beginNativeVoiceRecording(contextId, threadId)
             true
         }
         action.setOnTouchListener { _, event ->
@@ -706,7 +707,7 @@ class NativeComposerController(
                 false
             } else if (
                 event.actionMasked == android.view.MotionEvent.ACTION_MOVE &&
-                activity.nativeVoiceRecording()
+                activity.nativeVoiceRecording(contextId)
             ) {
                 val next = isInsideVoiceCancelTarget(event)
                 if (next && !voiceCancelArmed) {
@@ -716,14 +717,14 @@ class NativeComposerController(
                 updateVoiceCancelState(next)
                 action.alpha = if (next) 0.45f else 1f
                 true
-            } else if (event.actionMasked == android.view.MotionEvent.ACTION_UP && activity.nativeVoiceRecording()) {
+            } else if (event.actionMasked == android.view.MotionEvent.ACTION_UP && activity.nativeVoiceRecording(contextId)) {
                 action.alpha = 1f
                 activity.finishNativeVoiceRecording(cancel = voiceCancelArmed)
                 true
             } else if (event.actionMasked == android.view.MotionEvent.ACTION_UP) {
                 activity.cancelPendingNativeVoiceStart()
                 false
-            } else if (event.actionMasked == android.view.MotionEvent.ACTION_CANCEL && activity.nativeVoiceRecording()) {
+            } else if (event.actionMasked == android.view.MotionEvent.ACTION_CANCEL && activity.nativeVoiceRecording(contextId)) {
                 action.alpha = 1f
                 activity.finishNativeVoiceRecording(cancel = true)
                 true
@@ -748,26 +749,45 @@ class NativeComposerController(
     private var panelGeneration = 0L
     internal fun panelObservationGeneration(): Long = panelGeneration
 
-    fun show(json: String) {
-        val context = runCatching { JSONObject(json) }.getOrNull() ?: return
-        if (context.optInt("version") != 1) return
+    private fun setInteractive(enabled: Boolean) {
+        if (root.isEnabled == enabled) return
+        root.isEnabled = enabled
+        root.alpha = if (enabled) 1f else 0.55f
+        root.importantForAccessibility = if (enabled) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        input.isEnabled = enabled
+        if (!enabled) {
+            activity.cancelComposerVoice()
+            root.cancelPendingInputEvents()
+            mentionPopup.dismiss()
+            closeAttachmentDrawer(immediate = true)
+        }
+    }
+
+    internal fun isInteractiveContext(id: String): Boolean =
+        visible && !heldAsOutgoing && root.isEnabled && contextId == id
+
+    private fun assignContext(id: String) {
+        root.cancelPendingInputEvents()
+        input.removeCallbacks(emitLinkMarkers)
         cancelMentions()
+        mentionPopup.dismiss()
+        externalPickerSurface = null
+        panelGeneration += 1
+        contextId = id
+        lastEmittedComposerHeightCss = null
+    }
+
+    internal fun show(context: JSONObject, id: String) {
+        assignContext(id)
         mentionUserId = context.optLong("userId")
         mentionAllLabel = context.optString("mentionAllLabel")
-        panelGeneration += 1
-        contextId = context.optLong("contextId")
         threadId = context.optString("threadId").toLongOrNull() ?: 0L
-        sequence = 0
-        // A new JS context must receive its own first geometry even if it happens to match the previous
-        // chat's cached height.
-        lastEmittedComposerHeightCss = null
-        pendingSend = null
         closeAttachmentDrawer(immediate = true)
         mentionsEnabled = context.optBoolean("mentionsEnabled", false)
         mentionQueryStart = -1
         mentionPopup.dismiss()
         hasBounds = false
-        setSending(false)
         applyTheme(
             when (context.optString("theme", "system")) {
                 "dark" -> true
@@ -781,6 +801,7 @@ class NativeComposerController(
         input.setSelection(input.length())
         setQuote(context.optJSONObject("quote"))
         ensureAttached()
+        setInteractive(true)
         visible = true
         root.animate().cancel()
         root.alpha = 1f
@@ -794,14 +815,14 @@ class NativeComposerController(
         // actual enter animation.
         root.visibility = View.INVISIBLE
         updateBottom()
-        root.post(::emitGeometry)
+        postGeometry()
     }
 
     fun setBounds(json: String) {
         val bounds = runCatching { JSONObject(json) }.getOrNull() ?: return
         if (
             bounds.optInt("version") != 1 ||
-            bounds.optLong("contextId") != contextId ||
+            bounds.opt("contextId") != contextId ||
             !visible
         ) return
         boundsLeftPx = Math.round(bounds.optDouble("left") * density).toInt().coerceAtLeast(0)
@@ -812,7 +833,7 @@ class NativeComposerController(
         hasBounds = true
         applyBounds()
         root.post {
-            if (!visible || bounds.optLong("contextId") != contextId) return@post
+            if (!visible || bounds.opt("contextId") != contextId) return@post
             hingeComposer()
             root.animate().cancel()
             root.visibility = View.VISIBLE
@@ -826,11 +847,32 @@ class NativeComposerController(
 
     fun update(json: String) {
         val patch = runCatching { JSONObject(json) }.getOrNull() ?: return
-        if (patch.optLong("contextId") != contextId) return
+        if (!visible || patch.opt("contextId") != contextId) return
+        if (patch.has("nextContextId")) {
+            val next = composerUuid(patch.opt("nextContextId")) ?: return
+            if (next == contextId) return
+            activity.cancelComposerVoice()
+            assignContext(next)
+        }
+        if (patch.has("enabled")) setInteractive(patch.optBoolean("enabled"))
         if (patch.has("clearDraft") && patch.optBoolean("clearDraft")) input.text?.clear()
         if (patch.has("placeholder")) input.hint = patch.optString("placeholder")
         if (patch.has("mentionAllLabel")) mentionAllLabel = patch.optString("mentionAllLabel")
-        if (patch.has("sending")) setSending(patch.optBoolean("sending"))
+        if (patch.has("mentionsEnabled")) {
+            val enabled = patch.optBoolean("mentionsEnabled")
+            if (mentionsEnabled && !enabled) cancelMentions()
+            mentionsEnabled = enabled
+        }
+        if (patch.optBoolean("requestGeometry")) {
+            val owner = contextId
+            root.post {
+                if (visible && contextId == owner) {
+                    // A repeated activation needs a fresh sample even at the same height.
+                    lastEmittedComposerHeightCss = null
+                    emitGeometry()
+                }
+            }
+        }
         if (patch.has("quote")) setQuote(patch.optJSONObject("quote"))
         if (patch.has("theme")) {
             applyTheme(
@@ -840,14 +882,6 @@ class NativeComposerController(
                     else -> isDark
                 },
             )
-        }
-    }
-
-    fun acknowledge(actionId: Long, accepted: Boolean) {
-        if (pendingSend == actionId) {
-            if (accepted) input.text?.clear()
-            pendingSend = null
-            setSending(false)
         }
     }
 
@@ -918,7 +952,7 @@ class NativeComposerController(
                 emojiGrid.visibility = View.VISIBLE
                 keyboard.setImageResource(R.drawable.ic_composer_keyboard)
                 updateBottom()
-                root.post(::emitGeometry)
+                postGeometry()
             }
             KeyboardSurface.CLOSED -> Unit
         }
@@ -931,6 +965,9 @@ class NativeComposerController(
     /** This composer stays on screen as the outgoing face, then removes itself. */
     fun holdAsOutgoing() {
         heldAsOutgoing = true
+        input.removeCallbacks(emitLinkMarkers)
+        root.cancelPendingInputEvents()
+        root.isEnabled = false
         root.animate().setListener(null)
         root.animate().cancel()
         dismissKeyboard()
@@ -946,8 +983,10 @@ class NativeComposerController(
             .start()
     }
 
-    fun hide(requestContextId: Long) {
-        if (requestContextId != contextId) return
+    fun hide(requestContextId: String) {
+        if (!visible || requestContextId != contextId) return
+        activity.cancelComposerVoice()
+        root.cancelPendingInputEvents()
         input.removeCallbacks(emitLinkMarkers)
         cancelMentions()
         mentionPopup.dismiss()
@@ -977,7 +1016,10 @@ class NativeComposerController(
     /** Final lifecycle notification. Unlike [hide], this is called only when the Activity-owned composer
      * is genuinely being destroyed, so transient overlays never publish a draft to the thread list. */
     fun destroy() {
+        if (mentionDestroyed) return
         mentionDestroyed = true
+        input.removeCallbacks(emitLinkMarkers)
+        root.cancelPendingInputEvents()
         RustMentionBridge.close(mentionLease)
         mentionCandidates.clear()
         if (!visible) return
@@ -1000,7 +1042,7 @@ class NativeComposerController(
             safeBottomDevicePx,
             updateVisualPosition = !imeAnimationRunning,
         )
-        root.post(::emitGeometry)
+        postGeometry()
     }
 
     /** R+ animation frames move only the native surface. Legacy observations have no reliable
@@ -1060,7 +1102,7 @@ class NativeComposerController(
         updateBottom()
         // Usually deduplicates against the committed endpoint published before animation. It also covers
         // cancelled animations and OEMs that omit the last progress frame.
-        root.post(::emitGeometry)
+        postGeometry()
     }
 
     fun onImeAnimationPrepare() {
@@ -1141,7 +1183,7 @@ class NativeComposerController(
         keyboard.contentDescription = activity.getString(R.string.composer_system_keyboard)
         updateKeyboardButtonState()
         updateBottom()
-        root.post(::emitGeometry)
+        postGeometry()
         val generation = ++panelGeneration
         root.post { if (generation == panelGeneration && visible) requestNativeIme(false) }
     }
@@ -1184,7 +1226,7 @@ class NativeComposerController(
         input.clearFocus()
         requestNativeIme(false)
         updateBottom()
-        root.post(::emitGeometry)
+        postGeometry()
     }
 
     private fun completeSystemHandoff() {
@@ -1194,7 +1236,7 @@ class NativeComposerController(
         keyboard.contentDescription = activity.getString(R.string.composer_emoji)
         updateKeyboardButtonState()
         updateBottom()
-        root.post(::emitGeometry)
+        postGeometry()
     }
 
     private fun requestNativeIme(show: Boolean) {
@@ -1202,7 +1244,9 @@ class NativeComposerController(
         val controller = WindowInsetsControllerCompat(activity.window, input)
         if (show) {
             input.requestFocus()
+            val owner = contextId
             input.post {
+                if (!isInteractiveContext(owner)) return@post
                 controller.show(WindowInsetsCompat.Type.ime())
                 imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
             }
@@ -1276,11 +1320,6 @@ class NativeComposerController(
         )
     }
 
-    private fun setSending(sending: Boolean) {
-        action.isEnabled = !sending
-        action.alpha = if (sending) 0.58f else 1f
-    }
-
     private fun deleteBeforeCursor() {
         if (input.deleteMentionBeforeCursor()) return
         val end = input.selectionStart
@@ -1293,7 +1332,7 @@ class NativeComposerController(
     private fun emitSend() {
         val rawText = input.text?.toString().orEmpty()
         val text = rawText.trim()
-        if (text.isEmpty() || pendingSend != null) return
+        if (text.isEmpty() || !isInteractiveContext(contextId)) return
         val leadingTrim = rawText.length - rawText.trimStart().length
         val mentions = JSONArray()
         NativeMentionLogic.validRanges(rawText, input.mentionRanges()).forEach { range ->
@@ -1305,14 +1344,13 @@ class NativeComposerController(
                 put("label", range.label)
             })
         }
-        val actionId = actionIds.incrementAndGet()
-        pendingSend = actionId
+        // Queue the complete snapshot before clear() synchronously emits the empty draft.
         emit(JSONObject().apply {
             put("kind", "sendText")
-            put("actionId", actionId)
             put("text", text)
             put("mentions", mentions)
         })
+        input.text?.clear()
     }
 
     private fun queryMentionsAtCursor() {
@@ -1496,7 +1534,6 @@ class NativeComposerController(
         externalPickerSurface = keyboardSurface
         emit(JSONObject().apply {
             put("kind", "pickAttachment")
-            put("actionId", actionIds.incrementAndGet())
             put("source", source)
         })
     }
@@ -1505,7 +1542,7 @@ class NativeComposerController(
         val pastedContextId = contextId
         NativeUploadManager.acceptForComposer(activity.applicationContext, uris, "auto") { items ->
             activity.runOnUiThread {
-                if (pastedContextId != contextId || !visible) {
+                if (pastedContextId != contextId || !visible || heldAsOutgoing) {
                     return@runOnUiThread
                 }
                 emit(JSONObject().apply {
@@ -1536,7 +1573,15 @@ class NativeComposerController(
     internal fun handingPanelToSystem(): Boolean =
         visible && keyboardSurface == KeyboardSurface.TO_SYSTEM
 
+    private fun postGeometry() {
+        val owner = contextId
+        root.post {
+            if (visible && owner == contextId) emitGeometry()
+        }
+    }
+
     private fun emitGeometry() {
+        if (contextId.isEmpty() || heldAsOutgoing || mentionDestroyed) return
         activity.publishInputPanel(this)
         // Composer-only completed layout measurement; panel occupation uses the activity observation stream.
         // Derive every surface from the same composer base instead of root.height: root can still carry
@@ -1611,13 +1656,12 @@ class NativeComposerController(
         quoteText.text = preview
         quoteBar.visibility = if (quote == null) View.GONE else View.VISIBLE
         root.requestLayout()
-        root.post(::emitGeometry)
+        postGeometry()
     }
 
     private fun emit(payload: JSONObject) {
         payload.put("version", 1)
             .put("contextId", contextId)
-            .put("sequence", ++sequence)
         val raw = payload.toString()
         SomsBridge.eval("window.__SOMS_COMPOSER_EVENT__&&window.__SOMS_COMPOSER_EVENT__($raw);")
     }

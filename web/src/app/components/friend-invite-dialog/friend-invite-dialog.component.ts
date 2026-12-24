@@ -10,15 +10,18 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
+import { MatButtonModule } from '@angular/material/button';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { finalize } from 'rxjs';
 import { abortWork } from '../../services/session/abort-work';
 import { translateBizResult } from '../../services/biz-code';
 import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
 import type { DialogPresentation } from '../../services/dialog-presentation';
+import { LayoutService } from '../../services/layout.service';
 import { displayUserName, type InviteSubject } from '../../services/model';
 import { RelationshipService } from '../../services/relationship.service';
 import { DialogActionFooterComponent } from '../dialog-action-footer/dialog-action-footer.component';
+import { PageHeaderComponent } from '../page-header/page-header.component';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType } from '../user-avatar/model';
 import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.component';
@@ -27,10 +30,12 @@ import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.componen
   selector: 'app-friend-invite-dialog',
   imports: [
     FormsModule,
+    MatButtonModule,
     TranslocoPipe,
     SnapshotAvatarComponent,
     DemandAvatarComponent,
     DialogActionFooterComponent,
+    PageHeaderComponent,
   ],
   templateUrl: './friend-invite-dialog.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -44,14 +49,26 @@ export class FriendInviteDialogComponent implements DialogLifecycle {
   };
 
   private readonly dialogRef = inject(DialogRef);
+  private readonly layout = inject(LayoutService);
   private readonly friendRequests = inject(RelationshipService);
   private readonly transloco = inject(TranslocoService);
   private readonly destroyRef = inject(DestroyRef);
 
   requestBack(): void { this.cancel(); }
 
+  readonly isCompact = computed(() => this.layout.mode() === 'compact');
   /** Invitation target, not the signed-in account. Fixed for this mounted view. */
   readonly user = input.required<InviteSubject>();
+  readonly titleKey = computed(() =>
+    this.user().isGroup ? 'friend.joinRequestTitle' : 'friend.inviteDialogTitle',
+  );
+  readonly primaryActionKey = computed(() =>
+    this.sending()
+      ? 'friend.sending'
+      : this.user().isGroup
+        ? 'friend.sendJoinRequest'
+        : 'friend.sendRequest',
+  );
   readonly profile = computed(() => {
     const user = this.user();
     return 'profile' in user ? user.profile : undefined;

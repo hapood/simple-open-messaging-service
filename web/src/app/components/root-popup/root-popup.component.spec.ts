@@ -4,11 +4,29 @@ import { GlobalDialogController } from '../../services/dialog-controller';
 import { DialogRef } from '../../services/dialog-lifecycle';
 import { LayoutService, type LayoutMode } from '../../services/layout.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
+import { PageHeaderComponent } from '../page-header/page-header.component';
 import { RootPopupComponent } from './root-popup.component';
+import { provideTransloco } from '@jsverse/transloco';
+import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 
 @Component({ template: 'Profile' })
 class Profile {
   static readonly presentation = { layout: 'adaptive', singleton: true };
+  readonly ref = inject(DialogRef);
+  requestBack() { this.ref.close(); }
+}
+
+@Component({
+  imports: [PageHeaderComponent],
+  template: `
+    <app-page-header class="outer-header" title="Outer" [safeArea]="true" />
+    <div style="position: absolute; inset: 0">
+      <app-page-header class="overlay-header" title="Overlay" />
+    </div>
+  `,
+})
+class FullscreenWithHeaders {
+  static readonly presentation = { layout: 'adaptive' };
   readonly ref = inject(DialogRef);
   requestBack() { this.ref.close(); }
 }
@@ -39,6 +57,10 @@ describe('dynamic page dialogs', () => {
     vi.stubGlobal('cancelAnimationFrame', (handle: number) => frames.delete(handle));
     TestBed.configureTestingModule({ providers: [
       GlobalDialogController,
+      provideTransloco({
+        config: { availableLangs: ['en'], defaultLang: 'en' },
+        loader: InlineTranslocoLoader,
+      }),
       { provide: SessionLifecycleService, useValue: { capture: () => new AbortController() } },
       { provide: LayoutService, useValue: { mode, freezeReflow: vi.fn(), thawReflow: vi.fn() } },
     ] });
@@ -124,5 +146,37 @@ describe('dynamic page dialogs', () => {
     expect(layer().inert).toBe(false);
     owner.closeAllDialogs();
     expect(layer()).toBeNull();
+  });
+
+  it('applies top and bottom safe-area once on fullscreen dialogs without double-counting in modal mode', () => {
+    const { owner, fixture, layer } = setup();
+    const rootHost = fixture.nativeElement as HTMLElement;
+    rootHost.style.setProperty('--soms-safe-top', '24px');
+    rootHost.style.setProperty('--soms-safe-bottom', '16px');
+
+    owner.openEntry({ component: FullscreenWithHeaders });
+    fixture.detectChanges();
+
+    const panel = layer().querySelector<HTMLElement>('.dialog-panel')!;
+    const outerHeader = layer().querySelector<HTMLElement>(
+      '.outer-header .page-header',
+    )!;
+    const overlayHeader = layer().querySelector<HTMLElement>(
+      '.overlay-header .page-header',
+    )!;
+
+    // Even when a child passes [safeArea]="true", fullscreen shell zeroes inner --soms-safe-top
+    // and supplies --page-header-safe-top, so both top-anchored headers get 56 + 24 = 80px once.
+    expect(getComputedStyle(panel).paddingBottom).toBe('16px');
+    expect(outerHeader.offsetHeight).toBe(80);
+    expect(overlayHeader.offsetHeight).toBe(80);
+
+    // Switching to modal removes fullscreen safe-area padding so centered cards stay exact.
+    mode.set('medium');
+    fixture.detectChanges();
+    expect(getComputedStyle(panel).paddingBottom).toBe('0px');
+    expect(overlayHeader.offsetHeight).toBe(56);
+
+    owner.closeAllDialogs();
   });
 });

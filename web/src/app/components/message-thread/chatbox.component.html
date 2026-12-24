@@ -6,11 +6,10 @@
       !nativeComposerOccluded() &&
       (!nativeComposer.supported || active())
     "
-    [class.msg-container--friendship-ended]="friendshipEnded()"
+    [style.--soms-content-bottom-reserve]="composerHeight() + 'px'"
     #container
     appKbdOffset
   >
-    <div #safeArea class="msg-safe-area-measure" aria-hidden="true"></div>
     <app-message-header
       [allowSendIndicator]="!atBottom()"
       #msgHeader
@@ -274,10 +273,7 @@
         {{ 'chat.quotaPausedBanner' | transloco }}
       </div>
     }
-    <!-- TODO: Move placeholder/reserve ownership with the whole composer. Preserve
-         external avoidance/resize hookups; do not snapshot transforms or clone editors.
-         Chatbox requests composer avoidance while its dialog stack is nonempty. -->
-    @if (composerBinding() && !selectionMode()) {
+    @if (composerBinding() && !selectionMode() && composerHeight() > 0) {
       <div class="msg-composer-placeholder" aria-hidden="true">
         <div class="msg-composer-placeholder-controls">
           <div class="msg-composer-placeholder-attach"></div>
@@ -285,28 +281,6 @@
           <div class="msg-composer-placeholder-send"></div>
         </div>
       </div>
-    }
-    <!-- Keep the whole composer on its existing platform surface so all controls
-         move with the keyboard. Do not split native input from Web controls or
-         change recording/upload contracts before their redesign is decided. -->
-    @if (!nativeComposer.supported) {
-      <app-chat-input
-        [class.msg-composer--unbound]="!composerBinding()"
-        [class.msg-composer--away]="selectionMode() || composerAvoided()"
-        [attr.aria-hidden]="
-          !composerBinding() || selectionMode() || composerAvoided()
-        "
-        [mentionsEnabled]="userMsgTrd()?.type === 'GROUP'"
-        [memberSearch]="searchMentionMembers"
-        [lifecycle]="lifecycle"
-        [active]="active"
-        [enabled]="!!composerBinding()"
-        [attr.inert]="!interactionActive() || !composerBinding() ? '' : null"
-        [threadId]="threadId()"
-        (composerInput)="onComposerInput($event)"
-      >
-        <!-- TODO: Composer owns reference intent and preview. -->
-      </app-chat-input>
     }
 
     <app-chatbox-popup />

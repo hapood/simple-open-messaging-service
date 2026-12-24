@@ -90,7 +90,7 @@ export interface ForwardDialogResult {
 })
 export class ForwardDialogComponent implements OnDestroy, DialogLifecycle {
   static readonly presentation: DialogPresentation = {
-    layout: 'modal',
+    layout: 'adaptive',
     width: 800,
     height: 680,
   };

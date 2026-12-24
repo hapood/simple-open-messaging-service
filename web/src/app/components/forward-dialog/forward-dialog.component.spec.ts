@@ -240,6 +240,10 @@ describe('ForwardDialogComponent session identity', () => {
     },
   );
 
+  it('uses adaptive presentation so compact screens expand to a full-screen page with top-right actions', () => {
+    expect(ForwardDialogComponent.presentation.layout).toBe('adaptive');
+  });
+
   it('uses the supplied summary rather than the attachment payload', () => {
     const { preview } = setup();
     const text = preview({

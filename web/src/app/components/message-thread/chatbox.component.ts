@@ -1,5 +1,5 @@
 import { injectPlatform } from '../../services/platform-bridge';
-import type { ActivityEntry, ActivityState, ActivityPeer } from './activity-entry';
+import type { ActivityEntry, ActivityState } from './activity-entry';
 import { SpinnerEntryComponent } from '../message-cards/spinner-entry.component';
 import { ActivityEntryComponent } from './activity-entry.component';
 import { ChatboxHighlightMotion } from './chatbox-highlight-motion';
@@ -11,12 +11,12 @@ import { ChatboxCheckSchedule } from './chatbox-check-schedule';
 import {
   ALBUM_MAX,
   albumNeighbours,
-  compactNeighbours,
   entryBoundary,
   firstMessage,
   lastMessage,
 } from '../message-cards/transform-chat-entries';
-import { sameDay } from '../message-cards/date-format';
+import { presentMedia, presentActivity, separators, type PresentationContext } from './chatbox-presentation';
+import { trimEdges } from './chatbox-trim';
 import { ChatAppearanceService } from '../../services/chat-appearance.service';
 import { DateRowComponent } from '../message-cards/date-row/date-row.component';
 import { GapRowComponent } from '../message-cards/gap-row.component';
@@ -31,11 +31,11 @@ import { MessageClipboard } from './message-clipboard.service';
 import { HttpItemSource } from './http-item-source';
 import { MessageRepository } from '../../services/message-repository.service';
 import type { SourceWindowResult } from '../../lib/chat-box/cb-source';
-import { ChatboxPendingChanges } from './chatbox-pending-changes';
+import { ChatboxPendingChanges, type ChangeCategory, type CapturedChanges } from './chatbox-pending-changes';
 import * as chatGeometry from './chatbox-geometry';
 import { ChatboxPadding, type ChatboxPaddingHeights } from './chatbox-padding';
 import { ChatboxKeyboardPadding } from './chatbox-keyboard-padding';
-import { ChatboxComposerPadding } from './chatbox-composer-padding';
+import { ComposerActivation } from './composer-activation';
 import { KeyboardInsetService } from '../../services/keyboard-inset.service';
 import type { ChatboxChange } from './chatbox-change.contract';
 import type { PaddingChange } from './chatbox-padding.contract';
@@ -43,10 +43,7 @@ import type { ListEntry } from '../../lib/chat-box/chatbox-entry.contract';
 import type { SpinnerSlot } from './chatbox-auxiliary.contract';
 import type { SourceMessage } from './source-message';
 import type { MessageInput } from '../message-cards/message-input';
-import {
-  normalizeNativeComposerInput,
-  type ComposerInputEvent,
-} from '../../services/composer-input.contract';
+import type { ComposerInputEvent } from '../../services/composer-input.contract';
 import type { DialogRef } from '../../services/dialog-lifecycle';
 import type { MessageTombs } from '../message-cards/message-entry.directive';
 import {
@@ -56,7 +53,6 @@ import {
   Component,
   computed,
   createComponent,
-  DestroyRef,
   effect,
   ElementRef,
   HostListener,
@@ -67,7 +63,6 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { TranslocoModule, TranslocoService } from '@jsverse/transloco';
@@ -87,9 +82,7 @@ import {
 } from 'rxjs';
 import { KbdOffsetDirective } from '../../directives/kbd-offset.directive';
 import {
-  ChatInputComponent,
   type ChatSendIntent,
-  type ChatSendRequest,
 } from '../../lib/chat-input/chat-input.component';
 import { PastePanelComponent } from '../../lib/chat-input/paste-panel.component';
 import { uuid } from '../../lib/uuid';
@@ -101,13 +94,11 @@ import {
   type AvatarProfileRef,
 } from '../../services/avatar-profile-ref';
 import { BrowserSendFiles } from '../../services/browser-send-files.service';
-import { ComposerDraftService } from '../../services/composer-draft.service';
 import { GlobalDialogController } from '../../services/dialog-controller';
 import { ChatboxActivationService } from '../../services/chatbox-activation.service';
 import type { ChatboxHostRef } from './chatbox-host.contract';
 import { ConversationService } from '../../services/conversation.service';
 import { LayoutService } from '../../services/layout.service';
-import { LinkCardGenerationService } from '../../services/link-card-generation.service';
 import { MediaTransferService } from '../../services/media-transfer.service';
 import { ClientStorage } from '../../services/client-storage';
 import {
@@ -172,7 +163,6 @@ import type { ChatMember } from '../chat-editor/chat-editor.component';
 import { ChatboxPopupComponent } from '../chatbox-popup/chatbox-popup.component';
 import { GroupAnnouncementComponent } from '../group-announcement/group-announcement.component';
 import { MessageWindowStatusComponent } from './message-window-status.component';
-import { NativeComposerDraftController } from './native-composer-draft.controller';
 import { ThreadComposerController } from './thread-composer.controller';
 import { ThreadMessageSendController } from './thread-message-send.controller';
 import {
@@ -180,6 +170,12 @@ import {
   type ThreadPasteItem,
 } from './thread-paste-queue.controller';
 import { ThreadSendRetryController } from './thread-send-retry.controller';
+
+interface EntryCommit {
+  entries?: readonly ListEntry[];
+  padding?: { heights: ChatboxPaddingHeights; previous: ChatboxPaddingHeights };
+  position?: () => void;
+}
 
 /** Conversation Chatbox owned by Workspace.
  * Owns Entry traversal and one render/position transaction with a fixed top-edge
@@ -210,7 +206,6 @@ import { ThreadSendRetryController } from './thread-send-retry.controller';
     MatIconModule,
     MessageHeaderComponent,
     MessageWindowStatusComponent,
-    ChatInputComponent,
     PastePanelComponent,
     KbdOffsetDirective,
     ChatboxPopupComponent,
@@ -372,7 +367,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     if (this.pending.highlights.length) this.checkChanges('highlight');
     if (this.pending.auxiliary.has('top-spinner')) this.onViewportScroll('top-spinner');
     if (this.pending.auxiliary.has('bottom-spinner')) this.onViewportScroll('bottom-spinner');
-    if (this.pending.ordinaryPending) this.changeSchedule?.request();
+    if (this.pending.ordinaryPending || this.pending.composer) this.changeSchedule?.request();
     if (this.padding.hasPending) this.paddingSchedule?.request();
     if (this.trimRevision !== this.trimmedRevision)
       this.trimSchedule?.request();
@@ -394,103 +389,101 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.checkChanges();
   }
 
-  /** Checks own common admission only; selection belongs to the single transform. */
-  private checkChanges(trigger?: SpinnerSlot | 'trim' | 'highlight'): void {
+  private checkChanges(trigger?: SpinnerSlot | 'highlight'): void {
     if (!this.canRender()) return;
-    this.transform(trigger);
-    if (trigger !== 'highlight' && !this.scrolling && this.overscroll !== 0) {
+    const plan = new Set<ChangeCategory>(['highlight']);
+    if (trigger !== 'highlight') {
+      plan.add('padding');
+      if (trigger) {
+        // onViewportScroll has already checked proximity to this edge.
+        if (!this.highlightAnimating) plan.add(trigger);
+      } else {
+        plan.add('activity');
+        if (!this.scrolling && !this.highlightAnimating) plan.add('ordinary');
+      }
+    }
+    const batch = this.pending.capture(plan);
+    if (batch.structural) {
+      const anchor = this.captureAnchor();
+      const spinner = batch.spinner;
+      let cut: ReturnType<typeof trimEdges>;
+      if (spinner) {
+        const request = spinner.request;
+        const entries = this.entries();
+        const index = request.slot === 'top-spinner' ? 0 : entries.length - 1;
+        const edge = entries[index];
+        if (edge?.kind === 'spinner' && edge.renderId === request.renderId &&
+            edge.requestId === request.requestId && edge.cursor === request.cursor &&
+            this.spinnerNeighbourMatches(entries, index, edge.cursor, edge.direction)) {
+          cut = this.prepareTrim(edge.direction === 'older' ? 'bottom' : 'top');
+        }
+      }
+      const result = cut
+        ? this.stageWindow(cut.entries, !cut.bottom && this.noNewer, batch, anchor?.renderId)
+        : this.transform(batch, anchor?.renderId);
+      this.commitBatch(batch, {
+        entries: result.entries,
+        position: anchor && this.restoreBoundary(result.firstRight, anchor.top),
+      });
+      this.noNewer = cut?.bottom ? false : result.noNewer;
+      if (batch.entries.size || batch.quotePreviews.size || spinner) this.markTrimNeeded();
+    } else if (batch.padding && (batch.composer || this.padding.hasPending)) {
+      this.commitBatch(batch);
+    }
+    this.completeBatch(batch);
+    if (trigger !== 'highlight') this.recoverOffset();
+  }
+
+  private recoverOffset(): void {
+    if (!this.scrolling && this.overscroll !== 0) {
       this.player.recover();
       this.scrolling = this.player.running;
     }
   }
 
-  private transform(trigger?: SpinnerSlot | 'trim' | 'highlight'): void {
-    const slot =
-      trigger === 'trim' || trigger === 'highlight' ? undefined : trigger;
-    const store = this.pending;
-    const highlights = store.highlights.slice();
-    const paintHighlights = () => {
-      this.rendering = true;
-      try {
-        this.paintHighlights(highlights);
-        store.highlights.splice(0, highlights.length);
-      } finally {
-        this.rendering = false;
-      }
-    };
-    if (trigger === 'highlight') {
-      paintHighlights();
-      return;
+  private commitBatch(batch: CapturedChanges, update: EntryCommit = {}): void {
+    const delta = batch.composer ? batch.composer.heightPx - this.composerHeight() : 0;
+    const applied = batch.padding && this.padding.check(true, (heights, previous) => {
+      this.commitEntries({ ...update, padding: { heights, previous } });
+    }, delta);
+    if (!applied && update.entries) this.commitEntries(update);
+    if (batch.composer) this.composerHeight.set(batch.composer.heightPx);
+  }
+
+  private completeBatch(batch: CapturedChanges): void {
+    if (batch.unread) this.unreadSeq = batch.unread.seq;
+    if (batch.avatar) this.showSelfAvatar = batch.avatar.showSelfAvatar;
+    batch.consume();
+    if (!batch.highlights.length) return;
+    this.rendering = true;
+    try {
+      this.paintHighlights(batch.highlights);
+    } finally {
+      this.rendering = false;
     }
-    const viewport = this.viewportRef()!.nativeElement;
-    const directional =
-      slot === 'top-spinner'
-        ? viewport.scrollTop <= viewport.clientHeight
-        : slot === 'bottom-spinner' &&
-          viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <=
-            viewport.clientHeight;
-    // Boundary transforms are special: select one direction and truncate the
-    // opposite edge. They do not bypass motion admission for ordinary records.
-    const batch = store.captureStructural(
-      !slot && !this.scrolling && !this.highlightAnimating,
-      directional && !this.highlightAnimating ? slot : undefined,
-      !slot,
-    );
-    const records = batch.entries;
-    const spinner = slot ? batch.auxiliary.get(slot) : undefined;
-    const activity = batch.auxiliary.get('activity');
-    const trim =
-      trigger === 'trim' &&
-      !this.highlightAnimating &&
-      !this.scrolling &&
-      this.trimRevision !== this.trimmedRevision;
-    const revision = this.trimRevision;
-    const padding = this.padding;
-    const apply = (next?: readonly ListEntry[]) => {
-      if (
-        !padding.check(true, (heights, previous) =>
-          this.commitEntries(
-            next,
-            heights,
-            previous,
-            next ? anchor : undefined,
-            geometry.split,
-          ),
-        ) &&
-        next
-      )
-        this.commitEntries(next, undefined, undefined, anchor, geometry.split);
-    };
-    const unread =
-      !slot && !this.scrolling && !this.highlightAnimating
-        ? store.unread
-        : undefined;
-    const avatar =
-      !slot && !this.scrolling && !this.highlightAnimating
-        ? store.avatar
-        : undefined;
+  }
+
+  /** Stage the replacement synchronously, keeping the committed window for rollback. */
+  private stageWindow(entries: readonly ListEntry[], noNewer: boolean, batch: CapturedChanges, boundaryId?: string) {
+    const previous = this.entries();
+    const previousNoNewer = this.noNewer;
+    this.entries.set(entries);
+    this.noNewer = noNewer;
+    try {
+      return this.transform(batch, boundaryId);
+    } finally {
+      this.entries.set(previous);
+      this.noNewer = previousNoNewer;
+    }
+  }
+
+  private transform(batch: CapturedChanges, boundaryId?: string) {
+    const current = this.entries();
+    const { entries: records, spinner, activity, unread, avatar } = batch;
     const unreadSeq = unread ? unread.seq : this.unreadSeq;
     const showSelfAvatar = avatar ? avatar.showSelfAvatar : this.showSelfAvatar;
-    let anchor: ReturnType<ChatboxComponent['captureAnchor']>;
     const left = new WeakSet<ListEntry>();
-    const geometry = { left, split: 0 };
-    if (!records.size && !batch.quotePreviews.size && !spinner && !trim && !unread && !avatar && !activity && !batch.latest.length) {
-      if (padding.hasPending) apply();
-      paintHighlights();
-      return;
-    }
-    anchor = this.captureAnchor();
-    const range =
-      spinner && slot
-        ? this.trimRange(slot === 'top-spinner' ? 'bottom' : 'top')
-        : trim
-          ? this.trimRange()
-          : [0, this.entries().length];
-    const current = this.entries();
-    // A pending tail owns lossless facts. Do not discard it through geometric
-    // truncation; directional paging can replace it only with explicit evidence.
-    const appliedTail = current.at(-1);
-    if (appliedTail?.kind === 'activity' || (appliedTail?.kind === 'spinner' && appliedTail.activity)) range[1] = current.length;
+    let onLeft = boundaryId !== undefined;
     const owner = this;
     let noNewer = this.noNewer;
     let tailSeen = false;
@@ -572,6 +565,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       return output;
     }
     const admit = (entry: ListEntry, index: number): readonly ListEntry[] => {
+        // Cross once, before removal/replacement. The source UUID is not a
+        // post-render target: the first surviving right output owns that edge.
+        if (entry.renderId === boundaryId) onLeft = false;
         const output: ListEntry[] = [];
         const change = records.get(entry.renderId);
         const emit = (values: readonly ListEntry[]) => {
@@ -584,7 +580,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
                 : target && preview.target.kind === 'origin' && target.namespaceId === preview.target.namespaceId && target.originSeq === preview.target.originSeq;
               if (matches) value = { ...value, previewData: preview.previewData };
             }
-            if (anchor && index < anchor.index) left.add(value);
+            if (onLeft) left.add(value);
             output.push(value);
           }
         };
@@ -647,28 +643,17 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
         } else emit([entry]);
         return output;
     };
-    const next = this.traverseEntries(
+    const projected = this.traverseEntries(
       current,
       unreadSeq,
       showSelfAvatar,
-      geometry,
-      range[0] > 0,
-      range[1] < current.length,
-      { start: range[0], end: range[1], admit,
-        finish: () => !tailSeen && range[1] === current.length && (activityFacts || batch.latest.length) ? tail() : [],
+      left,
+      {
+        admit,
+        finish: () => !tailSeen && (activityFacts || batch.latest.length) ? tail() : [],
       },
     );
-    if (range[1] < current.length) noNewer = false;
-    apply(next);
-    this.unreadSeq = unreadSeq;
-    this.showSelfAvatar = showSelfAvatar;
-    this.noNewer = noNewer;
-    if (store.unread === unread) store.unread = undefined;
-    if (store.avatar === avatar) store.avatar = undefined;
-    if (trim) this.trimmedRevision = revision;
-    batch.consume();
-    paintHighlights();
-    if (records.size || batch.quotePreviews.size || spinner) this.markTrimNeeded();
+    return { ...projected, noNewer };
   }
 
   private paintHighlights(
@@ -703,27 +688,33 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   private showSelfAvatar = this.appearance.showSelfAvatar();
   private noNewer = false;
 
+  private presentationContext(unread = this.unreadSeq, showSelf = this.showSelfAvatar): PresentationContext {
+    const thread = this.userMsgTrd();
+    return {
+      account: this.sessionState.account()?.account,
+      group: thread?.type === 'GROUP',
+      profile: thread?.type === 'P2P' ? conversationAvatarProfile(thread) : undefined,
+      selections: this.selectedMessageIds,
+      unread,
+      showSelf,
+    };
+  }
+
   /** One synchronous forward cursor; split only affected album remainders. */
   private traverseEntries(
     input: readonly ListEntry[],
     unread: number | null,
     showSelf: boolean,
-    geometry: { left: WeakSet<ListEntry>; split: number } = {
-      left: new WeakSet(),
-      split: 0,
-    },
-    trimTop = false,
-    trimBottom = false,
-    changes?: {
-      start: number;
-      end: number;
+    left: WeakSet<ListEntry>,
+    changes: {
       admit: (entry: ListEntry, index: number) => readonly ListEntry[];
       finish: () => readonly ListEntry[];
     },
-  ): ListEntry[] {
+  ) {
     const output: ListEntry[] = [];
-    const dates = new Map<number, ListEntry>();
-    let oldUnread: ListEntry | undefined;
+    const context = this.presentationContext(unread, showSelf);
+    const dates = new Map<number, Extract<ListEntry, {kind: 'date'}>>();
+    let oldUnread: Extract<ListEntry, {kind: 'unread'}> | undefined;
     type MediaEntry = Extract<ListEntry, { kind: 'message' | 'album' }>;
     const piece = (
       entry: Extract<ListEntry, { kind: 'album' }>,
@@ -740,13 +731,13 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       const result: MediaEntry = rest.length
         ? { ...common, kind: 'album', messages: [first, ...rest] }
         : { ...common, kind: 'message', message: first };
-      if (geometry.left.has(entry)) geometry.left.add(result);
+      if (left.has(entry)) left.add(result);
       return result;
     };
     // Consume one source Entry at a time. Only that Entry's replacements and
     // affected album pieces are buffered; no window-wide flatten/preprocessing.
-    let sourceIndex = changes?.start ?? 0;
-    const sourceEnd = changes?.end ?? input.length;
+    let sourceIndex = 0;
+    const sourceEnd = input.length;
     let replacements: readonly ListEntry[] = [];
     let replacementIndex = 0;
     let finished = false;
@@ -759,10 +750,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
           if (replacementIndex >= replacements.length) {
             if (sourceIndex < sourceEnd) {
               const index = sourceIndex++;
-              replacements = changes ? changes.admit(input[index], index) : [input[index]];
+              replacements = changes.admit(input[index], index);
             } else if (!finished) {
               finished = true;
-              replacements = changes ? changes.finish() : [];
+              replacements = changes.finish();
             } else return undefined;
             replacementIndex = 0;
             continue;
@@ -796,9 +787,13 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     const advance = () => {
       lookahead = read();
     };
-    let reachedBaseline = false;
+    let firstRight: string | undefined;
+    const append = (row: ListEntry, onLeft: boolean) => {
+      if (!onLeft) firstRight ??= row.renderId;
+      output.push(row);
+    };
     while (current) {
-      let beforeBaseline = geometry.left.has(current);
+      let beforeBaseline = left.has(current);
       // Merge only adjacent compatible rows. Capacity and unread boundaries stop
       // merging immediately; an unmerged suffix remains our one lookahead.
       while (lookahead) {
@@ -808,7 +803,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
           current.data.right === lookahead.data.left &&
           current.data.state === lookahead.data.state
         ) {
-          beforeBaseline &&= geometry.left.has(lookahead);
+          beforeBaseline &&= left.has(lookahead);
           current = {
             ...current,
             data: { ...current.data, right: lookahead.data.right },
@@ -836,7 +831,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
         const incoming =
           lookahead.kind === 'album' ? lookahead.messages : [first];
         const take = Math.min(ALBUM_MAX - members.length, incoming.length);
-        beforeBaseline &&= geometry.left.has(lookahead);
+        beforeBaseline &&= left.has(lookahead);
         current = {
           kind: 'album',
           renderId: current.renderId,
@@ -856,141 +851,40 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       }
       // A merged row spanning the split starts at the baseline; no identity is
       // promoted to an anchor. Entirely-left output stacks before that baseline.
-      const first = firstMessage(current);
-      if (!previous && trimTop) {
-        const boundary = entryBoundary(current, true);
-        if (boundary !== undefined)
-          output.push({
-            kind: 'spinner',
-            renderId: uuid(),
-            requestId: uuid(),
-            slot: 'top-spinner',
-            direction: 'older',
-            cursor: boundary,
-          });
-      }
-      if (first) {
-        if (
-          !previousMessage ||
-          !sameDay(previousMessage.createdAt, first.createdAt)
-        ) {
-          const day = new Date(first.createdAt).setHours(0, 0, 0, 0);
-          output.push(
-            dates.get(day) ?? {
-              kind: 'date',
-              renderId: uuid(),
-              timestamp: first.createdAt,
-            },
-          );
-        }
-        const divider =
-          !unreadPlaced &&
-          unread !== null &&
-          first.seq >= unread &&
-          (!previousMessage || previousMessage.seq < unread);
+      if (current.kind === 'message' || current.kind === 'album') {
+        const day = new Date(firstMessage(current)!.createdAt).setHours(0, 0, 0, 0);
+        const { date, divider } = separators(current, previousMessage, unreadPlaced ? null : unread, dates.get(day), oldUnread);
+        if (date) append(date, dates.has(day) ? left.has(date) : beforeBaseline);
         if (divider) {
-          output.push(oldUnread ?? { kind: 'unread', renderId: uuid() });
+          append(divider, oldUnread ? left.has(divider) : beforeBaseline);
           unreadPlaced = true;
         }
-        const head =
-          divider || !compactNeighbours(lastMessage(previous), first, unread);
-        const activityContinuation = lookahead?.kind === 'activity' && (
-          lookahead.pending.some((fact) => fact.author.account === first.creator.account && fact.author.namespaceId === first.creator.namespaceId) ||
-          (lookahead.self.visible && first.creator.namespaceId === 0 && first.creator.account === this.sessionState.account()?.account)
-        );
-        const tail = !activityContinuation && !compactNeighbours(
-          lastMessage(current),
-          firstMessage(lookahead),
-          unread,
-        );
-        const self =
-          first.creator.namespaceId === 0 &&
-          first.creator.account === this.sessionState.account()?.account;
-        if (current.kind === 'message' || current.kind === 'album') {
-          const view: MediaEntry['view'] = {
-            isSelf: self,
-            isShowHead: (this.userMsgTrd()?.type === 'GROUP' ? tail : head) && (!self || showSelf),
-            hasAvatarColumn: !self || showSelf,
-            isGroupStart: head,
-            groupPosition: head
-              ? tail
-                ? 'single'
-                : 'head'
-              : tail
-                ? 'tail'
-                : 'body',
-          };
-          const selections = this.selectedMessageIds;
-          if (
-            current.selections !== selections ||
-            current.view.isSelf !== view.isSelf ||
-            current.view.isShowHead !== view.isShowHead ||
-            current.view.hasAvatarColumn !== view.hasAvatarColumn ||
-            current.view.isGroupStart !== view.isGroupStart ||
-            current.view.groupPosition !== view.groupPosition
-          )
-            current = { ...current, selections, view };
-        }
+        current = presentMedia(previous, current, lookahead, !!divider, context);
         previousMessage = lastMessage(current);
+      } else if (current.kind === 'activity') {
+        current = presentActivity(previous, current, context);
       }
-      if (current.kind === 'activity') {
-        const account = this.sessionState.account()?.account;
-        const thread = this.userMsgTrd();
-        const peers = new Map<string, ActivityPeer>();
-        let own = current.self.visible || current.sending.size > 0;
-        for (const fact of current.pending) {
-          const author = fact.author;
-          if (author.namespaceId === 0 && author.account === account) { own = true; continue; }
-          const key = JSON.stringify([author.namespaceId, author.account]);
-          peers.set(key, { key, author,
-            profile: thread?.type === 'P2P' ? conversationAvatarProfile(thread) : undefined,
-            domainSource: { type: 'namespace', namespaceId: author.namespaceId },
-          });
-        }
-        const values = [...peers.values()];
-        const previousAuthor = lastMessage(previous)?.creator;
-        const primary = values[0];
-        current = { ...current, view: {
-          mode: thread?.type === 'GROUP' ? 'group' : 'direct',
-          primary, trailing: values.slice(1, 3), overflow: values.length > 3,
-          peerVisible: values.length > 0, selfVisible: own,
-          selfContinuation: previousAuthor?.namespaceId === 0 && previousAuthor.account === account,
-          peerContinuation: !!previousAuthor && !!primary && previousAuthor.namespaceId === primary.author.namespaceId && previousAuthor.account === primary.author.account,
-          hasPrevious: !!previous, showSelfAvatar: showSelf,
-        } };
-      }
-      if (!beforeBaseline && !reachedBaseline) {
-        geometry.split = output.length;
-        reachedBaseline = true;
-      }
-      output.push(current);
+      append(current, beforeBaseline);
       previous = current;
       current = lookahead;
       advance();
     }
-    if (!reachedBaseline) geometry.split = output.length;
-    if (trimBottom) {
-      const boundary = entryBoundary(previous, false);
-      if (boundary !== undefined)
-        output.push({
-          kind: 'spinner',
-          renderId: uuid(),
-          requestId: uuid(),
-          slot: 'bottom-spinner',
-          direction: 'newer',
-          cursor: boundary,
-        });
-    }
-    return output;
+    return { entries: output, firstRight };
   }
 
-  private captureAnchor():
-    | Readonly<{ index: number; top: number }>
-    | undefined {
+  private captureAnchor() {
     const viewport = this.viewportRef()!.nativeElement;
-    return chatGeometry.captureAnchor(
-      this.entriesRef()!.nativeElement, viewport.scrollTop + this.overscroll,
+    return chatGeometry.midpointBoundary(
+      this.entriesRef()!.nativeElement,
+      viewport.scrollTop + this.overscroll,
+      viewport.clientHeight,
     );
+  }
+
+  private restoreBoundary(firstRight: string | undefined, top: number) {
+    return () => this.positionGeometry(chatGeometry.boundaryPosition(
+      this.entriesRef()!.nativeElement, firstRight, top,
+    ));
   }
 
   private positionGeometry(position: number): void {
@@ -1052,14 +946,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     });
   }
 
-  private commitEntries(
-    next?: readonly ListEntry[],
-    heights?: ChatboxPaddingHeights,
-    previousHeights?: ChatboxPaddingHeights,
-    capturedAnchor?: Readonly<{ index: number; top: number }>,
-    split = 0,
-    callerPositions = false,
-  ): void {
+  private commitEntries({ entries: next, padding, position: place }: EntryCommit): void {
     const binding = this.lifecycle.binding!;
     const viewport = this.viewportRef()!.nativeElement;
     const position = viewport.scrollTop + this.overscroll;
@@ -1070,7 +957,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     };
     this.rendering = true;
     try {
-      if (heights) setPadding(heights);
+      if (padding) setPadding(padding.heights);
       if (next) {
         this.entries.set(next);
         this.changeDetector.detectChanges();
@@ -1078,25 +965,24 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       binding.signal.throwIfAborted();
       if (this.lifecycle.binding !== binding)
         throw new Error('Binding replaced during rendering');
-      if (next && capturedAnchor) {
-        const container = this.entriesRef()!.nativeElement;
-        this.positionGeometry(chatGeometry.baselinePosition(container, split, capturedAnchor.top));
-      } else if (next && !callerPositions && next.length) {
+      if (place) {
+        place();
+      } else if (next && next.length) {
         const first = this.entriesRef()!.nativeElement
           .children[0] as HTMLElement;
         this.positionGeometry(first.offsetTop - viewport.clientHeight);
-      } else if (!callerPositions) {
+      } else {
         // Padding-only work never reads item geometry.
         this.positionGeometry(
           position +
-            (heights && previousHeights
-              ? heights.top - previousHeights.top
+            (padding
+              ? padding.heights.top - padding.previous.top
               : 0),
         );
       }
     } catch (error) {
       if (this.lifecycle.binding === binding && !binding.signal.aborted) {
-        if (previousHeights) setPadding(previousHeights);
+        if (padding) setPadding(padding.previous);
         if (previous) {
           this.entries.set(previous);
           this.changeDetector.detectChanges();
@@ -1142,8 +1028,28 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     return [start, end];
   }
 
+  private prepareTrim(side?: 'top' | 'bottom') {
+    const [start, end] = this.trimRange(side);
+    return trimEdges(this.entries(), start, end, this.presentationContext());
+  }
+
   private checkTrim(): void {
-    this.checkChanges('trim');
+    if (!this.canRender() || this.scrolling || this.highlightAnimating ||
+        this.trimRevision === this.trimmedRevision) return;
+    const revision = this.trimRevision;
+    const cut = this.prepareTrim();
+    if (cut) {
+      const anchor = this.captureAnchor();
+      // The padding nodes live outside the cut. Keep their applied heights and
+      // leave pending composer/header changes to their own scheduled check.
+      this.commitEntries({
+        entries: cut.entries,
+        position: anchor && this.restoreBoundary(anchor.renderId, anchor.top),
+      });
+      if (cut.bottom) this.noNewer = false;
+      this.recoverOffset();
+    }
+    this.trimmedRevision = revision;
   }
 
   onViewportScroll(arrival?: SpinnerSlot): void {
@@ -1187,6 +1093,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.noNewer = false;
     this.showSelfAvatar = this.appearance.showSelfAvatar();
     this.padding = new ChatboxPadding();
+    this.composerHeight.set(0);
     this.overscroll = 0;
     if (this.contentRef())
       this.contentRef()!.nativeElement.style.transform = '';
@@ -1232,17 +1139,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       (thread.role === 'OWNER' || thread.role === 'ADMIN')
     );
   });
-  // TODO: Move embedded composer ownership to workspace without changing existing
-  // platform behavior contracts; no outgoing/incoming cube-face mounting switch.
-  // Composer retains its internal durable draft path until independent session
-  // ownership is wired. No host seed/copy/forwarding protocol remains here.
-  private readonly chatInput = viewChild(ChatInputComponent);
-  private readonly composerElement = viewChild(ChatInputComponent, {
-    read: ElementRef<HTMLElement>,
-  });
-  private readonly safeAreaRef =
-    viewChild<ElementRef<HTMLDivElement>>('safeArea');
-
+  readonly composerHeight = signal(0);
   private readonly viewportRef =
     viewChild<ElementRef<HTMLDivElement>>('viewport');
   private readonly containerRef =
@@ -1333,14 +1230,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   });
   private readonly memberProfiles = inject(MemberProfileRepository);
   private readonly profileSession = inject(SessionLifecycleService);
-  private readonly destroyRef = inject(DestroyRef);
   readonly nativeComposer = inject(NativeComposerService);
-  private readonly composerDrafts = inject(ComposerDraftService);
-  private readonly linkGenerations = inject(LinkCardGenerationService);
-  private readonly nativeDraft = new NativeComposerDraftController(
-    this.composerDrafts,
-    this.linkGenerations,
-  );
+  private readonly composerSurface = inject(ComposerActivation);
+  private readonly nativeDraft = this.composerSurface.native.draft;
   readonly searchMentionMembers = async (
     query: string,
   ): Promise<ChatMember[]> => {
@@ -1381,11 +1273,11 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       });
     return members;
   };
-  private nativeComposerContextId: number | null = null;
-  private nativeComposerThreadId: number | null = null;
-  // TODO: Independent composer measures absolute positioning once on entry after
-  // workspace stability. No bounds observers, RAF following or freeze/flush bridge.
-  // Exit uses its captured position; native publication belongs to composer entry.
+  private get nativeComposerContextId() {
+    return this.active() && this.composerSurface.context()?.binding === this.lifecycle.binding
+      ? this.composerSurface.native.contextId : null;
+  }
+  private get nativeComposerThreadId() { return this.composerSurface.native.threadId; }
 
   readonly lifecycle = new ChatSurfaceLifecycle();
   readonly kind = 'chat';
@@ -1401,6 +1293,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   activate(): void {
     if (!this.lifecycle.binding || this.lifetime.aborted) return;
     this.registration.activate();
+    this.applyComposer();
     this.changeDetector.detectChanges();
     this.applyLoadedWindow();
     this.retryChecks();
@@ -1409,6 +1302,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   deactivate(): void {
     if (!this.active()) return;
     this.finishAnimation();
+    this.composerSurface.disable(this.info);
     this.registration.deactivate();
   }
 
@@ -1542,51 +1436,36 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
 
   private openedAnnouncementKey: string | null = null;
 
+  private readonly composerSettings = computed(() => ({
+    enabled: !!this.composerBinding(),
+    avoided: this.selectionMode() || this.composerAvoided(),
+    retainedHistory: this.friendshipEnded(),
+    mentionsEnabled: this.userMsgTrd()?.type === 'GROUP',
+  }));
+
+  private applyComposer(): void {
+    const binding = this.lifecycle.binding;
+    const container = this.containerRef()?.nativeElement;
+    if (!binding || !container) return;
+    this.composerSurface.apply(this.info, {
+      ...this.composerSettings(), binding, container,
+      lifecycle: this.lifecycle,
+      dialogs: this.route,
+      memberSearch: this.searchMentionMembers,
+      input: event => this.onComposerInput(event),
+      report: heightPx => this.enqueueChange({ kind: 'composer-height', heightPx }),
+    });
+  }
+
   constructor() {
-    effect((onCleanup) => {
-      const state = this.lifecycle.state();
-      const composer = this.composerElement()?.nativeElement;
-      const safeArea = this.safeAreaRef()?.nativeElement;
-      const enabled = !!this.composerBinding();
-      const retainedHistory = this.friendshipEnded();
-      if (state.phase !== 'bound' || !safeArea) return;
-      const binding = state.binding;
-      const producer = new ChatboxComposerPadding((change) => {
-        if (this.lifecycle.binding === binding && !binding.signal.aborted)
-          this.requestPadding(change);
-      });
-      // Never seed from the global native cache: it can belong to another context.
-      let nativeHeight: number | null = null;
-      const measure = () => {
-        if (binding.signal.aborted) return;
-        const safeHeight = safeArea.offsetHeight;
-        if (!enabled) producer.observeWeb(retainedHistory ? safeHeight : 0);
-        else if (this.nativeComposer.supported)
-          producer.observeNative(nativeHeight, safeHeight);
-        else if (composer) producer.observeWeb(composer.offsetHeight);
-      };
-      const observer = new ResizeObserver(measure);
-      observer.observe(safeArea);
-      if (composer) observer.observe(composer);
-      const subscription = this.nativeComposer.events$.subscribe((event) => {
-        if (
-          event.kind !== 'geometry' ||
-          event.contextId !== this.nativeComposerContextId ||
-          binding.signal.aborted
-        ) return;
-        nativeHeight = Math.trunc(event.composerHeightPx);
-        measure();
-      });
-      untracked(measure);
-      const detach = () => {
-        observer.disconnect();
-        subscription.unsubscribe();
-        producer.detach();
-      };
-      binding.signal.addEventListener('abort', detach, { once: true });
-      onCleanup(() => {
-        binding.signal.removeEventListener('abort', detach);
-        detach();
+    effect(() => {
+      const settings = this.composerSettings();
+      untracked(() => {
+        const current = this.composerSurface.context();
+        if (this.active() && current?.binding === this.lifecycle.binding && current &&
+            (current.enabled !== settings.enabled || current.avoided !== settings.avoided ||
+             current.retainedHistory !== settings.retainedHistory || current.mentionsEnabled !== settings.mentionsEnabled))
+          this.applyComposer();
       });
     });
     effect(() => {
@@ -1657,16 +1536,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     // TODO: On activation/render/scroll, measure visible seqs immediately and report
     // once through the conversation provider. No read timer or pending cursor cache.
     // TODO: Consume explicit workspace layout/stability events in the scene.
-    // Composer stabilization is independent of Entry content geometry and must
-    // not restore a global reflow-freeze/flush compensation chain.
-    this.nativeComposer.events$
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((event) => {
-        if (event.contextId !== this.nativeComposerContextId) return;
-        untracked(() =>
-          this.onComposerInput(normalizeNativeComposerInput(event)),
-        );
-      });
+
   }
 
   onComposerInput(event: ComposerInputEvent): void {
@@ -1692,15 +1562,6 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   }
 
   private nativeDraftRevision = 0;
-  private nativeAdmission?: {
-    binding: ChatSurfaceBinding;
-    contextId: number;
-    actionId?: number;
-    revision: number;
-    text: string;
-    savedDraft?: NonNullable<ReturnType<ComposerDraftService['get']>>;
-  };
-
   private dispatchNativeComposerEvent(
     event: Exclude<NativeComposerEvent, { kind: 'draft' }>,
   ): void {
@@ -1709,7 +1570,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
         if (this.chatboxDialogOpen()) this.panelDialogs.handleBack();
         return;
       case 'sendText':
-        void this.admitNativeText(event);
+        this.sendNativeText(event);
         return;
       case 'cancelQuote':
         // TODO: Route cancellation to composer-owned reference state.
@@ -1743,114 +1604,38 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   // the Rust composer boundary. Kotlin reports EditText facts only; Rust owns UTF-16
   // range validation, trim-offset handling, escaping and mention serialization.
   // Remove this conversion after migrating the native event producer and contract
-  // together. Preserve context/action admission guards and draft acknowledgement;
-  // canonical content must not be trimmed or serialized a second time in Chatbox.
-  private async admitNativeText(
-    event: Extract<NativeComposerEvent, { kind: 'sendText' }>,
-  ): Promise<void> {
+  // together. Do not trim or serialize canonical content a second time.
+  private sendNativeText(event: Extract<NativeComposerEvent, { kind: 'sendText' }>): void {
     const text = event.text.trim();
-    if (!text) {
-      this.nativeComposer.acknowledge(event.actionId, false);
-      return;
-    }
+    if (!text || event.contextId !== this.nativeComposerContextId) return;
     const leadingTrim = event.text.length - event.text.trimStart().length;
     const mentions = (event.mentions ?? []).map((mention) => ({
       ...mention,
       start: mention.start - leadingTrim,
       end: mention.end - leadingTrim,
     }));
-    await this.admitNativeDraft(
-      { kind: 'text', text: serializeNativeComposerText(text, mentions) },
-      event.contextId,
-      event.actionId,
-    );
+    this.onSendIntent({ kind: 'text', text: serializeNativeComposerText(text, mentions) });
+    this.clearNativeDraft();
   }
 
-  private async admitNativeDraft(
-    intent: Extract<ChatSendIntent, { kind: 'text' | 'link' }>,
-    contextId: number,
-    actionId?: number,
-  ): Promise<void> {
-    const binding = this.lifecycle.binding;
-    if (
-      !binding ||
-      binding.signal.aborted ||
-      contextId !== this.nativeComposerContextId
-    )
-      return;
-    if (
-      this.nativeAdmission?.binding === binding &&
-      this.nativeAdmission.contextId === contextId
-    ) {
-      if (actionId !== undefined && actionId !== this.nativeAdmission.actionId)
-        this.nativeComposer.acknowledge(actionId, false);
-      return;
-    }
-    const revision = this.nativeDraftRevision;
-    const text = this.nativeDraft.text();
-    const pending: NonNullable<ChatboxComponent['nativeAdmission']> = {
-      binding,
-      contextId,
-      actionId,
-      revision,
-      text,
-    };
-    this.nativeAdmission = pending;
-    const savedDraft = this.composerDrafts.get(binding.threadId);
-    if (savedDraft?.plainText === text) pending.savedDraft = savedDraft;
-    const session = this.profileSession.capture();
-    const current = () =>
-      !binding.signal.aborted &&
-      this.lifecycle.binding === binding &&
-      this.nativeComposerContextId === contextId &&
-      this.profileSession.isCurrent(session);
-    try {
-      await this.admitSendIntent(intent);
-      if (this.profileSession.isCurrent(session) && pending.savedDraft)
-        this.composerDrafts.clearIfCurrent(
-          binding.threadId,
-          pending.savedDraft,
-        );
-      if (!current()) return;
-      const unchanged =
-        revision === this.nativeDraftRevision &&
-        this.nativeDraft.text() === text;
-      // Android's acknowledgment clears its current EditText unconditionally.
-      // Release the pending action without clearing if the user has edited meanwhile.
-      if (actionId !== undefined)
-        this.nativeComposer.acknowledge(actionId, unchanged);
-      else if (unchanged)
-        this.nativeComposer.update(contextId, { clearDraft: true });
-      if (unchanged) {
-        this.nativeDraft.set('');
-        this.nativeDraft.clearLink();
-        this.saveNativeComposerDraft();
-      }
-    } catch {
-      if (!current()) return;
-      if (actionId !== undefined)
-        this.nativeComposer.acknowledge(actionId, false);
-      this.toast.warn(this.transloco.translate('transfer.messageFailed'));
-    } finally {
-      if (this.nativeAdmission === pending) this.nativeAdmission = undefined;
-    }
+  private clearNativeDraft(): void {
+    this.nativeDraft.set('');
+    this.nativeDraft.clearLink();
+    this.saveNativeComposerDraft();
   }
 
-  /** Existing Web dialog opened by the native composer's link action. */
   private composerLinkWebDialog?: DialogRef;
-
   private openComposerLinkWebDialog(url: string, text: string): void {
     const binding = this.lifecycle.binding;
     if (!binding || !url || this.composerLinkWebDialog) return;
-    const contextId = this.nativeComposerContextId;
     const revision = this.nativeDraftRevision;
     this.nativeDraft.set(text);
     this.nativeDraft.consumeLink(
       url,
       text,
       (generationId) => {
-        if (binding.signal.aborted || this.lifecycle.binding !== binding)
-          return;
+        if (binding.signal.aborted || this.lifecycle.binding !== binding ||
+            !this.active() || this.composerSurface.context()?.binding !== binding) return;
         this.saveNativeComposerDraft();
         const close = () => {
           const dialog = this.composerLinkWebDialog;
@@ -1864,18 +1649,20 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
           (result) => {
             binding.signal.removeEventListener('abort', close);
             this.composerLinkWebDialog = undefined;
-            if (binding.signal.aborted || this.lifecycle.binding !== binding)
-              return;
+            if (binding.signal.aborted || this.lifecycle.binding !== binding ||
+                !this.active() || this.composerSurface.context()?.binding !== binding) return;
             if (result?.kind === 'retry') {
               this.nativeDraft.clearLink();
               this.openComposerLinkWebDialog(url, text);
             } else if (
               result?.kind === 'link' &&
-              contextId !== null &&
               revision === this.nativeDraftRevision &&
               this.nativeDraft.text() === text
             ) {
-              void this.admitNativeDraft(result, contextId);
+              this.onSendIntent(result);
+              const id = this.nativeComposerContextId;
+              if (id) this.nativeComposer.update(id, { clearDraft: true });
+              this.clearNativeDraft();
             }
           },
         );
@@ -1896,12 +1683,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       const files = await this.nativeUploads.pick(
         event.source === 'gallery' ? 'image' : 'file',
       );
-      if (binding.signal.aborted) return;
+      if (binding.signal.aborted || event.contextId !== this.nativeComposerContextId) return;
       if (files.length) this.onSendIntent({ kind: 'native-files', files });
-      this.nativeComposer.acknowledge(event.actionId, true);
     } catch {
-      if (binding.signal.aborted) return;
-      this.nativeComposer.acknowledge(event.actionId, false);
+      if (binding.signal.aborted || event.contextId !== this.nativeComposerContextId) return;
       this.toast.warn(this.transloco.translate('transfer.pickFailed'));
     }
   }
@@ -1910,9 +1695,6 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   // Seed blocked state; updates disable composer without suppressing context or
   // activation. Preserve teardown facts and exact seq/author associations; enqueue
   // notifications without routing them through source or collapsing to max(seq).
-  // TODO: On active-owner changes attach composer context/draft without restoring
-  // over edits. Workspace owns hiding; preserve native context identity and geometry
-  // registration. Background pool instances remain bound; no cube transition.
   // TODO: Stop follow on deactivation or unified focusedThread loss. Focus gain
   // evaluates applied bottom geometry and policy, never forces a jump. No player/
   // follow implementation is connected yet; do not add another active-state mirror.
@@ -2084,69 +1866,43 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
         direction: 'newer',
         cursor: 'seq' in last ? last.seq : last.right,
       });
-    const rendered = this.traverseEntries(
-      next,
-      this.unreadSeq,
-      this.showSelfAvatar,
+    // Every replacement establishes a new coordinate system. Only navigation
+    // within the mounted window has a meaningful scroll distance to animate.
+    const batch = this.pending.capture(
+      new Set<ChangeCategory>(['ordinary', 'activity', 'padding', 'highlight']),
     );
-    this.commitEntries(rendered, undefined, undefined, undefined, 0, true);
-    this.noNewer = !result.hasNew;
-    if (this.windowOperation !== operation || operation.binding.signal.aborted)
-      return;
-    const viewport = this.viewportRef()!.nativeElement;
-    const geometry = this.motionGeometry();
+    const transformed = this.stageWindow(next, !result.hasNew, batch);
+    const rendered = transformed.entries;
     const intent = operation.target;
     const seq = windowSeq(intent);
-    let target = intent.kind === 'latest' ? geometry.maximum : 0;
-    if (seq !== null && seq > 0) {
-      const index = rendered.findIndex(entry => entry.kind === 'message'
-        ? entry.message.seq === seq
-        : entry.kind === 'album' && entry.messages.some(message => message.seq === seq));
-      const element = this.entriesRef()!.nativeElement.children[index] as
-        | HTMLElement
-        | undefined;
-      if (!element && intent.kind === 'message') {
-        this.windowOperation = undefined;
-        operation.complete({
-          status: 'failed',
-          error: new Error('Requested message is not in the returned window'),
-        });
-        return;
-      }
-      // The read boundary may be deleted or inside a gap. Keep the window at zero.
-      if (element) target = Math.max(
-        0,
-        Math.min(
-          geometry.maximum,
-          element.offsetTop - viewport.clientHeight / 2,
-        ),
-      );
+    const index = seq !== null && seq > 0 ? rendered.findIndex(entry => entry.kind === 'message'
+      ? entry.message.seq === seq
+      : entry.kind === 'album' && entry.messages.some(message => message.seq === seq)) : -1;
+    if (index < 0 && intent.kind === 'message') {
+      this.windowOperation = undefined;
+      operation.complete({ status: 'failed', error: new Error('Requested message is not in the returned window') });
+      return;
     }
+    const position = () => {
+      const viewport = this.viewportRef()!.nativeElement;
+      const { maximum } = this.motionGeometry();
+      const element = this.entriesRef()!.nativeElement.children[index] as HTMLElement | undefined;
+      const target = element
+        ? Math.max(0, Math.min(maximum, element.offsetTop - viewport.clientHeight / 2))
+        : intent.kind === 'latest' ? maximum : 0;
+      this.positionGeometry(target);
+    };
+    this.commitBatch(batch, { entries: rendered, position });
+    if (this.windowOperation !== operation || operation.binding.signal.aborted) return;
+    this.noNewer = transformed.noNewer;
+    this.completeBatch(batch);
     this.confirmedEmpty.set(
       items.length === 0 && !result.hasOld && !result.hasNew,
     );
-    const firstInitialization = !this.initializedWindow;
     this.initializedWindow = true;
-    const complete = (result: ScrollCompletion) => {
-      if (this.windowOperation !== operation) return;
-      this.windowOperation = undefined;
-      operation.complete(result);
-    };
-    if (firstInitialization) {
-      // Initial content is positioned synchronously before the next paint. Replace
-      // the complete visual coordinate, never clear residual translation first.
-      this.positionGeometry(target);
-      complete({ status: 'completed' });
-    } else {
-      const firstElement = this.entriesRef()!.nativeElement.children[0] as
-        | HTMLElement
-        | undefined;
-      if (firstElement)
-        this.positionGeometry(firstElement.offsetTop - viewport.clientHeight);
-      this.scrolling = true;
-      this.player.travel(target - this.motionGeometry().position, complete);
-      this.scrolling = this.player.running;
-    }
+    if (this.windowOperation !== operation) return;
+    this.windowOperation = undefined;
+    operation.complete({ status: 'completed' });
   }
 
   private readonly database = inject(ClientStorage);
@@ -2310,22 +2066,11 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
 
   // ---------- ChatInputComponent intent → durable outbox admission ----------
 
-  /** Acknowledge text/link only when the outbox owns the send durably. */
-  onSendIntent(request: ChatSendRequest): void {
-    const admission = this.admitSendIntent(request);
-    if (request.kind === 'text' || request.kind === 'link') {
-      request.admit(admission);
-    } else {
-      void admission.catch(() =>
-        this.toast.warn(this.transloco.translate('transfer.messageFailed')),
-      );
-    }
-  }
-
-  private async admitSendIntent(intent: ChatSendIntent): Promise<void> {
-    if (!this.composerBinding() || !this.interactionActive())
-      throw new Error('Composer is not bound and interactive');
-    await this.composer.dispatch(intent);
+  onSendIntent(intent: ChatSendIntent): void {
+    if (!this.composerBinding() || !this.interactionActive()) return;
+    void this.composer.dispatch(intent).catch(() =>
+      this.toast.warn(this.transloco.translate('transfer.messageFailed')),
+    );
   }
 
   private async chooseCombinedSend(count: number): Promise<boolean | null> {
@@ -2545,11 +2290,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
 
   private appendComposerText(text: string): void {
     if (!text) return;
-    if (!this.nativeComposer.supported) {
-      this.chatInput()?.appendText(text);
-      return;
-    }
-    this.nativeDraft.append(text);
+    this.composerSurface.append(this.info, text);
   }
 
   /** Recordings use the same durable attachment admission as selected browser files. */
@@ -2699,14 +2440,6 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     const threadId = this.nativeComposerThreadId;
     if (!threadId) return;
     this.nativeDraft.save(threadId, escapeComposerText);
-    const pending = this.nativeAdmission;
-    if (
-      pending?.binding.threadId === threadId &&
-      pending.contextId === this.nativeComposerContextId &&
-      pending.revision === this.nativeDraftRevision &&
-      pending.text === this.nativeDraft.text()
-    )
-      pending.savedDraft = this.composerDrafts.get(threadId);
   }
 
   /** Workspace supplies the assigned tab input after the Angular view is mounted.

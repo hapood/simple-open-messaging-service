@@ -14,6 +14,20 @@
   background: var(--app-surface);
 }
 
+.invite-dialog__header {
+  flex: 0 0 48px;
+  height: 48px;
+  padding: 0 20px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--app-border);
+  color: var(--app-text);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
 .dialog-body {
   flex: 1;
   min-height: 0;

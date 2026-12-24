@@ -36,6 +36,8 @@ export interface HighlightChange {
 /** Pending input; spinner arrival stores data without scheduling ordinary admission. */
 export type ChatboxChange =
   | QuotePreviewChange
+  /** Absolute occupation including safe area, excluding keyboard lift. */
+  | { readonly kind: 'composer-height'; readonly heightPx: number }
   | { readonly kind: 'highlight'; readonly change: HighlightChange }
   | { readonly kind: 'entry'; readonly change: EntryChange }
   | { readonly kind: 'spinner'; readonly change: SpinnerChange }

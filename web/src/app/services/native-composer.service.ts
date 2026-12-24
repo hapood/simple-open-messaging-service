@@ -5,11 +5,10 @@ import { KeyboardInsetService } from './keyboard-inset.service';
 
 export interface NativeComposerContext {
   version: 1;
-  contextId: number;
+  contextId: string;
   threadId: string;
   placeholder: string;
   initialDraft: string;
-  sending: boolean;
   canRecord: boolean;
   canUpload: boolean;
   mentionsEnabled: boolean;
@@ -21,7 +20,7 @@ export interface NativeComposerContext {
 
 interface NativeComposerBounds {
   version: 1;
-  contextId: number;
+  contextId: string;
   left: number;
   top: number;
   width: number;
@@ -31,29 +30,25 @@ interface NativeComposerBounds {
 export type NativeComposerEvent =
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'openLinkCard';
       text: string;
       url: string;
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'interaction';
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'geometry';
       composerHeightPx: number;
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'draft';
       text: string;
       selectionStart: number;
@@ -61,57 +56,47 @@ export type NativeComposerEvent =
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'linkMarkers';
       text: string;
       links: NativeComposerLinkMarker[];
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       /** The native composer is actually being destroyed, not temporarily hidden by an overlay. */
       kind: 'destroy';
       text: string;
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'sendText';
-      actionId: number;
       text: string;
       mentions?: NativeComposerMention[];
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'cancelQuote';
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'pickAttachment';
-      actionId: number;
       source: 'gallery' | 'file';
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'pasteFiles';
       files: import('./native-upload.service').NativeUploadSelection[];
     }
   | {
       version: 1;
-      contextId: number;
-      sequence: number;
+      contextId: string;
       kind: 'recording';
       phase: 'started' | 'cancelled' | 'completed' | 'failed';
-      actionId: number;
       durationMs?: number;
       error?: string;
       selection?: import('./native-upload.service').NativeUploadSelection;
@@ -140,13 +125,12 @@ export class NativeComposerService {
   private readonly eventSubject = new Subject<NativeComposerEvent>();
   /** Synchronous delivery preserves every accepted event, including same-turn draft/send bursts. */
   readonly events$ = this.eventSubject.asObservable();
-  private lastSequence = 0;
 
   private readonly activeState = signal(false);
   /** Whether the native composer currently owns a visible chat surface. Cached geometry may outlive it. */
   readonly active = this.activeState.asReadonly();
 
-  private activeContextId: number | null = null;
+  private activeContextId: string | null = null;
   private readonly keyboardInset = inject(KeyboardInsetService);
   private readonly keyboardLayoutOwner = {};
 
@@ -156,9 +140,7 @@ export class NativeComposerService {
       if (
         raw?.version !== 1 ||
         raw.contextId !== this.activeContextId ||
-        this.activeContextId === null ||
-        !Number.isSafeInteger(raw.sequence) ||
-        raw.sequence <= this.lastSequence
+        this.activeContextId === null
       ) {
         return;
       }
@@ -177,21 +159,22 @@ export class NativeComposerService {
         // Angular IME transform while the native composer owns the chat so it cannot double-compensate.
         this.keyboardInset.setLayoutOverride(this.keyboardLayoutOwner, 0);
       }
-      this.lastSequence = raw.sequence;
       this.eventSubject.next(raw);
     };
   }
 
+  owns(contextId: string): boolean {
+    return this.activeContextId === contextId;
+  }
+
   show(context: NativeComposerContext): void {
     if (!this.supported) return;
-    // showComposer starts a new native sequence, including re-showing a retained context.
-    this.lastSequence = 0;
     this.activeContextId = context.contextId;
     this.activeState.set(true);
     this.platform.shell.showComposer(JSON.stringify(context));
   }
 
-  setBounds(contextId: number, rect: DOMRectReadOnly): void {
+  setBounds(contextId: string, rect: DOMRectReadOnly): void {
     if (!this.supported || this.activeContextId !== contextId) return;
     this.platform.shell.setComposerBounds(
       JSON.stringify({
@@ -205,19 +188,33 @@ export class NativeComposerService {
     );
   }
 
-  update(contextId: number, patch: Record<string, unknown>): void {
+  update(contextId: string, patch: Record<string, unknown>): void {
     if (!this.supported || this.activeContextId !== contextId) return;
     this.platform.shell.updateComposer(
       JSON.stringify({ version: 1, contextId, ...patch }),
     );
   }
 
-  acknowledge(actionId: number, accepted: boolean): void {
-    if (!this.supported) return;
-    this.platform.shell.acknowledgeComposerAction(actionId, accepted);
+  refresh(
+    contextId: string,
+    nextContextId: string,
+    patch: Record<string, unknown>,
+  ): void {
+    if (!this.supported || !this.owns(contextId)) return;
+    // Native can report geometry synchronously during updateComposer.
+    this.activeContextId = nextContextId;
+    this.platform.shell.updateComposer(
+      JSON.stringify({
+        version: 1,
+        contextId,
+        nextContextId,
+        ...patch,
+        requestGeometry: true,
+      }),
+    );
   }
 
-  hide(contextId: number): void {
+  hide(contextId: string): void {
     if (!this.supported || this.activeContextId !== contextId) return;
     this.hideActive();
   }

@@ -54,7 +54,6 @@ describe('KeyboardInsetService', () => {
       showComposer: vi.fn(),
       setComposerBounds: vi.fn(),
       updateComposer: vi.fn(),
-      acknowledgeComposerAction: vi.fn(),
       hideComposer: vi.fn(),
       clearWebViewCache: vi.fn(),
       backgroundTask: vi.fn(),

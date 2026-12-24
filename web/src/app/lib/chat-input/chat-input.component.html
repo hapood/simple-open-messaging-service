@@ -293,7 +293,6 @@
       (pointermove)="onMicPointerMove($event)"
       (pointerup)="onMicPointerUp($event)"
       (pointercancel)="onMicPointerCancel()"
-      [disabled]="sending()"
       [attr.aria-label]="
         draftHtml()
           ? ('chat.sendAria' | transloco)

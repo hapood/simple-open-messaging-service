@@ -1,49 +1,45 @@
 import { HttpClient } from '@angular/common/http';
-import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { TranslocoService } from '@jsverse/transloco';
+import { provideTransloco } from '@jsverse/transloco';
 import { Subject } from 'rxjs';
-import { ConversationService } from '../../services/conversation.service';
+import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { DialogRef } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
-import { GroupService, GrpCreateInfo } from '../../services/group.service';
-import { StandardResponse } from '../../services/model';
-import { SessionLifecycleService } from '../../services/session-lifecycle.service';
-import { ClientStorage } from '../../services/client-storage';
-import { BrowserClientStorage } from '../../services/browser-client-storage';
-
+import type { StandardResponse } from '../../services/model';
+import { RelationshipService } from '../../services/relationship.service';
 import { ToastService } from '../../services/toast.service';
 import { NewGroupComponent } from './new-group.component';
 
 describe('NewGroupComponent', () => {
-  function createComponent() {
+  function configure(overrides?: {
+    createGroup?: ReturnType<typeof vi.fn>;
+  }) {
+    const createGroup = overrides?.createGroup ?? vi.fn();
+    const close = vi.fn<(result?: unknown) => void>();
     TestBed.configureTestingModule({
       imports: [NewGroupComponent],
       providers: [
         provideZonelessChangeDetection(),
+        provideTransloco({
+          config: { availableLangs: ['en'], defaultLang: 'en' },
+          loader: InlineTranslocoLoader,
+        }),
         { provide: ToastService, useValue: { warn: vi.fn() } },
-        { provide: GroupService, useValue: { createGroup: vi.fn() } },
+        { provide: RelationshipService, useValue: { createGroup } },
         { provide: DialogService, useValue: {} },
-        { provide: DialogRef, useValue: { close: vi.fn() } },
         {
-          provide: ConversationService,
-          useValue: { items: signal([]) },
+          provide: DialogRef,
+          useValue: new DialogRef(close, new AbortController().signal),
         },
         { provide: HttpClient, useValue: {} },
-        {
-          provide: ClientStorage,
-          useFactory: () =>
-            new BrowserClientStorage(
-              () => null,
-              new SessionLifecycleService(),
-            ) as ClientStorage,
-        },
-        {
-          provide: TranslocoService,
-          useValue: { translate: (key: string) => key },
-        },
       ],
     });
+    return { createGroup, close };
+  }
+
+  function createComponent() {
+    configure();
     return TestBed.createComponent(NewGroupComponent).componentInstance;
   }
 
@@ -59,36 +55,28 @@ describe('NewGroupComponent', () => {
     expect(component.descriptionLength()).toBe(240);
   });
 
+  it('renders the primary create action in the top-right page header slot instead of a bottom panel', () => {
+    configure();
+    const fixture = TestBed.createComponent(NewGroupComponent);
+    fixture.detectChanges();
+
+    const element = fixture.nativeElement as HTMLElement;
+    const headerAction = element.querySelector<HTMLButtonElement>(
+      'app-page-header button[pageHeaderAction]',
+    );
+    expect(headerAction).not.toBeNull();
+    expect(headerAction?.disabled).toBe(true);
+    expect(element.querySelector('.panel-actions')).toBeNull();
+
+    fixture.componentInstance.onNameInput('Team');
+    fixture.detectChanges();
+    expect(headerAction?.disabled).toBe(false);
+  });
+
   it('allows only one create request while submission is pending', () => {
-    const response = new Subject<StandardResponse<GrpCreateInfo>>();
-    const groupService = { createGroup: vi.fn().mockReturnValue(response) };
-    const dialogRef = { close: vi.fn() };
-    TestBed.configureTestingModule({
-      imports: [NewGroupComponent],
-      providers: [
-        provideZonelessChangeDetection(),
-        { provide: ToastService, useValue: { warn: vi.fn() } },
-        { provide: GroupService, useValue: groupService },
-        { provide: DialogService, useValue: {} },
-        { provide: DialogRef, useValue: dialogRef },
-        {
-          provide: ConversationService,
-          useValue: { items: signal([]) },
-        },
-        { provide: HttpClient, useValue: {} },
-        {
-          provide: ClientStorage,
-          useFactory: () =>
-            new BrowserClientStorage(
-              () => null,
-              new SessionLifecycleService(),
-            ) as ClientStorage,
-        },
-        {
-          provide: TranslocoService,
-          useValue: { translate: (key: string) => key },
-        },
-      ],
+    const response = new Subject<StandardResponse<{ groupId: number }>>();
+    const { createGroup, close } = configure({
+      createGroup: vi.fn().mockReturnValue(response),
     });
     const component =
       TestBed.createComponent(NewGroupComponent).componentInstance;
@@ -97,8 +85,8 @@ describe('NewGroupComponent', () => {
     component.confirm();
     component.confirm();
 
-    expect(groupService.createGroup).toHaveBeenCalledTimes(1);
-    expect(groupService.createGroup).toHaveBeenCalledWith({
+    expect(createGroup).toHaveBeenCalledTimes(1);
+    expect(createGroup).toHaveBeenCalledWith({
       name: 'Team',
       avatar: undefined,
       description: undefined,
@@ -107,6 +95,6 @@ describe('NewGroupComponent', () => {
     response.next({ code: 10000, message: 'invalid' });
     response.complete();
     expect(component.submitting()).toBe(false);
-    expect(dialogRef.close).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
   });
 });

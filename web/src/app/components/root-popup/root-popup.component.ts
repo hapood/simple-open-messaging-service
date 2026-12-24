@@ -6,7 +6,16 @@ import { attachDialogHost } from '../dialog-shell/dialog-shell.component';
   selector: 'app-root-popup',
   template: '<ng-container #outlet />',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  styles: ':host { position: fixed; inset: 0; z-index: 1000; pointer-events: none; }',
+  styles: `
+    :host {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      pointer-events: none;
+      --dialog-safe-top: var(--soms-safe-top, 0px);
+      --dialog-safe-bottom: var(--soms-safe-bottom, 0px);
+    }
+  `,
 })
 export class RootPopupComponent {
   private readonly owner = inject(GlobalDialogController);

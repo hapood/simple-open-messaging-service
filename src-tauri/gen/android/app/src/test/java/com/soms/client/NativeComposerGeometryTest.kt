@@ -7,6 +7,15 @@ import org.junit.Test
 
 class NativeComposerGeometryTest {
     @Test
+    fun `context must be a full UUID and retains its exact wire spelling`() {
+        val id = "68F78683-88FA-47FC-966C-D35D1438CFB8"
+        assertEquals(id, composerUuid(id))
+        assertEquals(null, composerUuid(42L))
+        assertEquals(null, composerUuid("1-2-3-4-5"))
+        assertEquals(null, composerUuid(id.replace('F', 'Z')))
+    }
+
+    @Test
     fun `freeform caption is not counted as a bottom gap`() {
         assertEquals(0, NativeComposerGeometry.bottomGap(1477, 1364, 113))
         assertEquals(0, NativeComposerGeometry.bottomGap(1364, 1364, 0))

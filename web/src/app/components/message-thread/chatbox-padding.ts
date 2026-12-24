@@ -43,11 +43,17 @@ export class ChatboxPadding {
       next: ChatboxPaddingHeights,
       previous: ChatboxPaddingHeights,
     ) => void,
+    // A captured absolute-height change contributes only to this attempt. Do
+    // not append it to the queue: a failed render must not replay it twice.
+    bottomDelta = 0,
   ): boolean {
-    if (!active || this.applying || !this.pending.length) return false;
+    if (!active || this.applying || (!this.pending.length && !bottomDelta)) return false;
     const count = this.pending.length;
     const next = { ...this.applied };
     for (const item of this.pending) next[item.side] += item.deltaPx;
+    next.bottom += bottomDelta;
+    if (!Number.isSafeInteger(next.bottom) || next.bottom < 0)
+      throw new Error('Invalid resulting padding height');
     this.applying = true;
     try {
       apply(next, this.applied);

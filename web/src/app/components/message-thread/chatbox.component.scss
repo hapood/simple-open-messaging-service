@@ -62,28 +62,6 @@
 // IME avoidance for messages belongs only to pending bottom padding. Do not resize
 // this host or translate its viewport as a second avoidance path. The keyboard
 // directive remains for the independently positioned composer and its controls.
-// Resolve composer-only occupation locally on both hosts: native's root aggregate
-// also includes the keyboard, which must not be counted a second time here.
-.msg-container {
-  --soms-content-bottom-reserve: calc(
-    var(--soms-composer-height) + var(--soms-safe-bottom)
-  );
-}
-
-// Measure the resolved inset without occupying flex or scroll space. ResizeObserver
-// catches native CSS inset publication as well as browser safe-area changes.
-.msg-safe-area-measure {
-  position: absolute;
-  width: 0;
-  height: var(--soms-safe-bottom, 0px);
-  visibility: hidden;
-  pointer-events: none;
-}
-
-// Retained read-only history reserves only the measured system gesture area.
-.msg-container--friendship-ended {
-  --soms-content-bottom-reserve: var(--soms-safe-bottom, 0px);
-}
 
 // Scroll viewport (kernel B manual compensation: overflow-anchor:none exclusively,
 // to stop the browser from fighting our scrollTop adjustments).
@@ -121,26 +99,16 @@
   }
 }
 
-// Browser/desktop composer uses the same floating geometry as the Android native composer. Its host no
-// longer consumes flex height; the measured tail cap reserves the real scroll range below the newest row.
-app-chat-input {
-  position: absolute;
-  inset-inline: 0;
-  bottom: 0;
-  z-index: 4;
-}
-
 // Static gray composer silhouette that always sits beneath the real composer (browser or Android native)
 // and has no show/hide animation. Hiding the real input exposes this placeholder. It is
-// absolutely positioned and never measured, so it cannot affect the composer height contract or the
-// virtual-scroll tail. Its height is the real composer height plus the safe area: the browser composer keeps
-// its measured value while hidden, and native hides keep the last measurement.
+// absolutely positioned and never measured. The local reserve includes the safe area once
+// and retains the last applied composer height during avoidance.
 .msg-composer-placeholder {
   position: absolute;
   inset-inline: 0;
   bottom: 0;
   z-index: 3;
-  height: calc(var(--soms-composer-height) + var(--soms-safe-bottom, 0px));
+  height: var(--soms-content-bottom-reserve);
   box-sizing: border-box;
   padding: 8px 12px calc(8px + var(--soms-safe-bottom, 0px));
   background: transparent;
@@ -185,19 +153,6 @@ app-chat-input {
   height: 48px;
   border-radius: var(--app-radius-pill);
   background: var(--im-composer-placeholder-fill);
-}
-
-// An unbound editor retains its instance but contributes no layout or interaction.
-app-chat-input.msg-composer--unbound {
-  display: none;
-}
-
-// Hide the real input immediately while preserving its layout measurement.
-// Composer session ownership must govern restoration after avoidance ends.
-app-chat-input.msg-composer--away {
-  visibility: hidden;
-  pointer-events: none;
-  user-select: none;
 }
 
 .msg-latest-layer {

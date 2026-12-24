@@ -1,8 +1,12 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { TranslocoService } from '@jsverse/transloco';
+import { provideTransloco, TranslocoService } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
 import { RequestProjectionStatus } from '../../../../../shared/request-projection-status';
+import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
+import { DialogRef } from '../../services/dialog-lifecycle';
+import { LayoutService, type LayoutMode } from '../../services/layout.service';
+import { RelationshipService } from '../../services/relationship.service';
 import { SessionStateService } from '../../services/session-state.service';
 import { ToastService } from '../../services/toast.service';
 
@@ -933,5 +937,75 @@ describe('FriendRequestsComponent federated search progress', () => {
     );
     expect(acceptResult.observed).toBe(false);
     expect(component.isInviteActionPending(request.id)).toBe(false);
+  });
+
+  it('exposes the embedded invite action in the outer page header on compact screens', () => {
+    const mode = signal<LayoutMode>('compact');
+    const requestRelationship = vi.fn().mockReturnValue(new Subject());
+    const local: UserRef = {
+      id: 7,
+      account: 'alice',
+      name: 'Alice',
+      avatar: 'data:image/png;base64,eA==',
+      bio: '',
+      domain: 'chat.example.test',
+      namespaceId: 0,
+      isGroup: false,
+    };
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      imports: [FriendRequestsComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideTransloco({
+          config: { availableLangs: ['en'], defaultLang: 'en' },
+          loader: InlineTranslocoLoader,
+        }),
+        { provide: LayoutService, useValue: { mode } },
+        {
+          provide: DialogRef,
+          useValue: new DialogRef(vi.fn(), new AbortController().signal),
+        },
+        {
+          provide: RelationshipService,
+          useValue: { requestRelationship },
+        },
+        {
+          provide: UserService,
+          useValue: {
+            sessionUserId: signal<number | null>(null),
+            friendReqBadge: signal(false),
+          },
+        },
+        { provide: SessionStateService, useValue: { account: sessionAccount } },
+        { provide: ToastService, useValue: { info: vi.fn() } },
+      ],
+    });
+    const fixture = TestBed.createComponent(FriendRequestsComponent);
+    fixture.componentRef.setInput('initialUser', local);
+    fixture.detectChanges();
+
+    const element = fixture.nativeElement as HTMLElement;
+    const headerAction = element.querySelector<HTMLButtonElement>(
+      'app-page-header button[pageHeaderAction]',
+    );
+    expect(headerAction).not.toBeNull();
+    expect(element.querySelector('app-dialog-action-footer')).toBeNull();
+
+    headerAction?.click();
+    fixture.detectChanges();
+    expect(requestRelationship).toHaveBeenCalledOnce();
+    expect(headerAction?.disabled).toBe(true);
+    expect(
+      element.querySelector<HTMLButtonElement>('.page-header__back')?.disabled,
+    ).toBe(true);
+
+    mode.set('expanded');
+    fixture.detectChanges();
+    expect(
+      element.querySelector('app-page-header button[pageHeaderAction]'),
+    ).toBeNull();
+    expect(element.querySelector('app-dialog-action-footer')).not.toBeNull();
+    fixture.destroy();
   });
 });

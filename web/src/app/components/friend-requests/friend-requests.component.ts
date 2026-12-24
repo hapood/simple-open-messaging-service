@@ -41,6 +41,7 @@ import { UserIdentityLabelComponent } from '../user-identity-label/user-identity
 import { VirtualInfiniteListComponent } from '../virtual-infinite-list/virtual-infinite-list.component';
 
 import { IdentitySearch } from '../../services/identity-search';
+import { LayoutService } from '../../services/layout.service';
 import { IdentitySearchComponent } from '../identity-search/identity-search.component';
 // One server-owned request round as shown in this dialog. Actions always use the
 // exact requestId so an older card can never address a newer round.
@@ -97,6 +98,20 @@ export class FriendRequestsComponent implements OnDestroy, DialogLifecycle {
   };
 
   private readonly dialogRef = inject(DialogRef);
+  private readonly layout = inject(LayoutService);
+  readonly isCompact = computed(() => this.layout.mode() === 'compact');
+  private readonly inviteDialog = viewChild(FriendInviteDialogComponent);
+  readonly inviteSending = computed(() => this.inviteDialog()?.sending() ?? false);
+  readonly inviteActionKey = computed(() => {
+    const target = this.inviteUser();
+    if (!target) return null;
+    if (this.inviteSending()) return 'friend.sending';
+    return target.isGroup ? 'friend.sendJoinRequest' : 'friend.sendRequest';
+  });
+
+  submitEmbeddedInvite(): void {
+    this.inviteDialog()?.send();
+  }
 
   requestBack(): void { this.goBack(); }
 

@@ -11,9 +11,24 @@
   position: relative;
   min-height: 0;
   min-width: 0;
+  box-sizing: border-box;
   background: var(--app-surface);
   overflow: auto;
   overscroll-behavior: contain;
+}
+
+:host([data-surface='fullscreen']) {
+  --shell-safe-top: var(--dialog-safe-top, 0px);
+  --shell-safe-bottom: var(--dialog-safe-bottom, 0px);
+}
+
+:host([data-surface='fullscreen']) .dialog-panel {
+  --page-header-safe-top: var(--shell-safe-top, 0px);
+  --dialog-safe-top: 0px;
+  --dialog-safe-bottom: 0px;
+  --soms-safe-top: 0px;
+  --soms-safe-bottom: 0px;
+  padding-bottom: var(--shell-safe-bottom, 0px);
 }
 
 :host([data-surface='bare']) .dialog-panel {

@@ -15,8 +15,22 @@
       ) | transloco
     "
     [showBack]="isShowBackBtn()"
+    [backDisabled]="!!inviteUser() && inviteSending()"
     (back)="goBack()"
-  />
+  >
+    @if (isCompact() && inviteUser() && inviteActionKey(); as actionKey) {
+      <button
+        pageHeaderAction
+        mat-button
+        color="primary"
+        type="button"
+        [disabled]="inviteSending()"
+        (click)="submitEmbeddedInvite()"
+      >
+        {{ actionKey | transloco }}
+      </button>
+    }
+  </app-page-header>
 
   @if (inviteUser(); as selectedUser) {
     <app-friend-invite-dialog

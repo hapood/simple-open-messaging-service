@@ -9,7 +9,7 @@ internal object RustMentionBridge {
 
     @Keep
     interface Callbacks {
-        fun onResults(contextId: Long, requestId: Long, metadata: String, avatars: Array<ByteArray>)
+        fun onResults(contextId: String, requestId: Long, metadata: String, avatars: Array<ByteArray>)
     }
 
     external fun open(callbacks: Callbacks): Long
@@ -17,7 +17,7 @@ internal object RustMentionBridge {
         lease: Long,
         userId: Long,
         threadId: Long,
-        contextId: Long,
+        contextId: String,
         requestId: Long,
         query: String,
         allLabel: String,

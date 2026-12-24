@@ -1,4 +1,4 @@
-import type { ChatSendRequest } from '../lib/chat-input/chat-input.component';
+import type { ChatSendIntent } from '../lib/chat-input/chat-input.component';
 import type { NativeComposerEvent } from './native-composer.service';
 
 /** Positions retain their producer's coordinate space; never treat document positions as text offsets. */
@@ -18,19 +18,17 @@ export interface ComposerDraftChange {
   readonly selection: ComposerSelection;
 }
 
-/** Notification entrance, not a second draft store or a geometry/padding producer.
- * Send acknowledgement and draft revisions remain with the platform composer owner. */
+/** Notification entrance, not a second draft store or a geometry/padding producer. */
 export type ComposerInputEvent =
   | (ComposerDraftChange & { readonly source: 'web' })
   | (ComposerDraftChange & {
       readonly source: 'native';
-      readonly contextId: number;
-      readonly sequence: number;
+      readonly contextId: string;
     })
   | {
       readonly kind: 'send';
       readonly source: 'web';
-      readonly request: ChatSendRequest;
+      readonly request: ChatSendIntent;
     }
   | {
       readonly kind: 'native-action';
@@ -54,7 +52,6 @@ export function normalizeNativeComposerInput(
     kind: 'draft',
     source: 'native',
     contextId: event.contextId,
-    sequence: event.sequence,
     text: event.text,
     composition: 'unknown', // The native wire contract does not report composition.
     selection: known

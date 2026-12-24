@@ -1,7 +1,7 @@
 import type { ChatSendIntent } from '../../lib/chat-input/chat-input.component';
 
 export interface ThreadComposerHandlers {
-  text(value: Extract<ChatSendIntent, { kind: 'text' }>): Promise<void>;
+  text(value: Extract<ChatSendIntent, { kind: 'text' }>): void | Promise<void>;
   image(
     value: Extract<ChatSendIntent, { kind: 'image' }>,
   ): void | Promise<void>;
@@ -9,7 +9,7 @@ export interface ThreadComposerHandlers {
   nativeFiles(
     value: Extract<ChatSendIntent, { kind: 'native-files' }>,
   ): void | Promise<void>;
-  link(value: Extract<ChatSendIntent, { kind: 'link' }>): Promise<void>;
+  link(value: Extract<ChatSendIntent, { kind: 'link' }>): void | Promise<void>;
   contact(
     value: Extract<ChatSendIntent, { kind: 'contact' }>,
   ): void | Promise<void>;
@@ -25,7 +25,7 @@ export interface ThreadComposerHandlers {
 export class ThreadComposerController {
   constructor(private readonly handlers: ThreadComposerHandlers) {}
 
-  /** Text/link resolve only after durable admission; rejection leaves the draft owned by the caller. */
+  /** The host handles dispatch errors independently of the editor's draft lifetime. */
   async dispatch(intent: ChatSendIntent): Promise<void> {
     switch (intent.kind) {
       case 'text':

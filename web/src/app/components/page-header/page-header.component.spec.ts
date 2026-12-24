@@ -71,4 +71,16 @@ describe('PageHeaderComponent', () => {
       element.querySelector('.page-header__leading-spacer'),
     ).not.toBeNull();
   });
+
+  it('inherits fullscreen dialog safe-area top inset automatically', () => {
+    const fixture = TestBed.createComponent(PageHeaderComponent);
+    fixture.componentRef.setInput('title', 'New Group');
+    const element = fixture.nativeElement as HTMLElement;
+    element.style.setProperty('--page-header-safe-top', '24px');
+    fixture.detectChanges();
+
+    const header = element.querySelector<HTMLElement>('.page-header')!;
+    expect(getComputedStyle(header).paddingTop).toBe('24px');
+    expect(header.offsetHeight).toBe(80);
+  });
 });

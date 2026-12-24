@@ -1,7 +1,10 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, effect, inject, signal, untracked, viewChild } from '@angular/core';
-import { ViewContainerRef } from '@angular/core';
+import { afterRenderEffect, ViewContainerRef } from '@angular/core';
 import { ConversationService } from '../../services/conversation.service';
 import { ChatboxComponent } from '../message-thread/chatbox.component';
+import { ComposerActivation } from '../message-thread/composer-activation';
+import { ChatInputComponent } from '../../lib/chat-input/chat-input.component';
+import { KbdOffsetDirective } from '../../directives/kbd-offset.directive';
 import type { ConversationBindingInput } from '../message-thread/chat-surface-lifecycle';
 
 type MountedContent = ConversationBindingInput | QuoteChainTabContent;
@@ -24,6 +27,8 @@ import { NavigationDepth } from '../../services/navigation-depth.service';
 /** Owns workspace instances/presentation and workspace-relative composer hosting. */
 @Component({
   selector: 'app-workspace',
+  providers: [ComposerActivation],
+  imports: [ChatInputComponent, KbdOffsetDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="shield" [class.blocking]="target() === 'shown' || animating()"></div>
@@ -44,6 +49,23 @@ import { NavigationDepth } from '../../services/navigation-depth.service';
       }
       <div class="workspace-body">
         <ng-container #hosts />
+        <div #safeArea class="safe-area" aria-hidden="true"></div>
+        @if (!composer.isNative) {
+          @let ctx = composer.context();
+          <app-chat-input appKbdOffset
+            [class.away]="!composer.visible()"
+            [attr.aria-hidden]="!composer.visible()"
+            [attr.inert]="composer.interactive() ? null : ''"
+            [mentionsEnabled]="ctx?.mentionsEnabled ?? false"
+            [memberSearch]="ctx?.memberSearch"
+            [dialogs]="ctx?.dialogs"
+            [lifecycle]="ctx?.lifecycle"
+            [active]="composer.interactive"
+            [enabled]="ctx?.enabled ?? false"
+            [threadId]="ctx?.binding?.threadId"
+            [contextId]="ctx?.contextId"
+            (composerInput)="composer.input($event.contextId, $event.event)" />
+        }
       </div>
     </div>
   `,
@@ -57,7 +79,11 @@ import { NavigationDepth } from '../../services/navigation-depth.service';
     .tabs { display:flex; height:40px; flex:0 0 40px; overflow-x:auto; }
     .tab { display:flex; flex:none; height:40px; }
     [aria-selected=true] { box-shadow:inset 0 -2px var(--app-brand); }
-    .workspace-body { position:relative; flex:1 1 auto; min-height:0; }
+    app-chat-input { position:absolute; inset-inline:0; bottom:0; z-index:4; --kbd-lift-effective:max(0px, var(--kbd-lift, 0px) - var(--soms-safe-bottom, 0px)); }
+    .safe-area { position:absolute; visibility:hidden; width:0; height:var(--soms-safe-bottom, 0px); }
+    app-chat-input.away { visibility:hidden; pointer-events:none; }
+    app-chat-input[inert] { filter:grayscale(1); }
+    .workspace-body { position:relative; flex:1 1 auto; min-height:0; --soms-safe-top:0px; }
   `],
 })
 export class WorkspaceComponent {
@@ -66,6 +92,9 @@ export class WorkspaceComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly panel = viewChild<ElementRef<HTMLElement>>('panel');
   private readonly activation = inject(ChatboxActivationService);
+  readonly composer = inject(ComposerActivation);
+  private readonly editor = viewChild(ChatInputComponent);
+  private readonly safeArea = viewChild<ElementRef<HTMLElement>>('safeArea');
   readonly pool = new WorkspacePool();
   private readonly tabRecords = signal<readonly WorkspaceTab[]>([]);
   readonly tabs = this.tabRecords.asReadonly();
@@ -156,16 +185,6 @@ export class WorkspaceComponent {
   // TODO: Derive tab labels from conversation/search/forward metadata without
   // copying that metadata into restoration records.
 
-  // TODO: Drive whole-composer visibility (Web/native) directly from target: hidden
-  // hides immediately; shown reveals immediately when otherwise eligible. Do not
-  // wait for motion completion or use animating/progress. Target reversal applies now.
-  // Preserve independent dialog/avoidance eligibility; do not briefly reveal beneath it.
-  // Hiding freezes composer presentation without clearing text. File-paste resources
-  // belong to Chatbox dialogs and follow dialog destruction/rebind, not composer
-  // takeover. Workspace stops owners first and performs final fallback cleanup LAST;
-  // do not retain a separate paste queue or duplicate dialog resource ownership.
-  // Keep draft persistence on the composer's blur/save exit, not an edit scheduler.
-  // Restore once per session, never on repeated activation; no draft copies in tabs.
   activateTab(tabId: TabId): void {
     const content = this.tabs().find(tab => tab.tabId === tabId)?.content;
     if (!content || (content.kind !== 'chat' && content.kind !== 'quote-chain')) return;
@@ -199,17 +218,19 @@ export class WorkspaceComponent {
   }
   show(): void {
     this.motionTarget.set('shown');
+    this.composer.setWorkspaceVisible(true);
   }
 
   hide(): void {
     this.motionTarget.set('hidden');
-    // TODO: Apply exit binding/composer policy independently of animation completion.
+    this.composer.setWorkspaceVisible(false);
     // Hiding is not tab closure and must not erase tab restoration inputs.
     this.nav.closeChat();
   }
 
   private hideImmediately(): void {
     this.motionTarget.set('hidden');
+    this.composer.setWorkspaceVisible(false);
     // Explicit snap also cancels an in-flight animation when target is already hidden.
     this.motion.update(false, false);
     this.nav.closeChat();
@@ -249,6 +270,15 @@ export class WorkspaceComponent {
   }
 
   constructor() {
+    effect(onCleanup => {
+      const editor = this.editor();
+      const area = this.safeArea()?.nativeElement;
+      if (area) onCleanup(untracked(() => this.composer.mount(area, editor)));
+    });
+    afterRenderEffect(() => {
+      const id = this.editor()?.contextId();
+      if (id) untracked(() => this.composer.measureWeb(id));
+    });
     this.destroyRef.onDestroy(inject(AppBackDispatcherService).registerWorkspace(() => this.handleBack()));
     inject(SessionLifecycleService).ended$.pipe(takeUntilDestroyed()).subscribe(() => {
       this.hideImmediately();
@@ -271,13 +301,14 @@ export class WorkspaceComponent {
       if (!page || page.kind === 'forward') {
         untracked(() => {
           this.motionTarget.set('hidden');
+          this.composer.setWorkspaceVisible(false);
           this.pool.find(host => host.active())?.deactivate();
         });
         return;
       }
       if (!this.hosts()) return;
       if (page.kind === 'quote-chain') {
-        untracked(() => { this.show(); this.open(page); });
+        untracked(() => { this.open(page); this.show(); });
         return;
       }
       const findThread = () => this.conversations.items().find(item => item.threadId === page.threadId);
@@ -289,9 +320,9 @@ export class WorkspaceComponent {
         return;
       }
       untracked(() => {
-        this.show();
         const seq = thread.lastReadSeq;
         this.open({ ...page, readSeq: seq && seq > 0 ? seq : null });
+        this.show();
       });
     });
     effect(() => {

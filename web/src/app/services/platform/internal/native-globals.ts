@@ -171,8 +171,7 @@ declare global {
       showComposer: (contextJson: string) => void;
       setComposerBounds: (boundsJson: string) => void;
       updateComposer: (patchJson: string) => void;
-      acknowledgeComposerAction: (actionId: number, accepted: boolean) => void;
-      hideComposer: (contextId: number) => void;
+      hideComposer: (contextId: string) => void;
       /** Clear Android WebView's HTTP memory/disk cache without touching cookies or web storage. */
       clearWebViewCache: () => void;
       /** Android root Back: move the task to the background. Desktop root Back does not call this. */

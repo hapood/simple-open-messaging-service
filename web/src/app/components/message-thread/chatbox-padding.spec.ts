@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { KeyboardObservation } from '../../services/keyboard-observation';
 import { ChatboxKeyboardPadding } from './chatbox-keyboard-padding';
 import { ChatboxPadding } from './chatbox-padding';
-import { ChatboxComposerPadding } from './chatbox-composer-padding';
+import { ChatboxPendingChanges } from './chatbox-pending-changes';
 
 function observation(patch: Partial<KeyboardObservation>): KeyboardObservation {
   return {
@@ -20,56 +20,38 @@ function observation(patch: Partial<KeyboardObservation>): KeyboardObservation {
   };
 }
 
-describe('measured composer padding', () => {
-  it('submits initial occupation once, signed changes, and balanced detach', () => {
-    const request = vi.fn();
-    const producer = new ChatboxComposerPadding(request);
-    producer.observeWeb(80);
-    producer.observeWeb(80);
-    producer.observeWeb(96);
-    producer.observeWeb(72);
-    producer.detach();
-    producer.detach();
-    producer.observeWeb(100);
-    expect(request.mock.calls.map(([change]) => change.deltaPx)).toEqual([
-      80, 16, -24, -72,
-    ]);
+describe('composer height changes', () => {
+  it('captures the latest absolute height and retains newer arrivals during rendering', () => {
+    const pending = new ChatboxPendingChanges();
+    const report = (heightPx: number) => pending.enqueue({ kind: 'composer-height', heightPx });
+    report(64);
+    report(88);
+    pending.capture(new Set(['highlight'])).consume();
+    const batch = pending.capture(new Set(['padding']));
+    expect(batch.composer?.heightPx).toBe(88);
+    expect(batch.structural).toBe(false);
+    report(88);
+    batch.consume();
+    expect(pending.hasPending).toBe(true);
+    expect(pending.composer).not.toBe(batch.composer);
+    report(0);
+    const dismissal = pending.capture(new Set(['padding']));
+    expect(dismissal.composer?.heightPx).toBe(0);
+    dismissal.consume();
+    expect(pending.hasPending).toBe(false);
   });
 
-  it('buffers while inactive and repeated activation never adds initial height again', () => {
+  it('combines IME and composer only once after inactive and failed checks', () => {
     const padding = new ChatboxPadding();
-    const producer = new ChatboxComposerPadding((change) => padding.request(change));
-    producer.observeWeb(80);
-    padding.check(false, vi.fn());
-    producer.observeWeb(90);
-    expect(padding.current.bottom).toBe(0);
-    const apply = vi.fn();
-    padding.check(true, apply);
-    padding.check(false, apply);
-    padding.check(true, apply);
-    expect(padding.current.bottom).toBe(90);
-    expect(apply).toHaveBeenCalledTimes(1);
-    producer.detach();
-    padding.check(true, apply);
-    expect(padding.current.bottom).toBe(0);
-  });
-
-  it('does not fabricate unknown native height or duplicate native IME geometry', () => {
-    const padding = new ChatboxPadding();
-    const producer = new ChatboxComposerPadding((change) => padding.request(change));
-    const keyboard = new ChatboxKeyboardPadding((change) => padding.request(change));
-    producer.observeNative(null, 0);
-    expect(padding.hasPending).toBe(false);
-    producer.observeNative(null, 24);
-    producer.observeNative(64, 24);
+    const keyboard = new ChatboxKeyboardPadding(change => padding.request(change));
     keyboard.observe(observation({ targetBottomOcclusion: 300 }));
-    producer.observeNative(64, 24);
-    keyboard.observe(observation({ targetBottomOcclusion: 300 }));
-    padding.check(true, vi.fn());
+    expect(padding.check(false, vi.fn(), 88)).toBe(false);
+    expect(() => padding.check(true, () => { throw Error('failed'); }, 88)).toThrow();
+    padding.check(true, vi.fn(), 88);
     expect(padding.current.bottom).toBe(388);
-    producer.observeNative(64, 16);
-    padding.check(true, vi.fn());
-    expect(padding.current.bottom).toBe(380);
+    expect(padding.check(true, vi.fn(), 0)).toBe(false);
+    padding.check(true, vi.fn(), -88);
+    expect(padding.current.bottom).toBe(300);
   });
 });
 

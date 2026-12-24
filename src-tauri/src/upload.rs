@@ -639,7 +639,7 @@ pub extern "system" fn Java_com_soms_client_RustUploadBridge_uploadVoicePath(
     mut env: jni::JNIEnv,
     _receiver: jni::objects::JObject,
     path: jni::objects::JString,
-    context_id: jni::sys::jlong,
+    context_id: jni::objects::JString,
     thread_id: jni::sys::jlong,
     client_message_id: jni::objects::JString,
     duration_ms: jni::sys::jlong,
@@ -651,8 +651,10 @@ pub extern "system" fn Java_com_soms_client_RustUploadBridge_uploadVoicePath(
             .unwrap_or_default()
     };
     let path = read(&mut env, path);
+    let context_id = read(&mut env, context_id);
     let client_message_id = read(&mut env, client_message_id);
     let Some(app) = ANDROID_APP.get().cloned() else {
+        let _ = fs::remove_file(path);
         return;
     };
     let proxy = app.state::<ServerSessionState>().inner().clone();

@@ -82,7 +82,7 @@ object RustUploadBridge {
 
     external fun uploadVoicePath(
         path: String,
-        contextId: Long,
+        contextId: String,
         threadId: Long,
         clientMessageId: String,
         durationMs: Long,

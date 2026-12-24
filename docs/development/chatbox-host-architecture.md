@@ -305,7 +305,13 @@ owner. Preserve initial height and resource-safety behavior during later migrati
   tracking. Exit uses the captured current position.
 - Preserve layout height during avoidance; hiding must not report zero height.
   Actual dismissal removes the reserve. Height changes submit a dedicated change to
-  Chatbox, including while loading or scrolling. Empty message mounts have no
+  Chatbox, including while loading or scrolling. Each activation submits the
+  current dependencies before retrying checks, without waiting for layout. The
+  composer reports its absolute integer height (including safe area, excluding
+  IME) asynchronously even if unchanged. A padding-eligible check consumes the
+  latest report by identity, applying its delta to internal bottom padding and
+  its absolute value to the local placeholder. A later report survives consumption.
+  Empty message mounts have no
   composer spacer; nonempty mounts render one trailing integer-pixel spacer in
   the normal render transaction, outside the message Entry transform.
 
@@ -322,6 +328,22 @@ positioning now uses the fixed top-edge transaction described below; complete
 bottom-reserve ownership and relative motion remain unfinished. Existing cube DOM
 parking, native events/drafts and shared layout freeze users require separate
 migration; do not delete their valid behaviors as incidental cleanup.
+
+### Shared composer event contract
+
+Each Workspace hosts one Composer. A command is authorized by comparing the
+caller's `info` signal reference with `ChatboxActivationService.active()`; there
+is no separate ownership registration. Deactivation disables interaction before
+releasing activation. A non-editing host requests hiding after activation.
+Workspace visibility is independent of both commands and follows its target.
+
+Each application replaces the UUID, signal reference, binding and callback as
+one receiver. Web, Android and future adapters publish the same asynchronous
+`geometry` fact with that UUID on application and subsequent size changes.
+There is no initial response to await. Observe once per mounted surface; reject
+stale UUIDs, inactive signal references and aborted bindings before dispatch.
+Switching communication UUIDs does not restore over the same editor's draft.
+Send snapshots are handed off immediately; the composer does not await admission.
 
 ## Relative scroll player and pending changes
 

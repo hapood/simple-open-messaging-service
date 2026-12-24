@@ -1,11 +1,12 @@
 import { HttpClient } from '@angular/common/http';
-import { Component, input } from '@angular/core';
+import { Component, input, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { provideTransloco } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { DialogRef } from '../../services/dialog-lifecycle';
+import { LayoutService, type LayoutMode } from '../../services/layout.service';
 import { ProfileRepository } from '../../services/profile-store.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { parseLoginSessionId } from '../../services/session/session-identity';
@@ -57,8 +58,10 @@ describe('FriendInviteDialog profile references', () => {
   const resolve = vi.fn();
   const get = vi.fn();
   const requestRelationship = vi.fn();
+  const mode = signal<LayoutMode>('expanded');
 
   beforeEach(() => {
+    mode.set('expanded');
     resolve.mockReset().mockReturnValue(of(resolved));
     get.mockReset();
     requestRelationship.mockReset().mockReturnValue(of({ code: 0, data: {} }));
@@ -69,6 +72,7 @@ describe('FriendInviteDialog profile references', () => {
           loader: InlineTranslocoLoader,
         }),
         { provide: HttpClient, useValue: { get } },
+        { provide: LayoutService, useValue: { mode } },
         {
           provide: DialogRef,
           useFactory: () =>
@@ -212,6 +216,50 @@ describe('FriendInviteDialog profile references', () => {
         .query(By.directive(SnapshotAvatarStub))
         .componentInstance.src(),
     ).toBe('data:image/png;base64,eA==');
+    fixture.destroy();
+  });
+
+  it('moves standalone invite actions from the bottom footer to the top-right page header on compact screens', () => {
+    const fixture = TestBed.createComponent(FriendInviteDialogComponent);
+    fixture.componentRef.setInput('user', user);
+    fixture.componentRef.setInput('standalone', true);
+    fixture.detectChanges();
+
+    const element = fixture.nativeElement as HTMLElement;
+    expect(element.querySelector('app-dialog-action-footer')).not.toBeNull();
+    expect(
+      element.querySelector('app-page-header button[pageHeaderAction]'),
+    ).toBeNull();
+    expect(element.querySelector('.invite-dialog__header')).not.toBeNull();
+
+    mode.set('compact');
+    fixture.detectChanges();
+
+    expect(element.querySelector('app-dialog-action-footer')).toBeNull();
+    expect(element.querySelector('.invite-dialog__header')).toBeNull();
+    const headerAction = element.querySelector<HTMLButtonElement>(
+      'app-page-header button[pageHeaderAction]',
+    );
+    expect(headerAction).not.toBeNull();
+
+    const sendSpy = vi
+      .spyOn(fixture.componentInstance, 'send')
+      .mockImplementation(() => undefined);
+    headerAction?.click();
+    expect(sendSpy).toHaveBeenCalledOnce();
+    fixture.destroy();
+  });
+
+  it('hides the embedded footer on compact screens without duplicating the outer page header', () => {
+    mode.set('compact');
+    const fixture = TestBed.createComponent(FriendInviteDialogComponent);
+    fixture.componentRef.setInput('user', user);
+    fixture.componentRef.setInput('standalone', false);
+    fixture.detectChanges();
+
+    const element = fixture.nativeElement as HTMLElement;
+    expect(element.querySelector('app-dialog-action-footer')).toBeNull();
+    expect(element.querySelector('app-page-header')).toBeNull();
     fixture.destroy();
   });
 });

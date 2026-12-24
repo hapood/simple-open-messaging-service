@@ -78,7 +78,7 @@ async fn query_roster(
 }
 
 pub(crate) trait Sink: Send + Sync {
-    fn results(&self, context: i64, request: i64, metadata: String, avatars: Vec<Vec<u8>>);
+    fn results(&self, context: &str, request: i64, metadata: String, avatars: Vec<Vec<u8>>);
 }
 pub(crate) struct Owner {
     sink: Arc<dyn Sink>,
@@ -107,7 +107,7 @@ impl Owner {
         proxy: &ServerSessionState,
         user_id: i64,
         thread_id: i64,
-        context: i64,
+        context: String,
         request: i64,
         query: String,
         all_label: String,
@@ -126,7 +126,7 @@ impl Owner {
         self: &Arc<Self>,
         intent: FeedIntent,
         thread_id: i64,
-        context: i64,
+        context: String,
         request: i64,
         query: String,
         all_label: String,
@@ -145,10 +145,10 @@ impl Owner {
             tokio::select! { biased;
                 _ = cancel.cancelled() => {},
                 _ = lifetime.cancelled() => {},
-                result = owner.run(intent.clone(), generation, thread_id, context, request, query, all_label) => {
+                result = owner.run(intent.clone(), generation, thread_id, &context, request, query, all_label) => {
                     if let Err(error) = result {
                         log::warn!("native mention page: {error}");
-                        let _ = owner.publish(&intent, generation, context, request, &[]).await;
+                        let _ = owner.publish(&intent, generation, &context, request, &[]).await;
                     }
                 }
             }
@@ -160,7 +160,7 @@ impl Owner {
         intent: FeedIntent,
         generation: u64,
         thread_id: i64,
-        context: i64,
+        context: &str,
         request: i64,
         query: String,
         all_label: String,
@@ -256,7 +256,7 @@ impl Owner {
         &self,
         intent: &FeedIntent,
         generation: u64,
-        context: i64,
+        context: &str,
         request: i64,
         items: &[Value],
     ) -> Result<(), String> {

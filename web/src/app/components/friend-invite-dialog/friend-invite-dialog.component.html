@@ -1,4 +1,29 @@
 <div class="invite-dialog">
+  @if (standalone()) {
+    @if (isCompact()) {
+      <app-page-header
+        [title]="titleKey() | transloco"
+        [backDisabled]="sending()"
+        (back)="cancel()"
+      >
+        <button
+          pageHeaderAction
+          mat-button
+          color="primary"
+          type="button"
+          [disabled]="sending()"
+          (click)="send()"
+        >
+          {{ primaryActionKey() | transloco }}
+        </button>
+      </app-page-header>
+    } @else {
+      <header class="invite-dialog__header">
+        {{ titleKey() | transloco }}
+      </header>
+    }
+  }
+
   <div class="dialog-body">
     <div class="user-summary">
       <div class="avatar">
@@ -54,18 +79,13 @@
     }
   </div>
 
-  <app-dialog-action-footer
-    [cancelLabel]="'common.cancel' | transloco"
-    [primaryLabel]="
-      (sending()
-        ? 'friend.sending'
-        : user().isGroup
-          ? 'friend.sendJoinRequest'
-          : 'friend.sendRequest'
-      ) | transloco
-    "
-    [primaryDisabled]="sending()"
-    (cancelled)="cancel()"
-    (confirmed)="send()"
-  />
+  @if (!isCompact()) {
+    <app-dialog-action-footer
+      [cancelLabel]="'common.cancel' | transloco"
+      [primaryLabel]="primaryActionKey() | transloco"
+      [primaryDisabled]="sending()"
+      (cancelled)="cancel()"
+      (confirmed)="send()"
+    />
+  }
 </div>

@@ -69,13 +69,6 @@ export type ChatSendIntent =
   | { kind: 'paste'; text: string; files: readonly File[] }
   | { kind: 'audio'; blob: Blob; duration: number; mimeType: string };
 
-/** Text/link hosts must acknowledge durable admission, not network completion. */
-export type ChatSendRequest =
-  | (Extract<ChatSendIntent, { kind: 'text' | 'link' }> & {
-      admit(admission: Promise<void>): void;
-    })
-  | Exclude<ChatSendIntent, { kind: 'text' | 'link' }>;
-
 /** A category/tab shown in the emoji panel (Recents is a synthetic tab when non-empty). The accessible
  *  label is NOT carried here — the template resolves it via `chat.emojiTab.<id>` (transloco), keyed by `id`. */
 interface EmojiTab {
@@ -184,25 +177,30 @@ export class ChatInputComponent implements OnDestroy {
   /** Reserved compact presentation: constrains only the editor height to one line. Current chatbox dialogs
    *  hide the composer; keep this input for a future interaction mode without changing its width. */
   readonly compact = input(false);
-  /** Disable the send key + ignore Enter while a send/upload is in flight (parent-driven). */
-  readonly sending = input(false);
-  readonly composerInput = output<import('../../services/composer-input.contract').ComposerInputEvent>();
+  readonly contextId = input<string>();
+  readonly composerInput = output<{
+    contextId: string;
+    event: import('../../services/composer-input.contract').ComposerInputEvent;
+  }>();
 
   onDraftChange(change: import('../../services/composer-input.contract').ComposerDraftChange): void {
-    this.composerInput.emit({ ...change, source: 'web' });
+    const contextId = this.contextId();
+    if (contextId) this.composerInput.emit({ contextId, event: { ...change, source: 'web' } });
   }
 
-  private emitSend(request: ChatSendRequest): void {
-    this.composerInput.emit({ kind: 'send', source: 'web', request });
+  private emitSend(request: ChatSendIntent): void {
+    const contextId = this.contextId();
+    if (contextId) this.composerInput.emit({ contextId, event: { kind: 'send', source: 'web', request } });
   }
   private draftRevision = 0;
-  private pendingAdmission?: {
-    binding: ChatSurfaceBinding;
-    revision: number;
-    html: string;
-    storageText: string | undefined;
-    savedDraft?: NonNullable<ReturnType<ComposerDraftService['get']>>;
-  };
+
+  readonly hostElement = inject(ElementRef<HTMLElement>);
+
+  measuredHeight(binding: ChatSurfaceBinding): number {
+    return this.boundContext === binding && !binding.signal.aborted
+      ? this.hostElement.nativeElement.offsetHeight
+      : 0;
+  }
 
   private readonly editor = viewChild(ChatEditorComponent);
   private readonly inputBar =
@@ -216,7 +214,9 @@ export class ChatInputComponent implements OnDestroy {
   private readonly keyboardInset = inject(KeyboardInsetService);
   private readonly preferences = inject(PreferenceStore);
   private readonly generations = inject(LinkCardGenerationService);
-  private readonly route = inject(DialogService);
+  readonly dialogs = input<DialogService>();
+  private readonly defaultDialogs = inject(DialogService);
+  private get route(): DialogService { return this.dialogs() ?? this.defaultDialogs; }
   private readonly composerDrafts = inject(ComposerDraftService);
   private recentsWriteRevision = 0;
 
@@ -315,7 +315,7 @@ export class ChatInputComponent implements OnDestroy {
   // TODO: Replace lifecycle/seed plumbing with platform-neutral attach(context).
   // Load the latest existing draft, including link-generation references, without
   // reapplying it on repeated activation. Save before owner switch or dismiss.
-  // Preserve draft revision/admission guards and existing native/browser storage.
+  // Preserve draft revision guards and existing native/browser storage.
   // Attach restores link-card state; it must not unconditionally start generation
   // or replace cached completed state with pending. No second draft/result cache.
   /** Binding identity owns draft/context changes even while editing is disabled.
@@ -486,7 +486,7 @@ export class ChatInputComponent implements OnDestroy {
 
   private openGenerationDialog(): void {
     const generationId = this.generationId();
-    if (!generationId || this.generationDialog || this.pendingAdmission) return;
+    if (!generationId || this.generationDialog) return;
     const binding = this.boundContext;
     const revision = this.draftRevision;
     this.generationDialog = this.route.popupLocalDlg(
@@ -518,7 +518,7 @@ export class ChatInputComponent implements OnDestroy {
           revision !== this.draftRevision
         )
           return;
-        void this.admitDraft({
+        this.submitDraft({
           kind: 'link',
           generationId: result.generationId,
           content: result.content,
@@ -546,15 +546,6 @@ export class ChatInputComponent implements OnDestroy {
       updatedAt: Date.now(),
     };
     this.composerDrafts.save(draft);
-    const pending = this.pendingAdmission;
-    if (
-      pending &&
-      pending.binding === this.boundContext &&
-      pending.revision === this.draftRevision &&
-      pending.html === this.draftHtml() &&
-      pending.storageText === editor.getStorageText()
-    )
-      pending.savedDraft = this.composerDrafts.get(threadId);
   }
 
   private resetGeneration(): void {
@@ -645,7 +636,6 @@ export class ChatInputComponent implements OnDestroy {
 
   /** Desktop Enter (the editor's `send` output): same as the text branch of the send key. */
   onEditorSend(): void {
-    if (this.sending()) return;
     this.sendText();
   }
 
@@ -655,7 +645,7 @@ export class ChatInputComponent implements OnDestroy {
       this.suppressNextSendClick = false;
       return;
     }
-    if (!this.sending() && this.draftHtml()) this.sendText();
+    if (this.draftHtml()) this.sendText();
   }
 
   private sendText(): void {
@@ -665,42 +655,22 @@ export class ChatInputComponent implements OnDestroy {
     const displayText = editor.getText().trim();
     if (!displayText) return;
     const storageText = editor.getStorageText().trim();
-    void this.admitDraft({ kind: 'text', text: storageText });
+    this.submitDraft({ kind: 'text', text: storageText });
   }
 
-  private async admitDraft(
+  private submitDraft(
     intent: Extract<ChatSendIntent, { kind: 'text' | 'link' }>,
-  ): Promise<void> {
+  ): void {
     const binding = this.boundContext;
-    if (!binding || binding.signal.aborted || this.pendingAdmission) return;
+    if (!binding || binding.signal.aborted) return;
     const session = this.sessions.capture();
     const revision = this.draftRevision;
     const html = this.draftHtml();
     const editor = this.editor();
     const storageText = editor?.getStorageText();
-    const pending: NonNullable<ChatInputComponent['pendingAdmission']> = {
-      binding,
-      revision,
-      html,
-      storageText,
-    };
-    this.pendingAdmission = pending;
     try {
-      let admission: Promise<void> | undefined;
-      this.emitSend({
-        ...intent,
-        admit: (result) => {
-          admission = result;
-        },
-      });
-      if (!admission)
-        throw new Error('Composer host did not acknowledge admission');
-      await admission;
-      if (this.sessions.isCurrent(session) && pending.savedDraft)
-        this.composerDrafts.clearIfCurrent(
-          binding.threadId,
-          pending.savedDraft,
-        );
+      this.emitSend(intent);
+      // A synchronous output listener can rebind the editor or change its draft.
       if (
         !binding.signal.aborted &&
         this.boundContext === binding &&
@@ -721,8 +691,6 @@ export class ChatInputComponent implements OnDestroy {
         this.sessions.isCurrent(session)
       )
         this.toast.warn(this.transloco.translate('transfer.messageFailed'));
-    } finally {
-      if (this.pendingAdmission === pending) this.pendingAdmission = undefined;
     }
   }
 
@@ -841,10 +809,13 @@ export class ChatInputComponent implements OnDestroy {
     this.attachOpen.set(false);
     if (key === 'photo') this.onAttachClick();
     else if (key === 'file') this.onFileClick();
-    else if (key === 'contact')
+    else if (key === 'contact') {
+      const binding = this.boundContext;
       this.route.popupDlg(PopupType.CONTACT_PICKER, undefined, (result) => {
-        if (result) this.emitSend({ kind: 'contact', ...result });
+        if (result && binding === this.boundContext && !binding?.signal.aborted)
+          this.emitSend({ kind: 'contact', ...result });
       });
+    }
   }
 
   /** Blank attachment-cover space behaves like an outside click; action buttons retain their own handling. */
@@ -903,7 +874,7 @@ export class ChatInputComponent implements OnDestroy {
    *  capture keeps the whole gesture on this control even after the composer changes state or the finger moves
    *  into the cancel target. */
   onMicPointerDown(event: PointerEvent): void {
-    if (this.sending() || this.recording()) return;
+    if (this.recording()) return;
     event.preventDefault();
     const el = event.currentTarget as HTMLElement;
     // Capture before closing a keyboard: that layout change can move the button under the stationary
@@ -1028,7 +999,7 @@ export class ChatInputComponent implements OnDestroy {
       clearTimeout(this.recordHoldTimer);
       this.recordHoldPending = false;
       this.recordPressStartedWithDraft = false;
-      if (!this.sending() && this.draftHtml()) this.sendText();
+      if (this.draftHtml()) this.sendText();
       return;
     }
     if (this.recordPressStartedWithDraft) this.suppressNextPointerClick();
@@ -1195,7 +1166,6 @@ export class ChatInputComponent implements OnDestroy {
     // only after durable draft commit, including clear, scoped to account/thread.
     this.saveDraft();
     this.draftRevision++;
-    this.pendingAdmission = undefined;
     this.closeGenerationDialog();
     this.imagePickerBinding = undefined;
     this.filePickerBinding = undefined;

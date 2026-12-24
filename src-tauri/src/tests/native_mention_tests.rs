@@ -8,9 +8,12 @@ use tokio::{
     sync::mpsc,
 };
 
+const CONTEXT: &str = "305155b0-8186-404f-8a85-2be7dd652221";
+
 struct Capture(mpsc::UnboundedSender<(i64, Value)>);
 impl Sink for Capture {
-    fn results(&self, _: i64, request: i64, metadata: String, _: Vec<Vec<u8>>) {
+    fn results(&self, context: &str, request: i64, metadata: String, _: Vec<Vec<u8>>) {
+        assert_eq!(context, CONTEXT);
         let _ = self
             .0
             .send((request, serde_json::from_str(&metadata).unwrap()));
@@ -122,7 +125,7 @@ async fn server_page_is_bounded_excludes_self_and_profiles_resolve_independently
         );
     });
     owner
-        .start(intent.clone(), 9, 1, 1, "  ".into(), "Everyone".into())
+        .start(intent.clone(), 9, CONTEXT.into(), 1, "  ".into(), "Everyone".into())
         .unwrap();
     let (_, initial) = page(&mut received).await;
     assert_eq!(initial["items"].as_array().unwrap().len(), 5);
@@ -196,7 +199,7 @@ async fn search_is_literal_trimmed_and_audience_permission_controls_the_budget()
         .start(
             intent.clone(),
             9,
-            1,
+            CONTEXT.into(),
             1,
             " A%_lice ".into(),
             "Everyone".into(),
@@ -214,7 +217,7 @@ async fn search_is_literal_trimmed_and_audience_permission_controls_the_budget()
         })
         .unwrap();
     owner
-        .start(intent.clone(), 9, 1, 2, "EVER".into(), "Everyone".into())
+        .start(intent.clone(), 9, CONTEXT.into(), 2, "EVER".into(), "Everyone".into())
         .unwrap();
     let (request, second) = page(&mut received).await;
     assert_eq!(request, 2);
@@ -249,7 +252,7 @@ async fn empty_and_failed_queries_clear_suggestions_without_a_local_fallback() {
         });
         // Nonmatching audience label means even the successful empty page is empty.
         owner
-            .start(intent.clone(), 9, 1, 1, "missing".into(), "Everyone".into())
+            .start(intent.clone(), 9, CONTEXT.into(), 1, "missing".into(), "Everyone".into())
             .unwrap();
         assert_eq!(page(&mut received).await.1["items"], json!([]));
         server.await.unwrap();
@@ -261,12 +264,12 @@ async fn empty_and_failed_queries_clear_suggestions_without_a_local_fallback() {
 async fn replacing_a_query_cancels_the_stalled_socket_and_only_publishes_the_new_page() {
     let (listener, intent, owner, mut received) = setup().await;
     owner
-        .start(intent.clone(), 9, 1, 1, "old".into(), "Everyone".into())
+        .start(intent.clone(), 9, CONTEXT.into(), 1, "old".into(), "Everyone".into())
         .unwrap();
     let (mut old, _) = listener.accept().await.unwrap();
     request(&mut old).await;
     owner
-        .start(intent.clone(), 9, 1, 2, "new".into(), "Everyone".into())
+        .start(intent.clone(), 9, CONTEXT.into(), 2, "new".into(), "Everyone".into())
         .unwrap();
     let mut byte = [0];
     assert_eq!(
@@ -295,7 +298,7 @@ async fn ended_login_or_cache_repair_cancels_roster_io_and_cannot_publish_to_a_s
     for repair in [false, true] {
         let (listener, intent, owner, mut received) = setup().await;
         owner
-            .start(intent.clone(), 9, 1, 1, "old".into(), "Everyone".into())
+            .start(intent.clone(), 9, CONTEXT.into(), 1, "old".into(), "Everyone".into())
             .unwrap();
         let (mut socket, _) = listener.accept().await.unwrap();
         request(&mut socket).await;

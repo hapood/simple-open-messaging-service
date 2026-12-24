@@ -152,6 +152,13 @@ describe('ContactIdentityDialog rendering and existing navigation', () => {
     fixture.destroy();
   });
 
+  it('uses modal presentation so compact screens keep the centered identity card', () => {
+    expect(ContactIdentityDialogComponent.presentation).toEqual({
+      layout: 'modal',
+      width: 420,
+    });
+  });
+
   it('retains the group-application entry without introducing a public-key prerequisite', async () => {
     const fixture = mount({ account: '!team' });
     await fixture.whenStable();

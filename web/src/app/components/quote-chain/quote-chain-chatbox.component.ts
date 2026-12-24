@@ -32,6 +32,7 @@ import { ChatboxCheckSchedule } from '../message-thread/chatbox-check-schedule';
 import { ChatboxRelativePlayer } from '../message-thread/chatbox-relative-player';
 import type { ChatboxHostRef } from '../message-thread/chatbox-host.contract';
 import type { PaddingChange } from '../message-thread/chatbox-padding.contract';
+import { ComposerActivation } from '../message-thread/composer-activation';
 import * as geometry from '../message-thread/chatbox-geometry';
 import { QuoteChainDemandComponent } from './quote-chain-demand.component';
 import { QuoteChainSource } from './quote-chain-source';
@@ -143,6 +144,7 @@ import {
     <app-chatbox-popup />`,
 })
 export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
+  private readonly composer = inject(ComposerActivation);
   readonly kind = 'quote-chain';
   private readonly bound = signal<QuoteChainTabContent | null>(null);
   readonly info = this.bound.asReadonly();
@@ -286,7 +288,7 @@ export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
     const initial =
       previous.length === 1 && previous[0].kind === 'quote-chain-window';
     const position = viewport.scrollTop + this.residual;
-    let anchor: ReturnType<typeof geometry.captureAnchor>;
+    let anchor: geometry.RowBoundary | undefined;
     this.rendering = true;
     try {
       this.state.check(
@@ -294,8 +296,9 @@ export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
         this.scrolling || this.player.running,
         false,
         () => {
-          anchor = initial ? undefined : geometry.captureAnchor(rows, position);
-          return anchor?.index ?? 0;
+          anchor = initial ? undefined : geometry.midpointBoundary(rows, position, viewport.clientHeight);
+          const id = anchor?.renderId;
+          return id ? previous.findIndex(row => row.renderId === id) : 0;
         },
         (next, split, heights, old) => {
           const set = (h: { top: number; bottom: number }) => {
@@ -312,7 +315,7 @@ export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
             this.position(
               next
                 ? anchor
-                  ? geometry.baselinePosition(rows, split, anchor.top)
+                  ? geometry.boundaryPosition(rows, next[split]?.renderId, anchor.top)
                   : this.read().maximum
                 : position + (heights && old ? heights.top - old.top : 0),
             );
@@ -394,6 +397,7 @@ export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
   activate() {
     if (!this.bound()) return;
     this.registration.activate();
+    this.composer.hide(this.info);
     this.cd.detectChanges();
     this.check();
     this.onScroll('top-spinner');
@@ -401,6 +405,7 @@ export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
   deactivate() {
     this.scrolling = false;
     this.finishAnimation();
+    this.composer.disable(this.info);
     this.registration.deactivate();
   }
   unbind() {

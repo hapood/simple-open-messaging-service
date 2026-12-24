@@ -1,3 +1,4 @@
+import { AppDataLifetime } from './app-data-lifetime.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { parseLoginSessionId } from './session/session-identity';
 import type { ThreadSendOutbox } from './thread-send-outbox.service';
@@ -5,11 +6,11 @@ import { RecordingAdmission, type NativeVoiceReady } from './native-recording-ad
 
 const sessionId = '11111111-1111-4111-8111-111111111111';
 let lifecycle: SessionLifecycleService;
-const event: NativeVoiceReady = { sessionId, contextId: 1, threadId: 2, clientMessageId: 'cid', partId: 'part', path: '/original/voice.m4a', name: 'voice.m4a', mimeType: 'audio/mp4', size: 100, durationMs: 500 };
+const event: NativeVoiceReady = { sessionId, contextId: 'ddac54d5-9fec-4627-901c-fbc04481549b', threadId: 2, clientMessageId: 'cid', partId: 'part', path: '/original/voice.m4a', name: 'voice.m4a', mimeType: 'audio/mp4', size: 100, durationMs: 500 };
 
 describe('native recording admission', () => {
   beforeEach(() => {
-    lifecycle = new SessionLifecycleService();
+    lifecycle = new SessionLifecycleService(new AppDataLifetime());
     lifecycle.bindSession(parseLoginSessionId(sessionId));
   });
 

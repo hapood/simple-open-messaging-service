@@ -35,10 +35,10 @@ fills the slot.
 ## Visual specification
 
 - Geometry: `position: absolute; inset-inline: 0; bottom: 0`, the same as `app-chat-input`.
-  Height is `--soms-composer-height + --soms-safe-bottom`, which is the real composer height:
-  - Browser: `ComposerGeometryService` keeps measuring the mounted (transparent) composer.
-  - Native: `NativeComposerService.hideActive()` rejects the zero-height geometry emitted on hide,
-    so the last real measurement, including multi-line drafts and quotes, is kept.
+  Height is the current Chatbox's applied `composer-height` change, including the safe area
+  exactly once. Each activation requests an asynchronous measurement. The same check applies
+  its absolute value to the silhouette and its delta to the message reserve. Avoidance keeps
+  the last measurement; only dismissal removes it. Keyboard lift is separate.
 - It applies the same keyboard-lift transform as `.ci-input-bar`.
 - Layering: `z-index: 3`, below the browser composer (`4`). The native composer is a view above
   the WebView. The silhouette is `aria-hidden` and has `pointer-events: none`.

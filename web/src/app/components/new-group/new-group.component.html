@@ -3,7 +3,20 @@
     [title]="'newGroup.title' | transloco"
     [backDisabled]="submitting()"
     (back)="onBack()"
-  />
+  >
+    <button
+      pageHeaderAction
+      mat-button
+      color="primary"
+      type="button"
+      [disabled]="submitting() || avatarUploading() || !name().trim()"
+      (click)="confirm()"
+    >
+      {{
+        (submitting() ? 'newGroup.creating' : 'newGroup.create') | transloco
+      }}
+    </button>
+  </app-page-header>
 
   <div class="panel">
     <div class="avatar-section">
@@ -59,19 +72,6 @@
           {{ descriptionLength() }} / {{ DESC_MAX }}
         </mat-hint>
       </mat-form-field>
-    </div>
-
-    <div class="panel-actions">
-      <button
-        mat-flat-button
-        color="primary"
-        [disabled]="submitting() || avatarUploading() || !name().trim()"
-        (click)="confirm()"
-      >
-        {{
-          (submitting() ? 'newGroup.creating' : 'newGroup.create') | transloco
-        }}
-      </button>
     </div>
   </div>
 

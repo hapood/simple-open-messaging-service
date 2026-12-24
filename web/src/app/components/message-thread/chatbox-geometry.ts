@@ -29,24 +29,34 @@ export function positionGeometry(
   return residual;
 }
 
-export function captureAnchor(entries: HTMLElement, position: number) {
-  const children = Array.from(entries.children) as HTMLElement[];
-  if (!children.length) return undefined;
-  const visible = children.findIndex(
-    (child) => child.offsetTop + child.offsetHeight > position,
-  );
-  const index = visible < 0 ? children.length - 1 : visible;
-  return Object.freeze({ index, top: children[index].offsetTop - position });
+export interface RowBoundary {
+  readonly renderId: string;
+  readonly top: number;
 }
 
-/** Keep the original source split even if its anchor was removed. */
-export function baselinePosition(
-  entries: HTMLElement,
-  split: number,
-  top: number,
-) {
-  let baseline = entries.offsetTop;
-  for (let i = 0; i < split; i++)
-    baseline += (entries.children[i] as HTMLElement).offsetHeight;
-  return baseline - top;
+/** Probe in layout coordinates so overlays and animated transforms cannot intercept the hit. */
+export function midpointBoundary(entries: HTMLElement, position: number, height: number): RowBoundary | undefined {
+  const rows = entries.children;
+  if (!rows.length) return;
+  const midpoint = position + height / 2;
+  let low = 0;
+  let high = rows.length - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >>> 1;
+    const row = rows[middle] as HTMLElement;
+    if (row.offsetTop <= midpoint) low = middle;
+    else high = middle - 1;
+  }
+  const row = rows[low] as HTMLElement;
+  const renderId = row.dataset['renderId'];
+  if (!renderId) throw new Error('Missing chat entry identity');
+  return { renderId, top: row.offsetTop - position };
+}
+
+/** If the entire right side disappeared, its boundary is the end of the list. */
+export function boundaryPosition(entries: HTMLElement, firstRight: string | undefined, top: number) {
+  if (!firstRight) return entries.offsetTop + entries.offsetHeight - top;
+  const row = entries.querySelector<HTMLElement>(`:scope > [data-render-id="${CSS.escape(firstRight)}"]`);
+  if (!row) throw new Error('Missing rendered right boundary');
+  return row.offsetTop - top;
 }

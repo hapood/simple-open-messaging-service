@@ -92,3 +92,7 @@ __screenshots__/
 
 # Machine-local build wrapper scripts (proxy environment + delegation); keep them out of the repo.
 /scripts/*.local.sh
+
+# Local dev server generated files
+web/.ssl/
+web/proxy.local.json

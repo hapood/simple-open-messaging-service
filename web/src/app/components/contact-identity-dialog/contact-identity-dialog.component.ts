@@ -54,7 +54,7 @@ export type RelationshipState =
 })
 export class ContactIdentityDialogComponent implements DialogLifecycle {
   static readonly presentation: DialogPresentation = {
-    layout: 'adaptive',
+    layout: 'modal',
     width: 420,
   };
 

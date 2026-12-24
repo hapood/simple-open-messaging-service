@@ -1,6 +1,6 @@
 export interface NativeVoiceReady {
   sessionId: string;
-  contextId: number;
+  contextId: string;
   threadId: number;
   clientMessageId: string;
   path: string;
