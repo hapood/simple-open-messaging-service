@@ -169,30 +169,20 @@
   }
 }
 
+// The row pseudo-elements paint the shared tri-state control.
 .media-row-select {
-  width: 20px;
-  height: 20px;
-  flex: none;
-  align-self: center;
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--app-space-10);
+  height: 100%;
+  margin: 0;
+  opacity: 0;
   cursor: pointer;
 }
-.msg-media-select-indicator {
-  position: absolute;
-  inset: 4px auto auto 4px;
-  z-index: 2;
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  line-height: 18px;
-  border-radius: 50%;
-  border: 1px solid white;
-  color: white;
-  background: #0006;
-  pointer-events: none;
-  &.checked {
-    background: var(--app-primary, #1766be);
-  }
+
+.msg-row:has(.media-row-select:focus-visible)::before {
+  outline: 2px solid var(--app-brand);
+  outline-offset: 2px;
 }
 
 .msg-media-cell--image {

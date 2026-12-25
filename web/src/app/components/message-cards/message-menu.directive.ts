@@ -138,7 +138,7 @@ export class MessageMenuDirective {
     const entry = this.messageMenu();
     return (
       entry.kind === 'message' &&
-      ['IMAGE', 'VIDEO', 'AUDIO', 'GALLERY'].includes(entry.message.contentType)
+      ['IMAGE', 'VIDEO', 'AUDIO', 'FILE', 'GALLERY'].includes(entry.message.contentType)
     );
   }
 

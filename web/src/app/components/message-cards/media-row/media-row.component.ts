@@ -39,6 +39,13 @@ function attachments(message: SourceMessage): readonly GalleryEntry[] {
 
 @Component({
   selector: 'app-msg-media-row',
+  host: {
+    class: 'cb-card',
+    '[class.cb-message--album]': "entry().kind === 'album'",
+    '[class.cb-message--selection-mode]': 'selectionMode() && liveSeqs().length > 0',
+    '[class.cb-message--selected]': "selectionMode() && state() === 'all'",
+    '[class.cb-message--partially-selected]': "selectionMode() && state() === 'mixed'",
+  },
   hostDirectives: [
     { directive: MessageEntryDirective, inputs: ['tombs', 'bindingSignal'] },
   ],
@@ -140,7 +147,7 @@ export class MediaRowComponent {
     return !this.removed().has(seq) && this.entry().selections().has(seq);
   }
   toggleRow() {
-    if (!this.lifetime.bindingSignal().aborted && this.liveSeqs().length)
+    if (this.selectionMode() && !this.lifetime.bindingSignal().aborted && this.liveSeqs().length)
       this.selectionChange.emit(this.liveSeqs());
   }
   activate({ seq, index }: { seq: number; index: number }) {

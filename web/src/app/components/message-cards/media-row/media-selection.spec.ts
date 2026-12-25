@@ -86,6 +86,18 @@ function mount(gallery: boolean) {
   return { fixture, selection, host, box, tombs, open, changes };
 }
 
+it.each([true, false])('does not select outside selection mode (gallery: %s)', gallery => {
+  const { fixture, selection, host, open } = mount(gallery);
+  fixture.componentRef.setInput('selectionMode', false);
+  fixture.detectChanges();
+  expect(host.querySelector('.media-row-select, .msg-media-select-indicator')).toBeNull();
+  expect(host.classList.contains('cb-message--selection-mode')).toBe(false);
+  fixture.componentInstance.toggleRow();
+  host.querySelector<HTMLElement>(gallery ? '.msg-gallery-row' : 'app-album-media-cell')!.click();
+  expect(open).toHaveBeenCalledOnce();
+  expect(selection()).toEqual(new Set([100]));
+});
+
 it('selects the entire GALLERY as one seq even with repeated and overflow attachments', () => {
   const { fixture, selection, host, box, tombs, open } = mount(true);
   host.querySelector<HTMLButtonElement>('.msg-gallery-row')!.click();
@@ -107,6 +119,11 @@ it('derives mixed and full states and fences tombed members before structural re
   fixture.detectChanges();
   expect(selection()).toEqual(new Set([100, 9]));
   expect(box.indeterminate).toBe(true);
+  expect(host.classList.contains('cb-message--partially-selected')).toBe(true);
+  expect(cells[1].classList.contains('msg-media-cell--selected')).toBe(true);
+  expect(cells[1].querySelector('.msg-media-select-indicator svg')).not.toBeNull();
+  expect(getComputedStyle(host.querySelector('.msg-row')!, '::before').borderRadius).toBe('50%');
+  expect(getComputedStyle(cells[1].querySelector('.msg-media-select-indicator')!).right).toBe('8px');
   box.click();
   fixture.detectChanges();
   expect(box.checked).toBe(true);

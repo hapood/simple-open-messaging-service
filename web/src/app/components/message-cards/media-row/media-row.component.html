@@ -89,17 +89,17 @@
                   c.media.name || ('chat.openFileAria' | transloco)
                 "
                 [attr.aria-checked]="selectionMode() ? selected(c.seq) : null"
+                [class.msg-media-cell--selected]="selectionMode() && selected(c.seq)"
                 (click)="activate(c)"
                 (keydown.enter)="activate(c)"
                 (keydown.space)="$event.preventDefault(); activate(c)"
               >
-                @if (selectionMode()) {
-                  <span
-                    class="msg-media-select-indicator"
-                    [class.checked]="selected(c.seq)"
-                    aria-hidden="true"
-                    >{{ selected(c.seq) ? '✓' : '' }}</span
-                  >
+                @if (selectionMode() && entry().kind === 'album') {
+                  <span class="msg-media-select-indicator" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                      <path d="m6.5 12.5 3.5 3.5 7.5-8" />
+                    </svg>
+                  </span>
                 }
                 @if (c.media.kind === 'FILE') {
                   <span class="msg-media-file"
@@ -151,7 +151,7 @@
     </div>
   </div>
 
-  @if (liveSeqs().length) {
+  @if (selectionMode() && liveSeqs().length) {
     <input
       type="checkbox"
       class="media-row-select"

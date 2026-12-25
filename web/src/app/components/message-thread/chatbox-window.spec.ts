@@ -12,14 +12,14 @@ import { GlobalDialogController } from '../../services/dialog-controller';
 import { ChatboxComponent } from './chatbox.component';
 import { ComposerActivation } from './composer-activation';
 
-function setup(readSeq: number | null, historyLength?: number) {
+function setup(readSeq: number | null, historyLength?: number, message = directShowcaseMessages[0]) {
   TestBed.configureTestingModule({
     imports: [ChatboxComponent],
     providers: [...playgroundConfig.providers, ...showcaseProviders, GlobalDialogController, ComposerActivation],
   });
   const runtime = TestBed.inject(ShowcaseRuntime);
   runtime.reset(thread, Array.from({ length: historyLength ?? 64 }, (_, i) => ({
-    ...directShowcaseMessages[0], seq: i + 1,
+    ...message, seq: i + 1,
   })).filter(row => row.seq !== 31));
   const older = new Subject<MessagePageResult>();
   const newer = new Subject<MessagePageResult>();
@@ -61,6 +61,30 @@ describe('mounted conversation window', () => {
       expect(edge()).toBe(target);
     }
   }, 20000);
+
+  it('shows the shared selector and toggles ordinary text rows only in selection mode', async () => {
+    const { host, fixture, viewport } = setup(0, 3, directShowcaseMessages[1]);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    const card = viewport.querySelector<HTMLElement>('app-msg-text-row')!;
+    const bubble = card.querySelector<HTMLElement>('.msg-bubble')!;
+    bubble.click();
+    expect(host.selectionMode()).toBe(false);
+    host.toggleSelection([2]);
+    fixture.detectChanges();
+    expect(card.classList.contains('cb-message--selection-mode')).toBe(true);
+    expect(getComputedStyle(card.querySelector('.msg-row')!, '::before').borderRadius).toBe('50%');
+    bubble.click();
+    fixture.detectChanges();
+    expect(host.selectedMessageIds()).toEqual(new Set([2, 1]));
+    expect(card.classList.contains('cb-message--selected')).toBe(true);
+    bubble.click();
+    fixture.detectChanges();
+    expect(host.selectedMessageIds()).toEqual(new Set([2]));
+    expect(card.classList.contains('cb-message--selected')).toBe(false);
+    host.exitSelectionMode();
+    fixture.detectChanges();
+    expect(card.classList.contains('cb-message--selection-mode')).toBe(false);
+  });
 
   it('splits a mounted album at the read boundary and rejoins it when fully read', async () => {
     const { host } = setup(64);
@@ -149,8 +173,14 @@ describe('mounted conversation window', () => {
     expect(entries.filter(entry => entry.kind === 'unread')).toHaveLength(next === null ? 0 : 1);
     expect(viewport.querySelectorAll('.cb-unread-divider')).toHaveLength(next === null ? 0 : 1);
     if (next !== null) {
-      const after = entries[entries.findIndex(entry => entry.kind === 'unread') + 1];
-      expect(after).toMatchObject({ kind: 'message', message: { seq: next } });
+      const index = entries.findIndex(entry => entry.kind === 'unread');
+      if (next === 1) {
+        expect(entries[index + 1].kind).toBe('date');
+        const divider = viewport.querySelector('.cb-unread-divider')!;
+        const date = viewport.querySelector('.msg-entry-date')!;
+        expect(divider.compareDocumentPosition(date) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      }
+      expect(entries[index + (next === 1 ? 2 : 1)]).toMatchObject({ kind: 'message', message: { seq: next } });
     }
   });
 
@@ -236,6 +266,20 @@ describe('mounted conversation window', () => {
     const right = container.querySelector<HTMLElement>(`[data-render-id="${messages[11].renderId}"]`)!;
     expect(row.isConnected).toBe(false);
     expect(right.offsetTop - viewport.scrollTop).toBe(top);
+  });
+
+  it.each([0, 30, 31])('reloads the original read coordinate %s even with a mounted divider', async seq => {
+    const { host } = setup(seq);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    const load = vi.spyOn(HttpItemSource.prototype, 'loadWindow');
+    const previous = host.entries();
+    host.scrollToUnread();
+    expect(load).toHaveBeenCalledExactlyOnceWith(
+      seq === 0 ? { kind: 'start', count: 40 } : { kind: 'around', messageId: seq, olderCount: 20, newerCount: 20 },
+      host.lifecycle.binding!.signal,
+    );
+    await vi.waitFor(() => expect(host.entries()).not.toBe(previous));
+    expect(host.entries().some(row => row.kind === 'unread')).toBe(true);
   });
 
   it('positions an unmounted message directly when replacing the window', async () => {

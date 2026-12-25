@@ -6,7 +6,13 @@ import type {
 import { MessageEntryDirective } from './message-entry.directive';
 
 /** Shared bindings for single-message cards. The Chatbox owns the DOM anchor. */
-@Directive()
+@Directive({
+  host: {
+    class: 'cb-card',
+    '[class.cb-message--selection-mode]': 'selectionMode()',
+    '[class.cb-message--selected]': 'selectionMode() && selected()',
+  },
+})
 export abstract class CardRow {
   readonly entry = input.required<MessageEntry>();
   readonly selectionMode = input(false);

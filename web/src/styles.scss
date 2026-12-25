@@ -546,7 +546,7 @@ body {
 
 /* Keep the exact album cell that owns the context menu visibly anchored with the same inset-thumbnail
  * treatment used by selection. The transform does not affect virtual-row measurements. */
-[data-message-id] .msg-media-cell {
+.cb-card .msg-media-cell {
   transition: transform var(--app-motion-fast) var(--app-ease-standard);
 }
 
@@ -611,7 +611,7 @@ html[data-theme-pending] app-root > :not(.app-splash) {
 }
 /* Message selection belongs to the virtual-row host, outside each dynamically-created component's
  * emulated style scope. Keep the highlight height-neutral so the scroller's measurements remain exact. */
-[data-message-id].cb-message--selection-mode {
+.cb-card.cb-message--selection-mode {
   position: relative;
   cursor: pointer;
   user-select: none;
@@ -619,17 +619,17 @@ html[data-theme-pending] app-root > :not(.app-splash) {
   -webkit-touch-callout: none;
 }
 
-[data-message-id].cb-message--pressing,
-[data-message-id].cb-message--context-active {
+.cb-card.cb-message--pressing,
+.cb-card.cb-message--context-active {
   background: transparent;
 }
 
-[data-message-id].cb-message--pressing .msg-bubble {
+.cb-card.cb-message--pressing .msg-bubble {
   transform: scale(0.98);
 }
 
-[data-message-id].cb-message--pressing .msg-bubble,
-[data-message-id][role='listitem'] .msg-bubble {
+.cb-card.cb-message--pressing .msg-bubble,
+.cb-card .msg-bubble {
   transition: transform var(--app-motion-instant) var(--app-ease-standard);
 }
 
@@ -637,39 +637,39 @@ html[data-theme-pending] app-root > :not(.app-splash) {
  * Incoming avatar + bubble move together; outgoing messages stay pinned to the trailing edge because
  * their row remains justify-content:flex-end. Padding is on the measured .msg-row, so the virtual list's
  * ResizeObserver sees any legitimate text reflow caused by the narrower content width. */
-[data-message-id].cb-message--selection-mode .msg-row {
+.cb-card.cb-message--selection-mode .msg-row {
   --msg-selection-center-offset: 3px;
   position: relative;
   padding-left: var(--app-space-10);
 }
 
-[data-message-id].cb-message--selection-mode
+.cb-card.cb-message--selection-mode
   .msg-row.msg-self
   .msg-highlight-layer {
   left: var(--app-space-10);
 }
 
-[data-message-id].cb-message--selection-mode
+.cb-card.cb-message--selection-mode
   .msg-row.msg-other
   .msg-highlight-layer {
   left: calc(var(--app-space-10) + 48px);
 }
 
-[data-message-id].cb-message--selection-mode .msg-row.msg-group-start {
+.cb-card.cb-message--selection-mode .msg-row.msg-group-start {
   --msg-selection-center-offset: 7px;
 }
 
-[data-message-id].cb-message--selection-mode .msg-row.msg-grp-body {
+.cb-card.cb-message--selection-mode .msg-row.msg-grp-body {
   --msg-selection-center-offset: 1.5px;
 }
 
 /* The sender label is 13px high with a 2px bottom margin. Half of that fixed block must be added
  * to the row midpoint for the selector to land on the bubble midpoint. */
-[data-message-id].cb-message--selection-mode .msg-row:has(.msg-name) {
+.cb-card.cb-message--selection-mode .msg-row:has(.msg-name) {
   --msg-selection-name-offset: 7.5px;
 }
 
-[data-message-id].cb-message--selection-mode .msg-row::before {
+.cb-card.cb-message--selection-mode .msg-row::before {
   content: '';
   position: absolute;
   z-index: 3;
@@ -691,7 +691,7 @@ html[data-theme-pending] app-root > :not(.app-splash) {
     background var(--app-motion-fast) var(--app-ease-standard);
 }
 
-[data-message-id].cb-message--selection-mode .msg-row::after {
+.cb-card.cb-message--selection-mode .msg-row::after {
   content: '';
   position: absolute;
   z-index: 4;
@@ -708,58 +708,58 @@ html[data-theme-pending] app-root > :not(.app-splash) {
   pointer-events: none;
 }
 
-[data-message-id].cb-message--selected {
+.cb-card.cb-message--selected {
   background: transparent;
 }
 
 /* Selection and jump use separate visual language: ordinary selected messages inset their bubble,
  * while jump feedback is the only state that paints a transient color flash. Album selection remains
  * cell-level below, so the enclosing album bubble must not scale as a second selection target. */
-[data-message-id].cb-message--selected:not(.cb-message--album) .msg-bubble {
+.cb-card.cb-message--selected:not(.cb-message--album) .msg-bubble {
   transform: scale(0.92);
 }
 
 /* Keep the message owning an open context menu inset until the menu closes. This matches the
  * cell-level context treatment above and makes the target unambiguous without changing row height. */
-[data-message-id].cb-message--context-active:not(.cb-message--album)
+.cb-card.cb-message--context-active:not(.cb-message--album)
   .msg-bubble {
   transform: scale(0.92);
 }
 
-[data-message-id].cb-message--selected.cb-message--pressing {
+.cb-card.cb-message--selected.cb-message--pressing {
   background: transparent;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-message-id] .msg-bubble {
+  .cb-card .msg-bubble {
     transition: none;
   }
-  [data-message-id].cb-message--pressing .msg-bubble {
+  .cb-card.cb-message--pressing .msg-bubble {
     transform: none;
   }
 }
 
-[data-message-id].cb-message--selected .msg-row::before {
+.cb-card.cb-message--selected .msg-row::before {
   border-color: var(--app-brand);
   background: var(--app-brand);
 }
 
-[data-message-id].cb-message--selected .msg-row::after {
+.cb-card.cb-message--selected .msg-row::after {
   border-color: var(--app-on-brand);
 }
 
 /* An album's row-level selector is tri-state. The short brand dash follows the familiar
  * indeterminate-checkbox convention without changing the control's geometry. */
-[data-message-id].cb-message--partially-selected {
+.cb-card.cb-message--partially-selected {
   background: transparent;
 }
 
-[data-message-id].cb-message--partially-selected .msg-row::before {
+.cb-card.cb-message--partially-selected .msg-row::before {
   border-color: var(--app-brand);
   background: var(--app-surface);
 }
 
-[data-message-id].cb-message--partially-selected .msg-row::after {
+.cb-card.cb-message--partially-selected .msg-row::after {
   width: 8px;
   height: 0;
   border-left: 0;
@@ -769,11 +769,11 @@ html[data-theme-pending] app-root > :not(.app-splash) {
 
 /* In selection mode each album cell becomes an independent target. Selected media uses Telegram's
  * inset-thumbnail treatment instead of a color wash; transforms keep the virtual-row measurements stable. */
-[data-message-id].cb-message--selection-mode.cb-message--album .msg-media-cell {
+.cb-card.cb-message--selection-mode.cb-message--album .msg-media-cell {
   cursor: pointer;
 }
 
-[data-message-id].cb-message--selection-mode.cb-message--album
+.cb-card.cb-message--selection-mode.cb-message--album
   .msg-media-select-indicator {
   position: absolute;
   z-index: 8;
@@ -802,7 +802,7 @@ html[data-theme-pending] app-root > :not(.app-splash) {
   }
 }
 
-[data-message-id].cb-message--selection-mode.cb-message--album
+.cb-card.cb-message--selection-mode.cb-message--album
   .msg-media-cell::after {
   content: '';
   position: absolute;
@@ -813,7 +813,7 @@ html[data-theme-pending] app-root > :not(.app-splash) {
   transition: background var(--app-motion-fast) var(--app-ease-standard);
 }
 
-[data-message-id].cb-message--selection-mode.cb-message--album
+.cb-card.cb-message--selection-mode.cb-message--album
   .msg-media-cell--selected
   .msg-media-select-indicator {
   border-color: var(--app-brand);
@@ -821,19 +821,19 @@ html[data-theme-pending] app-root > :not(.app-splash) {
   color: var(--app-on-brand);
 }
 
-[data-message-id].cb-message--selection-mode.cb-message--album
+.cb-card.cb-message--selection-mode.cb-message--album
   .msg-media-cell--selected::after {
   background: transparent;
 }
 
-[data-message-id].cb-message--selection-mode.cb-message--album
+.cb-card.cb-message--selection-mode.cb-message--album
   .msg-media-cell--selected {
   transform: scale(0.92);
   border-radius: 6px;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-message-id] .msg-media-cell {
+  .cb-card .msg-media-cell {
     transition: none;
   }
 }
