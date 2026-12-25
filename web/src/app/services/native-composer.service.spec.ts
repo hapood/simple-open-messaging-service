@@ -13,7 +13,6 @@ import {
 
 describe('NativeComposerService global geometry', () => {
   const context: NativeComposerContext = {
-    version: 1,
     contextId: '22fd4301-d9cb-485b-9244-9dbf4caec3dc',
     threadId: '11',
     placeholder: 'Message',
@@ -111,7 +110,6 @@ describe('NativeComposerService global geometry', () => {
     );
     service.show(context);
     const draft = {
-      version: 1 as const,
       contextId: context.contextId,
       kind: 'draft' as const,
       text: 'hello',
@@ -121,7 +119,6 @@ describe('NativeComposerService global geometry', () => {
     window.__SOMS_COMPOSER_EVENT__?.(draft);
     window.__SOMS_COMPOSER_EVENT__?.(draft);
     window.__SOMS_COMPOSER_EVENT__?.({
-      version: 1,
       contextId: context.contextId,
       kind: 'sendText',
       text: 'hello',
@@ -144,7 +141,6 @@ describe('NativeComposerService global geometry', () => {
     service.refresh(nextContextId, contextId, {});
     expect(update).not.toHaveBeenCalled();
     const geometry = {
-      version: 1 as const,
       kind: 'geometry' as const,
       composerHeightPx: 72,
       contextId: nextContextId,
@@ -155,7 +151,6 @@ describe('NativeComposerService global geometry', () => {
     });
     service.refresh(contextId, nextContextId, { theme: 'dark', requestGeometry: false });
     expect(JSON.parse(update.mock.calls[0][0])).toEqual({
-      version: 1,
       contextId,
       nextContextId,
       theme: 'dark',
@@ -187,7 +182,6 @@ describe('NativeComposerService global geometry', () => {
     service.show(context);
     inset.set(320);
     window.__SOMS_COMPOSER_EVENT__?.({
-      version: 1,
       contextId: context.contextId,
       kind: 'geometry',
       composerHeightPx: 60.9,
@@ -203,7 +197,6 @@ describe('NativeComposerService global geometry', () => {
     expect(service.active()).toBe(true);
     inset.set(320);
     window.__SOMS_COMPOSER_EVENT__?.({
-      version: 1,
       contextId: context.contextId,
       kind: 'geometry',
       composerHeightPx: 64,

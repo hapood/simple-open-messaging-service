@@ -43,11 +43,11 @@ struct CacheMeta {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-struct CachedRange {
+pub(crate) struct CachedRange {
     /** Inclusive byte offset. */
-    start: u64,
+    pub(crate) start: u64,
     /** Exclusive byte offset. */
-    end: u64,
+    pub(crate) end: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -312,7 +312,7 @@ async fn write_meta(meta_path: &Path, meta: &CacheMeta) -> Result<(), String> {
         .map_err(|e| format!("commit cache metadata: {e}"))
 }
 
-fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
     let value = value.strip_prefix("bytes ")?;
     let (range, total) = value.split_once('/')?;
     let (start, end_inclusive) = range.split_once('-')?;
@@ -322,7 +322,7 @@ fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
     (start < end && end <= total).then_some((start, end, total))
 }
 
-fn requested_range(value: &str, total: u64) -> Option<CachedRange> {
+pub(crate) fn requested_range(value: &str, total: u64) -> Option<CachedRange> {
     let value = value.strip_prefix("bytes=")?;
     if value.contains(',') || total == 0 {
         return None;

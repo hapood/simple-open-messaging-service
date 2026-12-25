@@ -535,6 +535,10 @@ by that same traversal; do not add pre/post full-list scans. Consumption clears 
 pending notification data, not the continuous binding-scoped subscription. Outbox
 presentation remains independent of history catch-up completion.
 
+Workspace publishes body bounds on mount, resize and completion of presentation motion. Resizing independently avoids the composer until 100 ms after the last size change. Web uses DOM layout; native consumes the settled bounds. Both use the same visibility and avoidance contract.
+
+The active chat is pinned when at the applied bottom. Keyboard, emoji and composer heights contribute to one bottom reserve. Apply its signed change once after anchor positioning, keeping history messages at the same distance from the composer edge within scroll limits. Explicit navigation owns its target. Live arrivals use the same follow budget on all platforms; command transport is independent of positioning.
+
 ### Go to bottom
 
 Latest navigation first checks unconsumed seq notifications: any pending seqs

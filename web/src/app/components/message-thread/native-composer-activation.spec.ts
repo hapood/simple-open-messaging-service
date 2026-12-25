@@ -72,10 +72,10 @@ describe('NativeComposerActivation', () => {
     const binding = lifecycle.bind({ kind: 'chat', threadId: 8, readSeq: null });
     const deps = {
       binding, lifecycle, dialogs: {} as DialogService,
-      container: document.createElement('div'), safeArea: document.createElement('div'),
       enabled: true, avoided: false, retainedHistory: false, mentionsEnabled: false,
       report: vi.fn(), memberSearch: vi.fn(), input: vi.fn(),
     };
+    service.setWorkspaceGeometry(new DOMRect(0, 40, 400, 800), true);
     service.setWorkspaceVisible(true);
     chat.activate();
     service.apply(sameValue, deps);
@@ -108,6 +108,15 @@ describe('NativeComposerActivation', () => {
     expect(deps.input).toHaveBeenCalledExactlyOnceWith(input);
     service.hide(quote.info);
     expect(service.interactive()).toBe(true);
+    const finalBounds = new DOMRect(60, 40, 340, 800);
+    service.setWorkspaceGeometry(finalBounds, false);
+    expect(service.visible()).toBe(false);
+    service.apply(chat.info, { ...deps, avoided: true });
+    service.setWorkspaceGeometry(finalBounds, true);
+    expect(service.visible()).toBe(false);
+    service.apply(chat.info, deps);
+    expect(service.visible()).toBe(true);
+    expect(JSON.parse(shell.setComposerBounds.mock.lastCall![0])).toMatchObject({left: 60, width: 340});
     service.setWorkspaceVisible(false);
     expect(service.visible()).toBe(false);
     lifecycle.unbind();

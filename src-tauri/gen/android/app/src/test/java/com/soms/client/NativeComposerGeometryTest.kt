@@ -41,6 +41,12 @@ class NativeComposerGeometryTest {
     }
 
     @Test
+    fun `bar reserves only row and symmetric spacing without the safe area`() {
+        assertEquals(64, NativeComposerGeometry.barHeight(rowHeight = 48, spacing = 8))
+        assertEquals(148, NativeComposerGeometry.barHeight(rowHeight = 132, spacing = 8))
+    }
+
+    @Test
     fun `hidden composer reports zero occupation`() {
         assertEquals(
             0,

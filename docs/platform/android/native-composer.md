@@ -109,11 +109,9 @@ glyphs as action icons.
 
 ### Attachment
 
-- Tapping the attachment button opens a Material modal bottom sheet.
-- Initial actions: gallery and file. Additional actions can be added without
-  changing composer geometry.
-- Existing native upload selection and streaming remain the data path.
-- The composer stays visible behind the sheet but is non-interactive.
+- A native menu anchored above the attachment button offers photo, file and contact actions. It does not change keyboard or composer geometry.
+- Existing native upload selection and streaming remain the data path. The contact action requests the bound chat's contact picker.
+- The WebView owns the background. The native container stays transparent; only controls paint surfaces. The 40 dp attachment circle aligns to the bottom of its 48 dp slot.
 
 ### Native emoji keyboard
 
@@ -139,7 +137,7 @@ glyphs as action icons.
 
 Back consumes one transient state in this order:
 
-1. attachment bottom sheet;
+1. attachment menu;
 2. native emoji keyboard;
 3. system IME;
 4. composer transient state;
@@ -151,13 +149,10 @@ late callbacks from the previous thread are ignored.
 
 ## JS to native API
 
-Expose the following methods on the existing `SomsShell` bridge. JSON payloads
-are versioned so native and OTA Web releases can fail closed when their contracts
-do not match.
+Expose the following methods on the existing `SomsShell` bridge. Composer commands and events use the active `contextId` to reject stale callbacks.
 
 ```ts
 interface NativeComposerContext {
-  version: 1;
   contextId: string;
   threadId: string;
   placeholder: string;
@@ -184,13 +179,11 @@ Native publishes a single ordered event stream:
 ```ts
 type NativeComposerEvent =
   | {
-      version: 1;
       contextId: string;
       kind: 'geometry';
       composerHeightPx: number;
     }
   | {
-      version: 1;
       contextId: string;
       kind: 'draft';
       text: string;
@@ -198,19 +191,20 @@ type NativeComposerEvent =
       selectionEnd: number;
     }
   | {
-      version: 1;
       contextId: string;
       kind: 'sendText';
       text: string;
     }
   | {
-      version: 1;
+      contextId: string;
+      kind: 'openContactCard';
+    }
+  | {
       contextId: string;
       kind: 'pickAttachment';
       source: 'gallery' | 'file';
     }
   | {
-      version: 1;
       contextId: string;
       kind: 'recording';
       phase: 'started' | 'cancelled' | 'completed' | 'failed';

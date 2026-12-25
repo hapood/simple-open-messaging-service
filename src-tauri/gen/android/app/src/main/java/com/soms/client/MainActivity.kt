@@ -235,7 +235,6 @@ class MainActivity : TauriActivity() {
     /** The visible composer becomes the outgoing face. A new composer takes the next thread. */
     internal fun openComposer(contextJson: String) {
         val context = runCatching { JSONObject(contextJson) }.getOrNull() ?: return
-        if (context.optInt("version") != 1) return
         val id = composerUuid(context.opt("contextId")) ?: return
         val nextThread = context.optString("threadId").toLongOrNull() ?: 0L
         cancelComposerVoice()

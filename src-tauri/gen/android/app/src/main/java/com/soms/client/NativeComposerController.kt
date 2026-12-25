@@ -21,7 +21,6 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.view.TouchDelegate
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -34,7 +33,6 @@ import android.widget.Chronometer
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridView
-import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -75,12 +73,24 @@ class NativeComposerController(
             Configuration.UI_MODE_NIGHT_YES
     private var darkTheme = isDark
     private var surface = Color.WHITE
-    private var outline = Color.rgb(221, 225, 227)
+    private val brand get() = if (darkTheme) Color.rgb(228, 230, 232) else Color.rgb(37, 40, 44)
+    private val primary get() = if (darkTheme) Color.rgb(79, 127, 203) else Color.rgb(53, 104, 184)
     private var onSurface = Color.rgb(38, 44, 47)
     private var secondary = Color.rgb(84, 94, 99)
     private var hintColor = Color.rgb(121, 130, 135)
 
     private val root = object : LinearLayout(activity) {
+        override fun dispatchKeyEventPreIme(event: android.view.KeyEvent): Boolean {
+            // The IME would otherwise consume Back before the activity dispatcher.
+            if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK && attachmentMenuOpen) {
+                if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled) {
+                    closeAttachmentMenu()
+                }
+                return true
+            }
+            return super.dispatchKeyEventPreIme(event)
+        }
+
         override fun dispatchTouchEvent(event: MotionEvent): Boolean =
             !isEnabled || super.dispatchTouchEvent(event)
     }.apply {
@@ -107,12 +117,11 @@ class NativeComposerController(
         R.drawable.ic_composer_attach,
         activity.getString(R.string.composer_attach),
     ).apply {
-        background = surfaceRipple(18)
         clipToOutline = true
-        applySoftShadow(18, 2.5f)
+        applySoftShadow(20, 2.5f)
         isClickable = false
         isFocusable = false
-        setPadding(dp(8), dp(8), dp(8), dp(8))
+        setPadding(dp(9), dp(9), dp(9), dp(9))
     }
     private val linkAction = iconButton(
         R.drawable.ic_composer_link,
@@ -188,7 +197,7 @@ class NativeComposerController(
         visibility = View.GONE
         setPadding(dp(8), dp(2), dp(2), dp(2))
         addView(
-            View(activity).apply { setBackgroundColor(PRIMARY) },
+            View(activity).apply { setBackgroundColor(primary) },
             LinearLayout.LayoutParams(dp(3), ViewGroup.LayoutParams.MATCH_PARENT).apply {
                 rightMargin = dp(8)
             },
@@ -203,7 +212,7 @@ class NativeComposerController(
         orientation = LinearLayout.VERTICAL
         minimumHeight = dp(48)
         clipToOutline = true
-        background = outlinedSurface(12)
+        background = rounded(surface, 12)
         applySoftShadow(12, 2.5f)
     }
     private data class MentionCandidate(
@@ -322,7 +331,7 @@ class NativeComposerController(
     ).apply {
         isFocusable = false
         isFocusableInTouchMode = false
-        background = rounded(PRIMARY, 24)
+        background = rounded(primary, 24)
         foreground = transparentRipple(24)
         clipToOutline = true
         applySoftShadow(24, 3.5f)
@@ -398,33 +407,16 @@ class NativeComposerController(
     }
     private val attachmentIcons = mutableListOf<ImageView>()
     private val attachmentLabels = mutableListOf<TextView>()
-    private val attachmentItems = LinearLayout(activity).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(4), dp(2), dp(4), dp(2))
-    }
-    private val attachmentHorizontalScroll = HorizontalScrollView(activity).apply {
-        isHorizontalScrollBarEnabled = true
-        isFillViewport = true
-        overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-    }
-    private val attachmentVerticalScroll = ScrollView(activity).apply {
-        isVerticalScrollBarEnabled = true
-        isFillViewport = true
-        overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-        visibility = View.GONE
-    }
-    private val attachmentDrawer = FrameLayout(activity).apply {
+    // A decor sibling, not a child of the measured composer or a focus-stealing window.
+    private val attachmentMenu = ScrollView(activity).apply {
         visibility = View.GONE
         clipToOutline = true
-        outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, dp(12).toFloat())
-            }
-        }
+        elevation = dp(8).toFloat()
+        isClickable = true
+        overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        setPadding(dp(7), dp(7), dp(7), dp(7))
     }
-    private var attachmentDrawerOpen = false
-    private var attachmentDrawerVertical = false
+    private val attachmentMenuOpen get() = attachmentMenu.visibility == View.VISIBLE
     private val emojiGrid = GridView(activity).apply {
         numColumns = GridView.AUTO_FIT
         columnWidth = dp(44)
@@ -511,50 +503,30 @@ class NativeComposerController(
             input.removeCallbacks(emitLinkMarkers)
             input.postDelayed(emitLinkMarkers, LINK_MARKER_DEBOUNCE_MS)
         }
+        val menuItems = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        attachmentMenu.addView(menuItems)
+        fun option(icon: Int, label: Int, action: () -> Unit) {
+            menuItems.addView(
+                attachmentOption(icon, activity.getString(label), action),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
+                    if (menuItems.childCount > 0) topMargin = dp(2)
+                },
+            )
+        }
+        option(R.drawable.ic_composer_gallery, R.string.composer_gallery) { emitAttachment("gallery") }
+        option(R.drawable.ic_composer_file, R.string.composer_file) { emitAttachment("file") }
+        option(R.drawable.ic_composer_contact, R.string.composer_contact) {
+            emit(JSONObject().put("kind", "openContactCard"))
+        }
         applyTheme(darkTheme)
-        attachmentHorizontalScroll.addView(
-            attachmentItems,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        attachmentDrawer.addView(
-            attachmentHorizontalScroll,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        attachmentDrawer.addView(
-            attachmentVerticalScroll,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        attachmentItems.addView(
-            attachmentOption(
-                R.drawable.ic_composer_gallery,
-                activity.getString(R.string.composer_gallery),
-            ) { selectAttachment("gallery") },
-            LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.MATCH_PARENT),
-        )
-        attachmentItems.addView(
-            attachmentOption(
-                R.drawable.ic_composer_file,
-                activity.getString(R.string.composer_file),
-            ) { selectAttachment("file") },
-            LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.MATCH_PARENT),
-        )
         attachSlot.addView(
             attach,
-            FrameLayout.LayoutParams(dp(36), dp(36)).apply {
+            FrameLayout.LayoutParams(dp(40), dp(40)).apply {
                 gravity = Gravity.START or Gravity.BOTTOM
             },
         )
         row.addView(linkAction, LinearLayout.LayoutParams(dp(40), dp(48)))
-        row.addView(attachSlot, LinearLayout.LayoutParams(dp(40), dp(48)))
+        row.addView(attachSlot, LinearLayout.LayoutParams(dp(48), dp(48)))
         val inputWrap = FrameLayout(activity).apply {
             clipChildren = false
             clipToPadding = false
@@ -622,13 +594,6 @@ class NativeComposerController(
                 ),
             )
             addView(
-                attachmentDrawer,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                ).apply { leftMargin = dp(48) },
-            )
-            addView(
                 recordCancelTarget,
                 FrameLayout.LayoutParams(dp(48), dp(62), Gravity.END or Gravity.BOTTOM).apply {
                     bottomMargin = dp(60)
@@ -672,12 +637,12 @@ class NativeComposerController(
             }
         })
         input.setOnClickListener {
-            closeAttachmentDrawer()
+            closeAttachmentMenu()
             if (keyboardSurface == KeyboardSurface.EMOJI) switchToSystemKeyboard()
             emit(JSONObject().apply { put("kind", "interaction") })
         }
         keyboard.setOnClickListener {
-            closeAttachmentDrawer()
+            closeAttachmentMenu()
             if (
                 keyboardSurface == KeyboardSurface.EMOJI ||
                 keyboardSurface == KeyboardSurface.TO_SYSTEM
@@ -687,13 +652,13 @@ class NativeComposerController(
                 showEmojiKeyboard()
             }
         }
-        attachSlot.setOnClickListener { toggleAttachmentDrawer() }
+        attachSlot.setOnClickListener { toggleAttachmentMenu() }
         quoteClose.setOnClickListener {
             setQuote(null)
             emit(JSONObject().apply { put("kind", "cancelQuote") })
         }
         action.setOnClickListener {
-            closeAttachmentDrawer()
+            closeAttachmentMenu()
             if (input.text.toString().trim().isNotEmpty()) emitSend()
         }
         action.setOnLongClickListener {
@@ -733,15 +698,10 @@ class NativeComposerController(
                 false
             } else false
         }
-        row.post {
-            val hitRect = Rect()
-            attachSlot.getHitRect(hitRect)
-            hitRect.inset(-dp(4), 0)
-            row.touchDelegate = TouchDelegate(hitRect, attachSlot)
-        }
+        row.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionAttachmentMenu() }
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             constrainComposerWidth()
-            updateAttachmentDrawerAxis()
+            positionAttachmentMenu()
             emitGeometry()
         }
     }
@@ -760,7 +720,7 @@ class NativeComposerController(
             activity.cancelComposerVoice()
             root.cancelPendingInputEvents()
             mentionPopup.dismiss()
-            closeAttachmentDrawer(immediate = true)
+            closeAttachmentMenu()
         }
     }
 
@@ -768,6 +728,7 @@ class NativeComposerController(
         visible && !heldAsOutgoing && root.isEnabled && contextId == id
 
     private fun assignContext(id: String) {
+        closeAttachmentMenu()
         root.cancelPendingInputEvents()
         input.removeCallbacks(emitLinkMarkers)
         cancelMentions()
@@ -783,7 +744,7 @@ class NativeComposerController(
         mentionUserId = context.optLong("userId")
         mentionAllLabel = context.optString("mentionAllLabel")
         threadId = context.optString("threadId").toLongOrNull() ?: 0L
-        closeAttachmentDrawer(immediate = true)
+        closeAttachmentMenu()
         mentionsEnabled = context.optBoolean("mentionsEnabled", false)
         mentionQueryStart = -1
         mentionPopup.dismiss()
@@ -821,7 +782,6 @@ class NativeComposerController(
     fun setBounds(json: String) {
         val bounds = runCatching { JSONObject(json) }.getOrNull() ?: return
         if (
-            bounds.optInt("version") != 1 ||
             bounds.opt("contextId") != contextId ||
             !visible
         ) return
@@ -902,7 +862,7 @@ class NativeComposerController(
         recordingStatus.visibility = View.GONE
         recordCancelTarget.visibility = View.GONE
         keyboard.visibility = View.VISIBLE
-        action.background = rounded(PRIMARY, 24)
+        action.background = rounded(primary, 24)
         action.alpha = 1f
         refreshAction()
     }
@@ -964,6 +924,7 @@ class NativeComposerController(
 
     /** This composer stays on screen as the outgoing face, then removes itself. */
     fun holdAsOutgoing() {
+        closeAttachmentMenu()
         heldAsOutgoing = true
         input.removeCallbacks(emitLinkMarkers)
         root.cancelPendingInputEvents()
@@ -990,7 +951,7 @@ class NativeComposerController(
         input.removeCallbacks(emitLinkMarkers)
         cancelMentions()
         mentionPopup.dismiss()
-        closeAttachmentDrawer(immediate = true)
+        closeAttachmentMenu()
         dismissKeyboard()
         visible = false
         val hidingContext = contextId
@@ -1018,6 +979,8 @@ class NativeComposerController(
     fun destroy() {
         if (mentionDestroyed) return
         mentionDestroyed = true
+        closeAttachmentMenu()
+        (attachmentMenu.parent as? ViewGroup)?.removeView(attachmentMenu)
         input.removeCallbacks(emitLinkMarkers)
         root.cancelPendingInputEvents()
         RustMentionBridge.close(mentionLease)
@@ -1028,7 +991,7 @@ class NativeComposerController(
             put("text", input.text?.toString().orEmpty())
         })
         mentionPopup.dismiss()
-        closeAttachmentDrawer(immediate = true)
+        closeAttachmentMenu()
         root.animate().cancel()
         visible = false
     }
@@ -1112,11 +1075,11 @@ class NativeComposerController(
     /** Whether Back currently belongs to a native composer surface. Predictive Back samples this at gesture
      *  start so one gesture has a stable native-or-web owner for its whole lifetime. */
     fun canHandleBack(): Boolean =
-        (visible && attachmentDrawerOpen) || (visible && keyboardIsOpen())
+        (visible && attachmentMenuOpen) || (visible && keyboardIsOpen())
 
     fun handleBack(): Boolean {
-        if (visible && attachmentDrawerOpen) {
-            closeAttachmentDrawer()
+        if (visible && attachmentMenuOpen) {
+            closeAttachmentMenu()
             return true
         }
         if (!visible || !keyboardIsOpen()) return false
@@ -1126,17 +1089,15 @@ class NativeComposerController(
 
     fun handleOutsideTouch(event: MotionEvent) {
         if (!visible || event.actionMasked != MotionEvent.ACTION_DOWN) return
-        if (attachmentDrawerOpen) {
+        if (attachmentMenuOpen) {
+            val menuBounds = Rect()
+            attachmentMenu.getGlobalVisibleRect(menuBounds)
+            if (menuBounds.contains(event.rawX.toInt(), event.rawY.toInt())) return
             val attachBounds = Rect()
-            val drawerBounds = Rect()
             attachSlot.getGlobalVisibleRect(attachBounds)
-            attachmentDrawer.getGlobalVisibleRect(drawerBounds)
-            if (
-                !attachBounds.contains(event.rawX.toInt(), event.rawY.toInt()) &&
-                !drawerBounds.contains(event.rawX.toInt(), event.rawY.toInt())
-            ) {
-                closeAttachmentDrawer()
-            }
+            if (!attachBounds.contains(event.rawX.toInt(), event.rawY.toInt())) closeAttachmentMenu()
+            // This tap dismisses the menu, not the underlying keyboard.
+            return
         }
         if (!keyboardIsOpen()) return
         val bounds = Rect()
@@ -1154,6 +1115,10 @@ class NativeComposerController(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM,
             ),
+        )
+        decor.addView(
+            attachmentMenu,
+            FrameLayout.LayoutParams(dp(144), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.LEFT),
         )
         attached = true
     }
@@ -1440,94 +1405,42 @@ class NativeComposerController(
         mentionAdapter.notifyDataSetChanged()
     }
 
-    private fun toggleAttachmentDrawer() {
-        if (attachmentDrawerOpen) closeAttachmentDrawer() else openAttachmentDrawer()
-    }
-
-    private fun openAttachmentDrawer() {
-        if (!visible || attachmentDrawerOpen) return
-        attachmentDrawerOpen = true
-        mentionPopup.dismiss()
-        if (keyboardSurface == KeyboardSurface.EMOJI) dismissKeyboard()
+    private fun toggleAttachmentMenu() {
+        if (attachmentMenuOpen) return closeAttachmentMenu()
+        if (!isInteractiveContext(contextId)) return
+        cancelMentions()
+        attachmentMenu.visibility = View.VISIBLE
+        positionAttachmentMenu()
         updateAttachmentButtonState()
-        updateKeyboardButtonState()
-        updateAttachmentDrawerAxis()
-        attachmentDrawer.animate().cancel()
-        attachmentDrawer.visibility = View.VISIBLE
-        attachmentDrawer.alpha = 0f
-        attachmentDrawer.translationX = -dp(8).toFloat()
-        attachmentDrawer.animate()
-            .alpha(1f)
-            .translationX(0f)
-            .setDuration(ATTACHMENT_DRAWER_DURATION_MS)
-            .setInterpolator(enterInterpolator)
-            .setListener(null)
-            .start()
+        attachmentMenu.alpha = 0f
+        attachmentMenu.translationY = dp(6).toFloat()
+        attachmentMenu.animate().alpha(1f).translationY(0f)
+            .setDuration(140L).setInterpolator(enterInterpolator).start()
     }
 
-    private fun closeAttachmentDrawer(immediate: Boolean = false) {
-        if (!attachmentDrawerOpen && attachmentDrawer.visibility == View.GONE) return
-        attachmentDrawerOpen = false
+    private fun closeAttachmentMenu() {
+        if (!attachmentMenuOpen) return
+        attachmentMenu.animate().cancel()
+        attachmentMenu.cancelPendingInputEvents()
+        attachmentMenu.visibility = View.GONE
         updateAttachmentButtonState()
-        attachmentDrawer.animate().cancel()
-        if (immediate) {
-            attachmentDrawer.alpha = 0f
-            attachmentDrawer.translationX = -dp(8).toFloat()
-            attachmentDrawer.visibility = View.GONE
-            return
-        }
-        attachmentDrawer.animate()
-            .alpha(0f)
-            .translationX(-dp(8).toFloat())
-            .setDuration(ATTACHMENT_DRAWER_DURATION_MS)
-            .setInterpolator(enterInterpolator)
-            .setListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    attachmentDrawer.animate().setListener(null)
-                    if (!attachmentDrawerOpen) attachmentDrawer.visibility = View.GONE
-                }
-            })
-            .start()
     }
 
-    private fun updateAttachmentDrawerAxis() {
-        if (row.height == 0) return
-        val vertical = row.height >= dp(73)
-        if (vertical == attachmentDrawerVertical) return
-        attachmentDrawerVertical = vertical
-        (attachmentItems.parent as? ViewGroup)?.removeView(attachmentItems)
-        if (vertical) {
-            attachmentItems.orientation = LinearLayout.VERTICAL
-            attachmentItems.layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            )
-            for (index in 0 until attachmentItems.childCount) {
-                attachmentItems.getChildAt(index).layoutParams =
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64))
-            }
-            attachmentVerticalScroll.addView(attachmentItems)
-            attachmentHorizontalScroll.visibility = View.GONE
-            attachmentVerticalScroll.visibility = View.VISIBLE
-        } else {
-            attachmentItems.orientation = LinearLayout.HORIZONTAL
-            attachmentItems.layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            for (index in 0 until attachmentItems.childCount) {
-                attachmentItems.getChildAt(index).layoutParams =
-                    LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.MATCH_PARENT)
-            }
-            attachmentHorizontalScroll.addView(attachmentItems)
-            attachmentVerticalScroll.visibility = View.GONE
-            attachmentHorizontalScroll.visibility = View.VISIBLE
-        }
-    }
-
-    private fun selectAttachment(source: String) {
-        closeAttachmentDrawer()
-        emitAttachment(source)
+    private fun positionAttachmentMenu() {
+        if (!attachmentMenuOpen) return
+        val decor = activity.window.decorView
+        val anchor = IntArray(2)
+        val origin = IntArray(2)
+        row.getLocationInWindow(anchor)
+        decor.getLocationInWindow(origin)
+        val topInset = ViewCompat.getRootWindowInsets(root)
+            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())?.top ?: 0
+        val params = attachmentMenu.layoutParams as FrameLayout.LayoutParams
+        params.width = minOf(row.width, maxOf(dp(144), attachmentMenu.minimumWidth))
+        params.leftMargin = anchor[0] - origin[0]
+        params.bottomMargin = decor.height - (anchor[1] - origin[1]) + dp(8)
+        params.topMargin = topInset
+        attachmentMenu.layoutParams = params
     }
 
     private fun emitAttachment(source: String) {
@@ -1587,7 +1500,7 @@ class NativeComposerController(
         // Derive every surface from the same composer base instead of root.height: root can still carry
         // the previous surface's measured height on the first handoff frame, and row.height alone omits
         // root's bottom padding. Both used to make emoji and system differ despite sharing a bottom edge.
-        val composerBasePx = row.height + root.paddingTop + root.paddingBottom
+        val composerBasePx = NativeComposerGeometry.barHeight(row.height, root.paddingTop)
         // Before the first layout row.height is zero. Waiting for the layout callback avoids publishing a
         // padding-only intermediate value; the explicit formulas below need no later transition frames.
         if (visible && row.height == 0) return
@@ -1617,25 +1530,28 @@ class NativeComposerController(
 
     private fun applyTheme(dark: Boolean) {
         darkTheme = dark
-        surface = if (dark) Color.rgb(37, 40, 43) else Color.WHITE
-        outline = if (dark) Color.rgb(73, 78, 82) else Color.rgb(221, 225, 227)
-        onSurface = if (dark) Color.rgb(239, 242, 244) else Color.rgb(38, 44, 47)
-        secondary = if (dark) Color.rgb(181, 188, 192) else Color.rgb(84, 94, 99)
+        val bar = if (dark) Color.rgb(32, 38, 44) else Color.rgb(236, 236, 234)
+        // The WebView owns the background, including the gaps between controls.
+        surface = if (dark) Color.rgb(43, 49, 55) else Color.rgb(251, 251, 250)
+        val outline = if (dark) Color.rgb(52, 58, 64) else Color.rgb(222, 223, 223)
+        onSurface = if (dark) Color.rgb(240, 241, 242) else Color.rgb(29, 32, 35)
+        secondary = if (dark) Color.rgb(169, 173, 177) else Color.rgb(107, 114, 128)
         hintColor = if (dark) Color.rgb(151, 158, 163) else Color.rgb(121, 130, 135)
         // Match the web --app-link role. Native URL spans are paint-only, so every URL uses the same
         // accessible color regardless of browser visit history.
         input.enableUrlColor(if (dark) LINK_DARK else LINK_LIGHT)
         input.setTextColor(onSurface)
         input.setHintTextColor(hintColor)
-        inputSurface.background = outlinedSurface(12)
-        attachmentDrawer.background = rounded(
-            if (dark) Color.rgb(31, 34, 37) else Color.rgb(247, 248, 249),
-            12,
-        )
+        inputSurface.background = rounded(surface, 12)
+        if (recordingStatus.visibility != View.VISIBLE) action.background = rounded(primary, 24)
+        attachmentMenu.background = rounded(if (dark) bar else surface, 14).apply { setStroke(dp(1), outline) }
         updateAttachmentButtonState()
         updateKeyboardButtonState()
         linkAction.setColorFilter(secondary)
-        attachmentIcons.forEach { it.setColorFilter(PRIMARY) }
+        attachmentIcons.forEach {
+            it.setColorFilter(brand)
+            it.background = rounded(androidx.core.graphics.ColorUtils.setAlphaComponent(brand, 26), 14)
+        }
         attachmentLabels.forEach { it.setTextColor(onSurface) }
         keyboard.setColorFilter(secondary)
         emojiGrid.background = rounded(surface, 14)
@@ -1660,8 +1576,7 @@ class NativeComposerController(
     }
 
     private fun emit(payload: JSONObject) {
-        payload.put("version", 1)
-            .put("contextId", contextId)
+        payload.put("contextId", contextId)
         val raw = payload.toString()
         SomsBridge.eval("window.__SOMS_COMPOSER_EVENT__&&window.__SOMS_COMPOSER_EVENT__($raw);")
     }
@@ -1695,53 +1610,43 @@ class NativeComposerController(
 
     private fun attachmentOption(icon: Int, label: String, action: () -> Unit) =
         LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(6), dp(3), dp(6), dp(3))
-            isClickable = true
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), 0, dp(10), 0)
             isFocusable = true
             background = transparentRipple(10)
             contentDescription = label
             val image = ImageView(activity).apply {
                 setImageResource(icon)
-                setColorFilter(PRIMARY)
-                setPadding(dp(5), dp(3), dp(5), dp(3))
-                background = rounded(Color.TRANSPARENT, 16)
+                setPadding(dp(3), dp(3), dp(3), dp(3))
             }
             val text = TextView(activity).apply {
                 this.text = label
-                textSize = 11f
-                gravity = Gravity.CENTER
-                includeFontPadding = false
+                textSize = 14f
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-                setTextColor(onSurface)
             }
+            attachmentMenu.minimumWidth = maxOf(attachmentMenu.minimumWidth, dp(74) + text.paint.measureText(label).toInt())
             attachmentIcons += image
             attachmentLabels += text
-            addView(image, LinearLayout.LayoutParams(dp(32), dp(28)))
-            addView(text, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(14),
-            ))
-            setOnClickListener { action() }
+            addView(image, LinearLayout.LayoutParams(dp(28), dp(28)))
+            addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(10)
+            })
+            setOnClickListener {
+                if (!attachmentMenuOpen || !isInteractiveContext(contextId)) return@setOnClickListener
+                closeAttachmentMenu()
+                action()
+            }
         }
 
     private fun updateAttachmentButtonState() {
-        if (attachmentDrawerOpen) {
-            val tonal = if (darkTheme) Color.rgb(42, 62, 88) else Color.rgb(222, 234, 251)
-            attach.background = RippleDrawable(
-                ColorStateList.valueOf(if (darkTheme) 0x33FFFFFF else 0x16000000),
-                rounded(tonal, 18),
-                rounded(Color.WHITE, 18),
-            )
-            attach.setColorFilter(PRIMARY)
-            attach.elevation = dp(1).toFloat()
-        } else {
-            attach.background = surfaceRipple(18)
-            attach.setColorFilter(secondary)
-            attach.applySoftShadow(18, 2.5f)
-        }
+        val fill = if (attachmentMenuOpen) androidx.core.graphics.ColorUtils.blendARGB(surface, brand, 0.16f) else surface
+        attach.background = rounded(fill, 20)
+        attachSlot.isSelected = attachmentMenuOpen
+        attach.setColorFilter(if (attachmentMenuOpen) brand else secondary)
+        attach.applySoftShadow(20, if (attachmentMenuOpen) 0f else 2.5f)
     }
 
     private fun updateKeyboardButtonState() {
@@ -1754,7 +1659,7 @@ class NativeComposerController(
                 rounded(tonal, 22),
                 rounded(Color.WHITE, 22),
             )
-            keyboard.setColorFilter(PRIMARY)
+            keyboard.setColorFilter(primary)
             keyboard.elevation = 0f
         } else {
             keyboard.background = transparentRipple(22)
@@ -1784,16 +1689,6 @@ class NativeComposerController(
         setColor(color)
     }
 
-    private fun outlinedSurface(radiusDp: Int) = rounded(surface, radiusDp).apply {
-        setStroke(dp(1), outline)
-    }
-
-    private fun surfaceRipple(radiusDp: Int) = RippleDrawable(
-        ColorStateList.valueOf(if (darkTheme) 0x33FFFFFF else 0x16000000),
-        outlinedSurface(radiusDp),
-        rounded(Color.WHITE, radiusDp),
-    )
-
     private fun transparentRipple(radiusDp: Int) = RippleDrawable(
         ColorStateList.valueOf(if (darkTheme) 0x33FFFFFF else 0x16000000),
         null,
@@ -1811,7 +1706,7 @@ class NativeComposerController(
     }
 
     companion object {
-        private const val MAX_COMPOSER_WIDTH_DP = 720
+        private const val MAX_COMPOSER_WIDTH_DP = 800
         private const val COMPOSER_MAX_LINES = 5
         private const val DEFAULT_EMOJI_HEIGHT_DP = 280
         private const val EMOJI_GAP_DP = 8
@@ -1820,8 +1715,6 @@ class NativeComposerController(
          * composer's --im-composer-fade-duration and cubic-bezier(0.2, 0, 0, 1). */
         private const val COMPOSER_FLIP_DURATION_MS = 180L
         private const val LINK_MARKER_DEBOUNCE_MS = 500L
-        private const val ATTACHMENT_DRAWER_DURATION_MS = 140L
-        private val PRIMARY = Color.rgb(49, 119, 213)
         private val LINK_LIGHT = Color.rgb(21, 101, 192)
         private val LINK_DARK = Color.rgb(100, 181, 246)
         private val RECORDING = Color.rgb(198, 52, 52)
@@ -1841,6 +1734,9 @@ class NativeComposerController(
 
 /** Pure native-composer geometry policy, kept Android-free so handoff invariants can be unit tested. */
 internal object NativeComposerGeometry {
+    // Symmetric bar spacing excludes any extra navigation inset painted below the controls.
+    fun barHeight(rowHeight: Int, spacing: Int): Int = rowHeight + 2 * spacing
+
     fun bottomGap(decorHeightPx: Int, webBottomPx: Int, webOffsetYPx: Int): Int =
         (decorHeightPx - (webOffsetYPx + webBottomPx)).coerceAtLeast(0)
 

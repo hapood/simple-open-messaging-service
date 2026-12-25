@@ -64,7 +64,6 @@ export class NativeComposerActivation {
       return;
     }
     this.native.show({
-      version: 1,
       contextId: id,
       threadId: String(binding.threadId),
       userId: this.session.account()?.userId ?? 0,

@@ -4,7 +4,6 @@ import { PLATFORM } from './platform-bridge';
 import { KeyboardInsetService } from './keyboard-inset.service';
 
 export interface NativeComposerContext {
-  version: 1;
   contextId: string;
   threadId: string;
   placeholder: string;
@@ -19,7 +18,6 @@ export interface NativeComposerContext {
 }
 
 interface NativeComposerBounds {
-  version: 1;
   contextId: string;
   left: number;
   top: number;
@@ -29,25 +27,21 @@ interface NativeComposerBounds {
 
 export type NativeComposerEvent =
   | {
-      version: 1;
       contextId: string;
       kind: 'openLinkCard';
       text: string;
       url: string;
     }
   | {
-      version: 1;
       contextId: string;
       kind: 'interaction';
     }
   | {
-      version: 1;
       contextId: string;
       kind: 'geometry';
       composerHeightPx: number;
     }
   | {
-      version: 1;
       contextId: string;
       kind: 'draft';
       text: string;
@@ -55,45 +49,42 @@ export type NativeComposerEvent =
       selectionEnd: number;
     }
   | {
-      version: 1;
       contextId: string;
       kind: 'linkMarkers';
       text: string;
       links: NativeComposerLinkMarker[];
     }
   | {
-      version: 1;
       contextId: string;
       /** The native composer is actually being destroyed, not temporarily hidden by an overlay. */
       kind: 'destroy';
       text: string;
     }
   | {
-      version: 1;
       contextId: string;
       kind: 'sendText';
       text: string;
       mentions?: NativeComposerMention[];
     }
   | {
-      version: 1;
       contextId: string;
       kind: 'cancelQuote';
     }
   | {
-      version: 1;
+      contextId: string;
+      kind: 'openContactCard';
+    }
+  | {
       contextId: string;
       kind: 'pickAttachment';
       source: 'gallery' | 'file';
     }
   | {
-      version: 1;
       contextId: string;
       kind: 'pasteFiles';
       files: import('./native-upload.service').NativeUploadSelection[];
     }
   | {
-      version: 1;
       contextId: string;
       kind: 'recording';
       phase: 'started' | 'cancelled' | 'completed' | 'failed';
@@ -138,8 +129,7 @@ export class NativeComposerService {
     if (typeof window === 'undefined') return;
     window.__SOMS_COMPOSER_EVENT__ = (raw: NativeComposerEvent) => {
       if (
-        raw?.version !== 1 ||
-        raw.contextId !== this.activeContextId ||
+        raw?.contextId !== this.activeContextId ||
         this.activeContextId === null
       ) {
         return;
@@ -178,7 +168,6 @@ export class NativeComposerService {
     if (!this.supported || this.activeContextId !== contextId) return;
     this.platform.shell.setComposerBounds(
       JSON.stringify({
-        version: 1,
         contextId,
         left: rect.left,
         top: rect.top,
@@ -191,7 +180,7 @@ export class NativeComposerService {
   update(contextId: string, patch: Record<string, unknown>): void {
     if (!this.supported || this.activeContextId !== contextId) return;
     this.platform.shell.updateComposer(
-      JSON.stringify({ version: 1, contextId, ...patch }),
+      JSON.stringify({ contextId, ...patch }),
     );
   }
 
@@ -205,7 +194,6 @@ export class NativeComposerService {
     this.activeContextId = nextContextId;
     this.platform.shell.updateComposer(
       JSON.stringify({
-        version: 1,
         contextId,
         nextContextId,
         ...patch,

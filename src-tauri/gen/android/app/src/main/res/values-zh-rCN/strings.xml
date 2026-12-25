@@ -23,7 +23,8 @@
     <string name="composer_emoji">表情</string>
     <string name="composer_system_keyboard">系统键盘</string>
     <string name="composer_attach">添加附件</string>
-    <string name="composer_gallery">相册</string>
+    <string name="composer_gallery">照片</string>
+    <string name="composer_contact">名片</string>
     <string name="composer_file">文件</string>
     <string name="composer_record">长按录音</string>
     <string name="composer_send_record">发送；长按录音</string>
