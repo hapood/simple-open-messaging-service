@@ -41,6 +41,25 @@ function setup(readSeq: number | null, historyLength?: number, message = directS
 afterEach(() => vi.restoreAllMocks());
 
 describe('mounted conversation window', () => {
+  it('shows the placeholder during selection until all composer avoidance ends', () => {
+    const { host, fixture } = setup(1, 1);
+    const composer = TestBed.inject(ComposerActivation);
+    const bounds = new DOMRect(0, 0, 400, 400);
+    composer.setWorkspaceVisible(true);
+    const placeholder = () => {
+      fixture.detectChanges();
+      return fixture.nativeElement.querySelector('.msg-composer-placeholder');
+    };
+    expect(placeholder()).toBeNull();
+    host.selectionMode.set(true);
+    expect(placeholder()).not.toBeNull();
+    composer.setWorkspaceGeometry(bounds, false);
+    host.exitSelectionMode();
+    expect(placeholder()).not.toBeNull();
+    composer.setWorkspaceGeometry(bounds, true);
+    expect(placeholder()).toBeNull();
+  });
+
   it('pages through a long history in both directions without duplicates after trim', async () => {
     const { host, viewport } = setup(130, 260);
     await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
@@ -294,6 +313,37 @@ describe('mounted conversation window', () => {
     expect(viewport.scrollTop).toBe(Math.round(row.offsetTop - viewport.clientHeight / 2));
     expect(host['overscroll']).toBe(0);
     expect(travel).not.toHaveBeenCalled();
+  });
+
+  it('retains the bottom pin and lifts history by keyboard and composer deltas', async () => {
+    const { host, viewport } = setup(64);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    viewport.scrollTop = viewport.scrollHeight;
+    host.onViewportScroll();
+    host.onViewportScrollEnd();
+    expect(host.atBottom()).toBe(true);
+    expect(host['pinToBottom']()).toBe(true);
+    host.finishAnimation();
+    const before = viewport.scrollTop;
+    const resize = (deltaPx: number) => {
+      host.requestPadding({ side: 'bottom', deltaPx });
+      host['checkPadding']();
+    };
+    resize(298);
+    expect(viewport.scrollTop).toBe(before + 298);
+    resize(-298);
+    expect(viewport.scrollTop).toBe(before);
+    viewport.scrollTop = before - 100;
+    host.onViewportScroll();
+    host.onViewportScrollEnd();
+    const composer = host.composerHeight();
+    host.enqueueChange({ kind: 'composer-height', heightPx: composer + 40 });
+    resize(298);
+    expect(viewport.scrollTop).toBe(before - 100 + 338);
+    expect(host.atBottom()).toBe(false);
+    host.enqueueChange({ kind: 'composer-height', heightPx: composer });
+    resize(-298);
+    expect(viewport.scrollTop).toBe(before - 100);
   });
 
   it('completes a latest-window reload at the bottom without travel', async () => {

@@ -40,15 +40,30 @@ export class AudioPlayerComponent {
   private playGeneration = 0;
 
   readonly playing = signal(false);
+  /** Current playback time in seconds (driven by timeupdate). */
+  readonly currentTime = signal(0);
   /** 0..1 playback progress (driven by timeupdate). */
   readonly progress = signal(0);
   /** Integer 0..100 (the fill width % + the progressbar aria-valuenow). */
   readonly progressPct = computed(() => Math.round(this.progress() * 100));
   /** True when the clip failed to load/decode → the button is muted and non-functional. */
   readonly failed = signal(false);
-  readonly durLabel = computed(() => formatDuration(this.duration()));
+  readonly durLabel = computed(() => {
+    const total = formatDuration(this.duration());
+    if (this.playing() || this.progress() > 0) {
+      return `${formatDuration(this.currentTime())} / ${total}`;
+    }
+    return total;
+  });
   readonly played = signal(false);
   readonly rate = signal(1);
+  readonly showRate = computed(
+    () => this.playing() || this.progress() > 0 || this.rate() !== 1,
+  );
+  readonly bars = [
+    4, 8, 13, 7, 15, 11, 6, 14, 17, 9, 5, 12, 16, 10, 7, 13, 15, 8, 6, 11, 14,
+    9, 5, 7,
+  ] as const;
   private retired = false;
 
   constructor() {
@@ -95,6 +110,7 @@ export class AudioPlayerComponent {
     if (this.retired) return;
     this.retired = true;
     this.playing.set(false);
+    this.currentTime.set(0);
     ++this.playGeneration;
     this.playback.release();
     const audio = this.audioRef()?.nativeElement;
@@ -112,6 +128,7 @@ export class AudioPlayerComponent {
       this.playback.deactivate();
       el.pause();
     } else {
+      el.playbackRate = this.rate();
       this.playback.activate();
     }
   }
@@ -122,6 +139,7 @@ export class AudioPlayerComponent {
     if (!el) return;
     // Prefer the element's real duration once known; fall back to the recorded duration input.
     const d = el.duration && Number.isFinite(el.duration) ? el.duration : this.duration();
+    this.currentTime.set(Number.isFinite(el.currentTime) ? el.currentTime : 0);
     this.progress.set(d > 0 ? Math.min(1, el.currentTime / d) : 0);
     this.render();
   }
@@ -136,7 +154,10 @@ export class AudioPlayerComponent {
     const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
     const duration =
       el.duration && Number.isFinite(el.duration) ? el.duration : this.duration();
-    if (duration > 0) el.currentTime = ratio * duration;
+    if (duration > 0) {
+      el.currentTime = ratio * duration;
+      this.currentTime.set(ratio * duration);
+    }
     this.progress.set(ratio);
     this.render();
   }
@@ -155,6 +176,8 @@ export class AudioPlayerComponent {
       this.audioRef()?.nativeElement.pause();
       return;
     }
+    const el = this.audioRef()?.nativeElement;
+    if (el) el.playbackRate = this.rate();
     this.played.set(true);
     this.playing.set(true);
     this.render();
@@ -168,6 +191,7 @@ export class AudioPlayerComponent {
     if (this.retired) return;
     this.playback.deactivate();
     this.playing.set(false);
+    this.currentTime.set(0);
     this.progress.set(0);
     const el = this.audioRef()?.nativeElement;
     if (el) el.currentTime = 0;

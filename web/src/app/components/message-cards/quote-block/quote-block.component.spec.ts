@@ -1,13 +1,18 @@
 import { TranslocoTestingModule } from '@jsverse/transloco';
 import { TestBed } from '@angular/core/testing';
-import { describe, expect, it, vi } from 'vitest';
-import { ImageDownloadService } from '../../../services/image-download.service';
+import { Subject } from 'rxjs';
+import { expect, it, vi } from 'vitest';
+import {
+  MediaFileProgressService,
+  type MediaFileProgress,
+} from '../../../services/media-file-progress.service';
 import { QuoteBlockComponent } from './quote-block.component';
 
-describe('QuoteBlockComponent', () => {
-  it('resolves image downloads only for image quotes and preserves jump output', () => {
-    const thumbnailUrl = vi.fn(() => 'data:image/png;base64,AA==');
-    const factory = vi.fn(() => ({ thumbnailUrl }));
+it.each(['original', 'thumbnail'] as const)(
+  'uses the authorized %s only after image quote readiness',
+  (preview) => {
+    const progress = new Subject<MediaFileProgress>();
+    const observe = vi.fn(() => progress);
     TestBed.configureTestingModule({
       imports: [
         QuoteBlockComponent,
@@ -16,47 +21,38 @@ describe('QuoteBlockComponent', () => {
           translocoConfig: { availableLangs: ['en'], defaultLang: 'en' },
         }),
       ],
-      providers: [{ provide: ImageDownloadService, useFactory: factory }],
+      providers: [{ provide: MediaFileProgressService, useValue: { observe } }],
     });
     const fixture = TestBed.createComponent(QuoteBlockComponent);
-    const component = fixture.componentInstance;
+    const text = { kind: 'jumpable', seq: 42, author: 'Alice', body: 'Text' };
+    fixture.componentRef.setInput('quote', text);
     fixture.detectChanges();
-    expect(component.thumbnail()).toBe('');
-    fixture.componentRef.setInput('quote', {
-      kind: 'jumpable',
-      seq: 42,
-      author: 'Alice',
-      body: 'Sent text',
-    });
-    fixture.detectChanges();
-    expect(component.thumbnail()).toBe('');
-    expect(factory).not.toHaveBeenCalled();
+    expect(observe).not.toHaveBeenCalled();
     const jumped = vi.fn();
-    component.quoteJump.subscribe(jumped);
+    fixture.componentInstance.quoteJump.subscribe(jumped);
     fixture.nativeElement.querySelector('button').click();
     expect(jumped).toHaveBeenCalledWith({ kind: 'local', seq: 42 });
-    fixture.componentRef.setInput('quote', {
-      kind: 'jumpable',
-      seq: 42,
-      body: 'Image',
-      image: '/uploads/msg-assets/photo.png',
-    });
+    const src = `/uploads/msg-assets/aa/aa/${'a'.repeat(64)}?threadId=7&seq=42`;
+    fixture.componentRef.setInput('quote', { ...text, image: src });
     fixture.detectChanges();
-    expect(factory).toHaveBeenCalledTimes(1);
-    expect(thumbnailUrl).toHaveBeenCalledWith({
-      src: '/uploads/msg-assets/photo.png',
-    });
-    expect(fixture.nativeElement.querySelector('img').getAttribute('src')).toBe(
-      'data:image/png;base64,AA==',
-    );
-    fixture.componentRef.setInput('quote', {
-      kind: 'jumpable',
-      seq: 42,
-      body: 'Text again',
-    });
-    fixture.detectChanges();
-    expect(component.thumbnail()).toBe('');
+    expect(observe).toHaveBeenCalledExactlyOnceWith({ url: src });
     expect(fixture.nativeElement.querySelector('img')).toBeNull();
-    expect(thumbnailUrl).toHaveBeenCalledTimes(1);
-  });
-});
+    progress.next({
+      status: 'ready',
+      preview,
+      loaded: 10,
+      total: 10,
+      bytesPerSecond: null,
+    });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('img').getAttribute('src')).toBe(
+      preview === 'original'
+        ? src
+        : src.replace('/msg-assets/', '/thumbnails/'),
+    );
+    fixture.componentRef.setInput('quote', text);
+    fixture.detectChanges();
+    expect(progress.observed).toBe(false);
+    expect(fixture.nativeElement.querySelector('img')).toBeNull();
+  },
+);

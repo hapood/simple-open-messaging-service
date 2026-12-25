@@ -3,50 +3,140 @@
   flex-shrink: 0;
 }
 
+// 8px + 28px pill + 8px = 44px exact integer height.
 .spinner {
   box-sizing: border-box;
-  height: 32px;
-  min-height: 32px;
+  height: 44px;
+  min-height: 44px;
+  padding: 8px var(--chat-timeline-inset-inline);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--ion-color-medium-shade, #667085);
   line-height: 20px;
 }
 
-.indicator {
+// Persistent 28x28 graphite capsule: morphs between spinning ring and static amber arrowed ring.
+.spinner-pill {
   box-sizing: border-box;
-  width: 16px;
-  height: 16px;
-  border: 2px solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: spin 800ms linear infinite;
-}
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--app-radius-pill);
+  border: 1px solid var(--chat-timeline-pill-border);
+  background: var(--chat-timeline-pill-bg);
+  box-shadow: var(--chat-timeline-pill-shadow);
+  color: var(--chat-timeline-pill-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  transition:
+    color var(--app-motion-fast) var(--app-ease-standard),
+    background var(--app-motion-instant) var(--app-ease-standard);
 
-button {
-  box-sizing: border-box;
-  height: 32px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-  line-height: 20px;
-  cursor: pointer;
+  &:disabled {
+    opacity: 1;
+  }
 
-  &:focus-visible {
-    outline: 2px solid var(--ion-color-primary, #3177d5);
-    outline-offset: 2px;
+  &[data-state='failed'] {
+    color: var(--app-warning);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--app-hover);
+    }
+    &:active {
+      background: var(--app-pressed);
+    }
+    &:focus-visible {
+      outline: 2px solid var(--app-focus-ring);
+      outline-offset: 2px;
+    }
   }
 }
 
-@keyframes spin {
-  to { transform: rotate(360deg); }
+.ic {
+  width: 16px;
+  height: 16px;
+  display: block;
+  overflow: visible;
+}
+
+// Homomorphic with ConnectionBannerComponent's [data-state] SVG shape crossfade.
+.spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tl-status-spin 1.6s linear infinite;
+  opacity: 0;
+  transition: opacity 0.24s cubic-bezier(0.2, 0, 0, 1);
+}
+
+.track {
+  fill: none;
+  stroke: color-mix(in srgb, currentColor 22%, transparent);
+  stroke-width: 3;
+}
+
+.arc {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 24 76;
+  animation: tl-status-arc 1.4s ease-in-out infinite;
+}
+
+.retry-ring {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  opacity: 0;
+  transition:
+    opacity 0.32s cubic-bezier(0.2, 0, 0, 1),
+    stroke-dashoffset 0.32s cubic-bezier(0.2, 0, 0, 1);
+}
+
+.spinner-pill[data-state='loading'] .spin {
+  opacity: 1;
+}
+
+.spinner-pill[data-state='failed'] .retry-ring {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  transition-delay: 0.12s;
+}
+
+@keyframes tl-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes tl-status-arc {
+  0%,
+  100% {
+    stroke-dasharray: 18 82;
+  }
+  50% {
+    stroke-dasharray: 34 66;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .indicator { animation: none; }
+  .spinner-pill,
+  .spin,
+  .retry-ring {
+    transition: none;
+  }
+  .spin,
+  .arc {
+    animation: none;
+  }
+  .arc {
+    stroke-dasharray: 30 70;
+  }
 }

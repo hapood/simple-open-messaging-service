@@ -77,7 +77,7 @@ function mount(gallery: boolean) {
     selection.update((current) => toggleSelectedSeqs(current, seqs)),
   );
   const open = vi.fn();
-  row.openImage.subscribe(open);
+  row.openGallery.subscribe(open);
   const changes = vi.fn();
   row.entryChange.subscribe(changes);
   fixture.detectChanges();
@@ -94,7 +94,9 @@ it.each([true, false])('does not select outside selection mode (gallery: %s)', g
   expect(host.classList.contains('cb-message--selection-mode')).toBe(false);
   fixture.componentInstance.toggleRow();
   host.querySelector<HTMLElement>(gallery ? '.msg-gallery-row' : 'app-album-media-cell')!.click();
-  expect(open).toHaveBeenCalledOnce();
+  expect(open).toHaveBeenCalledExactlyOnceWith({
+    seqs: gallery ? [7] : [7, 9, 12], selectedSeq: 7, attachment: 0,
+  });
   expect(selection()).toEqual(new Set([100]));
 });
 

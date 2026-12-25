@@ -1,8 +1,16 @@
 # Chat media thumbnail presentation
 
 Non-height-changing media observations belong to the mounted message component.
-The chat kernel measures and repositions a host only when album membership changes
-its height. Thumbnail progress, failure, and completion stay inside the row.
+Album membership changes replace or remove the affected Entry. Thumbnail
+progress, failure, and completion stay inside the row without measuring messages.
+
+## Attachment model
+
+`GalleryEntry` is the resource used by cells, album layout and the viewer.
+`GallerySlide` references that resource and adds only `seq`, the original
+`attachment` offset, `creator` (account and namespace ID) and `createdAt`. The pair `(seq, attachment)`
+identifies a slide inside its thread even when URLs repeat. PhotoSwipe receives
+its own display data, not the authoritative resource or message context.
 
 ## Component ownership
 
@@ -53,9 +61,13 @@ rail hide speed. Updates must not change the chat kernel's height model.
 ## Completion and progress
 
 Server-side original-file transfer progress exists for every managed file download. A resource
-is ready for thumbnail presentation only when its original bytes are stored and its
-server thumbnail has been generated. Thumbnail bytes are a separate derivative
-request; they are not embedded in the message body.
+is ready only after the original bytes and validated local metadata are available.
+Only ready events carry the required `preview` field: `original` for a reusable
+image, `thumbnail` for a separate image derivative or video poster, and `null`
+for audio or files. Both idle snapshots and live completions derive this from
+local metadata. Never infer the choice from the displayed size or a failed request.
+Images with an explicit null thumbnail reuse the authorized original URL, bypass
+the WebP cache and do not offer View original. Existing derivatives remain valid.
 
 The presentation states are:
 
@@ -63,15 +75,14 @@ The presentation states are:
   progress over its kind icon, including zero and not-yet-started progress. The
   allocated surface size is fixed across all states.
 - Transfer finished: remove the mask. Generic files retain their kind icon; audio
-  exposes its playback surface. Images and videos use the server thumbnail after
-  the derivative request succeeds. Never probe a local video first frame as a
-  thumbnail fallback.
+  exposes its playback surface. Images use the server-selected preview; videos
+  use their generated poster. Never probe a local video first frame as a fallback.
 - Thumbnail request fails after readiness: show the shared thumbnail-failure
   placeholder. Hiding the image is not the failure presentation.
 
 There is no separate completion query. The progress observation is sufficient:
-completion is the terminal progress state, after which the cell requests the
-thumbnail URL. Rust downloads one thumbnail per digest and reuses that in-flight
+on readiness the cell requests the indicated preview, if any. For derivatives,
+Rust downloads one thumbnail per digest and reuses that in-flight
 request for every subscriber. Cells still retain independent subscriptions so an
 unmounted cell stops observing without cancelling another visible subscriber.
 
@@ -94,9 +105,10 @@ checks when migrating those entry points, including forwarded attachments.
 
 ### Content by kind
 
-- Image: show the server thumbnail when ready; offer View original only for images
-  when the original is not already displayed. Original-image loading is distinct
-  from saving a file and must not reuse the server-download mask or speed label.
+- Image: use the preview selected by the server. With a separate derivative,
+  Web requires an explicit View original action on each new opening. Native may
+  reuse a cached original and show client loading progress. Loading an original
+  is distinct from saving a file and must not reuse the server-download mask.
 - Video: show the server thumbnail before playback; the player owns playback,
   not thumbnail generation. No image-specific View original action.
 - Audio: use the same fixed-size masked download surface while pending, then
@@ -107,18 +119,18 @@ checks when migrating those entry points, including forwarded attachments.
 
 ### Metadata and actions
 
-Keep one metadata area outside the central progress overlay and above the compact
-navigation rail. It follows the current resource, not the first item in the group.
-Long names wrap within a bounded area; metadata changes must not resize outer chat
-cards. Chrome visibility follows the viewer's existing immersive controls.
+Metadata is hidden until Info opens a side panel or compact bottom sheet within
+the viewer. It follows the current resource, not the first item in the group.
+Back exits player fullscreen, then Info, then the viewer. Blank-area clicks do
+not dismiss the viewer. Metadata changes must not resize outer chat cards.
 
 | Kind | Metadata |
 | --- | --- |
-| All | Full filename, byte size, format/type; sender and sent time when supplied by the owning message |
+| All | Full filename and byte size. Creator and creation time remain slide context only. |
 | Image | Pixel dimensions |
 | Video | Pixel dimensions and duration |
 | Audio | Duration |
-| Generic file | File extension or MIME type; no fabricated dimensions or duration |
+| Generic file | File extension or readable type, never raw MIME; no fabricated dimensions or duration |
 
 Omit unknown fields instead of inventing values. Message-owned metadata must travel
 with each projected resource; do not fetch a second file list to populate the viewer.
@@ -132,10 +144,10 @@ placeholder. Keep server-download retry separate from client-download retry.
 
 ## Identity and cache
 
-Progress and cache identity are the content digest. A mounted cell reads the
-cached thumbnail first. A miss starts one server request for that digest, and
-every concurrent subscriber reuses it. Unsubscribing stops observation only;
-it does not cancel a request still observed by another cell.
+Progress streams are scoped to the authorized thread, message sequence and
+digest. The Native derivative cache uses the digest, not the message sequence.
+A cache miss starts one thumbnail request shared by concurrent subscribers.
+Unmounting one cell does not cancel observation for another visible cell.
 
 A failed thumbnail download is stored against the digest. Later mounts show the
 failure placeholder and do not request that digest again.

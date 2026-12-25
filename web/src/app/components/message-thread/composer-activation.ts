@@ -19,7 +19,7 @@ export interface ComposerDependencies {
   retainedHistory: boolean;
   avoided: boolean;
   mentionsEnabled: boolean;
-  container: HTMLElement;
+
   memberSearch: (query: string) => Promise<ChatMember[]>;
   input: (event: ComposerInputEvent) => void;
   report: (height: number) => void;
@@ -40,7 +40,9 @@ export class ComposerActivation {
   private readonly workspaceVisible = signal(false);
   private readonly hidden = signal(true);
   private readonly enabled = signal(false);
-  readonly visible = computed(() => this.workspaceVisible() && !this.hidden() && !this.context()?.avoided);
+  private readonly resizing = signal(false);
+  private bounds?: DOMRectReadOnly;
+  readonly visible = computed(() => this.workspaceVisible() && !this.resizing() && !this.hidden() && !this.context()?.avoided);
   readonly interactive = computed(() => this.visible() && this.enabled());
   private editor?: ChatInputComponent;
   private safeArea?: HTMLElement;
@@ -129,8 +131,24 @@ export class ComposerActivation {
   private presentNative(receiver: Receiver): void {
     if (!this.isNative || !this.current(receiver)) return;
     if (!this.visible()) this.native.hide();
-    else if (this.enabled()) this.native.apply(receiver.binding, receiver.mentionsEnabled,
-      receiver.container.getBoundingClientRect(), receiver.contextId);
+    else if (this.enabled() && this.bounds) this.native.apply(receiver.binding, receiver.mentionsEnabled,
+      this.bounds, receiver.contextId);
+  }
+
+  setWorkspaceGeometry(bounds: DOMRectReadOnly, stable: boolean): void {
+    this.bounds = bounds;
+    const wasResizing = this.resizing();
+    this.resizing.set(!stable);
+    const receiver = this.context();
+    if (!this.current(receiver) || !this.isNative) return;
+    if (!stable) {
+      if (!wasResizing) this.native.hide();
+      return;
+    }
+    if (!this.interactive()) return;
+    const id = this.native.contextId;
+    if (id) this.service.setBounds(id, bounds);
+    else this.apply(receiver.info, receiver);
   }
 
   disable(info: Caller): void {

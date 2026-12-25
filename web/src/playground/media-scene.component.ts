@@ -72,7 +72,7 @@ const preview =
         [tombs]="tombs"
         [bindingSignal]="bindingSignal"
         [selectionMode]="selectionMode()"
-        (openImage)="opened.set($event)"
+        (openGallery)="opened.set({ seq: $event.selectedSeq, index: $event.attachment })"
         (selectionChange)="toggleSelection($event)"
       />
     </div>
@@ -302,13 +302,14 @@ export class MediaSceneComponent {
   readonly tall = signal(false);
   readonly state = signal<MediaFileProgress>({
     status: 'ready',
+    preview: 'original',
     loaded: 1048576,
     total: 1048576,
     bytesPerSecond: null,
   });
   setStatus(status: 'pending' | 'failed' | 'ready') {
     this.state.set({
-      status,
+      ...(status === 'ready' ? { status, preview: 'original' as const } : { status }),
       loaded: status === 'ready' ? 1048576 : 0,
       total: status === 'pending' ? null : 1048576,
       bytesPerSecond: null,

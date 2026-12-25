@@ -203,13 +203,16 @@
 // The badge is paint-only so clicks continue to open the attachment detail.
 .msg-media-size {
   position: absolute;
-  right: 4px;
-  bottom: 4px;
-  padding: 1px 6px;
-  background: rgba(0, 0, 0, 0.45);
+  right: 6px;
+  bottom: 6px;
+  padding: 2px 7px;
+  background: rgba(15, 18, 24, 0.54);
+  backdrop-filter: blur(4px);
   color: #fff;
   font-size: 10px;
-  line-height: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
   border-radius: var(--app-radius-pill);
   pointer-events: none;
 }
@@ -236,12 +239,13 @@
   position: absolute;
   left: 8px;
   right: 8px;
-  bottom: 28px;
+  bottom: 30px;
   display: flex;
   justify-content: center;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: #0008;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(15, 18, 24, 0.54);
+  backdrop-filter: blur(4px);
   color: #fff;
   font-size: 12px;
   line-height: 16px;

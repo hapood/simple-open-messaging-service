@@ -3,29 +3,111 @@
   flex-shrink: 0;
 }
 
+// 8px + 28px pod/pill + 8px = 44px exact integer height.
 .cb-server-gap {
   box-sizing: border-box;
-  min-height: 56px;
-  padding: 12px var(--chat-timeline-inset-inline);
-  color: var(--ion-color-medium-shade, #667085);
+  height: 44px;
+  min-height: 44px;
+  padding: 8px var(--chat-timeline-inset-inline);
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-size: 13px;
-  line-height: 20px;
+  justify-content: center;
+  line-height: 18px;
 }
 
-.cb-server-gap__rule {
-  flex: 1 1 auto;
-  height: 2px;
-  background: currentColor;
-  opacity: 0.45;
-  clip-path: polygon(
-    0 0, 43% 0, 46% 100%, 49% 0, 52% 100%, 55% 0,
-    58% 100%, 61% 0, 64% 100%, 67% 0, 100% 0,
-    100% 100%, 67% 100%, 64% 0, 61% 100%, 58% 0,
-    55% 100%, 52% 0, 49% 100%, 46% 0, 43% 100%, 0 100%
-  );
+// Minimal 3-dot pod for recoverable gaps: pulsing graphite dots while loading,
+// static amber dots on the same graphite surface when failed (click to retry).
+.cb-server-gap__pod {
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--app-radius-pill);
+  border: 1px solid var(--chat-timeline-pill-border);
+  background: var(--chat-timeline-pill-bg);
+  box-shadow: var(--chat-timeline-pill-shadow);
+  color: var(--chat-timeline-pill-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  transition:
+    color var(--app-motion-fast) var(--app-ease-standard),
+    background var(--app-motion-instant) var(--app-ease-standard);
+
+  &:disabled {
+    opacity: 1;
+  }
+
+  &[data-state='failed'] {
+    color: var(--app-warning);
+    cursor: pointer;
+
+    .cb-server-gap__dots i {
+      animation: none;
+    }
+    &:hover {
+      background: var(--app-hover);
+    }
+    &:active {
+      background: var(--app-pressed);
+    }
+    &:focus-visible {
+      outline: 2px solid var(--app-focus-ring);
+      outline-offset: 2px;
+    }
+  }
+}
+
+.cb-server-gap__dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 16px;
+
+  i {
+    display: block;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: tl-gap-dot-pulse 1100ms ease-in-out infinite;
+  }
+  i:nth-child(2) {
+    animation-delay: 140ms;
+  }
+  i:nth-child(3) {
+    animation-delay: 280ms;
+  }
+}
+
+// Permanent SERVER_UNAVAILABLE note pill.
+.cb-server-gap__pill--unavailable {
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--app-radius-pill);
+  border: 1px solid var(--chat-timeline-danger-border);
+  background: var(--chat-timeline-danger-bg);
+  box-shadow: var(--chat-timeline-pill-shadow);
+  color: var(--chat-timeline-danger-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.cb-server-gap__unavail-ic {
+  flex: 0 0 13px;
+  width: 13px;
+  height: 13px;
+  display: block;
+  stroke: currentColor;
+  stroke-width: 2.1;
+  stroke-linecap: round;
 }
 
 .cb-server-gap__label {
@@ -35,29 +117,23 @@
   text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
-  line-height: 20px;
+  line-height: 18px;
 }
 
-.cb-server-gap--unavailable {
-  color: var(--ion-color-danger-shade, #b42318);
+@keyframes tl-gap-dot-pulse {
+  0%,
+  100% {
+    transform: scale(0.65);
+    opacity: 0.42;
+  }
+  50% {
+    transform: scale(1);
+    opacity: 1;
+  }
 }
 
-button {
-  flex-shrink: 0;
-  box-sizing: border-box;
-  min-height: 32px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  line-height: 20px;
-  cursor: pointer;
-
-  &:hover { background: var(--ion-color-step-100, rgb(127 127 127 / 12%)); }
-  &:focus-visible {
-    outline: 2px solid var(--ion-color-primary, #3177d5);
-    outline-offset: 2px;
+@media (prefers-reduced-motion: reduce) {
+  .cb-server-gap__dots i {
+    animation: none;
   }
 }

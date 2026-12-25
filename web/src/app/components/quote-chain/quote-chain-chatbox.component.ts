@@ -82,8 +82,47 @@ import {
         line-height: 24px;
       }
       .missing {
-        text-align: center;
-        line-height: 32px;
+        box-sizing: border-box;
+        height: 44px;
+        min-height: 44px;
+        padding: 8px var(--chat-timeline-inset-inline);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        line-height: 18px;
+      }
+      .missing-pill {
+        box-sizing: border-box;
+        max-width: 100%;
+        height: 28px;
+        padding: 0 12px;
+        border-radius: var(--app-radius-pill);
+        border: 1px solid var(--chat-timeline-danger-border);
+        background: var(--chat-timeline-danger-bg);
+        box-shadow: var(--chat-timeline-pill-shadow);
+        color: var(--chat-timeline-danger-text);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 18px;
+      }
+      .missing-ic {
+        flex: 0 0 13px;
+        width: 13px;
+        height: 13px;
+        display: block;
+        stroke: currentColor;
+        stroke-width: 2.1;
+        stroke-linecap: round;
+      }
+      .missing-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        line-height: 18px;
       }
     `,
   ],
@@ -120,8 +159,14 @@ import {
                   </app-message-group>
                 }
                 @case ('missing') {
-                  <div class="missing">
-                    {{ 'chat.serverGapUnavailable' | transloco }}
+                  <div class="missing" role="status">
+                    <span class="missing-pill">
+                      <svg class="missing-ic" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <circle cx="12" cy="12" r="8.5" />
+                        <line x1="6.3" y1="6.3" x2="17.7" y2="17.7" />
+                      </svg>
+                      <span class="missing-label">{{ 'chat.serverGapUnavailable' | transloco }}</span>
+                    </span>
                   </div>
                 }
                 @default {

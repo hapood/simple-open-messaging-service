@@ -10,7 +10,6 @@ import {
   ElementRef,
   afterRenderEffect,
 } from '@angular/core';
-import { MatIconModule } from '@angular/material/icon';
 import { FileIconComponent } from '../file-icon.component';
 import type { GalleryEntry } from '../media-content';
 import {
@@ -18,17 +17,12 @@ import {
   type MediaFileProgress,
 } from '../../../services/media-file-progress.service';
 import { formatDuration } from '../file-meta.util';
+import { mediaPreviewUrl } from '../../../services/media-url';
 import { AudioPlayerComponent } from '../audio-player/audio-player.component';
 import { MediaDownloadOverlayComponent } from './media-download-overlay.component';
 import { MediaThumbnailComponent } from './media-thumbnail.component';
 import { DestroyRef } from '@angular/core';
 
-const KIND_ICONS = {
-  IMAGE: 'image',
-  VIDEO: 'movie',
-  AUDIO: 'audiotrack',
-  FILE: 'description',
-};
 const PENDING: MediaFileProgress = {
   status: 'pending',
   loaded: 0,
@@ -40,7 +34,6 @@ const PENDING: MediaFileProgress = {
 @Component({
   selector: 'app-album-media-cell',
   imports: [
-    MatIconModule,
     FileIconComponent,
     AudioPlayerComponent,
     MediaDownloadOverlayComponent,
@@ -50,10 +43,54 @@ const PENDING: MediaFileProgress = {
   template: `
     @let resource = media();
     <div class="kind" aria-hidden="true">
-      @if (resource.kind === 'FILE') {
-        <app-file-icon [media]="resource" />
-      } @else {
-        <mat-icon>{{ kindIcon() }}</mat-icon>
+      @switch (resource.kind) {
+        @case ('FILE') {
+          <app-file-icon [media]="resource" />
+        }
+        @case ('IMAGE') {
+          <svg
+            class="kind-svg"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <rect x="3" y="4" width="18" height="16" rx="2.5" />
+            <circle cx="8.5" cy="9" r="1.5" />
+            <path d="m21 15-4.5-4.5L6 20" />
+          </svg>
+        }
+        @case ('VIDEO') {
+          <svg
+            class="kind-svg"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <rect x="3" y="4" width="18" height="16" rx="2.5" />
+            <path d="m10 9 5 3-5 3V9z" fill="currentColor" stroke="none" />
+          </svg>
+        }
+        @case ('AUDIO') {
+          <svg
+            class="kind-svg"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M9 18V5l12-2v13" />
+            <circle cx="6" cy="18" r="3" />
+            <circle cx="18" cy="16" r="3" />
+          </svg>
+        }
       }
     </div>
     @if (state().status === 'ready') {
@@ -64,9 +101,15 @@ const PENDING: MediaFileProgress = {
         @case ('VIDEO') {
           <app-media-thumbnail [src]="thumbnailUrl()" />
           @if (showVideoControls()) {
-            <span class="play" aria-hidden="true"
-              ><mat-icon>play_arrow</mat-icon></span
-            >
+            <span class="play" aria-hidden="true">
+              <svg
+                class="play-svg"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+              >
+                <path d="M7.5 5.2v13.6L19 12z" />
+              </svg>
+            </span>
             <span class="duration">{{
               formatDuration(resource.duration)
             }}</span>
@@ -101,6 +144,9 @@ const PENDING: MediaFileProgress = {
       right: auto;
       bottom: auto;
     }
+    :host(.msg-media-cell--audio) {
+      --media-ring-size: 28px;
+    }
     :host(.compact) {
       --media-ring-size: 24px;
     }
@@ -110,17 +156,19 @@ const PENDING: MediaFileProgress = {
       display: grid;
       place-items: center;
     }
-    mat-icon {
+    .kind-svg {
+      display: block;
       width: 24px;
       height: 24px;
-      font-size: 24px;
-      line-height: 24px;
     }
-    :host(.compact) .kind mat-icon {
+    :host(.msg-media-cell--audio) .kind-svg {
+      width: 20px;
+      height: 20px;
+      opacity: 0.52;
+    }
+    :host(.compact) .kind .kind-svg {
       width: 16px;
       height: 16px;
-      font-size: 16px;
-      line-height: 16px;
     }
     app-audio-player {
       position: absolute;
@@ -135,21 +183,35 @@ const PENDING: MediaFileProgress = {
       place-items: center;
       width: 44px;
       height: 44px;
+      box-sizing: border-box;
+      border: 1px solid rgba(255, 255, 255, 0.24);
       border-radius: 50%;
-      background: #0008;
+      background: rgba(15, 18, 24, 0.56);
+      backdrop-filter: blur(6px);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.26);
       color: white;
       pointer-events: none;
+    }
+    .play-svg {
+      display: block;
+      width: 20px;
+      height: 20px;
+      margin-left: 2px;
     }
     .duration {
       position: absolute;
       bottom: 6px;
       left: 6px;
-      padding: 1px 6px;
+      padding: 2px 7px;
       line-height: 14px;
       font-size: 11px;
-      border-radius: 8px;
-      background: #0008;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      border-radius: 999px;
+      background: rgba(15, 18, 24, 0.58);
+      backdrop-filter: blur(4px);
       color: white;
+      pointer-events: none;
     }
   `,
   host: {
@@ -179,8 +241,9 @@ export class AlbumMediaCellComponent {
   readonly time = input('');
   readonly showUnplayed = input(true);
   readonly state = signal<MediaFileProgress>(PENDING);
-  readonly kindIcon = computed(() => KIND_ICONS[this.media().kind]);
-  readonly thumbnailUrl = computed(() => this.platform.mediaUrl.chatThumbnailUrl(this.media().url));
+  readonly thumbnailUrl = computed(() => {
+    return mediaPreviewUrl(this.platform.mediaUrl, this.media().url, this.state());
+  });
   readonly formatDuration = formatDuration;
 
   constructor() {
@@ -244,7 +307,7 @@ export class AlbumMediaCellComponent {
     effect((onCleanup) => {
       const media = this.media();
       this.state.set(PENDING);
-      const subscription = this.files.observe({ src: media.url }).subscribe({
+      const subscription = this.files.observe(media).subscribe({
         next: (state) => this.state.set(state),
         error: () =>
           this.state.set({

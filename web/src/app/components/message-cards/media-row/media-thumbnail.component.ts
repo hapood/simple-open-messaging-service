@@ -5,13 +5,12 @@ import {
   input,
   signal,
 } from '@angular/core';
-import { MatIconModule } from '@angular/material/icon';
 import { TranslocoPipe } from '@jsverse/transloco';
 
 /** A derivative load failure never changes original-file readiness. */
 @Component({
   selector: 'app-media-thumbnail',
-  imports: [MatIconModule, TranslocoPipe],
+  imports: [TranslocoPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (failed()) {
@@ -20,7 +19,20 @@ import { TranslocoPipe } from '@jsverse/transloco';
         role="img"
         [attr.aria-label]="'gallery.failed' | transloco"
       >
-        <mat-icon>broken_image</mat-icon>
+        <svg
+          class="broken-icon"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="4" width="18" height="16" rx="2.5" />
+          <path d="m3 15 4-3.5 3 2.5 4-4 7 6" />
+          <path d="m14.5 4-2 4 3 1.5-2.5 4.5" />
+        </svg>
       </span>
     } @else {
       <img [src]="src()" decoding="async" alt="" (error)="failed.set(true)" />
@@ -45,11 +57,10 @@ import { TranslocoPipe } from '@jsverse/transloco';
       place-items: center;
       background: var(--app-surface-elevated, #eee);
     }
-    mat-icon {
+    .broken-icon {
+      display: block;
       width: 24px;
       height: 24px;
-      font-size: 24px;
-      line-height: 24px;
     }
   `,
 })

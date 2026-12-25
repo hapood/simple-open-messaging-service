@@ -14,6 +14,7 @@ import { injectPlatform } from '../../services/platform-bridge';
 import { SessionStateService } from '../../services/session-state.service';
 import { GapDemand } from '../message-cards/gap-demand';
 import type { MessageTombs } from '../message-cards/message-entry.directive';
+import { statusRingTemplate } from '../../lib/status-ring';
 import type { QuoteChainSource } from './quote-chain-source';
 import type {
   QuoteChainChange,
@@ -32,36 +33,207 @@ type Demand = Extract<QuoteChainEntry, { request: unknown }>;
     `
       :host {
         display: block;
-        text-align: center;
-        min-height: 32px;
-        line-height: 32px;
-      }
-      button {
         box-sizing: border-box;
-        height: 32px;
-        padding: 6px 8px;
-        border: 0;
-        line-height: 20px;
-        vertical-align: top;
+        height: 44px;
+        min-height: 44px;
+        padding: 8px var(--chat-timeline-inset-inline);
       }
-      progress {
-        display: inline-block;
+      .qc-demand {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 28px;
+      }
+      .qc-pill {
         box-sizing: border-box;
+        height: 28px;
+        min-width: 28px;
+        padding: 0;
+        border-radius: var(--app-radius-pill);
+        border: 1px solid var(--chat-timeline-pill-border);
+        background: var(--chat-timeline-pill-bg);
+        box-shadow: var(--chat-timeline-pill-shadow);
+        color: var(--chat-timeline-pill-text);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: default;
+        transition:
+          color var(--app-motion-fast) var(--app-ease-standard),
+          background var(--app-motion-instant) var(--app-ease-standard);
+      }
+      .qc-pill--gap {
+        padding: 0 12px;
+      }
+      .qc-pill:disabled {
+        opacity: 1;
+      }
+      .qc-pill[data-state='failed'] {
+        color: var(--app-warning);
+        cursor: pointer;
+      }
+      .qc-pill[data-state='failed']:hover {
+        background: var(--app-hover);
+      }
+      .qc-pill[data-state='failed']:active {
+        background: var(--app-pressed);
+      }
+      .qc-pill[data-state='failed']:focus-visible {
+        outline: 2px solid var(--app-focus-ring);
+        outline-offset: 2px;
+      }
+      .ic {
+        width: 16px;
         height: 16px;
-        margin: 8px 0;
-        vertical-align: top;
+        display: block;
+        overflow: visible;
+      }
+      .spin {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: qc-spin 1.6s linear infinite;
+        opacity: 0;
+        transition: opacity 0.24s cubic-bezier(0.2, 0, 0, 1);
+      }
+      .track {
+        fill: none;
+        stroke: color-mix(in srgb, currentColor 22%, transparent);
+        stroke-width: 3;
+      }
+      .arc {
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 3;
+        stroke-linecap: round;
+        stroke-dasharray: 24 76;
+        animation: qc-arc 1.4s ease-in-out infinite;
+      }
+      .retry-ring {
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 2.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        stroke-dasharray: 100;
+        stroke-dashoffset: 100;
+        opacity: 0;
+        transition:
+          opacity 0.32s cubic-bezier(0.2, 0, 0, 1),
+          stroke-dashoffset 0.32s cubic-bezier(0.2, 0, 0, 1);
+      }
+      .qc-pill[data-state='loading'] .spin {
+        opacity: 1;
+      }
+      .qc-pill[data-state='failed'] .retry-ring {
+        opacity: 1;
+        stroke-dashoffset: 0;
+        transition-delay: 0.12s;
+      }
+      .dots {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 16px;
+      }
+      .dots i {
+        display: block;
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: currentColor;
+        animation: qc-dot-pulse 1100ms ease-in-out infinite;
+      }
+      .dots i:nth-child(2) {
+        animation-delay: 140ms;
+      }
+      .dots i:nth-child(3) {
+        animation-delay: 280ms;
+      }
+      .qc-pill[data-state='failed'] .dots i {
+        animation: none;
+      }
+      @keyframes qc-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @keyframes qc-arc {
+        0%,
+        100% {
+          stroke-dasharray: 18 82;
+        }
+        50% {
+          stroke-dasharray: 34 66;
+        }
+      }
+      @keyframes qc-dot-pulse {
+        0%,
+        100% {
+          transform: scale(0.65);
+          opacity: 0.42;
+        }
+        50% {
+          transform: scale(1);
+          opacity: 1;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .qc-pill,
+        .spin,
+        .retry-ring {
+          transition: none;
+        }
+        .spin,
+        .arc,
+        .dots i {
+          animation: none;
+        }
+        .arc {
+          stroke-dasharray: 30 70;
+        }
       }
     `,
   ],
-  template: `@if (failed()) {
-      <button type="button" (click)="retry()">
-        {{ 'common.retry' | transloco }}
-      </button>
-    } @else if (entry().kind === 'quote-chain-gap') {
-      <span role="status">{{ 'chat.serverGapPending' | transloco }}</span>
-    } @else {
-      <progress></progress>
-    }`,
+  template: `
+    <div class="qc-demand" role="status" [attr.aria-busy]="!failed()">
+      @if (entry().kind === 'quote-chain-gap') {
+        <button
+          type="button"
+          class="qc-pill qc-pill--gap"
+          [attr.data-state]="failed() ? 'failed' : 'loading'"
+          [disabled]="!failed()"
+          [attr.aria-label]="
+            failed()
+              ? ('chat.serverGapPending' | transloco) + '. ' + ('common.retry' | transloco)
+              : ('chat.serverGapPending' | transloco)
+          "
+          [attr.title]="failed() ? ('common.retry' | transloco) : null"
+          (click)="retry()"
+        >
+          <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        </button>
+      } @else {
+        <button
+          type="button"
+          class="qc-pill"
+          [attr.data-state]="failed() ? 'failed' : 'loading'"
+          [disabled]="!failed()"
+          [attr.aria-label]="failed() ? ('common.retry' | transloco) : null"
+          [attr.title]="failed() ? ('common.retry' | transloco) : null"
+          (click)="retry()"
+        >
+          <svg class="ic" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            ${statusRingTemplate('spin', 'track', 'arc')}
+            <path
+              class="retry-ring"
+              d="M21 12a9 9 0 1 1-2.64-6.36L21 8.28M21 3.5v4.78h-4.78"
+              pathLength="100"
+            />
+          </svg>
+        </button>
+      }
+    </div>
+  `,
 })
 export class QuoteChainDemandComponent {
   readonly entry = input.required<Demand>();

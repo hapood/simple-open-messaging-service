@@ -10,8 +10,8 @@ import {
 
 describe('layoutAlbum', () => {
   const mkFixed = (n: number, w = 400, h = 300) =>
-    Array.from({ length: n }, () => ({ kind: 'image' as const, w, h }));
-  const mkMixed = (wh: [number, number][]) => wh.map(([w, h]) => ({ kind: 'image' as const, w, h }));
+    Array.from({ length: n }, () => ({ kind: 'IMAGE' as const, w, h }));
+  const mkMixed = (wh: [number, number][]) => wh.map(([w, h]) => ({ kind: 'IMAGE' as const, w, h }));
 
   const MIN_H = ALBUM_W * ALBUM_MIN_ROW_H_RATIO; // 98
   const MAX_H = ALBUM_W * ALBUM_MAX_ROW_H_RATIO; // 224 (album row cap; single-media uses ALBUM_SINGLE_MAX_H=240)
@@ -19,7 +19,7 @@ describe('layoutAlbum', () => {
   /** Invariant guards: rect count=min(n,6), in-bounds, pairwise non-overlapping, last row bottom===totalH, cells non-zero. */
   const assertInvariants = (
     imgs: {
-      kind: 'image';
+      kind: 'IMAGE';
       w: number;
       h: number;
     }[],
@@ -132,14 +132,14 @@ describe('layoutAlbum', () => {
   });
 
   it('audio uses the compact fixed voice-note dimensions', () => {
-    const result = layoutAlbum([{ kind: 'audio', duration: 1 }]);
+    const result = layoutAlbum([{ kind: 'AUDIO', duration: 1 }]);
     expect(result.containerW).toBe(VOICE_BAR_W + 1);
     expect(result.totalH).toBe(VOICE_BAR_H);
   });
 
   it('grows longer voice notes within the compact width cap', () => {
-    const short = layoutAlbum([{ kind: 'audio', duration: 2 }]);
-    const long = layoutAlbum([{ kind: 'audio', duration: 120 }]);
+    const short = layoutAlbum([{ kind: 'AUDIO', duration: 2 }]);
+    const long = layoutAlbum([{ kind: 'AUDIO', duration: 120 }]);
     expect(short.containerW).toBeGreaterThanOrEqual(VOICE_BAR_W);
     expect(long.containerW).toBeGreaterThan(short.containerW);
     expect(long.containerW).toBeLessThanOrEqual(ALBUM_W);
@@ -163,7 +163,7 @@ describe('layoutAlbum', () => {
   });
 
   it('uses layout-owned placeholder geometry for a generic file', () => {
-    expect(layoutAlbum([{ kind: 'file' }]).totalH).toBe(210);
+    expect(layoutAlbum([{ kind: 'FILE' }]).totalH).toBe(210);
   });
 
   it('empty array: returns empty rects and totalH=0', () => {

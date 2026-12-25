@@ -11,10 +11,8 @@ import { ImageDownloadService } from './image-download.service';
 
 describe('ImageDownloadService', () => {
   const media: ImagePreviewRequest = {
-    src: '/uploads/photo.jpg',
-    size: 2000,
-    name: 'photo.jpg',
-    msgId: 42,
+    seq: 42,
+    resource: { url: '/uploads/photo.jpg', size: 2000, name: 'photo.jpg' },
   };
   let events: Subject<ImageDownloadEvent>;
   let teardown: Mock;

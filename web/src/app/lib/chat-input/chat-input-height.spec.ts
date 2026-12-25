@@ -40,7 +40,7 @@ describe('Web composer geometry', () => {
     });
     const stop = composer.mount(document.createElement('div'), input);
     const deps = {
-      binding, lifecycle, dialogs: {} as DialogService, container: document.createElement('div'),
+      binding, lifecycle, dialogs: {} as DialogService,
       enabled: true, avoided: false, retainedHistory: false, mentionsEnabled: false,
       report: vi.fn(), memberSearch: vi.fn(), input: vi.fn(),
     };

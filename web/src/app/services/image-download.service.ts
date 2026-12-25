@@ -8,26 +8,26 @@ import {
 
 /** Native preview cache identity, independent of chat renderer presentation. */
 export interface ImagePreviewKey {
-  msgId: number;
-  src: string;
+  readonly seq: number;
+  readonly resource: { readonly url: string };
 }
 
 /** Metadata needed to display a native preview download task. */
 export interface ImagePreviewRequest extends ImagePreviewKey {
-  name: string;
-  size: number;
+  readonly resource: {
+    readonly url: string;
+    readonly name: string;
+    readonly size: number;
+  };
 }
 
-type ImageDownloadStatus =
-  | 'downloading'
-  | 'loaded'
-  | 'failed';
+type ImageDownloadStatus = 'downloading' | 'loaded' | 'failed';
 
 export interface ImageDownloadTask {
   key: string;
   threadId: number;
-  msgId: number;
-  src: string;
+  seq: number;
+  url: string;
   name: string;
   expectedSize: number;
   loaded: number;
@@ -65,30 +65,22 @@ export class ImageDownloadService {
     [...this.taskMap().values()].sort((a, b) => a.startedAt - b.startedAt),
   );
   readonly activeCount = computed(
-    () =>
-      this.tasks().filter(
-        (task) => task.status === 'downloading',
-      ).length,
+    () => this.tasks().filter((task) => task.status === 'downloading').length,
   );
 
   key(media: ImagePreviewKey): string {
-    return `${media.msgId}:${media.src}`;
+    return `${media.seq}:${media.resource.url}`;
   }
 
-  task(
-    media: ImagePreviewKey,
-  ): ImageDownloadTask | undefined {
+  task(media: ImagePreviewKey): ImageDownloadTask | undefined {
     return this.taskMap().get(this.key(media));
   }
 
   displayUrl(media: ImagePreviewKey): string {
-    return this.task(media)?.blobUrl ?? this.platform.mediaUrl.assetUrl(media.src);
-  }
-
-  /** Lightweight list-card representation. Detail/gallery/save callers deliberately keep displayUrl(),
-   * whose contract is the original media. Optimistic blob/data URLs pass through unchanged. */
-  thumbnailUrl(media: { src: string }): string {
-    return this.platform.mediaUrl.chatThumbnailUrl(media.src);
+    return (
+      this.task(media)?.blobUrl ??
+      this.platform.mediaUrl.assetUrl(media.resource.url)
+    );
   }
 
   isLoaded(media: ImagePreviewKey): boolean {
@@ -97,20 +89,23 @@ export class ImageDownloadService {
 
   /** Load an original image into the native preview cache. Saving is a separate download task. */
   start(media: ImagePreviewRequest, threadId: number): void {
-    if (this.platform.kind === 'browser') throw new Error('Browser images are loaded by the browser, not a download task');
+    if (this.platform.kind === 'browser')
+      throw new Error(
+        'Browser images are loaded by the browser, not a download task',
+      );
     const key = this.key(media);
     const current = this.taskMap().get(key);
     if (current) {
       if (current.status !== 'failed') return;
     }
 
-    const expectedSize = media.size;
+    const expectedSize = media.resource.size;
     const task: ImageDownloadTask = {
       key,
       threadId,
-      msgId: media.msgId,
-      src: media.src,
-      name: media.name,
+      seq: media.seq,
+      url: media.resource.url,
+      name: media.resource.name,
       expectedSize,
       loaded: 0,
       total: expectedSize,
@@ -121,7 +116,7 @@ export class ImageDownloadService {
     this.patch(key, task);
 
     this.subscriptions.get(key)?.unsubscribe();
-    const subscription = this.adapter.download(media.src).subscribe({
+    const subscription = this.adapter.download(media.resource.url).subscribe({
       next: (event) => {
         const live = this.taskMap().get(key);
         if (!live || live.status !== 'downloading') return;

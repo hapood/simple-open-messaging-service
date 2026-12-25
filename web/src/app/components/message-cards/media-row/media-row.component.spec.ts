@@ -1,409 +1,309 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import {
-  provideTransloco,
-  provideTranslocoTranspiler,
-} from '@jsverse/transloco';
-import { of, Subject } from 'rxjs';
-import { CspSafeIcuTranspiler } from '../../../i18n/csp-safe-icu.transpiler';
-import { InlineTranslocoLoader } from '../../../i18n/transloco.loader';
+import { TranslocoTestingModule } from '@jsverse/transloco';
+import { Subject, of } from 'rxjs';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { directShowcaseMessages } from '../../../../playground/showcase-fixtures';
+import type {
+  AlbumEntry,
+  MessageEntry,
+} from '../../../lib/chat-box/chatbox-entry.contract';
 import {
   MediaFileProgressService,
   type MediaFileProgress,
 } from '../../../services/media-file-progress.service';
-import type { AlbumMedia, ImageMedia, AuthoredMessageItem } from '../chat-item';
+import { parseSourceMessage } from '../../message-thread/source-message';
+import type { GalleryEntry } from '../media-content';
+import type { MessageTombs } from '../message-entry.directive';
 import { MediaRowComponent } from './media-row.component';
 
-describe('MediaRowComponent thumbnail composition', () => {
-  const observe = vi.fn();
-  beforeEach(() => {
-    observe
-      .mockReset()
-      .mockReturnValue(
-        of({ status: 'ready', loaded: 100, total: 100, bytesPerSecond: null }),
-      );
-    TestBed.configureTestingModule({
-      imports: [MediaRowComponent],
-      providers: [
-        provideTransloco({
-          config: { availableLangs: ['en'], defaultLang: 'en' },
-          loader: InlineTranslocoLoader,
-        }),
-        provideTranslocoTranspiler(CspSafeIcuTranspiler),
-        { provide: MediaFileProgressService, useValue: { observe } },
-      ],
-    });
-  });
+const image = (seq: number) => ({
+  kind: 'IMAGE' as const,
+  url: `/photo-${seq}.png`,
+  name: 'photo.png',
+  mimeType: 'image/png',
+  size: 1024,
+  w: 640,
+  h: 480,
+});
+const video = {
+  ...image(2),
+  kind: 'VIDEO' as const,
+  url: '/clip.mp4',
+  name: 'clip.mp4',
+  mimeType: 'video/mp4',
+  duration: 12,
+};
+const audio = {
+  kind: 'AUDIO' as const,
+  url: '/voice.ogg',
+  name: 'voice.ogg',
+  mimeType: 'audio/ogg',
+  size: 1024,
+  duration: 12,
+};
+const file = {
+  kind: 'FILE' as const,
+  url: '/empty.abc',
+  name: 'empty.abc',
+  mimeType: 'application/x-abc',
+  size: 0,
+};
+const ready = {
+  status: 'ready',
+  preview: 'thumbnail',
+  loaded: 100,
+  total: 100,
+  bytesPerSecond: null,
+} as const;
+const observe = vi.fn<MediaFileProgressService['observe']>();
 
-  async function render(
-    images: AlbumMedia[],
-    contentType: Extract<
-      AuthoredMessageItem,
-      { images: AlbumMedia[] }
-    >['contentType'] = 'IMAGE',
-  ) {
-    const fixture = TestBed.createComponent(MediaRowComponent);
-    fixture.componentRef.setInput('data', message(images, contentType));
-    fixture.detectChanges();
-    await fixture.whenStable();
-    return fixture;
-  }
-
-  it.each(['IMAGE', 'VIDEO'] as const)(
-    'keeps quote navigation separate from opening %s',
-    async (kind) => {
-      const images = [image(1)];
-      const fixture = await render(images, kind);
-      const anchor = { kind: 'origin' as const, namespaceId: 3, originSeq: 4 };
-      fixture.componentRef.setInput('data', {
-        ...message(images, kind),
-        quote: { kind: 'jumpable', anchor },
-      });
-      await fixture.whenStable();
-      const jump = vi.fn();
-      const open = vi.fn();
-      fixture.componentInstance.quoteJump.subscribe(jump);
-      fixture.componentInstance.openImage.subscribe(open);
-      fixture.nativeElement.querySelector('button.msg-quote').click();
-      expect(jump).toHaveBeenCalledWith(anchor);
-      expect(open).not.toHaveBeenCalled();
-      fixture.destroy();
-    },
-  );
-
-  it('interpolates absorbed cell height in integer pixels inside a stable final album allocation', async () => {
-    const fixture = await render([image(1)]);
-    const root: HTMLElement = fixture.nativeElement;
-    const first = root.querySelector<HTMLElement>('app-album-media-cell')!;
-    const frames: Array<{ height: number; top: number; allocation: number }> =
-      [];
-    const callbacks: FrameRequestCallback[] = [];
-    const request = vi
-      .spyOn(window, 'requestAnimationFrame')
-      .mockImplementation((callback) => {
-        callbacks.push(callback);
-        return callbacks.length;
-      });
-    const cancel = vi.spyOn(window, 'cancelAnimationFrame');
-    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
-    try {
-      fixture.componentRef.setInput(
-        'data',
-        message([image(1), image(2)], 'IMAGE'),
-      );
-      fixture.detectChanges();
-      await fixture.whenStable();
-      const start = performance.now();
-      for (const offset of [16, 40, 80, 120, 180, 220]) {
-        const pending = callbacks.splice(0);
-        for (const callback of pending) callback(start + offset);
-        frames.push({
-          height: parseFloat(first.style.height),
-          top: parseFloat(first.style.top),
-          allocation: first.parentElement!.offsetHeight,
-        });
-      }
-      expect(new Set(frames.map((frame) => frame.height)).size).toBeGreaterThan(
-        1,
-      );
-      expect(new Set(frames.map((frame) => frame.allocation)).size).toBe(1);
-      expect(
-        frames.every(
-          (frame) =>
-            Number.isInteger(frame.height) && Number.isInteger(frame.top),
-        ),
-      ).toBe(true);
-      expect(getComputedStyle(first).transitionProperty).not.toMatch(
-        /height|top/,
-      );
-      fixture.componentRef.setInput('data', message([image(1)], 'IMAGE'));
-      fixture.detectChanges();
-      await fixture.whenStable();
-      fixture.destroy();
-      expect(cancel).toHaveBeenCalled();
-    } finally {
-      request.mockRestore();
-      cancel.mockRestore();
-      clock.mockRestore();
-    }
-  });
-
-  it('composes album cells without observing original client downloads', async () => {
-    const images = [
-      image(1),
-      { ...image(2), kind: 'video' as const, duration: 12 },
-    ];
-    const fixture = await render(images);
-    expect(
-      fixture.nativeElement.querySelectorAll('app-album-media-cell'),
-    ).toHaveLength(2);
-    expect(observe).toHaveBeenCalledTimes(2);
-    expect(fixture.nativeElement.querySelector('video')).toBeNull();
-    const opened = vi.fn();
-    fixture.componentInstance.openImage.subscribe(opened);
-    fixture.nativeElement.querySelector('app-album-media-cell').click();
-    expect(opened).toHaveBeenCalledWith({ images, index: 0 });
-    fixture.destroy();
-  });
-
-  it.each(['pending', 'downloading', 'failed', 'ready'] as const)(
-    'opens video details regardless of stale message status %s',
-    async (status) => {
-      const images: AlbumMedia[] = [
-        { ...image(1), kind: 'video', duration: 12 },
-      ];
-      const fixture = await render(images, 'VIDEO');
-      fixture.componentRef.setInput('data', {
-        ...message(images, 'VIDEO'),
-        mediaStatus: status,
-      });
-      await fixture.whenStable();
-      const opened = vi.fn();
-      fixture.componentInstance.openImage.subscribe(opened);
-      fixture.nativeElement.querySelector('app-album-media-cell').click();
-      expect(opened).toHaveBeenCalledExactlyOnceWith({ images, index: 0 });
-      fixture.destroy();
-    },
-  );
-
-  it('opens audio details without intercepting playback controls', async () => {
-    const images: AlbumMedia[] = [{ ...image(1), kind: 'audio', duration: 12 }];
-    const fixture = await render(images, 'AUDIO');
-    const opened = vi.fn();
-    fixture.componentInstance.openImage.subscribe(opened);
-    const root: HTMLElement = fixture.nativeElement;
-    const cell = root.querySelector('app-album-media-cell');
-    const rate = root.querySelector<HTMLButtonElement>('.ap-rate');
-    if (!cell || !rate)
-      throw new Error('Audio cell and controls must be mounted');
-    rate.click();
-    await fixture.whenStable();
-    expect(rate.textContent).toContain('1.5');
-    rate.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+beforeEach(() => {
+  observe
+    .mockReset()
+    .mockImplementation(({ url }) =>
+      of({
+        ...ready,
+        preview: url === file.url || url === audio.url ? null : 'thumbnail',
+      }),
     );
-    expect(opened).not.toHaveBeenCalled();
-    cell.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-    );
-    expect(opened).toHaveBeenCalledExactlyOnceWith({ images, index: 0 });
-    fixture.destroy();
-  });
-
-  it('uses independent file progress even when the message status is stale', async () => {
-    const first = new Subject<MediaFileProgress>();
-    const second = new Subject<MediaFileProgress>();
-    observe.mockImplementation((media: AlbumMedia) =>
-      media.msgId === 1 ? first : second,
-    );
-    const images = [image(1), image(2)];
-    const fixture = await render(images);
-    fixture.componentRef.setInput('data', {
-      ...message(images, 'IMAGE'),
-      mediaStatus: 'downloading',
-    });
-    await fixture.whenStable();
-    const root: HTMLElement = fixture.nativeElement;
-    const height = root.offsetHeight;
-    const cells = root.querySelectorAll('app-album-media-cell');
-    first.next({
-      status: 'ready',
-      loaded: 100,
-      total: 100,
-      bytesPerSecond: null,
-    });
-    second.next({
-      status: 'downloading',
-      loaded: 50,
-      total: 100,
-      bytesPerSecond: 2048,
-    });
-    await fixture.whenStable();
-    expect(cells[0].querySelector('.mask')).toBeNull();
-    expect(
-      cells[1]
-        .querySelector('[role="progressbar"]')
-        ?.getAttribute('aria-valuenow'),
-    ).toBe('50');
-    expect(root.querySelector('app-federated-download-status')).toBeNull();
-    expect(root.querySelector('.msg-media-status')).toBeNull();
-    expect(root.querySelector('.speed')).toBeNull();
-    second.next({
-      status: 'ready',
-      loaded: 100,
-      total: 100,
-      bytesPerSecond: null,
-    });
-    await fixture.whenStable();
-    expect(root.querySelector('.mask')).toBeNull();
-    expect(root.offsetHeight).toBe(height);
-    fixture.destroy();
-    expect(first.observed).toBe(false);
-    expect(second.observed).toBe(false);
-  });
-
-  it('keeps the file caption clear of the shared icon and progress surface', async () => {
-    const progress = new Subject<MediaFileProgress>();
-    observe.mockReturnValue(progress);
-    const files: AlbumMedia[] = [
-      {
-        kind: 'file',
-        src: '/uploads/empty.abc',
-        name: 'empty.abc',
-        size: 0,
-        mimeType: 'application/x-abc',
-        senderName: null,
-        sentAt: null,
-        msgId: 1,
-      },
-    ];
-    const fixture = await render(files);
-    const root: HTMLElement = fixture.nativeElement;
-    const cell = root.querySelector<HTMLElement>('app-album-media-cell');
-    const caption = root.querySelector<HTMLElement>('.msg-media-file');
-    if (!cell || !caption)
-      throw new Error('File cell and caption must be mounted');
-    const height = root.offsetHeight;
-    expect(caption.textContent).toContain('empty.abc');
-    expect(root.querySelector('.msg-media-size')?.textContent).toBe('0 B');
-    expect(cell.querySelector('.unknown-mark')).not.toBeNull();
-    expect(caption.offsetTop).toBeGreaterThan(cell.offsetHeight / 2 + 22);
-    expect(caption.offsetHeight).toBe(20);
-    expect(getComputedStyle(caption).pointerEvents).toBe('none');
-    expect(cell.querySelector('[role="progressbar"]')).not.toBeNull();
-    progress.next({
-      status: 'failed',
-      loaded: 0,
-      total: 0,
-      bytesPerSecond: null,
-    });
-    await fixture.whenStable();
-    expect(cell.querySelector('.mask mat-icon')?.textContent).toContain(
-      'error_outline',
-    );
-    progress.next({
-      status: 'ready',
-      loaded: 0,
-      total: 0,
-      bytesPerSecond: null,
-    });
-    await fixture.whenStable();
-    expect(cell.querySelector('.mask')).toBeNull();
-    expect(cell.querySelector('.unknown-mark')).not.toBeNull();
-    expect(root.offsetHeight).toBe(height);
-    fixture.destroy();
-  });
-
-  it.each([6, 7, 8, 10, 104, 105])(
-    'uses projected metadata for %s files with at most six slots',
-    async (count) => {
-      const images = Array.from({ length: count }, (_, index) =>
-        image(index + 1),
-      );
-      const fixture = await render(images, 'GALLERY');
-      const slots = fixture.nativeElement.querySelectorAll('.msg-gallery-icon');
-      expect(slots).toHaveLength(6);
-      expect(
-        fixture.nativeElement.querySelectorAll('app-album-media-cell'),
-      ).toHaveLength(count > 6 ? 5 : 6);
-      expect(observe).toHaveBeenCalledTimes(count > 6 ? 5 : 6);
-      expect(slots[5].classList.contains('msg-gallery-icon--more')).toBe(
-        count > 6,
-      );
-      if (count > 6) {
-        expect(slots[5].textContent.trim()).toBe(
-          count > 104 ? '…' : `+${count - 5}`,
-        );
-        expect(slots[5].querySelector('app-album-media-cell')).toBeNull();
-        expect(slots[5].querySelector('[role="progressbar"]')).toBeNull();
-        expect(observe.mock.calls.map(([media]) => media.msgId)).toEqual([
-          1, 2, 3, 4, 5,
-        ]);
-      }
-      expect(
-        fixture.nativeElement.querySelector('.msg-gallery-row').offsetHeight,
-      ).toBe(62);
-      expect(
-        fixture.nativeElement.querySelector('.msg-media-meta-count')
-          .textContent,
-      ).toContain(String(count));
-      fixture.destroy();
-    },
-  );
-
-  it('uses cells for every file kind and opens the full mixed group at its first item with total size', async () => {
-    const images: AlbumMedia[] = [
-      { ...image(1), kind: 'file', name: 'notes.pdf' },
-      { ...image(2), kind: 'audio', duration: 12 },
-      image(3),
-      { ...image(4), kind: 'video', duration: 12 },
-    ];
-    const fixture = await render(images, 'GALLERY');
-    expect(observe).toHaveBeenCalledTimes(4);
-    expect(
-      fixture.nativeElement.querySelectorAll('app-album-media-cell'),
-    ).toHaveLength(4);
-    expect(fixture.nativeElement.querySelector('.speed')).toBeNull();
-    expect(
-      fixture.nativeElement.querySelector('.msg-media-meta-count').textContent,
-    ).toContain('4.0 KB');
-    const opened = vi.fn();
-    fixture.componentInstance.openImage.subscribe(opened);
-    fixture.nativeElement.querySelector('.msg-gallery-row').click();
-    expect(opened).toHaveBeenCalledWith({ images, index: 0 });
-    fixture.destroy();
-  });
-
-  it('keeps persisted self messages free of send-task controls after remount', async () => {
-    const images = [{ ...image(1), kind: 'video' as const, duration: 12 }];
-    for (let mount = 0; mount < 2; mount++) {
-      const fixture = await render(images, 'VIDEO');
-      fixture.componentRef.setInput('data', {
-        ...message(images, 'VIDEO'),
-        isSelf: true,
-      });
-      await fixture.whenStable();
-      expect(fixture.nativeElement.querySelector('.msg-status')).toBeNull();
-      expect(
-        fixture.nativeElement.querySelector('.msg-failed-actions'),
-      ).toBeNull();
-      expect(fixture.nativeElement.querySelector('.msg-sending')).toBeNull();
-      fixture.destroy();
-    }
+  TestBed.configureTestingModule({
+    imports: [
+      MediaRowComponent,
+      TranslocoTestingModule.forRoot({
+        langs: { en: { 'chat.mediaCount.file': '{{count}} files' } },
+        translocoConfig: { availableLangs: ['en'], defaultLang: 'en' },
+      }),
+    ],
+    providers: [{ provide: MediaFileProgressService, useValue: { observe } }],
   });
 });
 
-function image(msgId: number): ImageMedia {
-  return {
-    kind: 'image',
-    src: `/uploads/${msgId}.jpg`,
-    w: 400,
-    h: 300,
-    size: 1024,
-    name: `${msgId}.jpg`,
-    mimeType: 'image/jpeg',
-    senderName: null,
-    sentAt: null,
-    msgId,
+function render(
+  content: GalleryEntry | { items: GalleryEntry[] },
+  ...others: GalleryEntry[]
+) {
+  const fixture = TestBed.createComponent(MediaRowComponent);
+  const message = (resource: typeof content, seq: number) =>
+    parseSourceMessage({
+      ...directShowcaseMessages[1],
+      threadId: 7,
+      seq,
+      contentType: 'items' in resource ? 'GALLERY' : resource.kind,
+      content: JSON.stringify(resource),
+    });
+  const first = message(content, 1);
+  const common = {
+    renderId: 'media',
+    selections: signal(new Set<number>()),
+    view: {
+      isSelf: true,
+      isShowHead: false,
+      hasAvatarColumn: false,
+      isGroupStart: true,
+      groupPosition: 'single' as const,
+    },
   };
+  const entry: MessageEntry | AlbumEntry = others.length
+    ? {
+        ...common,
+        kind: 'album',
+        messages: [first, ...others.map((item, i) => message(item, i + 2))],
+      }
+    : { ...common, kind: 'message', message: first };
+  const binding = new AbortController();
+  fixture.componentRef.setInput('entry', entry);
+  fixture.componentRef.setInput('bindingSignal', binding.signal);
+  fixture.componentRef.setInput('tombs', new Subject<MessageTombs>());
+  const opened = vi.fn();
+  fixture.componentInstance.openGallery.subscribe(opened);
+  fixture.detectChanges();
+  const root: HTMLElement = fixture.nativeElement;
+  const cells = root.querySelectorAll<HTMLElement>('app-album-media-cell');
+  return { fixture, root, cells, opened, binding };
 }
-function message(
-  images: AlbumMedia[],
-  contentType: Extract<
-    AuthoredMessageItem,
-    { images: AlbumMedia[] }
-  >['contentType'],
-): AuthoredMessageItem {
-  return {
-    type: 'msg',
-    msgId: images[0]?.msgId ?? 1,
-    creator: JSON.stringify([1, 'alice']),
-    isSelf: false,
-    name: 'Alice',
-    text: '',
-    time: '12:00',
-    contentType,
-    images,
-    file: null,
-    createdAtMs: 1,
-  };
-}
+
+it.each([image(1), video])(
+  'keeps persisted $kind rows free of send controls after remount',
+  (resource) => {
+    for (let i = 0; i < 2; i++) {
+      const { root, fixture } = render(resource);
+      expect(root.querySelector('.msg-self')).not.toBeNull();
+      expect(
+        root.querySelector('.msg-status,.msg-failed-actions,.msg-sending'),
+      ).toBeNull();
+      fixture.destroy();
+    }
+  },
+);
+
+it('opens the selected album member by seq and ignores events after unbinding', () => {
+  const { cells, opened, binding } = render(image(1), video, image(3));
+  expect(cells).toHaveLength(3);
+  for (const cell of cells) {
+    expect(parseFloat(cell.style.height)).toBeGreaterThan(0);
+    expect(Number.isInteger(parseFloat(cell.style.height))).toBe(true);
+  }
+  cells[1].click();
+  binding.abort();
+  cells[0].click();
+  expect(opened).toHaveBeenCalledExactlyOnceWith({
+    seqs: [1, 2, 3],
+    selectedSeq: 2,
+    attachment: 0,
+  });
+});
+
+it.each<MediaFileProgress>([
+  { status: 'pending', loaded: 0, total: null, bytesPerSecond: null },
+  { status: 'downloading', loaded: 10, total: 100, bytesPerSecond: 24 },
+  { status: 'failed', loaded: 0, total: 100, bytesPerSecond: null },
+  ready,
+])('opens video details during $status', (progress) => {
+  observe.mockReturnValue(of(progress));
+  const { cells, opened } = render(video);
+  cells[0].click();
+  expect(opened).toHaveBeenCalledExactlyOnceWith({
+    seqs: [1],
+    selectedSeq: 1,
+    attachment: 0,
+  });
+});
+
+it('opens audio details without intercepting playback controls', async () => {
+  const { fixture, root, cells, opened } = render(audio);
+  await fixture.whenStable();
+  const playBtn = root.querySelector<HTMLButtonElement>('.ap-btn')!;
+  expect(root.querySelector('.ap-rate')).toBeNull();
+  const audioEl = root.querySelector<HTMLAudioElement>('audio')!;
+  vi.spyOn(audioEl, 'play').mockImplementation(async () => {
+    audioEl.dispatchEvent(new Event('play'));
+  });
+  playBtn.click();
+  await fixture.whenStable();
+  const rate = root.querySelector<HTMLButtonElement>('.ap-rate')!;
+  expect(rate).not.toBeNull();
+  rate.click();
+  await fixture.whenStable();
+  expect(rate.textContent).toContain('1.5');
+  const enter = () =>
+    new KeyboardEvent('keydown', { key: 'Enter', bubbles: true });
+  rate.dispatchEvent(enter());
+  expect(opened).not.toHaveBeenCalled();
+  cells[0].dispatchEvent(enter());
+  expect(opened).toHaveBeenCalledExactlyOnceWith({
+    seqs: [1],
+    selectedSeq: 1,
+    attachment: 0,
+  });
+});
+
+it('observes each album resource independently without changing row height', async () => {
+  const first = new Subject<MediaFileProgress>();
+  const second = new Subject<MediaFileProgress>();
+  observe.mockImplementation(({ url }) =>
+    url === image(1).url ? first : second,
+  );
+  const { fixture, root, cells } = render(image(1), image(2));
+  const height = root.offsetHeight;
+  first.next({ ...ready, preview: 'original' });
+  second.next({
+    status: 'downloading',
+    loaded: 50,
+    total: 100,
+    bytesPerSecond: 2048,
+  });
+  await fixture.whenStable();
+  expect(cells[0].querySelector('.mask')).toBeNull();
+  expect(
+    cells[1]
+      .querySelector('[role="progressbar"]')
+      ?.getAttribute('aria-valuenow'),
+  ).toBe('50');
+  expect(root.querySelector('.speed')).toBeNull();
+  second.next(ready);
+  await fixture.whenStable();
+  expect(root.querySelector('.mask')).toBeNull();
+  expect(root.offsetHeight).toBe(height);
+  fixture.destroy();
+  expect(first.observed || second.observed).toBe(false);
+});
+
+it('keeps the file caption clear of the icon and progress surface', async () => {
+  const progress = new Subject<MediaFileProgress>();
+  observe.mockReturnValue(progress);
+  const { fixture, root, cells, opened } = render(file);
+  const caption = root.querySelector<HTMLElement>('.msg-media-file')!;
+  const height = root.offsetHeight;
+  expect(caption.textContent).toContain(file.name);
+  expect(root.querySelector('.msg-media-size')?.textContent).toBe('0 B');
+  expect(caption.offsetTop).toBeGreaterThan(cells[0].offsetHeight / 2 + 22);
+  expect(caption.offsetHeight).toBe(20);
+  expect(getComputedStyle(caption).pointerEvents).toBe('none');
+  expect(root.querySelector('[role="progressbar"]')).not.toBeNull();
+  progress.next({
+    status: 'failed',
+    loaded: 0,
+    total: 0,
+    bytesPerSecond: null,
+  });
+  await fixture.whenStable();
+  expect(root.querySelector('.mask .error-icon')).not.toBeNull();
+  progress.next({ ...ready, preview: null, loaded: 0, total: 0 });
+  await fixture.whenStable();
+  expect(root.querySelector('.mask')).toBeNull();
+  expect(root.querySelector('.unknown-mark')).not.toBeNull();
+  expect(root.offsetHeight).toBe(height);
+  cells[0].click();
+  expect(opened).toHaveBeenCalledExactlyOnceWith({
+    seqs: [1],
+    selectedSeq: 1,
+    attachment: 0,
+  });
+});
+
+it.each([6, 7, 8, 10, 104, 105])(
+  'paints at most six slots for %s attachments',
+  (count) => {
+    const items = Array.from({ length: count }, (_, i) => image(i + 1));
+    const { root, cells } = render({ items });
+    const slots = root.querySelectorAll('.msg-gallery-icon');
+    expect(slots).toHaveLength(6);
+    expect(cells).toHaveLength(count > 6 ? 5 : 6);
+    expect(observe.mock.calls.map(([request]) => request.url)).toEqual(
+      items.slice(0, cells.length).map((item) => item.url),
+    );
+    if (count > 6) {
+      expect(slots[5].textContent?.trim()).toBe(
+        count > 104 ? '…' : `+${count - 5}`,
+      );
+      expect(
+        slots[5].querySelector('app-album-media-cell,[role="progressbar"]'),
+      ).toBeNull();
+    }
+    expect(
+      root.querySelector<HTMLElement>('.msg-gallery-row')!.offsetHeight,
+    ).toBe(62);
+    expect(root.querySelector('.msg-media-meta-count')?.textContent).toContain(
+      String(count),
+    );
+  },
+);
+
+it('opens mixed GALLERY as one message with its total byte size', () => {
+  const { root, opened, cells } = render({
+    items: [{ ...file, size: 1024 }, audio, image(1), video],
+  });
+  expect(cells).toHaveLength(4);
+  expect(observe).toHaveBeenCalledTimes(4);
+  expect(root.querySelector('.speed')).toBeNull();
+  expect(root.querySelector('.msg-media-meta-count')?.textContent).toContain(
+    '4.0 KB',
+  );
+  root.querySelector<HTMLButtonElement>('.msg-gallery-row')!.click();
+  expect(opened).toHaveBeenCalledExactlyOnceWith({
+    seqs: [1],
+    selectedSeq: 1,
+    attachment: 0,
+  });
+});

@@ -4,7 +4,6 @@ import type { NativeComposerEvent } from './native-composer.service';
 
 describe('composer input normalization', () => {
   const draft: Extract<NativeComposerEvent, { kind: 'draft' }> = {
-    version: 1,
     contextId: '22fd4301-d9cb-485b-9244-9dbf4caec3dc',
     kind: 'draft',
     text: '😀a',
@@ -36,7 +35,6 @@ describe('composer input normalization', () => {
 
   it('forwards the original send event without normalizing it as a draft', () => {
     const event: NativeComposerEvent = {
-      version: 1,
       contextId: draft.contextId,
       kind: 'sendText',
       text: 'hello',

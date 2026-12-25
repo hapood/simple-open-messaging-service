@@ -129,6 +129,7 @@ import { WebsocketService } from '../../services/websocket.service';
 import { serializeNativeComposerText } from '../chat-editor/editor-message-serializer';
 import { mentionSearchPlan } from '../chat-editor/mention-candidates';
 import { GalleryViewerService } from '../gallery-viewer/gallery-viewer.service';
+import type { GalleryOpenIntent } from '../gallery-viewer/gallery-open-request';
 import { MessageHeaderComponent } from '../message-header/message-header.component';
 import {
   conversationAvatarAccount,
@@ -181,7 +182,7 @@ import { ThreadSendRetryController } from './thread-send-retry.controller';
 interface EntryCommit {
   entries?: readonly AppliedEntry[];
   padding?: { heights: ChatboxPaddingHeights; previous: ChatboxPaddingHeights };
-  position?: () => void;
+  position?: (liftDelta: number) => void;
 }
 
 /** Conversation Chatbox owned by Workspace.
@@ -199,7 +200,7 @@ interface EntryCommit {
     'style': 'position:absolute;inset:0',
   },
   standalone: true,
-  providers: [PanelDialogController, DialogService],
+  providers: [PanelDialogController, DialogService, GalleryViewerService],
   imports: [
     MatButtonModule,
     ActivityEntryComponent,
@@ -931,9 +932,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   }
 
   private restoreBoundary(firstRight: string | undefined, top: number) {
-    return () => this.positionGeometry(chatGeometry.boundaryPosition(
+    return (liftDelta: number) => this.positionGeometry(chatGeometry.boundaryPosition(
       this.entriesRef()!.nativeElement, firstRight, top,
-    ));
+    ) + liftDelta);
   }
 
   private positionGeometry(position: number): void {
@@ -973,6 +974,12 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     return false;
   }
 
+  openGallery(intent: GalleryOpenIntent): void {
+    const binding = this.lifecycle.binding;
+    if (!binding || binding.signal.aborted || !this.interactionActive() || this.selectionMode()) return;
+    this.galleryViewer.open({ ...intent, threadId: binding.threadId });
+  }
+
   openQuoteChain(seq: number): void {
     const binding = this.lifecycle.binding;
     const thread = this.userMsgTrd();
@@ -1000,6 +1007,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     const binding = this.lifecycle.binding!;
     const viewport = this.viewportRef()!.nativeElement;
     const position = viewport.scrollTop + this.overscroll;
+    // Keyboard and composer share one committed bottom reserve. Derive the lift
+    // from that transaction so failed commits cannot advance a second baseline.
+    const liftDelta = padding ? padding.heights.bottom - padding.previous.bottom : 0;
+    const pinned = liftDelta !== 0 && this.pinToBottom();
     const previous = next ? this.entries() : undefined;
     const setPadding = (value: ChatboxPaddingHeights) => {
       viewport.style.setProperty('--chat-date-sticky-top', `${value.top}px`);
@@ -1017,18 +1028,14 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       if (this.lifecycle.binding !== binding)
         throw new Error('Binding replaced during rendering');
       if (place) {
-        place();
+        place(liftDelta);
       } else if (next && next.length) {
         const first = chatGeometry.entryElement(this.entriesRef()!.nativeElement, next[0].renderId)!;
         this.positionGeometry(chatGeometry.entryTop(first) - viewport.clientHeight);
       } else {
         // Padding-only work never reads item geometry.
-        this.positionGeometry(
-          position +
-            (padding
-              ? padding.heights.top - padding.previous.top
-              : 0),
-        );
+        const topDelta = padding ? padding.heights.top - padding.previous.top : 0;
+        this.positionGeometry(pinned ? this.motionGeometry().maximum : position + topDelta + liftDelta);
       }
       const oldTail = previous?.at(-1);
       if (next && this.hasBottomSpinner() && oldTail?.kind === 'activity') {
@@ -1216,8 +1223,6 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   readonly composerHeight = signal(0);
   private readonly viewportRef =
     viewChild<ElementRef<HTMLDivElement>>('viewport');
-  private readonly containerRef =
-    viewChild<ElementRef<HTMLDivElement>>('container');
   private readonly contentRef =
     viewChild<ElementRef<HTMLDivElement>>('content');
   private readonly userService = inject(UserService);
@@ -1308,6 +1313,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   private readonly profileSession = inject(SessionLifecycleService);
   readonly nativeComposer = inject(NativeComposerService);
   private readonly composerSurface = inject(ComposerActivation);
+  readonly composerPlaceholderVisible = computed(
+    () => !!this.composerBinding() && !this.composerSurface.visible(),
+  );
   private readonly nativeDraft = this.composerSurface.native.draft;
   readonly searchMentionMembers = async (
     query: string,
@@ -1417,8 +1425,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   // No divider-ready flag or imperative divider application path.
   readonly atBottom = signal(false);
   private readonly foreground = inject(ForegroundPresentation).focused;
-  private readonly followEligible = computed(() => this.platform.kind === 'browser' &&
+  private readonly followEligible = computed(() =>
     this.interactionActive() && this.foreground() && !this.blockedPeer());
+  // Native text input may take focus from the WebView without changing the active chat.
+  private readonly pinToBottom = computed(() => this.active() && this.atBottom());
   private readonly follow = new ChatboxFollow();
   private following = false;
 
@@ -1575,10 +1585,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
 
   private applyComposer(): void {
     const binding = this.lifecycle.binding;
-    const container = this.containerRef()?.nativeElement;
-    if (!binding || !container) return;
+    if (!binding) return;
     this.composerSurface.apply(this.info, {
-      ...this.composerSettings(), binding, container,
+      ...this.composerSettings(), binding,
       lifecycle: this.lifecycle,
       dialogs: this.route,
       memberSearch: this.searchMentionMembers,
@@ -1702,6 +1711,15 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       case 'cancelQuote':
         // TODO: Route cancellation to composer-owned reference state.
         return;
+      case 'openContactCard': {
+        const binding = this.lifecycle.binding;
+        if (!binding || event.contextId !== this.nativeComposerContextId) return;
+        this.route.popupDlg(PopupType.CONTACT_PICKER, undefined, result => {
+          if (result && !binding.signal.aborted && this.lifecycle.binding === binding)
+            this.onSendIntent({ kind: 'contact', ...result });
+        });
+        return;
+      }
       case 'pickAttachment':
         void this.pickNativeComposerAttachment(event);
         return;

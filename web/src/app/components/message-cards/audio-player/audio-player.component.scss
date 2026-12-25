@@ -1,8 +1,9 @@
-// Flat voice player — fills its AUDIO cell (100% × the cell's locked integer-px height). Only the WIDTH of
-// the fill animates during playback, never the height, so the kernel's height model is unaffected. Integer
+// Flat voice player — fills its AUDIO cell (100% × the cell's locked integer-px height). Only horizontal
+// clip-path animates during playback, never the height, so the kernel's height model is unaffected. Integer
 // px on every height-contributing value (button, track, line-height) per the project's CSS rule.
 
 .ap {
+  --ap-accent: var(--app-action-primary, var(--bubble-accent));
   position: relative;
   z-index: 1;
   width: 100%;
@@ -10,20 +11,26 @@
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 8px;
+  gap: 10px;
+  padding: 0 10px;
 }
+
+:host-context(.msg-self) .ap {
+  --ap-accent: var(--bubble-accent);
+}
+
 .ap-btn {
   position: relative;
   z-index: 2;
-  flex: 0 0 26px;
-  width: 26px;
-  height: 26px;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  border: 1px solid color-mix(in srgb, var(--bubble-accent) 24%, transparent);
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--ap-accent) 22%, transparent);
   border-radius: 50%;
-  background: color-mix(in srgb, var(--bubble-accent) 14%, var(--bubble-bg));
-  color: var(--bubble-accent);
+  background: color-mix(in srgb, var(--ap-accent) 14%, var(--bubble-bg));
+  color: var(--ap-accent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -31,12 +38,14 @@
   transition:
     transform 0.1s,
     background 0.16s,
+    border-color 0.16s,
     color 0.16s;
+
   &:hover {
-    background: color-mix(in srgb, var(--bubble-accent) 22%, var(--bubble-bg));
+    background: color-mix(in srgb, var(--ap-accent) 22%, var(--bubble-bg));
   }
   &:focus-visible {
-    outline: 2px solid var(--bubble-accent);
+    outline: 2px solid var(--ap-accent);
     outline-offset: 2px;
   }
   &:active {
@@ -49,91 +58,160 @@
     cursor: not-allowed;
   }
 }
+
+.ap-play-svg {
+  margin-left: 1px;
+}
+
 .ap-btn--playing {
-  border-color: var(--bubble-accent);
-  background: var(--bubble-accent);
-  color: #fff;
+  border-color: var(--ap-accent);
+  background: var(--ap-accent);
+  color: var(--app-on-action-primary, #fff);
 
   &:hover {
-    background: color-mix(in srgb, var(--bubble-accent) 88%, #000);
+    background: color-mix(in srgb, var(--ap-accent) 88%, #000);
   }
 }
+
+:host-context(.msg-self) .ap-btn--playing {
+  color: var(--app-on-brand, #fff);
+}
+
 .ap-body {
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
 }
+
+.ap-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 18px;
+}
+
 .ap-wave {
   z-index: 2;
   position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
   display: block;
   width: 100%;
   height: 18px;
   padding: 0;
   border: 0;
-  background: repeating-linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--bubble-text) 32%, transparent) 0 2px,
-    transparent 2px 5px
-  );
-  mask: linear-gradient(
-    0deg,
-    transparent 1px,
-    #000 1px 5px,
-    transparent 5px 7px,
-    #000 7px 14px,
-    transparent 14px
-  );
+  background: transparent;
   cursor: pointer;
   overflow: hidden;
+
   &:disabled {
     cursor: default;
   }
+  &:focus-visible {
+    outline: 2px solid var(--ap-accent);
+    outline-offset: 1px;
+    border-radius: 4px;
+  }
 }
+
+.ap-bars,
 .ap-wave-fill {
   position: absolute;
-  inset: 0 auto 0 0;
-  height: 100%;
-  background: repeating-linear-gradient(
-    90deg,
-    var(--bubble-accent) 0 2px,
-    transparent 2px 5px
-  );
-  transition: width 0.1s linear;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  pointer-events: none;
+
+  i {
+    display: block;
+    flex: 1 1 0;
+    max-width: 2.5px;
+    min-width: 1.5px;
+    border-radius: 2px;
+  }
 }
+
+.ap-bars i {
+  background: color-mix(in srgb, var(--bubble-text) 24%, transparent);
+}
+
+.ap-wave-fill {
+  transition: clip-path 0.1s linear;
+
+  i {
+    background: var(--ap-accent);
+  }
+}
+
 .ap-meta {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 4px;
-  font-size: 10px;
-  line-height: 12px;
+  height: 14px;
+  font-size: 11px;
+  line-height: 14px;
   color: var(--bubble-muted);
   font-variant-numeric: tabular-nums;
 }
+
 .ap-meta-end {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 5px;
 }
+
 .ap-unplayed {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--bubble-accent);
+  background: var(--app-action-primary, var(--ap-accent));
 }
+
 .ap-rate {
   position: relative;
   z-index: 2;
-  flex: 0 0 28px;
-  width: 28px;
-  padding: 0;
+  flex: 0 0 auto;
+  height: 18px;
+  padding: 0 6px;
   border: 0;
-  background: transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bubble-text) 10%, transparent);
   color: var(--bubble-muted);
+  font: inherit;
   font-size: 10px;
+  line-height: 18px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
+  transition:
+    background 0.14s,
+    color 0.14s;
+
+  &:hover {
+    background: color-mix(in srgb, var(--bubble-text) 16%, transparent);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--ap-accent);
+    outline-offset: 1px;
+  }
 }
-.ap--failed .ap-wave-fill {
+
+.ap-rate--active {
+  background: color-mix(in srgb, var(--ap-accent) 16%, transparent);
+  color: var(--ap-accent);
+
+  &:hover {
+    background: color-mix(in srgb, var(--ap-accent) 24%, transparent);
+  }
+}
+
+.ap--failed .ap-wave-fill i {
   background: var(--bubble-muted);
 }
 

@@ -791,6 +791,11 @@
     "aliasPlaceholder": "输入备注（如：Alice（工作））"
   },
   "gallery": {
+    "info": "文件信息",
+    "closeInfo": "关闭文件信息",
+    "size": "大小",
+    "dimensions": "分辨率",
+    "duration": "时长",
     "loadImage": "查看原图",
     "loadingImage": "正在加载图片",
     "loadingOriginal": "正在加载原图",

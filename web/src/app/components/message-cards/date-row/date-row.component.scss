@@ -1,7 +1,8 @@
 :host {
   display: block;
   // Vertical whitespace uses padding, not margin (offsetHeight excludes margin → otherwise the next bubble stacks on top).
-  padding: var(--chat-timeline-gap-separator) var(--chat-timeline-inset-inline);
+  // 8px + 24px pill + 6px = 38px exact integer height.
+  padding: 8px var(--chat-timeline-inset-inline) 6px;
   box-sizing: border-box;
 }
 
@@ -9,12 +10,24 @@
   display: flex;
   justify-content: center;
   > span {
-    font-size: 11px;
-    line-height: 13px; // integer px (was default ~13.2px) — see the integer-height contract in _row-base.scss
-    font-weight: 500;
-    color: var(--im-date-pill-text);
-    background: var(--im-date-pill-bg);
-    padding: 3px 12px;
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 116px;
+    height: 24px;
+    padding: 0 10px;
     border-radius: var(--app-radius-pill);
+    border: 1px solid var(--chat-timeline-pill-border);
+    background: var(--chat-timeline-pill-bg);
+    box-shadow: var(--chat-timeline-pill-shadow);
+    color: var(--chat-timeline-pill-text);
+    font-size: 11px;
+    line-height: 16px;
+    font-weight: 600;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }

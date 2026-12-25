@@ -4,7 +4,6 @@ import {
   computed,
   input,
 } from '@angular/core';
-import { MatIconModule } from '@angular/material/icon';
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { MediaFileProgress } from '../../../services/media-file-progress.service';
 import { formatBytes } from '../file-meta.util';
@@ -13,7 +12,7 @@ import { ThumbnailProgressComponent } from './thumbnail-progress.component';
 /** Presentation only. Neither thumbnail loading nor client transfers enter this overlay. */
 @Component({
   selector: 'app-media-download-overlay',
-  imports: [MatIconModule, TranslocoPipe, ThumbnailProgressComponent],
+  imports: [TranslocoPipe, ThumbnailProgressComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @switch (state().status) {
@@ -24,7 +23,19 @@ import { ThumbnailProgressComponent } from './thumbnail-progress.component';
           role="status"
           [attr.aria-label]="'chat.mediaFailed' | transloco"
         >
-          <mat-icon>error_outline</mat-icon>
+          <svg
+            class="error-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 8v4.5M12 16h.01" />
+          </svg>
         </div>
       }
       @default {
@@ -61,11 +72,11 @@ import { ThumbnailProgressComponent } from './thumbnail-progress.component';
       width: var(--media-ring-size, 44px);
       height: var(--media-ring-size, 44px);
     }
-    mat-icon {
+    .error-icon {
+      display: block;
       width: 24px;
       height: 24px;
-      font-size: 24px;
-      line-height: 24px;
+      color: var(--app-danger, #dc2626);
     }
     .speed {
       position: absolute;

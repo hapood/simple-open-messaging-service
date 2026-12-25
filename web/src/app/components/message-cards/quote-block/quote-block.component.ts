@@ -2,6 +2,8 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  effect,
+  signal,
   inject,
   Injector,
   input,
@@ -11,7 +13,9 @@ import { NgTemplateOutlet } from '@angular/common';
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { Message } from '../../../services/model';
 import type { HistoryAnchor } from '../../../../../../shared/quote-chain';
-import { ImageDownloadService } from '../../../services/image-download.service';
+import { MediaFileProgressService } from '../../../services/media-file-progress.service';
+import { mediaPreviewUrl } from '../../../services/media-url';
+import { injectPlatform } from '../../../services/platform-bridge';
 import { SnapshotAvatarComponent } from '../../user-avatar/snapshot-avatar.component';
 import { UserAvatarType } from '../../user-avatar/model';
 
@@ -56,14 +60,34 @@ export class QuoteBlockComponent {
         : undefined)
     );
   });
-  readonly thumbnail = computed(() => {
-    const quote = this.displayQuote();
-    if (!quote || quote.kind === 'unavailable') return '';
-    if (!quote.image) return '';
-    return this.injector.get(ImageDownloadService).thumbnailUrl({
-      src: quote.image,
+  private readonly platform = injectPlatform();
+  readonly previewUrl = signal('');
+
+  constructor() {
+    effect((cleanup) => {
+      const quote = this.quote();
+      this.previewUrl.set('');
+      if (
+        !quote ||
+        quote.kind === 'unavailable' ||
+        quote.imageShape === 'avatar' ||
+        !quote.image
+      )
+        return;
+      const src = quote.image;
+      const subscription = this.injector
+        .get(MediaFileProgressService)
+        .observe({ url: src })
+        .subscribe({
+          next: (state) =>
+            this.previewUrl.set(
+              mediaPreviewUrl(this.platform.mediaUrl, src, state),
+            ),
+          error: () => this.previewUrl.set(''),
+        });
+      cleanup(() => subscription.unsubscribe());
     });
-  });
+  }
   readonly avatarType = computed(() => {
     const quote = this.displayQuote();
     return quote &&

@@ -7,11 +7,10 @@ import {
   MediaFileProgressService,
   type MediaFileProgress,
 } from '../../services/media-file-progress.service';
-import { MEDIA_STATUS, type AlbumMedia } from '../message-cards/chat-item';
+import { MEDIA_STATUS, type GallerySlide } from './gallery-media';
 import type { ImageDownloadTask } from '../../services/image-download.service';
 import { ImageDownloadService } from '../../services/image-download.service';
 import { DownloadService } from '../../services/download.service';
-import { MessageRepository } from '../../services/message-repository.service';
 import { MsgService } from '../../services/message.service';
 import { ToastService } from '../../services/toast.service';
 
@@ -19,25 +18,21 @@ import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { GalleryViewerComponent } from './gallery-viewer.component';
 
 describe('GalleryViewerComponent — deferred image actions', () => {
-  const media: AlbumMedia = {
-    kind: 'image',
-    src: '/uploads/photo.jpg',
-    w: 800,
-    h: 600,
-    size: 1536,
-    name: 'photo.jpg',
-    mimeType: 'image/jpeg',
-    senderName: null,
-    sentAt: null,
-    msgId: 42,
+  const media: GallerySlide = {
+    attachment: 0,
+    resource: {
+      kind: 'IMAGE',
+      url: '/uploads/photo.jpg',
+      w: 800,
+      h: 600,
+      size: 1536,
+      name: 'photo.jpg',
+      mimeType: 'image/jpeg',
+    },
+    creator: { account: 'Alice', namespaceId: 0 },
+    createdAt: 1700000000000,
+    seq: 42,
   };
-  let deleted: Subject<{
-    threadId: number;
-    deletions: Array<{
-      seq: number;
-      type: 'USER_RETRACTION' | 'MODERATION_REMOVAL';
-    }>;
-  }>;
   let downloads: FakeGalleryDownloads;
   let toast: {
     info: Mock;
@@ -45,7 +40,6 @@ describe('GalleryViewerComponent — deferred image actions', () => {
   };
 
   beforeEach(async () => {
-    deleted = new Subject();
     downloads = new FakeGalleryDownloads();
     toast = {
       info: vi.fn().mockName('info'),
@@ -66,6 +60,7 @@ describe('GalleryViewerComponent — deferred image actions', () => {
             observe: vi.fn(() =>
               of({
                 status: 'ready',
+                preview: 'thumbnail',
                 loaded: 100,
                 total: 100,
                 bytesPerSecond: null,
@@ -80,10 +75,6 @@ describe('GalleryViewerComponent — deferred image actions', () => {
               of({ code: 0, data: { status: MEDIA_STATUS.PENDING } }),
             ),
           },
-        },
-        {
-          provide: MessageRepository,
-          useValue: { deletedLive$: deleted.asObservable() },
         },
 
         {
@@ -106,7 +97,7 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     const component = fixture.componentInstance;
 
     expect(component.currentNeedsLoad()).toBe(true);
-    expect(component.formatBytes(media.size ?? 0)).toBe('1.5 KB');
+    expect(component.formatBytes(media.resource.size)).toBe('1.5 KB');
 
     component.loadCurrent();
     expect(downloads.start).not.toHaveBeenCalled();
@@ -115,17 +106,45 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     component.saveCurrent(new MouseEvent('click'));
     expect(downloads.start).not.toHaveBeenCalled();
     expect(TestBed.inject(DownloadService).download).toHaveBeenCalledWith(
-      expect.objectContaining({ path: media.src, threadId: 7 }),
+      expect.objectContaining({ path: media.resource.url, threadId: 7 }),
     );
+  });
+
+  it('requires another explicit load after reopening a Web viewer', async () => {
+    const first = await mount();
+    first.componentInstance.loadCurrent();
+    first.destroy();
+    downloads.set(task('loaded', 1536, 1536));
+    const next = await mount();
+    expect(next.componentInstance.currentNeedsLoad()).toBe(true);
+    expect(next.componentInstance.currentOriginalPreviewTask()).toBeUndefined();
+  });
+
+  it('does not offer a second load for an original preview', async () => {
+    vi.mocked(TestBed.inject(MediaFileProgressService).observe).mockReturnValue(
+      of({
+        status: 'ready',
+        preview: 'original',
+        loaded: 100,
+        total: 100,
+        bytesPerSecond: null,
+      }),
+    );
+    const fixture = await mount();
+    expect(fixture.componentInstance.currentNeedsLoad()).toBe(false);
+    expect(fixture.nativeElement.querySelector('.gv-load-button')).toBeNull();
   });
 
   it('preserves the actual MIME type when saving media', async () => {
     const component = create([
       {
         ...media,
-        src: '/uploads/animation.webp',
-        mimeType: 'image/webp',
-        name: 'animation.webp',
+        resource: {
+          ...media.resource,
+          url: '/uploads/animation.webp',
+          mimeType: 'image/webp',
+          name: 'animation.webp',
+        },
       },
     ]);
     await component.saveCurrent(new MouseEvent('click'));
@@ -172,6 +191,9 @@ describe('GalleryViewerComponent — deferred image actions', () => {
 
   it('shows original-image download progress and supports cancellation', async () => {
     const fixture = await mount([media]);
+    Object.defineProperty(fixture.componentInstance, 'browser', {
+      value: false,
+    });
     downloads.set(task('downloading', 512, 1536));
     fixture.detectChanges();
     await fixture.whenStable();
@@ -195,17 +217,20 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     const component = create([
       media,
       {
-        kind: 'video',
-        duration: 12,
-        size: 4096,
-        name: 'clip.mp4',
-        mimeType: 'video/mp4',
-        senderName: null,
-        sentAt: null,
-        src: '/uploads/clip.mp4',
-        w: 1280,
-        h: 720,
-        msgId: 43,
+        attachment: 0,
+        resource: {
+          kind: 'VIDEO',
+          duration: 12,
+          size: 4096,
+          name: 'clip.mp4',
+          mimeType: 'video/mp4',
+          url: '/uploads/clip.mp4',
+          w: 1280,
+          h: 720,
+        },
+        creator: { account: 'Alice', namespaceId: 0 },
+        createdAt: 1700000000000,
+        seq: 43,
       },
     ]);
 
@@ -219,14 +244,36 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     expect(component.showThumbs()).toBe(true);
   });
 
-  it('uses one shared visibility state for the viewer chrome', () => {
-    const component = create();
+  it('uses one shared visibility state for the viewer chrome and keeps load action visible after auto-hide timeout', () => {
+    vi.useFakeTimers();
+    try {
+      const component = create();
+      component.controls.reveal();
 
-    expect(component.chromeVisible()).toBe(true);
-    component.toggleChrome();
-    expect(component.chromeVisible()).toBe(false);
-    component.toggleChrome();
-    expect(component.chromeVisible()).toBe(true);
+      expect(component.chromeVisible()).toBe(true);
+      expect(component.loadOverlayVisible()).toBe(true);
+
+      vi.advanceTimersByTime(3000);
+      expect(component.chromeVisible()).toBe(false);
+      expect(component.loadOverlayVisible()).toBe(true);
+
+      // First explicit tap after auto-hide reveals topbar chrome again.
+      component.toggleChrome();
+      expect(component.chromeVisible()).toBe(true);
+      expect(component.loadOverlayVisible()).toBe(true);
+
+      // Explicit tap while chrome is visible enters pure-view mode and hides load action too.
+      component.toggleChrome();
+      expect(component.chromeVisible()).toBe(false);
+      expect(component.loadOverlayVisible()).toBe(false);
+
+      component.toggleChrome();
+      expect(component.chromeVisible()).toBe(true);
+      expect(component.loadOverlayVisible()).toBe(true);
+      component.controls.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('leaves normal video gestures to PhotoSwipe and isolates them only in fullscreen', () => {
@@ -279,18 +326,21 @@ describe('GalleryViewerComponent — deferred image actions', () => {
   });
 
   it('destroys video A on image switch and rebuilds it only when returning', () => {
-    const video: AlbumMedia = {
-      kind: 'video',
-      duration: 12,
-      size: 4096,
-      name: 'clip.mp4',
-      mimeType: 'video/mp4',
-      senderName: null,
-      sentAt: null,
-      src: '/uploads/a.mp4',
-      w: 1280,
-      h: 720,
-      msgId: 43,
+    const video: GallerySlide = {
+      attachment: 0,
+      resource: {
+        kind: 'VIDEO',
+        duration: 12,
+        size: 4096,
+        name: 'clip.mp4',
+        mimeType: 'video/mp4',
+        url: '/uploads/a.mp4',
+        w: 1280,
+        h: 720,
+      },
+      creator: { account: 'Alice', namespaceId: 0 },
+      createdAt: 1700000000000,
+      seq: 43,
     };
     const component = create([video, media]);
     TestBed.flushEffects();
@@ -340,18 +390,21 @@ describe('GalleryViewerComponent — deferred image actions', () => {
   });
 
   it('starts the active Android video through Rust without a second play-button tap', async () => {
-    const video: AlbumMedia = {
-      kind: 'video',
-      duration: 12,
-      size: 4096,
-      name: 'clip.mp4',
-      mimeType: 'video/mp4',
-      senderName: null,
-      sentAt: null,
-      src: '/uploads/video',
-      w: 1080,
-      h: 1920,
-      msgId: 43,
+    const video: GallerySlide = {
+      attachment: 0,
+      resource: {
+        kind: 'VIDEO',
+        duration: 12,
+        size: 4096,
+        name: 'clip.mp4',
+        mimeType: 'video/mp4',
+        url: '/uploads/video',
+        w: 1080,
+        h: 1920,
+      },
+      creator: { account: 'Alice', namespaceId: 0 },
+      createdAt: 1700000000000,
+      seq: 43,
     };
     const component = create([video, video]);
     Object.defineProperty(component, 'isAndroidApp', { value: true });
@@ -363,7 +416,7 @@ describe('GalleryViewerComponent — deferred image actions', () => {
       mountVideoPlayer(element: HTMLElement, index: number): Promise<void>;
       createVideoPlayer(
         element: HTMLElement,
-        media: AlbumMedia,
+        media: GallerySlide,
         index: number,
         local: typeof stream,
       ): Promise<void>;
@@ -381,7 +434,7 @@ describe('GalleryViewerComponent — deferred image actions', () => {
       await internals.mountVideoPlayer(container, 1);
       expect(request).not.toHaveBeenCalled();
       await internals.mountVideoPlayer(container, 0);
-      expect(request).toHaveBeenCalledWith(video.src);
+      expect(request).toHaveBeenCalledWith(video.resource.url);
       expect(mount).toHaveBeenCalledWith(container, video, 0, stream);
     } finally {
       container.remove();
@@ -454,11 +507,11 @@ describe('GalleryViewerComponent — deferred image actions', () => {
   it('mounts an independent thumbnail cell for every visual resource beyond six items', async () => {
     const observe = TestBed.inject(MediaFileProgressService).observe;
     const fixture = TestBed.createComponent(GalleryViewerComponent);
-    const images = Array.from({ length: 8 }, (_, index) => ({
+    const slides = Array.from({ length: 8 }, (_, index) => ({
       ...media,
-      msgId: index + 1,
+      seq: index + 1,
     }));
-    fixture.componentRef.setInput('images', images);
+    fixture.componentRef.setInput('slides', slides);
     fixture.componentRef.setInput('threadId', 7);
     fixture.componentRef.setInput('startIndex', 0);
     // Isolate rail composition from the original-media player lifecycle.
@@ -475,10 +528,13 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     fixture.destroy();
   });
 
-  const managedMedia: AlbumMedia = {
+  const managedMedia: GallerySlide = {
     ...media,
-    src: `/uploads/msg-assets/aa/aa/${'a'.repeat(64)}?threadId=7&seq=42`,
-    msgId: 999,
+    resource: {
+      ...media.resource,
+      url: `/uploads/msg-assets/aa/aa/${'a'.repeat(64)}?threadId=7&seq=42`,
+    },
+    seq: 999,
   };
 
   it('retries the authorizing carrier rather than the snapshot display ID', async () => {
@@ -503,9 +559,9 @@ describe('GalleryViewerComponent — deferred image actions', () => {
       TestBed.inject(DownloadService).download,
     ).toHaveBeenCalledExactlyOnceWith({
       threadId: 0,
-      path: managedMedia.src,
-      filename: managedMedia.name,
-      mimeType: managedMedia.mimeType,
+      path: managedMedia.resource.url,
+      filename: managedMedia.resource.name,
+      mimeType: managedMedia.resource.mimeType,
     });
     fixture.destroy();
   });
@@ -535,7 +591,11 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     );
     const fixture = await mount([
       managedMedia,
-      { ...media, src: '/uploads/other.jpg', msgId: 43 },
+      {
+        ...media,
+        resource: { ...media.resource, url: '/uploads/other.jpg' },
+        seq: 43,
+      },
     ]);
     const pending = fixture.componentInstance.relocalizeCurrent();
     fixture.componentInstance.goTo(1);
@@ -546,7 +606,7 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     await pending;
     await fixture.whenStable();
     expect(observe).toHaveBeenCalledTimes(before);
-    expect(fixture.componentInstance.current()?.msgId).toBe(43);
+    expect(fixture.componentInstance.current()?.seq).toBe(43);
     fixture.destroy();
   });
 
@@ -577,61 +637,14 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     expect(fixture.componentInstance.loadErrors().size).toBe(0);
   });
 
-  it('does not interpret download authorization as a timeline deletion coordinate', async () => {
-    const fixture = await mount([managedMedia]);
-    fixture.componentRef.setInput('threadId', 0);
-    await fixture.whenStable();
-    const close = vi.fn();
-    fixture.componentInstance.close.subscribe(close);
-    deleted.next({
-      threadId: 7,
-      deletions: [{ seq: 999, type: 'USER_RETRACTION' }],
-    });
-    deleted.next({
-      threadId: 0,
-      deletions: [{ seq: 42, type: 'USER_RETRACTION' }],
-    });
-    expect(close).not.toHaveBeenCalled();
-    deleted.next({
-      threadId: 7,
-      deletions: [{ seq: 42, type: 'MODERATION_REMOVAL' }],
-    });
-    expect(close).not.toHaveBeenCalled();
-    fixture.destroy();
-    expect(deleted.observed).toBe(false);
-  });
-
-  it('replaces the timeline deletion subscription when the current attachment changes', async () => {
-    const fixture = await mount([
-      media,
-      { ...media, src: '/uploads/other.jpg', msgId: 43 },
-    ]);
-    const close = vi.fn();
-    fixture.componentInstance.close.subscribe(close);
-    fixture.componentInstance.goTo(1);
-    await fixture.whenStable();
-    expect(fixture.componentInstance.current()?.msgId).toBe(43);
-    deleted.next({
-      threadId: 7,
-      deletions: [{ seq: 42, type: 'USER_RETRACTION' }],
-    });
-    expect(close).not.toHaveBeenCalled();
-    deleted.next({
-      threadId: 7,
-      deletions: [{ seq: 43, type: 'USER_RETRACTION' }],
-    });
-    expect(close).toHaveBeenCalledOnce();
-    fixture.destroy();
-  });
-
-  it('shows only server speed in the detail mask and closes when the current file is deleted', async () => {
+  it('shows only server speed in the detail mask', async () => {
     const progress = new Subject<MediaFileProgress>();
     vi.mocked(TestBed.inject(MediaFileProgressService).observe).mockReturnValue(
       progress,
     );
-    const fixture = await mount([{ ...media, kind: 'file' }]);
-    const close = vi.fn();
-    fixture.componentInstance.close.subscribe(close);
+    const fixture = await mount([
+      { ...media, resource: { ...media.resource, kind: 'FILE' } },
+    ]);
     downloads.set(task('downloading', 700, 1000));
     progress.next({
       status: 'downloading',
@@ -651,6 +664,7 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     ).toBe('50');
     progress.next({
       status: 'ready',
+      preview: null,
       loaded: 100,
       total: 100,
       bytesPerSecond: null,
@@ -660,53 +674,55 @@ describe('GalleryViewerComponent — deferred image actions', () => {
       fixture.nativeElement.querySelector('.gv-server-download'),
     ).toBeNull();
     expect(fixture.nativeElement.querySelector('.gv-load-progress')).toBeNull();
-    deleted.next({
-      threadId: 8,
-      deletions: [{ seq: 42, type: 'USER_RETRACTION' }],
-    });
-    expect(close).not.toHaveBeenCalled();
-    deleted.next({
-      threadId: 7,
-      deletions: [{ seq: 42, type: 'USER_RETRACTION' }],
-    });
-    expect(close).toHaveBeenCalledOnce();
     fixture.destroy();
     expect(progress.observed).toBe(false);
   });
 
   it('switches type-specific metadata and uses the same original-file download action', async () => {
-    const file: AlbumMedia = {
-      kind: 'file',
-      src: '/uploads/report.pdf',
-      name: 'report.pdf',
-      size: 2048,
-      mimeType: 'application/pdf',
-      senderName: 'Alice',
-      sentAt: 1700000000000,
-      msgId: 43,
+    const file: GallerySlide = {
+      attachment: 0,
+      resource: {
+        kind: 'FILE',
+        url: '/uploads/report.pdf',
+        name: 'report.pdf',
+        size: 2048,
+        mimeType: 'application/pdf',
+      },
+      creator: { account: 'Alice', namespaceId: 0 },
+      createdAt: 1700000000000,
+      seq: 43,
     };
-    const audio: AlbumMedia = {
-      kind: 'audio',
-      src: '/uploads/voice.ogg',
-      name: 'voice.ogg',
-      size: 4096,
-      mimeType: 'audio/ogg',
-      duration: 12,
-      senderName: 'Bob',
-      sentAt: 1700000001000,
-      msgId: 44,
+    const audio: GallerySlide = {
+      attachment: 0,
+      resource: {
+        kind: 'AUDIO',
+        url: '/uploads/voice.ogg',
+        name: 'voice.ogg',
+        size: 4096,
+        mimeType: 'audio/ogg',
+        duration: 12,
+      },
+      creator: { account: 'Alice', namespaceId: 17 },
+      createdAt: 1700000001000,
+      seq: 44,
     };
     const fixture = await mount([media, file, audio]);
     const component = fixture.componentInstance;
     const metadata = () =>
       fixture.nativeElement.querySelector('app-attachment-metadata')
         .textContent;
+    expect(
+      fixture.nativeElement.querySelector('app-attachment-metadata'),
+    ).toBeNull();
+    component.toggleInfo();
+    await fixture.whenStable();
     expect(metadata()).toContain('800 × 600');
     component.goTo(1);
     await fixture.whenStable();
     expect(metadata()).toContain('report.pdf');
-    expect(metadata()).toContain('application/pdf');
-    expect(metadata()).toContain('Alice');
+    expect(metadata()).not.toContain('application/pdf');
+    expect(metadata()).not.toContain('Alice');
+    expect(metadata()).not.toContain('2023-11-');
     expect(metadata()).not.toContain('800 × 600');
     expect(
       fixture.nativeElement.querySelector('.gv-file-content'),
@@ -715,23 +731,24 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     expect(
       fixture.nativeElement.querySelector('.gv-file-download'),
     ).not.toBeNull();
-    fixture.nativeElement.querySelector('.gv-download').click();
+    fixture.nativeElement.querySelector('.gv-file-download').click();
     expect(TestBed.inject(DownloadService).download).toHaveBeenCalledWith({
       threadId: 7,
-      path: file.src,
-      filename: file.name,
-      mimeType: file.mimeType,
+      path: file.resource.url,
+      filename: file.resource.name,
+      mimeType: file.resource.mimeType,
     });
     component.goTo(2);
     await fixture.whenStable();
     expect(metadata()).toContain('voice.ogg');
+    expect(metadata()).not.toContain('Alice');
     expect(metadata()).toContain('0:12');
     expect(fixture.nativeElement.querySelector('.gv-file-content')).toBeNull();
     expect(
       fixture.nativeElement
         .querySelector('.gv-audio-content audio')
         .getAttribute('src'),
-    ).toBe(audio.src);
+    ).toBe(audio.resource.url);
     component.goTo(1);
     await fixture.whenStable();
     expect(
@@ -740,9 +757,9 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     fixture.destroy();
   });
 
-  async function mount(images: AlbumMedia[] = [media]) {
+  async function mount(slides: GallerySlide[] = [media]) {
     const fixture = TestBed.createComponent(GalleryViewerComponent);
-    fixture.componentRef.setInput('images', images);
+    fixture.componentRef.setInput('slides', slides);
     fixture.componentRef.setInput('startIndex', 0);
     fixture.componentRef.setInput('threadId', 7);
     vi.spyOn(fixture.componentInstance, 'ngAfterViewInit').mockImplementation(
@@ -753,9 +770,9 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     return fixture;
   }
 
-  function create(images: AlbumMedia[] = [media]): GalleryViewerComponent {
+  function create(slides: GallerySlide[] = [media]): GalleryViewerComponent {
     const fixture = TestBed.createComponent(GalleryViewerComponent);
-    fixture.componentRef.setInput('images', images);
+    fixture.componentRef.setInput('slides', slides);
     fixture.componentRef.setInput('startIndex', 0);
     fixture.componentRef.setInput('threadId', 7);
     return fixture.componentInstance;
@@ -769,8 +786,8 @@ describe('GalleryViewerComponent — deferred image actions', () => {
     return {
       key: downloads.key(media),
       threadId: 7,
-      msgId: 42,
-      src: media.src,
+      seq: 42,
+      url: media.resource.url,
       name: 'photo.jpg',
       expectedSize: 1536,
       loaded,
@@ -789,8 +806,8 @@ class FakeGalleryDownloads {
   readonly retry = vi.fn().mockName('retry');
   private current: ImageDownloadTask | undefined;
 
-  key(media: Pick<AlbumMedia, 'msgId' | 'src'>): string {
-    return `${media.msgId ?? 0}:${media.src}`;
+  key(media: Pick<GallerySlide, 'seq' | 'resource'>): string {
+    return `${media.seq}:${media.resource.url}`;
   }
 
   task(): ImageDownloadTask | undefined {
@@ -798,12 +815,8 @@ class FakeGalleryDownloads {
     return this.current;
   }
 
-  thumbnailUrl(media: AlbumMedia): string {
-    return media.src;
-  }
-
-  displayUrl(media: AlbumMedia): string {
-    return this.current?.blobUrl ?? media.src;
+  displayUrl(media: GallerySlide): string {
+    return this.current?.blobUrl ?? media.resource.url;
   }
 
   isLoaded(): boolean {

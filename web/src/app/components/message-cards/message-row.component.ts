@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
 import type { Observable } from 'rxjs';
+import type { GalleryOpenIntent } from '../gallery-viewer/gallery-open-request';
 import type {
   EntryChange,
   MessageEntry,
@@ -95,9 +96,6 @@ import { TextRowComponent } from './text-row/text-row.component';
           (entryChange)="entryChange.emit($event)"
         />
       }
-      @case ('FILE') {
-        <span role="status">Unsupported message renderer: {{ row.message.contentType }}</span>
-      }
       @default {
         <app-msg-media-row
           [messageMenu]="row"
@@ -109,6 +107,7 @@ import { TextRowComponent } from './text-row/text-row.component';
           [tombs]="tombs()"
           [bindingSignal]="bindingSignal()"
           (selectionChange)="selectionChange.emit($event)"
+          (openGallery)="openGallery.emit($event)"
           (entryChange)="entryChange.emit($event)"
         />
       }
@@ -123,4 +122,5 @@ export class MessageRowComponent {
   readonly entryChange = output<EntryChange>();
   readonly selectionChange = output<readonly number[]>();
   readonly forward = output<readonly number[]>();
+  readonly openGallery = output<GalleryOpenIntent>();
 }

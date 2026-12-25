@@ -82,8 +82,20 @@ describe('AudioPlayerComponent', () => {
     expect(fixture.nativeElement.querySelector('.ap-wave')).not.toBeNull();
   });
 
-  it('seeks from the waveform and cycles 1x → 1.5x → 2x → 1x', async () => {
-    const { comp, audio } = await render();
+  it('seeks from the waveform, reveals the speed pill on playback/progress, and cycles 1x → 1.5x → 2x → 1x', async () => {
+    const fixture = TestBed.createComponent(AudioPlayerComponent);
+    fixture.componentRef.setInput('src', '/uploads/cas/aa/bb/shard.mp3');
+    fixture.componentRef.setInput('messageSeq', 1);
+    fixture.componentRef.setInput('duration', 5);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const comp = fixture.componentInstance;
+    const audio = fixture.nativeElement.querySelector(
+      'audio',
+    ) as HTMLAudioElement;
+
+    expect(fixture.nativeElement.querySelector('.ap-rate')).toBeNull();
+
     const wave = document.createElement('button');
     vi.spyOn(wave, 'getBoundingClientRect').mockReturnValue({
       left: 10,
@@ -91,12 +103,20 @@ describe('AudioPlayerComponent', () => {
     } as DOMRect);
 
     comp.seek({ currentTarget: wave, clientX: 60 } as unknown as MouseEvent);
+    await fixture.whenStable();
     expect(audio.currentTime).toBeCloseTo(2.5, 5);
     expect(comp.progress()).toBeCloseTo(0.5, 5);
+    expect(fixture.nativeElement.querySelector('.ap-rate')).not.toBeNull();
 
     comp.cycleRate();
+    await fixture.whenStable();
     expect(comp.rate()).toBe(1.5);
     expect(audio.playbackRate).toBe(1.5);
+    expect(
+      fixture.nativeElement
+        .querySelector('.ap-rate')
+        ?.classList.contains('ap-rate--active'),
+    ).toBe(true);
     comp.cycleRate();
     expect(comp.rate()).toBe(2);
     comp.cycleRate();

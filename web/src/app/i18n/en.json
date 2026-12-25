@@ -791,6 +791,11 @@
     "aliasPlaceholder": "Enter a remark (e.g. Alice (work))"
   },
   "gallery": {
+    "info": "File details",
+    "closeInfo": "Close details",
+    "size": "Size",
+    "dimensions": "Dimensions",
+    "duration": "Duration",
     "loadImage": "View original",
     "loadingImage": "Loading image",
     "loadingOriginal": "Loading original",

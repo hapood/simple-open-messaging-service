@@ -20,6 +20,7 @@ const media: GalleryEntry = {
 };
 const ready: MediaFileProgress = {
   status: 'ready',
+  preview: 'thumbnail',
   loaded: 100,
   total: 100,
   bytesPerSecond: null,
@@ -97,6 +98,14 @@ describe('AlbumMediaCellComponent', () => {
     expect(stops[1]).toHaveBeenCalledOnce();
   });
 
+  it('uses the authorized original without a thumbnail request when no derivative exists', async () => {
+    const fixture = await mount();
+    events.next({ ...ready, status: 'ready', bytesPerSecond: null, preview: 'original' });
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('img').getAttribute('src')).toBe(media.url);
+    fixture.destroy();
+  });
+
   it('removes the download mask on readiness without waiting for the thumbnail load event', async () => {
     const fixture = await mount();
     const height = fixture.nativeElement.offsetHeight;
@@ -140,9 +149,8 @@ describe('AlbumMediaCellComponent', () => {
       .dispatchEvent(new Event('error'));
     await fixture.whenStable();
     expect(
-      fixture.nativeElement.querySelector('app-media-thumbnail mat-icon')
-        .textContent,
-    ).toContain('broken_image');
+      fixture.nativeElement.querySelector('app-media-thumbnail .broken-icon'),
+    ).not.toBeNull();
     expect(fixture.componentInstance.state().status).toBe('ready');
     expect(fixture.nativeElement.querySelector('.mask')).toBeNull();
     expect(stops).toHaveLength(1);

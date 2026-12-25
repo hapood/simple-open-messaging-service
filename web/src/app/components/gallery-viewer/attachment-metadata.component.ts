@@ -1,77 +1,54 @@
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
-import { DatePipe } from '@angular/common';
-import type { AlbumMedia } from '../message-cards/chat-item';
+import { TranslocoPipe } from '@jsverse/transloco';
+import type { GalleryEntry } from '../message-cards/media-content';
 import { formatBytes, formatDuration } from '../message-cards/file-meta.util';
 
-/** Type-specific metadata, independent of transfer and derivative state. */
 @Component({
   selector: 'app-attachment-metadata',
-  imports: [DatePipe],
+  imports: [TranslocoPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @let resource = media();
-    <div class="name">{{ resource.name }}</div>
-    <div class="facts">
-      <span>{{ formatBytes(resource.size) }}</span>
-      <span>{{ resource.mimeType }}</span>
-      @switch (resource.kind) {
-        @case ('image') {
-          <span>{{ resource.w }} × {{ resource.h }}</span>
-        }
-        @case ('video') {
-          <span>{{ resource.w }} × {{ resource.h }}</span>
-          <span>{{ formatDuration(resource.duration) }}</span>
-        }
-        @case ('audio') {
-          <span>{{ formatDuration(resource.duration) }}</span>
-        }
+    @let file = media();
+    <strong>{{ file.name }}</strong>
+    <dl>
+      <dt>{{ 'gallery.size' | transloco }}</dt>
+      <dd>{{ formatBytes(file.size) }}</dd>
+      @if (file.kind === 'IMAGE' || file.kind === 'VIDEO') {
+        <dt>{{ 'gallery.dimensions' | transloco }}</dt>
+        <dd>{{ file.w }} × {{ file.h }}</dd>
       }
-    </div>
-    <div class="attribution">
-      @if (resource.senderName !== null) {
-        <span>{{ resource.senderName }}</span>
+      @if (file.kind === 'AUDIO' || file.kind === 'VIDEO') {
+        <dt>{{ 'gallery.duration' | transloco }}</dt>
+        <dd>{{ formatDuration(file.duration) }}</dd>
       }
-      @if (resource.sentAt !== null) {
-        <span>{{ resource.sentAt | date: 'medium' }}</span>
-      }
-    </div>
+    </dl>
   `,
   styles: `
     :host {
       display: block;
-      color: white;
-      text-align: center;
-    }
-    .name {
-      max-height: 48px;
-      overflow: auto;
-      overflow-wrap: anywhere;
       font-size: 14px;
-      line-height: 24px;
+      line-height: 22px;
+      overflow-wrap: anywhere;
+      user-select: text;
     }
-    .facts,
-    .attribution {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      column-gap: 12px;
-      row-gap: 0;
-      font-size: 12px;
-      line-height: 20px;
-      opacity: 0.72;
+    dl {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 16px;
+      margin: 24px 0;
     }
-    .facts {
-      max-height: 40px;
-      overflow: auto;
+    dt {
+      color: #b7bbc2;
     }
-    .attribution {
-      max-height: 20px;
-      overflow: hidden;
+    dd {
+      margin: 0;
+      text-align: end;
+      font-variant-numeric: tabular-nums;
     }
   `,
 })
 export class AttachmentMetadataComponent {
-  readonly media = input.required<AlbumMedia>();
+  readonly media = input.required<GalleryEntry>();
   readonly formatBytes = formatBytes;
   readonly formatDuration = formatDuration;
 }

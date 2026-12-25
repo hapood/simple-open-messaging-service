@@ -15,36 +15,24 @@ import type {
   MessageEntry,
   EntryChange,
 } from '../../../lib/chat-box/chatbox-entry.contract';
-import type { SourceMessage } from '../../message-thread/source-message';
-import type { GalleryEntry } from '../media-content';
+import {
+  attachments,
+  type GalleryOpenIntent,
+} from '../../gallery-viewer/gallery-open-request';
 import { layoutAlbum } from './layout';
 import { formatBytes } from '../file-meta.util';
 import { AlbumMediaCellComponent } from './album-media-cell.component';
-
-function attachments(message: SourceMessage): readonly GalleryEntry[] {
-  if (!message.content) return [];
-  switch (message.contentType) {
-    case 'GALLERY':
-      return message.content.items;
-    case 'IMAGE':
-      return [{ ...message.content, kind: 'IMAGE' }];
-    case 'VIDEO':
-      return [{ ...message.content, kind: 'VIDEO' }];
-    case 'AUDIO':
-      return [{ ...message.content, kind: 'AUDIO' }];
-    default:
-      return [];
-  }
-}
 
 @Component({
   selector: 'app-msg-media-row',
   host: {
     class: 'cb-card',
     '[class.cb-message--album]': "entry().kind === 'album'",
-    '[class.cb-message--selection-mode]': 'selectionMode() && liveSeqs().length > 0',
+    '[class.cb-message--selection-mode]':
+      'selectionMode() && liveSeqs().length > 0',
     '[class.cb-message--selected]': "selectionMode() && state() === 'all'",
-    '[class.cb-message--partially-selected]': "selectionMode() && state() === 'mixed'",
+    '[class.cb-message--partially-selected]':
+      "selectionMode() && state() === 'mixed'",
   },
   hostDirectives: [
     { directive: MessageEntryDirective, inputs: ['tombs', 'bindingSignal'] },
@@ -59,7 +47,7 @@ export class MediaRowComponent {
   readonly selectionMode = input(false);
   readonly selectionChange = output<readonly number[]>();
   readonly entryChange = output<EntryChange>();
-  readonly openImage = output<{ seq: number; index: number }>();
+  readonly openGallery = output<GalleryOpenIntent>();
   readonly formatBytes = formatBytes;
   private readonly lifetime = inject(MessageEntryDirective);
   private readonly removed = linkedSignal(() => {
@@ -96,20 +84,7 @@ export class MediaRowComponent {
     return !count ? 'none' : count === seqs.length ? 'all' : 'mixed';
   });
   readonly layout = computed(() =>
-    layoutAlbum(
-      this.members().map(({ media }) => {
-        switch (media.kind) {
-          case 'IMAGE':
-            return { kind: 'image' as const, w: media.w, h: media.h };
-          case 'VIDEO':
-            return { kind: 'video' as const, w: media.w, h: media.h };
-          case 'AUDIO':
-            return { kind: 'audio' as const, duration: media.duration };
-          case 'FILE':
-            return { kind: 'file' as const };
-        }
-      }),
-    ),
+    layoutAlbum(this.members().map(({ media }) => media)),
   );
   readonly isAudioOnly = computed(
     () =>
@@ -147,13 +122,22 @@ export class MediaRowComponent {
     return !this.removed().has(seq) && this.entry().selections().has(seq);
   }
   toggleRow() {
-    if (this.selectionMode() && !this.lifetime.bindingSignal().aborted && this.liveSeqs().length)
+    if (
+      this.selectionMode() &&
+      !this.lifetime.bindingSignal().aborted &&
+      this.liveSeqs().length
+    )
       this.selectionChange.emit(this.liveSeqs());
   }
   activate({ seq, index }: { seq: number; index: number }) {
     if (this.lifetime.bindingSignal().aborted || this.removed().has(seq))
       return;
     if (this.selectionMode()) this.selectionChange.emit([seq]);
-    else this.openImage.emit({ seq, index });
+    else
+      this.openGallery.emit({
+        seqs: this.liveSeqs(),
+        selectedSeq: seq,
+        attachment: index,
+      });
   }
 }

@@ -44,14 +44,32 @@ import { MessageEntryDirective } from './message-entry.directive';
       [class.cb-server-gap--pending]="recoverable()"
       [class.cb-server-gap--unavailable]="!recoverable()"
     >
-      <span class="cb-server-gap__rule"></span>
-      <span class="cb-server-gap__label" role="status">{{
-        (recoverable() ? 'chat.serverGapPending' : 'chat.serverGapUnavailable')
-          | transloco
-      }}</span>
-      @if (state() === 'failed') {
-        <button type="button" (click)="retry()">
-          {{ 'common.retry' | transloco }}
+      @if (!recoverable()) {
+        <div class="cb-server-gap__pill cb-server-gap__pill--unavailable" role="status">
+          <svg class="cb-server-gap__unavail-ic" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="8.5" />
+            <line x1="6.3" y1="6.3" x2="17.7" y2="17.7" />
+          </svg>
+          <span class="cb-server-gap__label">{{
+            'chat.serverGapUnavailable' | transloco
+          }}</span>
+        </div>
+      } @else {
+        <button
+          type="button"
+          class="cb-server-gap__pod"
+          [attr.data-state]="state()"
+          [disabled]="state() !== 'failed'"
+          [attr.aria-busy]="state() === 'loading'"
+          [attr.aria-label]="
+            state() === 'failed'
+              ? ('chat.serverGapPending' | transloco) + '. ' + ('common.retry' | transloco)
+              : ('chat.serverGapPending' | transloco)
+          "
+          [attr.title]="state() === 'failed' ? ('common.retry' | transloco) : null"
+          (click)="retry()"
+        >
+          <span class="cb-server-gap__dots" aria-hidden="true"><i></i><i></i><i></i></span>
         </button>
       }
     </div>

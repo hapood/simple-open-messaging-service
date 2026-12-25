@@ -262,22 +262,14 @@ $app-gray-900: #111827;
   --im-meta-bg: #ececf1; // media meta bar fill (independent of bubble color — neutral grey chip)
   --im-time: #6c7175;
   --im-avatar-other: #c7c7cc; // other avatar fill (placeholder gray)
-  --im-date-pill-bg: rgba(
-    0,
-    0,
-    0,
-    0.06
-  ); // date-separator pill fill (inline timeline rows)
-  --im-date-pill-text: var(--app-text-faint); // date-separator text
-  // Sticky-date overlay tokens (the floating pill only; the inline date-row consumes just -bg/-text above).
-  // The floating pill MUST be opaque so it reads as elevated over the wallpaper — the inline date-row's
-  // translucent rgba fill would show the doodle pattern through. Light mode floats on the M3 surface
-  // (depth comes from the shared shadow); the dark override adds a primary-tinted tonal lift instead.
-  --im-sticky-date-bg: var(--app-surface);
-  // M3 elevation shadow (≈ Level 2), IDENTICAL in light and dark — M3 uses one shadow value across themes;
-  // dark mode's primary cue is the tonal-elevation fill, not a different shadow.
-  --im-date-pill-shadow: 0 1px 2px rgba(0, 0, 0, 0.3),
-    0 2px 6px rgba(0, 0, 0, 0.15);
+  // Timeline chrome pills (date separators, edge spinners, gap indicators, unread dividers) sit directly
+  // over the chat wallpaper — and sticky dates float over scrolled messages — so every pill surface stays
+  // strictly opaque across themes, derived from the graphite surface hierarchy.
+  --im-date-pill-bg: var(--app-surface-elevated);
+  --im-date-pill-text: var(--app-text-muted);
+  --im-sticky-date-bg: var(--app-surface-elevated);
+  --im-date-pill-shadow: 0 1px 2px rgba(0, 0, 0, 0.08),
+    0 1px 3px rgba(0, 0, 0, 0.05);
   --im-media-gap: 2px; // album grid gap
   --im-media-radius: var(--app-radius-md); // album cell radius
 
@@ -303,6 +295,46 @@ $app-gray-900: #111827;
   --chat-meta-on-media: #ffffff;
   --chat-date-bg: var(--im-date-pill-bg);
   --chat-date-text: var(--im-date-pill-text);
+  // Shared timeline pill family: opaque graphite chrome for Date, Spinner, Gap, and Unread rows.
+  --chat-timeline-pill-bg: var(--app-surface-elevated);
+  --chat-timeline-pill-text: var(--app-text-muted);
+  --chat-timeline-pill-border: color-mix(
+    in srgb,
+    var(--app-border-strong) 70%,
+    transparent
+  );
+  --chat-timeline-pill-shadow: var(--im-date-pill-shadow);
+  --chat-timeline-unread-bg: color-mix(
+    in srgb,
+    var(--app-surface-elevated) 86%,
+    var(--app-brand)
+  );
+  --chat-timeline-unread-border: color-mix(
+    in srgb,
+    var(--app-border-strong) 72%,
+    var(--app-brand)
+  );
+  --chat-timeline-unread-text: var(--app-brand);
+  --chat-timeline-unread-rule: color-mix(
+    in srgb,
+    var(--app-border-strong) 65%,
+    var(--app-brand)
+  );
+  --chat-timeline-danger-bg: color-mix(
+    in srgb,
+    var(--app-surface-elevated) 92%,
+    var(--app-danger)
+  );
+  --chat-timeline-danger-border: color-mix(
+    in srgb,
+    var(--app-border-strong) 58%,
+    var(--app-danger)
+  );
+  --chat-timeline-danger-text: color-mix(
+    in srgb,
+    var(--app-text) 24%,
+    var(--app-danger)
+  );
   // Chat timeline spacing contract. Every measured row owns the whitespace BEFORE itself; rows never
   // add trailing space that would have to be reassigned when a new message is appended. Message-card
   // bodies keep their type-specific inset, while all timeline chrome consumes these shared outer gaps.
@@ -477,16 +509,44 @@ $app-gray-900: #111827;
   );
   --chat-subtle-incoming: var(--app-hover);
   --im-avatar-other: #37424a;
-  --im-date-pill-bg: #182229;
-  --im-date-pill-text: #8696a0;
-  // M3 dark TONAL ELEVATION: lift the inline surface (--im-date-pill-bg) with a ~12% PRIMARY tint toward
-  // --app-brand — M3 expresses dark elevation as a primary-color overlay, not a neutral gray. This
-  // brand-tinted lift is the robust floating cue (the shared elevation shadow stays subtle on the near-black
-  // wallpaper, especially on OLED), and it ties the pill to the theme. The shadow token is intentionally
-  // INHERITED from :root unchanged (one value/theme).
-  --im-sticky-date-bg: color-mix(
+  --im-date-pill-bg: var(--app-surface-elevated);
+  --im-date-pill-text: var(--app-text-muted);
+  --im-sticky-date-bg: var(--app-surface-elevated);
+  --im-date-pill-shadow: 0 1px 3px rgba(0, 0, 0, 0.36);
+  --chat-timeline-pill-border: color-mix(
     in srgb,
-    var(--im-date-pill-bg) 88%,
-    var(--app-brand) 12%
+    var(--app-border-strong) 78%,
+    transparent
+  );
+  --chat-timeline-unread-bg: color-mix(
+    in srgb,
+    var(--app-surface-elevated) 84%,
+    var(--app-brand)
+  );
+  --chat-timeline-unread-border: color-mix(
+    in srgb,
+    var(--app-border-strong) 65%,
+    var(--app-brand)
+  );
+  --chat-timeline-unread-text: var(--app-text);
+  --chat-timeline-unread-rule: color-mix(
+    in srgb,
+    var(--app-border-strong) 75%,
+    var(--app-brand)
+  );
+  --chat-timeline-danger-bg: color-mix(
+    in srgb,
+    var(--app-surface-elevated) 88%,
+    var(--app-danger)
+  );
+  --chat-timeline-danger-border: color-mix(
+    in srgb,
+    var(--app-border-strong) 55%,
+    var(--app-danger)
+  );
+  --chat-timeline-danger-text: color-mix(
+    in srgb,
+    var(--app-text) 32%,
+    var(--app-danger)
   );
 }

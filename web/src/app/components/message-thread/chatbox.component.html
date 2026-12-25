@@ -7,7 +7,6 @@
       (!nativeComposer.supported || active())
     "
     [style.--soms-content-bottom-reserve]="composerHeight() + 'px'"
-    #container
     appKbdOffset
   >
     <app-message-header
@@ -73,6 +72,7 @@
                               [tombs]="messageTombs()"
                               [bindingSignal]="renderBindingSignal()"
                               (selectionChange)="toggleSelection($event)"
+                              (openGallery)="openGallery($event)"
                               (forward)="
                                 openSelectedForwardDialog('DIRECT', $event)
                               "
@@ -94,6 +94,7 @@
                               [tombs]="messageTombs()"
                               [bindingSignal]="renderBindingSignal()"
                               (selectionChange)="toggleSelection($event)"
+                              (openGallery)="openGallery($event)"
                               (entryChange)="
                                 enqueueChange({ kind: 'entry', change: $event })
                               "
@@ -311,7 +312,7 @@
         {{ 'chat.quotaPausedBanner' | transloco }}
       </div>
     }
-    @if (composerBinding() && !selectionMode() && composerHeight() > 0) {
+    @if (composerPlaceholderVisible()) {
       <div class="msg-composer-placeholder" aria-hidden="true">
         <div class="msg-composer-placeholder-controls">
           <div class="msg-composer-placeholder-attach"></div>

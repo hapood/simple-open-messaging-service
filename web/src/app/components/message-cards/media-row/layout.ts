@@ -24,10 +24,10 @@
  * _row-base.scss → the kernel's Σ offsetHeight equals content.scrollHeight exactly).
  */
 
-export type AlbumImageLike =
-  | { kind: 'image' | 'video'; w: number; h: number }
-  | { kind: 'audio'; duration: number }
-  | { kind: 'file' };
+export type AlbumLayoutItem =
+  | { kind: 'IMAGE' | 'VIDEO'; w: number; h: number }
+  | { kind: 'AUDIO'; duration: number }
+  | { kind: 'FILE' };
 
 interface AlbumRect {
   /** left/width: percentage relative to the grid container width (adapts on narrow screens). */
@@ -53,10 +53,10 @@ export const ALBUM_W = 280;
  *  of truth: the optimistic send (sendVoice) and the receive-side parse (http-item-source.parseAudioContent)
  *  both render at exactly this size, so the optimistic↔real swap never jumps height (which would break the
  *  virtual-scroll anchor). Integer px per the project's CSS integer-pixel rule. */
-export const VOICE_BAR_W = 188;
-export const VOICE_BAR_H = 44;
-const VOICE_BAR_MIN_W = 172;
-const VOICE_BAR_MAX_W = 240;
+export const VOICE_BAR_W = 200;
+export const VOICE_BAR_H = 48;
+const VOICE_BAR_MIN_W = 192;
+const VOICE_BAR_MAX_W = 256;
 
 const ALBUM_GAP = 2;
 /** Layout-owned aspect ratio for nonvisual file placeholders. */
@@ -74,8 +74,8 @@ function pct(px: number, baseW: number): number {
 }
 
 /** Intrinsic aspect ratio for visual media; presentation geometry for nonvisual resources. */
-function ratio(img: AlbumImageLike): number {
-  if (img.kind === 'audio' || img.kind === 'file') return PLACEHOLDER_R;
+function ratio(img: AlbumLayoutItem): number {
+  if (img.kind === 'AUDIO' || img.kind === 'FILE') return PLACEHOLDER_R;
   return img.h / img.w;
 }
 
@@ -90,7 +90,7 @@ interface RowCell {
  * rawH ∈ [minH,maxH] → justified (ratio preserved, fills, no crop); otherwise clamp the row height + equal widths (cover crop).
  */
 function layoutRow(
-  items: AlbumImageLike[],
+  items: AlbumLayoutItem[],
   W: number,
   gap: number,
   baseW: number,
@@ -144,7 +144,7 @@ function rowPlan(shown: number): number[] {
 }
 
 export function layoutAlbum(
-  images: AlbumImageLike[],
+  images: AlbumLayoutItem[],
   baseW = ALBUM_W,
 ): AlbumLayout {
   const n = images.length;
@@ -154,7 +154,7 @@ export function layoutAlbum(
   // Audio is never album-aggregated, so this is always a single cell. Fixed
   // integer-px height, and playback only animates a WIDTH fill (never a height change), so the kernel's
   // height-model invariant (totalH === Σ offsetHeight) holds during play.
-  if (n === 1 && images[0].kind === 'audio') {
+  if (n === 1 && images[0].kind === 'AUDIO') {
     const totalH = VOICE_BAR_H;
     // Short clips stay compact; longer clips gain a little waveform room without growing unbounded.
     const duration = images[0].duration;

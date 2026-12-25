@@ -19,7 +19,11 @@
           [src]="quote.image"
         />
       } @else if (quote.image) {
-        <img class="msg-quote-visual" [src]="thumbnail()" alt="" />
+        @if (previewUrl(); as src) {
+          <img class="msg-quote-visual" [src]="src" alt="" />
+        } @else {
+          <span class="msg-quote-visual" aria-hidden="true"></span>
+        }
       }
       <span class="msg-quote-copy">
         @if (quote.author) {

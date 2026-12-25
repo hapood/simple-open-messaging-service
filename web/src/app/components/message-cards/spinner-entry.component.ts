@@ -10,6 +10,7 @@ import { CbSource } from '../../lib/chat-box/cb-source';
 import { PAGE_SIZE, type SpinnerEntry } from '../../lib/chat-box/chatbox-entry.contract';
 import type { SpinnerChange } from '../message-thread/chatbox-auxiliary.contract';
 import { MessageSubscription } from '../../lib/chat-box/message-subscription';
+import { statusRingTemplate } from '../../lib/status-ring';
 
 /** One mounted edge subscription. The component owns requests, not the scroll kernel. */
 @Component({
@@ -28,10 +29,25 @@ import { MessageSubscription } from '../../lib/chat-box/message-subscription';
   },
   template: `
     <div class="spinner" role="status" [attr.aria-busy]="state() === 'loading'">
-      @if (state() === 'failed') {
-        <button type="button" (click)="retry()">{{ 'common.retry' | transloco }}</button>
-      } @else if (state() === 'loading') {
-        <span class="indicator" aria-hidden="true"></span>
+      @if (state() === 'loading' || state() === 'failed') {
+        <button
+          type="button"
+          class="spinner-pill"
+          [attr.data-state]="state()"
+          [disabled]="state() !== 'failed'"
+          [attr.aria-label]="state() === 'failed' ? ('common.retry' | transloco) : null"
+          [attr.title]="state() === 'failed' ? ('common.retry' | transloco) : null"
+          (click)="retry()"
+        >
+          <svg class="ic" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            ${statusRingTemplate('spin', 'track', 'arc')}
+            <path
+              class="retry-ring"
+              d="M21 12a9 9 0 1 1-2.64-6.36L21 8.28M21 3.5v4.78h-4.78"
+              pathLength="100"
+            />
+          </svg>
+        </button>
       }
     </div>
   `,

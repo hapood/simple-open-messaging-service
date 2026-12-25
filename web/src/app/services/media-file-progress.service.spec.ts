@@ -3,7 +3,7 @@ import { MediaFileProgressService } from './media-file-progress.service';
 import type { MediaProgressRequest } from './media-file-progress.service';
 
 const media: MediaProgressRequest = {
-  src: '/uploads/msg-assets/aa/aa/' + 'a'.repeat(64) + '?threadId=7&seq=8',
+  url: '/uploads/msg-assets/aa/aa/' + 'a'.repeat(64) + '?threadId=7&seq=8',
 };
 
 describe('MediaFileProgressService', () => {
@@ -17,7 +17,7 @@ describe('MediaFileProgressService', () => {
     TestBed.inject(MediaFileProgressService)
       .observe({
         ...media,
-        src: media.src.split('?')[0],
+        url: media.url.split('?')[0],
       })
       .subscribe({ next, error });
     expect(error).toHaveBeenCalledExactlyOnceWith(
@@ -30,6 +30,9 @@ describe('MediaFileProgressService', () => {
   it.each([
     { status: 'downloading', loaded: 1, total: 10 },
     { status: 'ready', loaded: 10, total: 10 },
+    { status: 'ready', loaded: 10, total: 10, bytesPerSecond: null },
+    { status: 'ready', loaded: 10, total: 10, bytesPerSecond: null, preview: 'unknown' },
+    { status: 'pending', loaded: 0, total: null, bytesPerSecond: null, preview: null },
     { status: 'downloading', loaded: 1, total: 10, bytesPerSecond: null },
     { status: 'downloading', loaded: 1, total: 10, bytesPerSecond: -1 },
     { status: 'downloading', loaded: 1, total: 10, bytesPerSecond: '12' },
@@ -95,12 +98,13 @@ describe('MediaFileProgressService', () => {
     expect(cancels[0]).not.toHaveBeenCalled();
     sources[0].enqueue(
       new TextEncoder().encode(
-        'event: MEDIA_FILE_DOWNLOAD_PROGRESS\ndata: {"status":"ready","loaded":100,"total":100,"bytesPerSecond":null}\n\n',
+        'event: MEDIA_FILE_DOWNLOAD_PROGRESS\ndata: {"status":"ready","preview":"original","loaded":100,"total":100,"bytesPerSecond":null}\n\n',
       ),
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(next).toHaveBeenCalledExactlyOnceWith({
       status: 'ready',
+      preview: 'original',
       loaded: 100,
       total: 100,
       bytesPerSecond: null,

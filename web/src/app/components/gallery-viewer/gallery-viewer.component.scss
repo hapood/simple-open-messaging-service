@@ -140,7 +140,8 @@
   z-index: 3;
   inset: 0 0 auto;
   display: grid;
-  grid-template-columns: 48px 1fr 48px;
+  grid-template-columns: 48px 1fr 48px 48px;
+  pointer-events: none;
   align-items: center;
   min-height: calc(60px + var(--soms-safe-top, 0px));
   box-sizing: border-box;
@@ -159,6 +160,7 @@
 }
 
 .gv-action {
+  pointer-events: auto;
   display: grid;
   place-items: center;
   width: 48px;
@@ -194,12 +196,13 @@
   grid-column: 1;
 }
 
-.gv-download {
-  grid-column: 3;
-}
+.gv-info { grid-column: 3; }
+.gv-download { grid-column: 4; }
+.gv-info:last-child { grid-column: 4; }
 
 .gv-counter {
   grid-column: 2;
+  margin-left: 48px;
   grid-row: 1;
   justify-self: center;
   font-size: 14px;
@@ -218,20 +221,32 @@
   transform: translateY(-12px);
 }
 
+.gv-info-dismiss { position: absolute; inset: 0; z-index: 4; }
 .gv-metadata {
   position: absolute;
-  z-index: 3;
-  left: 50%;
-  bottom: max(14px, var(--soms-safe-bottom, 0px));
-  transform: translateX(-50%);
-  width: min(640px, calc(100vw - 32px));
-  padding: 8px;
-  border-radius: 8px;
-  background: #0009;
+  z-index: 5;
+  inset: 0 0 0 auto;
+  width: 320px;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: max(12px, var(--soms-safe-top, 0px)) 24px max(16px, var(--soms-safe-bottom, 0px));
+  color: white;
+  background: #191b1f;
+  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; font-size: 17px; line-height: 24px; }
 }
-.gv-metadata--with-rail {
-  bottom: calc(max(14px, var(--soms-safe-bottom, 0px)) + 66px);
+@media (min-width: 840px) {
+  :host(.gv-info-open) .gv-mount { right: 320px; }
+  :host(.gv-info-open) ::ng-deep .pswp { position: absolute; width: 100%; }
 }
+@media (max-width: 839px) {
+  .gv-info-dismiss { background: #0005; }
+  .gv-metadata { inset: auto 0 0; width: auto; max-height: 80dvh; border-radius: 20px 20px 0 0; }
+}
+.gv-name { color: white; overflow-wrap: anywhere; font-size: 16px; line-height: 24px; text-align: center; }
+:host ::ng-deep .pswp__button--arrow { opacity: 0; transition: opacity 160ms ease; }
+:host ::ng-deep .pswp__button--arrow:is(:hover, :focus-visible) { opacity: 1; }
+:host(.gv-touch) ::ng-deep .pswp__button--arrow { display: none; }
+.gv-thumbs.gv-video-rail { bottom: calc(82px + var(--soms-safe-bottom, 0px)); }
 .gv-file-content,
 .gv-audio-content {
   position: absolute;
@@ -247,12 +262,6 @@
   gap: 20px;
   pointer-events: auto;
   color: white;
-  mat-icon {
-    width: 72px;
-    height: 72px;
-    font-size: 72px;
-    line-height: 72px;
-  }
 }
 
 .gv-file-download {
@@ -272,12 +281,48 @@
   }
 }
 .gv-audio-content {
-  width: 280px;
-  height: 44px;
-  --bubble-bg: #252525;
-  --bubble-accent: #9ab5ff;
-  --bubble-muted: #ccc;
-  --bubble-text: #fff;
+  width: min(308px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 22px 18px 18px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 18px;
+  background: rgba(28, 30, 36, 0.92);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  pointer-events: auto;
+  --bubble-bg: #262930;
+  --bubble-accent: #7aa2f7;
+  --app-action-primary: #7aa2f7;
+  --bubble-muted: #9ca3af;
+  --bubble-text: #f3f4f6;
+}
+
+.gv-audio-badge {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: rgba(122, 162, 247, 0.16);
+  color: #93b4ff;
+  display: grid;
+  place-items: center;
+
+  svg {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+.gv-audio-player-shell {
+  position: relative;
+  width: 100%;
+  height: 48px;
+  border-radius: 12px;
+  background: #262930;
+  overflow: hidden;
 }
 
 .gv-thumbs {
@@ -371,29 +416,29 @@
 
 .gv-load {
   position: absolute;
-  inset: auto 16px 112px;
-  z-index: 2;
+  left: 16px;
+  right: 16px;
+  bottom: max(24px, calc(var(--soms-safe-bottom, 0px) + 16px));
+  z-index: 3;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 16px;
   color: #fff;
-}
-
-.gv-load {
-  gap: 22px;
   pointer-events: none;
-}
+  transition:
+    bottom 180ms ease,
+    opacity 180ms ease,
+    transform 180ms ease;
 
-.gv-load-icon {
-  display: none;
-  width: 72px;
-  height: 72px;
-  fill: none;
-  stroke: rgba(255, 255, 255, 0.34);
-  stroke-width: 1;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  &.gv-load--with-rail {
+    bottom: calc(max(14px, var(--soms-safe-bottom, 0px)) + 70px);
+  }
+
+  &.gv-chrome--hidden {
+    transform: translateY(8px);
+  }
 }
 
 .gv-load-button,
@@ -401,13 +446,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 142px;
-  min-height: 44px;
+  min-height: 42px;
   padding: 0 18px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 11px;
-  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  background: rgba(24, 26, 31, 0.84);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
   color: #fff;
   font: inherit;
   cursor: pointer;
@@ -419,14 +466,26 @@
 
   &:active {
     transform: scale(0.97);
-    border-color: rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.28);
+    background: rgba(34, 37, 44, 0.92);
   }
 
   &:focus-visible {
-    outline: 2px solid rgba(255, 255, 255, 0.82);
+    outline: 2px solid rgba(255, 255, 255, 0.86);
     outline-offset: 3px;
   }
+}
+
+.gv-load-button__icon {
+  flex: 0 0 15px;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.9;
 }
 
 .gv-load-button__label {
@@ -438,7 +497,7 @@
 .gv-load-button__size {
   display: inline-flex;
   align-items: center;
-  color: rgba(255, 255, 255, 0.62);
+  color: rgba(255, 255, 255, 0.68);
   font-size: 12px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
@@ -448,7 +507,7 @@
     content: '';
     width: 2px;
     height: 2px;
-    margin-right: 9px;
+    margin-right: 8px;
     border-radius: 50%;
     background: currentColor;
   }
@@ -513,8 +572,8 @@
 @media (hover: hover) {
   .gv-load-button:hover,
   .gv-file-download:hover {
-    border-color: rgba(255, 255, 255, 0.15);
-    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.28);
+    background: rgba(34, 37, 44, 0.92);
   }
 }
 
@@ -537,11 +596,9 @@
   --media-ring-size: 96px;
   --media-speed-offset: 56px;
 
-  > mat-icon {
+  > .gv-server-kind-icon {
     width: 48px;
     height: 48px;
-    font-size: 48px;
-    line-height: 48px;
     opacity: 0.42;
   }
 
@@ -555,11 +612,9 @@
 .gv-server-download--failed ::ng-deep .mask {
   padding-bottom: 44px;
 
-  mat-icon {
+  .error-icon {
     width: 36px;
     height: 36px;
-    font-size: 36px;
-    line-height: 36px;
     color: #ffb4ab;
   }
 }

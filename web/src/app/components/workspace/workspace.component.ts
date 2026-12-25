@@ -47,7 +47,7 @@ import { NavigationDepth } from '../../services/navigation-depth.service';
           }
         </div>
       }
-      <div class="workspace-body">
+      <div class="workspace-body" #body>
         <ng-container #hosts />
         <div #safeArea class="safe-area" aria-hidden="true"></div>
         @if (!composer.isNative) {
@@ -91,6 +91,7 @@ export class WorkspaceComponent {
   private readonly layout = inject(LayoutService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly panel = viewChild<ElementRef<HTMLElement>>('panel');
+  private readonly body = viewChild<ElementRef<HTMLElement>>('body');
   private readonly activation = inject(ChatboxActivationService);
   readonly composer = inject(ComposerActivation);
   private readonly editor = viewChild(ChatInputComponent);
@@ -216,9 +217,16 @@ export class WorkspaceComponent {
     this.tabRecords.set(keep ? [keep] : []);
     this.selectedTab.set(keep?.tabId ?? null);
   }
+  private resizeTimer?: ReturnType<typeof setTimeout>;
+
+  private publishGeometry(): void {
+    const body = this.body()?.nativeElement;
+    if (!body || this.animating()) return;
+    this.composer.setWorkspaceGeometry(body.getBoundingClientRect(), this.resizeTimer === undefined);
+  }
+
   show(): void {
     this.motionTarget.set('shown');
-    this.composer.setWorkspaceVisible(true);
   }
 
   hide(): void {
@@ -270,6 +278,30 @@ export class WorkspaceComponent {
   }
 
   constructor() {
+    effect(onCleanup => {
+      const body = this.body()?.nativeElement;
+      if (!body) return;
+      let width = body.offsetWidth;
+      let height = body.offsetHeight;
+      untracked(() => this.publishGeometry());
+      const observer = new ResizeObserver(() => {
+        if (width === body.offsetWidth && height === body.offsetHeight) return;
+        width = body.offsetWidth;
+        height = body.offsetHeight;
+        clearTimeout(this.resizeTimer);
+        this.resizeTimer = setTimeout(() => {
+          this.resizeTimer = undefined;
+          this.publishGeometry();
+        }, 100);
+        this.publishGeometry();
+      });
+      observer.observe(body);
+      onCleanup(() => {
+        observer.disconnect();
+        clearTimeout(this.resizeTimer);
+        this.resizeTimer = undefined;
+      });
+    });
     effect(onCleanup => {
       const editor = this.editor();
       const area = this.safeArea()?.nativeElement;
@@ -331,7 +363,11 @@ export class WorkspaceComponent {
       // Snap on mount and at breakpoints, including a slide interrupted by desktop.
       const animated = this.compact && compact && !prefersReducedMotion();
       this.compact = compact;
-      untracked(() => this.motion.update(open, animated));
+      untracked(() => this.motion.update(open, animated, () => {
+        if (!open || this.target() !== 'shown') return;
+        this.publishGeometry();
+        this.composer.setWorkspaceVisible(true);
+      }));
     });
   }
 }

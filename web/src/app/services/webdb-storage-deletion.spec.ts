@@ -299,6 +299,22 @@ describe('durable browser deletion state', () => {
     expect(await db.get('messages', [42, 40])).toBeUndefined();
   });
 
+  it('advances history demand from the feed without claiming cached coverage or regressing on a late page', async () => {
+    await storage.mergeThreadStates([{ ...snapshot(), messageEndSeq: 1 }], 1);
+    const page = {
+      threadId: 42, scan: { left: 0, right: 1 }, messages: [message(1)], gaps: [], messageEndSeq: 1,
+    };
+    await storage.commitMessagePage(page);
+    await storage.mergeThreadStates([{ ...snapshot(2), messageEndSeq: 38 }], 2);
+    await storage.commitMessagePage(page);
+    await storage.close();
+    await storage.openExistingForUser(userId);
+    expect(await storage.getMessageEndSeq(42)).toBe(38);
+    expect(await storage.getMessageRanges(42)).toEqual([
+      { threadId: 42, left: 0, right: 1, state: 'LOCAL_COVERED' },
+    ]);
+  });
+
   it.each([0, 7])(
     'initializes applied deletion progress at zero independently of resource target %s',
     async (end) => {

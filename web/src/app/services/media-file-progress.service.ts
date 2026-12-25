@@ -7,16 +7,11 @@ import { mediaSource } from '../components/message-cards/media-source';
 import { apiPrefix } from './constants';
 /** Progress is scoped by the authorized resource URL, not a renderer item. */
 export interface MediaProgressRequest {
-  src: string;
+  url: string;
 }
 
-export type MediaFileProgress = {
-  loaded: number;
-  total: number | null;
-} & (
-  | { status: 'downloading'; bytesPerSecond: number }
-  | { status: 'pending' | 'ready' | 'failed'; bytesPerSecond: null }
-);
+import type { MediaFileProgress } from '../../../../shared/media-file-progress';
+export type { MediaFileProgress };
 
 /**
  * Each mounted painter subscribes to the resource's progress, while identical
@@ -34,7 +29,7 @@ export class MediaFileProgressService {
   observe(media: MediaProgressRequest): Observable<MediaFileProgress> {
     let source: ReturnType<typeof mediaSource>;
     try {
-      source = mediaSource(media.src);
+      source = mediaSource(media.url);
     } catch (error) {
       return new Observable((subscriber) => subscriber.error(error));
     }
@@ -43,6 +38,7 @@ export class MediaFileProgressService {
         // Local previews have no server acquisition task to observe.
         subscriber.next({
           status: 'ready',
+          preview: 'original',
           loaded: 0,
           total: null,
           bytesPerSecond: null,
@@ -73,12 +69,12 @@ export class MediaFileProgressService {
           subscriber.error(new Error('Media progress ended before completion'));
       };
       const aborter = new AbortController();
-      void consumeAppSse(this.platform.httpStream, path, { signal: aborter.signal, onFrame }).then(
-        ended,
-        (error) => {
-          if (!aborter.signal.aborted) subscriber.error(error);
-        },
-      );
+      void consumeAppSse(this.platform.httpStream, path, {
+        signal: aborter.signal,
+        onFrame,
+      }).then(ended, (error) => {
+        if (!aborter.signal.aborted) subscriber.error(error);
+      });
       return () => {
         this.activeStreams.delete(path);
         aborter.abort();
@@ -97,11 +93,18 @@ function isProgress(value: unknown): value is MediaFileProgress {
   if (progress['total'] !== null && !isNonNegativeNumber(progress['total']))
     return false;
 
+  if (progress['status'] !== 'ready' && 'preview' in progress) return false;
   switch (progress['status']) {
     case 'downloading':
       return isNonNegativeNumber(progress['bytesPerSecond']);
-    case 'pending':
     case 'ready':
+      return (
+        progress['bytesPerSecond'] === null &&
+        (progress['preview'] === 'original' ||
+          progress['preview'] === 'thumbnail' ||
+          progress['preview'] === null)
+      );
+    case 'pending':
     case 'failed':
       return progress['bytesPerSecond'] === null;
     default:

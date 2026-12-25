@@ -5,7 +5,6 @@ import {
   output,
 } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
-import { MatIconModule } from '@angular/material/icon';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { EmptyStateComponent } from '../empty-state/empty-state.component';
 import { MessageWindowSkeletonComponent } from './message-window-skeleton.component';
@@ -22,7 +21,6 @@ export type MessageWindowStatus =
   selector: 'app-message-window-status',
   imports: [
     MatButtonModule,
-    MatIconModule,
     TranslocoPipe,
     EmptyStateComponent,
     MessageWindowSkeletonComponent,
@@ -35,7 +33,19 @@ export type MessageWindowStatus =
       }
       @case ('jump-failed') {
         <div class="msg-window-result" role="status">
-          <mat-icon aria-hidden="true">info</mat-icon>
+          <svg
+            class="msg-window-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 11v5M12 8h.01" />
+          </svg>
           <p>{{ 'chat.messageJumpFailed' | transloco }}</p>
           <div class="msg-window-actions">
             <button mat-flat-button type="button" (click)="retry.emit()">
@@ -53,7 +63,19 @@ export type MessageWindowStatus =
       }
       @case ('jump-missing') {
         <div class="msg-window-result" role="status">
-          <mat-icon aria-hidden="true">info</mat-icon>
+          <svg
+            class="msg-window-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 11v5M12 8h.01" />
+          </svg>
           <p>{{ 'chat.messageNotFound' | transloco }}</p>
           <div class="msg-window-actions">
             <button
@@ -113,6 +135,12 @@ export type MessageWindowStatus =
     }
     .msg-window-result p {
       margin: 0;
+    }
+    .msg-window-icon {
+      display: block;
+      width: 24px;
+      height: 24px;
+      color: var(--app-text-muted);
     }
     .msg-window-actions {
       display: flex;

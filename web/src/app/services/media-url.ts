@@ -1,3 +1,16 @@
+import type { MediaFileProgress } from '../../../../shared/media-file-progress';
+
+export function mediaPreviewUrl(
+  urls: PlatformMediaUrl,
+  path: string,
+  state: MediaFileProgress,
+): string {
+  if (state.status !== 'ready' || state.preview === null) return '';
+  return state.preview === 'original'
+    ? urls.assetUrl(path)
+    : urls.chatThumbnailUrl(path);
+}
+
 export interface PlatformMediaUrl {
   assetUrl(path: string | null | undefined): string;
   chatThumbnailUrl(path: string | null | undefined): string;
