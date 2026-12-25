@@ -46,15 +46,12 @@ export interface MediaProgressFileRef {
   name: string;
 }
 
-export interface MediaFileDownloadProgressEvent {
+export type MediaFileDownloadProgressEvent = import('../../shared/media-file-progress.js').MediaFileProgress & {
   threadId: number;
   seq: number;
   file: MediaProgressFileRef;
   status: 'ready' | 'failed';
-  loaded: number;
-  total: number | null;
-  bytesPerSecond: null;
-}
+};
 
 /**
  * SSE (Server-Sent Events) downstream push service: push-only, no business uplink.

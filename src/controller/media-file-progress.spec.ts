@@ -77,7 +77,7 @@ describe('authorized digest download progress', () => {
     );
     s.terminal.next({
       type: 'MEDIA_FILE_DOWNLOAD_PROGRESS',
-      data: { status: 'ready' },
+      data: { status: 'ready', preview: 'thumbnail' },
     });
     expect(subscription.closed).toBe(true);
     expect(events.at(-1)?.data).toMatchObject({ status: 'ready' });
@@ -131,7 +131,7 @@ describe('authorized digest download progress', () => {
     await Promise.resolve();
     terminal.next({
       type: 'MEDIA_FILE_DOWNLOAD_PROGRESS',
-      data: { status: 'ready' },
+      data: { status: 'ready', preview: 'thumbnail' },
     });
     resolveSnapshot({
       threadId: 2,

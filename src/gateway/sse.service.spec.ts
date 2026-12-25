@@ -168,6 +168,7 @@ describe('framework SSE streams', () => {
       seq: 9,
       file: { digest: 'a'.repeat(64), name: 'a.png' },
       status: 'ready',
+      preview: 'original',
       loaded: 256,
       total: 256,
       bytesPerSecond: null,

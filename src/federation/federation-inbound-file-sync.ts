@@ -9,6 +9,7 @@ import { BusinessException } from '../common/business.exception.js';
 import { DatabaseService } from '../database/database.service.js';
 import { ContentType } from '../database/enums.js';
 import * as tables from '../database/schema.js';
+import { isStoredMediaMetadata, mediaPreview } from '../upload/stored-media-metadata.js';
 import { QuotaService } from '../quota/quota.service.js';
 import { FederationMediaTransferService } from './federation-media-transfer.service.js';
 import {
@@ -569,11 +570,16 @@ export class FederationInboundFileSync implements BeforeApplicationShutdown {
       where: eq(tables.fileSyncProgress.id, progressId),
       columns: { bytesReceived: true, bytesTotal: true },
     });
+    const asset = status === 'ready' ? await this.database.db.query.mediaAsset.findFirst({
+      where: eq(tables.mediaAsset.digest, target.file.digest), columns: { meta: true },
+    }) : undefined;
     this.sse.completeMediaFileDownloadProgress({
+      ...(isStoredMediaMetadata(asset?.meta)
+        ? { status: 'ready' as const, preview: mediaPreview(asset.meta) }
+        : { status: 'failed' as const }),
       threadId: target.threadId,
       seq: target.seq,
       file: target.file,
-      status,
       loaded: Number(
         row && status === 'ready' && row.bytesTotal > row.bytesReceived
           ? row.bytesTotal

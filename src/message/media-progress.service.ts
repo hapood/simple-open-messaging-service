@@ -1,3 +1,4 @@
+import { isStoredMediaMetadata, mediaPreview } from '../upload/stored-media-metadata.js';
 import { Injectable } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
 import { lstat } from 'node:fs/promises';
@@ -29,6 +30,7 @@ export class MediaProgressService {
         total: fileSyncProgress.bytesTotal,
         assetOwner: messageAsset.messageId,
         assetBytes: mediaAsset.bytes,
+        meta: mediaAsset.meta,
         assetDeleted: mediaAsset.isDeleted,
       })
       .from(message)
@@ -73,19 +75,18 @@ export class MediaProgressService {
       ready =
         file !== null && file.isFile() && BigInt(file.size) === row.assetBytes;
     }
-    const status = ready
-      ? 'ready'
-      : row.taskStatus === 'PENDING' ||
-          (row.taskStatus === 'COMPLETED' && row.assetOwner === null)
-        ? 'pending'
-        : 'failed';
+    const state = ready && isStoredMediaMetadata(row.meta)
+      ? { status: 'ready' as const, preview: mediaPreview(row.meta) }
+      : row.taskStatus === 'PENDING' || (row.taskStatus === 'COMPLETED' && row.assetOwner === null)
+        ? { status: 'pending' as const }
+        : { status: 'failed' as const };
     return {
       threadId,
       seq,
       file: extractDigestFileRefs(row.content).find(
         (file) => file.digest === digest,
       ) ?? { digest, name: '' },
-      status,
+      ...state,
       bytesPerSecond: null,
       loaded: Number(ready ? row.assetBytes : (row.received ?? 0n)),
       total:

@@ -24,6 +24,7 @@ function setup(failure?: Error) {
   const database = {
     db: {
       query: {
+        mediaAsset: { findFirst: vi.fn().mockResolvedValue({ meta: { kind: 'FILE', mimeType: 'application/octet-stream' } }) },
         fileSyncProgress: {
           findMany: vi.fn().mockResolvedValue([row]),
           findFirst: vi.fn(async () => row),
@@ -180,6 +181,7 @@ describe('inbound attachment jobs', () => {
         threadId: 8,
         seq: 13,
         status: 'ready',
+        preview: null,
         loaded: 4,
         total: 4,
       }),
