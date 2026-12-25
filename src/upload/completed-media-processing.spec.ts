@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import sharp from 'sharp';
 import { MediaMetadataService } from './media-metadata.service.js';
 import { runMediaTool } from './media-tool.js';
-import { isStoredMediaMetadata } from './stored-media-metadata.js';
+import { isStoredMediaMetadata, mediaPreview } from './stored-media-metadata.js';
 
 describe('completed-file media processing', () => {
   let root: string;
@@ -31,6 +31,44 @@ describe('completed-file media processing', () => {
     expect((await service.processFile(path, signal)).meta.kind).toBe('FILE');
   });
 
+  it('reuses small static originals and distinguishes explicit null from absent metadata', async () => {
+    const path = join(root, 'small.png');
+    await sharp({ create: { width: 360, height: 240, channels: 3, background: 'red' } }).png().toFile(path);
+    const result = await service.processFile(path, signal);
+    expect(result.meta).toMatchObject({ kind: 'IMAGE', thumbnail: null });
+    expect(mediaPreview(result.meta)).toBe('original');
+    expect(result.thumbnail).toBeUndefined();
+    expect(isStoredMediaMetadata(result.meta)).toBe(true);
+    expect(isStoredMediaMetadata({ ...result.meta, thumbnail: undefined })).toBe(false);
+    expect(isStoredMediaMetadata({ ...result.meta, kind: 'VIDEO', duration: 3 })).toBe(false);
+  });
+
+  it('reuses originals within the mainstream-screen edge limit', async () => {
+    const path = join(root, 'edge.png');
+    await sharp({ create: { width: 1200, height: 800, channels: 3, background: 'green' } }).png().toFile(path);
+    const result = await service.processFile(path, signal);
+    expect(result.meta).toMatchObject({ kind: 'IMAGE', thumbnail: null });
+    expect(mediaPreview(result.meta)).toBe('original');
+  });
+
+  it('keeps a derivative for a small image beyond the original size budget', async () => {
+    const path = join(root, 'heavy.png');
+    const noise = randomBytes(1000 * 1000 * 3);
+    await sharp(noise, { raw: { width: 1000, height: 1000, channels: 3 } }).png().toFile(path);
+    const result = await service.processFile(path, signal);
+    expect(mediaPreview(result.meta)).toBe('thumbnail');
+    expect(result.meta).toMatchObject({ thumbnail: { width: 960, height: 960 } });
+  });
+
+  it('keeps a derivative for a highly compressed but oversized image', async () => {
+    const path = join(root, 'wide.png');
+    await sharp({ create: { width: 1920, height: 1080, channels: 3, background: 'blue' } }).png().toFile(path);
+    const result = await service.processFile(path, signal);
+    expect(mediaPreview(result.meta)).toBe('thumbnail');
+    expect(result.meta).toMatchObject({ thumbnail: { width: 960, height: 540 } });
+    expect(result.thumbnail).toBeDefined();
+  });
+
   it('extracts oriented image dimensions and hashes the actual thumbnail bytes', async () => {
     const path = join(root, 'input');
     await sharp({
@@ -41,6 +79,7 @@ describe('completed-file media processing', () => {
       .toFile(path);
     const result = await service.processFile(path, signal);
     expect(isStoredMediaMetadata(result.meta)).toBe(true);
+    expect(mediaPreview(result.meta)).toBe('thumbnail');
     expect(result.meta).toMatchObject({
       kind: 'IMAGE',
       width: 10,

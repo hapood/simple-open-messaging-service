@@ -522,7 +522,7 @@ export class UploadService {
       if (isStoredMediaMetadata(prepared)) {
         const media = prepared;
         if (
-          !('thumbnail' in media) ||
+          !('thumbnail' in media) || media.thumbnail === null ||
           existsSync(
             join(
               this.thumbnailDir,

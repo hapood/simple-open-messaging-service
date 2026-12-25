@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp, { type Metadata } from 'sharp';
@@ -8,7 +8,11 @@ import { open } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { detectMedia, type DetectedMedia } from './media-sig.js';
 import { runMediaTool, InvalidMediaDataError } from './media-tool.js';
-import type { StoredMediaMetadata } from './stored-media-metadata.js';
+import {
+  ORIGINAL_PREVIEW_MAX_BYTES,
+  ORIGINAL_PREVIEW_MAX_EDGE,
+  type StoredMediaMetadata,
+} from './stored-media-metadata.js';
 
 export interface ServerMediaMetadata {
   w?: number;
@@ -113,6 +117,24 @@ export class MediaMetadataService {
           duration: dimensions.duration!,
         },
       };
+    // Reuse only small, static, directly displayable images. Metadata alone
+    // does not validate the pixels; require a complete decode before publication.
+    if (kind === 'IMAGE' &&
+        dimensions.w! <= ORIGINAL_PREVIEW_MAX_EDGE &&
+        dimensions.h! <= ORIGINAL_PREVIEW_MAX_EDGE &&
+        ['image/png', 'image/jpeg', 'image/webp'].includes(mimeType) &&
+        (await stat(path)).size <= ORIGINAL_PREVIEW_MAX_BYTES) {
+      const decoder = sharp(path, { limitInputPixels: MediaMetadataService.MAX_IMAGE_PIXELS });
+      const info = await decoder.metadata();
+      if (!info.exif && !info.xmp && !info.iptc && !info.icc && !info.orientation &&
+          !info.comments?.length && !info.delay && (info.pages ?? 1) === 1 &&
+          info.space === 'srgb' && info.depth === 'uchar' &&
+          (mimeType !== 'image/png' || !(await this.isAnimatedPng(path)))) {
+        await decoder.raw().toBuffer();
+        signal.throwIfAborted();
+        return { meta: { kind, mimeType, width: dimensions.w!, height: dimensions.h!, thumbnail: null } };
+      }
+    }
     const input =
       kind === 'IMAGE'
         ? path
@@ -179,6 +201,18 @@ export class MediaMetadataService {
             thumbnail,
           };
     return { meta: { mimeType, ...media }, thumbnail: data };
+  }
+
+  private async isAnimatedPng(path: string): Promise<boolean> {
+    // The PNG loader can expose just the first frame of APNG.
+    const file = await open(path, 'r');
+    try {
+      const bytes = Buffer.alloc(32 * 1024);
+      const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+      return bytes.subarray(0, bytesRead).includes('acTL');
+    } finally {
+      await file.close();
+    }
   }
 
   async fromBuffer(
