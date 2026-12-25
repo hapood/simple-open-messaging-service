@@ -613,7 +613,8 @@ The Chatbox render controller owns one applied `unreadSeq: number | null`, speci
 by ChatboxDisplayState. The binding captures the last read sequence (zero is
 valid; a missing cursor warns and defaults to zero). Only a real message or album
 strictly beyond that boundary can introduce a divider; never append a trailing
-divider. Pending unread changes are separate unconsumed commands, not a
+divider. When both labels apply, emit the unread divider first, then the date
+immediately before its message or album. Preserve this order during trim. Pending unread changes are separate unconsumed commands, not a
 second applied position: undefined means no update, while a change with seq null
 removes the divider. On admission, update the applied position and pass it through
 TransformContext.unreadSeq on every traversal. Transform computes divider placement

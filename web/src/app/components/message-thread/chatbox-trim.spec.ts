@@ -67,8 +67,8 @@ describe('local trim presentation', () => {
     const cut = trimEdges(original, 2, 3, { ...context, unread: 2 })!;
     expect(cut.entries.map((row) => row.kind)).toEqual([
       'spinner',
-      'date',
       'unread',
+      'date',
       'message',
       'spinner',
     ]);
@@ -147,8 +147,8 @@ describe('local trim presentation', () => {
     expect(cut.entries.map((row) => row.kind)).toEqual([
       'spinner',
       'gap',
-      'date',
       'unread',
+      'date',
       'message',
       'message',
     ]);

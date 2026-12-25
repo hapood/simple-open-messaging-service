@@ -901,11 +901,11 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       // promoted to an anchor. Entirely-left output stacks before that baseline.
       if (current.kind === 'message' || current.kind === 'album') {
         const { date, divider } = separators(current, previousMessage, unreadPlaced ? null : unread, undefined, undefined, occurrences);
-        if (date) append(date, labelSides.get(date.renderId) ?? beforeBaseline);
         if (divider) {
           append(divider, labelSides.get(divider.renderId) ?? beforeBaseline);
           unreadPlaced = true;
         }
+        if (date) append(date, labelSides.get(date.renderId) ?? beforeBaseline);
         changes.media(current, output.length);
         current = presentMedia(previous, current, lookahead, !!divider, context);
         previousMessage = lastMessage(current);
@@ -2177,8 +2177,11 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   }
 
   scrollToUnread(): void {
-    // TODO: Pass the conversation provider's entry target to the window-load path.
-    throw new Error('TODO: connect conversation unread navigation');
+    if (!this.canRender() || this.blockedPeer() || this.unreadSeq === null) return;
+    // Reload by read coordinate; the source handles missing or deleted targets.
+    this.loadWindow({ kind: 'read', seq: this.unreadSeq }, result => {
+      if (result.status === 'failed') this.toast.warn(this.transloco.translate('chat.messageJumpFailed'));
+    });
   }
 
   openUploadDetails(): void {

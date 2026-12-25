@@ -23,16 +23,16 @@ function spinner(older: boolean, cursor: number): SpinnerEntry {
   };
 }
 
-// Presentation emits at most one date followed by one unread divider per row.
+// The date stays next to its media row, after any unread divider.
 function beforeLabels(entries: readonly ListEntry[], index: number) {
-  if (entries[index - 1]?.kind === 'unread') index--;
   if (entries[index - 1]?.kind === 'date') index--;
+  if (entries[index - 1]?.kind === 'unread') index--;
   return index;
 }
 
 function afterLabels(entries: readonly ListEntry[], index: number) {
-  if (entries[index]?.kind === 'date') index++;
   if (entries[index]?.kind === 'unread') index++;
+  if (entries[index]?.kind === 'date') index++;
   return index;
 }
 
@@ -63,8 +63,8 @@ export function trimEdges(
     const first = retained[index];
     if (first?.kind === 'message' || first?.kind === 'album') {
       const labelStart = beforeLabels(retained, index);
-      const date = entries[beforeLabels(entries, start + index)];
-      const unread = entries[start + index - 1];
+      const unread = entries[beforeLabels(entries, start + index)];
+      const date = entries[start + index - 1];
       const labels = separators(
         first,
         undefined,
@@ -73,8 +73,8 @@ export function trimEdges(
         unread?.kind === 'unread' ? unread : undefined,
       );
       const prefix: AppliedEntry[] = [];
-      if (labels.date) prefix.push(applied(labels.date));
       if (labels.divider) prefix.push(applied(labels.divider));
+      if (labels.date) prefix.push(applied(labels.date));
       retained[index] = applied(presentMedia(
         undefined,
         first,
@@ -96,12 +96,13 @@ export function trimEdges(
       end - 1 !== headIndex &&
       (last.kind === 'message' || last.kind === 'album')
     ) {
-      const previous = retained[beforeLabels(retained, index) - 1];
+      const labelStart = beforeLabels(retained, index);
+      const previous = retained[labelStart - 1];
       retained[index] = applied(presentMedia(
         previous,
         last,
         undefined,
-        retained[index - 1]?.kind === 'unread',
+        retained[labelStart]?.kind === 'unread',
         context,
       ), last.groupId);
     }
