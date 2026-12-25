@@ -17,7 +17,6 @@ CREATE TABLE threads (
   blocked INTEGER NOT NULL,
   alias TEXT,
   thread_profile_rev INTEGER NOT NULL CHECK(thread_profile_rev >= 0),
-  message_head INTEGER CHECK(message_head >= 0),
   deleted_hwm INTEGER NOT NULL CHECK(deleted_hwm >= 0),
   join_request_end_feed_id INTEGER NOT NULL,
   join_request_read_feed_id INTEGER NOT NULL,
@@ -78,7 +77,6 @@ pub(super) fn validate_schema(conn: &Connection) -> Result<(), String> {
         "blocked",
         "alias",
         "thread_profile_rev",
-        "message_head",
         "deleted_hwm",
         "join_request_end_feed_id",
         "join_request_read_feed_id",
@@ -103,8 +101,7 @@ pub(super) fn validate_schema(conn: &Connection) -> Result<(), String> {
 /// threads are changed through operation-scoped commits; an INSERT conflict
 /// is an invariant error, never an implicit upsert. Mention and preference
 /// columns start at their defaults; later page commits own them.
-/// Deletion progress starts at zero, while the optional
-/// message head remains unknown until history learns it independently of the feed.
+/// Deletion progress starts at zero; resource targets may already exist.
 pub(super) fn insert(
     conn: &Connection,
     user_id: i64,

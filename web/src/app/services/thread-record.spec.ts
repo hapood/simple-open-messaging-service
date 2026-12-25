@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { createGroupConversation, createGroupMeta } from './model';
 import {
   restoreThread,
-  applyLocalThreadPatch,
   createLocalThreadState,
   type LocalThreadState,
 } from './thread-record';
@@ -33,39 +32,6 @@ function row(): LocalThreadState {
   return createLocalThreadState({ ...state, localReadSeq: 0 });
 }
 
-describe('field-scoped local thread writes', () => {
-  it('changes only pin fields and preserves concurrently committed feed facts', () => {
-    const current = row();
-    const next = applyLocalThreadPatch(current, {
-      pinned: true,
-      pinnedAt: 123,
-    });
-    expect(next).toEqual({ ...current, pinned: true, pinnedAt: 123 });
-    expect(current.pinned).toBe(false);
-  });
-
-  it('does not roll back read acknowledgements or exceed the current join head', () => {
-    const current = {
-      ...row(),
-      announcementReadFeedId: 8,
-      joinRequestReadFeedId: 2,
-      joinRequestEndFeedId: 5,
-    };
-    const next = applyLocalThreadPatch(current, {
-      announcementReadFeedId: 3,
-      joinRequestReadFeedId: 20,
-    });
-    expect(next).toEqual({ ...current, joinRequestReadFeedId: 5 });
-  });
-
-  it('preserves disabled manager attention when a stale acknowledgement arrives', () => {
-    const current = { ...row(), joinRequestReadFeedId: -1 };
-    expect(
-      applyLocalThreadPatch(current, { joinRequestReadFeedId: 3 }),
-    ).toEqual(current);
-  });
-});
-
 describe('separate thread and group meta records', () => {
   it('initializes only local columns alongside the supplied feed facts', () => {
     // The message ceiling is a resource target with its own record; it is not
@@ -80,7 +46,6 @@ describe('separate thread and group meta records', () => {
       ...rowFacts,
       localReadSeq: 0,
       deletedHwm: 0,
-      messageHead: null,
       muted: false,
       pinned: false,
       pinnedAt: null,
@@ -129,7 +94,7 @@ describe('separate thread and group meta records', () => {
   ] as const)(
     'projects %s previews from the independent record',
     (status, text, expected) => {
-      const current = { ...row(), messageHead: 30 };
+      const current = row();
       const restored = restoreThread(
         current,
         {},

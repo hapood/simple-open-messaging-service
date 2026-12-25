@@ -46,12 +46,9 @@ pub(super) async fn verify_owned_local_commands() {
             tx.commit().map_err(|e| e.to_string())
         })
         .unwrap();
-    assert_eq!(messages::native_db_get_message_head(owner.id().clone(), 42, 7).await.unwrap(), None);
+    assert_eq!(messages::native_db_get_message_end_seq(owner.id().clone(), 42, 7).await.unwrap(), Some(0));
     assert!(messages::native_db_get_message_ranges(owner.id().clone(), 42, 7).await.unwrap().is_empty());
-    assert_eq!(messages::native_db_get_message_head(crate::login_session_store::LoginSessionId::new(), 42, 7).await.unwrap_err(), "native login superseded");
-    messages::native_db_put_message_head(owner.id().clone(), 42, 7, 10)
-        .await
-        .unwrap();
+    assert_eq!(messages::native_db_get_message_end_seq(crate::login_session_store::LoginSessionId::new(), 42, 7).await.unwrap_err(), "native login superseded");
     messages::native_db_apply_deleted_messages(
         42,
         7,
@@ -182,8 +179,9 @@ pub(super) async fn verify_owned_local_commands() {
     owner
         .with_database(|conn| {
             thread_store::insert_test_thread(conn, 42, 7, 12);
+            thread_resource_sync::advance(conn, 42, 7, 99, 0, "0")?;
             conn.execute(
-                "UPDATE threads SET deleted_hwm=12, message_head=99 WHERE user_id=42 AND thread_id=7",
+                "UPDATE threads SET deleted_hwm=12 WHERE user_id=42 AND thread_id=7",
                 [],
             )
             .map_err(|e| e.to_string())?;
@@ -212,19 +210,10 @@ pub(super) async fn verify_owned_local_commands() {
         12
     );
     assert_retraction_slot(&owner);
-    owner
-        .with_database(|conn| {
-            let head: i64 = conn
-                .query_row(
-                    "SELECT message_head FROM threads WHERE user_id=42 AND thread_id=7",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|e| e.to_string())?;
-            assert_eq!(head, 99);
-            Ok(())
-        })
-        .unwrap();
+    assert_eq!(
+        messages::native_db_get_message_end_seq(owner.id().clone(), 42, 7).await.unwrap(),
+        Some(99)
+    );
     assert_eq!(owner.credential().unwrap(), "secret-one");
     assert!(std::sync::Arc::ptr_eq(
         &owner,
@@ -389,10 +378,10 @@ pub(super) fn verify_queued_commands_end_before_sql() {
             42,
             vec![],
         ));
-        let mut message_head = Box::pin(messages::native_db_put_message_head(owner.id().clone(), 42, 7, 99));
+        let mut message_end_seq = Box::pin(messages::native_db_get_message_end_seq(owner.id().clone(), 42, 7));
         let mut message_read = Box::pin(messages::native_db_get_message(owner.id().clone(), 42, 7, 8));
         assert!(page_commit.as_mut().now_or_never().is_none());
-        assert!(message_head.as_mut().now_or_never().is_none());
+        assert!(message_end_seq.as_mut().now_or_never().is_none());
         assert!(message_read.as_mut().now_or_never().is_none());
         assert!(threads.as_mut().now_or_never().is_none());
         assert!(delete.as_mut().now_or_never().is_none());
@@ -427,7 +416,7 @@ pub(super) fn verify_queued_commands_end_before_sql() {
             state_feed_sync::synchronize(&proxy, 42, 0).await.unwrap(),
             0
         );
-        assert_eq!(message_head.await.unwrap_err(), "native login superseded");
+        assert_eq!(message_end_seq.await.unwrap_err(), "native login superseded");
         assert_eq!(message_read.await.unwrap_err(), "native login superseded");
         assert_eq!(threads.await.unwrap_err(), "native login superseded");
         assert_eq!(delete.await.unwrap_err(), "native login superseded");

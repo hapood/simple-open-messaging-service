@@ -110,7 +110,7 @@ describe('peer client storage architecture', () => {
     scan: null,
     messages: [],
     gaps: [],
-    knownNewestSeq: 0,
+    messageEndSeq: 0,
   };
 
   it('uses the login-bound SQLite page contract, including zero vs unknown head', async () => {
@@ -128,12 +128,12 @@ describe('peer client storage architecture', () => {
       .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(ranges)
       .mockResolvedValueOnce(result);
-    expect(await storage.getMessageHead(1)).toBeUndefined();
-    expect(await storage.getMessageHead(1)).toBe(0);
+    expect(await storage.getMessageEndSeq(1)).toBeUndefined();
+    expect(await storage.getMessageEndSeq(1)).toBe(0);
     expect(await storage.getMessageRanges(1)).toEqual(ranges);
     expect(await storage.commitMessagePage(input)).toEqual(result);
     for (const command of [
-      'native_db_get_message_head',
+      'native_db_get_message_end_seq',
       'native_db_get_message_ranges',
     ])
       expect(invoke).toHaveBeenCalledWith(command, {
@@ -179,7 +179,7 @@ describe('peer client storage architecture', () => {
           complete = resolve;
         }),
     );
-    const read = storage.getMessageHead(1);
+    const read = storage.getMessageEndSeq(1);
     await storage.close();
     await storage.openExistingForUser('42');
     complete?.();

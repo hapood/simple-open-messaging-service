@@ -469,7 +469,7 @@ fn prior_roster_cache_format_is_rejected_and_rebuilt_without_a_roster() {
     let mut conn = profile_cache_db();
     conn.execute(
         "UPDATE cache_meta SET value_json=?1 WHERE key='schemaVersion'",
-        [(super::CACHE_SCHEMA_VERSION - 1).to_string()],
+        ["2"],
     )
     .unwrap();
     assert!(super::validate_cache_schema(&conn).is_err());
@@ -713,7 +713,6 @@ fn old_message_cache_is_rejected_and_rebuilt_without_importing_bodies() {
     // Version 1 kept history progress outside threads and persisted derived preview columns.
     conn.execute_batch(
         "UPDATE cache_meta SET value_json='1' WHERE key='schemaVersion';
-         ALTER TABLE threads DROP COLUMN message_head;
          ALTER TABLE threads DROP COLUMN deleted_hwm;
          ALTER TABLE threads ADD COLUMN last_message_at INTEGER;
          ALTER TABLE threads ADD COLUMN last_message_preview TEXT;
@@ -757,11 +756,9 @@ fn old_message_cache_is_rejected_and_rebuilt_without_importing_bodies() {
     );
     super::thread_store::insert_test_thread(&conn, 1, 42, 3);
     assert_eq!(
-        conn.query_row("SELECT message_head,deleted_hwm FROM threads", [], |row| {
-            Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, i64>(1)?))
-        })
-        .unwrap(),
-        (None, 0)
+        conn.query_row("SELECT deleted_hwm FROM threads", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
     );
 }
 
@@ -778,16 +775,36 @@ fn persistent_cache_objects(conn: &Connection) -> Vec<(String, String)> {
 }
 
 #[test]
-fn cache_schema_rejects_each_missing_history_progress_column() {
-    for column in ["message_head", "deleted_hwm"] {
-        let conn = profile_cache_db();
-        conn.execute_batch(&format!("ALTER TABLE threads DROP COLUMN {column};"))
-            .unwrap();
-        assert_eq!(
-            super::validate_cache_schema(&conn).unwrap_err(),
-            "incompatible thread layout"
-        );
+fn cache_schema_rejects_missing_deletion_progress() {
+    let conn = profile_cache_db();
+    conn.execute_batch("ALTER TABLE threads DROP COLUMN deleted_hwm;").unwrap();
+    assert_eq!(super::validate_cache_schema(&conn).unwrap_err(), "incompatible thread layout");
+}
+
+#[test]
+fn v3_cache_migrates_history_targets_without_losing_data() {
+    let conn = profile_cache_db();
+    for user in 1..=3 {
+        super::thread_store::insert_test_thread(&conn, user, 42, 17);
+        super::thread_resource_sync::advance(&conn, user, 42, 10, 0, "35").unwrap();
     }
+    conn.execute_batch(
+        "UPDATE cache_meta SET value_json='3' WHERE key='schemaVersion';
+         ALTER TABLE threads ADD COLUMN message_head INTEGER CHECK(message_head >= 0);
+         UPDATE threads SET message_head=CASE user_id WHEN 1 THEN 20 WHEN 2 THEN 5 END, deleted_hwm=9;
+         INSERT INTO messages VALUES(1,42,4,100,'{}');",
+    ).unwrap();
+    super::validate_cache_schema(&conn).unwrap();
+    super::validate_cache_schema(&conn).unwrap();
+    for (user, expected) in [(1, 20), (2, 10), (3, 10)] {
+        let row: (i64, i64, String, i64) = conn.query_row(
+            "SELECT message_end_seq,tombstone_end_seq,group_meta_feed_end_id,deleted_hwm
+             FROM threads JOIN thread_resource_sync USING(user_id,thread_id) WHERE user_id=?1",
+            [user], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ).unwrap();
+        assert_eq!(row, (expected, 17, "35".into(), 9));
+    }
+    assert_eq!(conn.query_row("SELECT seq FROM messages", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
 }
 
 #[test]

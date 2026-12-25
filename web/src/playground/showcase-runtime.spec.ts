@@ -12,7 +12,7 @@ describe('ShowcaseRuntime', () => {
   it('reads the local conversation in either direction with exclusive anchors', async () => {
     const runtime = new ShowcaseRuntime();
     runtime.reset(thread, directShowcaseMessages);
-    expect(await runtime.getMessageHead(1)).toBe(2);
+    expect(await runtime.getMessageEndSeq(1)).toBe(2);
     expect(await runtime.getMessageRanges(1)).toEqual([
       { threadId: 1, left: 0, right: 2, state: 'LOCAL_COVERED' },
     ]);
@@ -61,7 +61,7 @@ describe('ShowcaseRuntime', () => {
       seq: 11,
       author: { account: 'Noah', namespaceId: 0 },
     });
-    expect(await runtime.getMessageHead(2)).toBe(10);
+    expect(await runtime.getMessageEndSeq(2)).toBe(10);
     runtime.append(groupShowcaseReplies);
     const replies = await runtime.queryCachedMessages(2, 'asc', 20, 10);
     expect(replies.map((row) => row.seq)).toEqual([11, 12, 13, 14]);
@@ -73,6 +73,6 @@ describe('ShowcaseRuntime', () => {
     ]);
     runtime.reset(thread, directShowcaseMessages);
     expect(await runtime.queryCachedMessages(2, 'asc', 20)).toEqual([]);
-    expect(await runtime.getMessageHead(2)).toBe(0);
+    expect(await runtime.getMessageEndSeq(2)).toBe(0);
   });
 });

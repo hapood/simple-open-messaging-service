@@ -100,13 +100,13 @@ describe('BrowserClientStorage terminal lifetime', () => {
     });
     await acquired.promise;
     const handle = await storage.db();
-    const before = await handle.get('threads', 7);
-    const rejected = expect(storage.putMessageHead(7, 123)).rejects.toThrow();
+    const before = await handle.get('threadResourceSync', 7);
+    const rejected = expect(storage.commitMessagePage({ threadId: 7, scan: { left: 0, right: 1 }, messages: [], gaps: [], messageEndSeq: 123 })).rejects.toThrow();
     lifetime.abort();
     await rejected;
     release.resolve();
     await holding;
-    expect(await handle.get('threads', 7)).toEqual(before);
+    expect(await handle.get('threadResourceSync', 7)).toEqual(before);
   });
 
   it.each(['close', 'recreate'] as const)(

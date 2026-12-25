@@ -28,14 +28,14 @@ export class ShowcaseRuntime {
     });
   }
 
-  async getMessageHead(threadId: number): Promise<number> {
+  async getMessageEndSeq(threadId: number): Promise<number> {
     return this.conversation()?.threadId === threadId
       ? (this.rows.at(-1)?.seq ?? 0)
       : 0;
   }
 
   async getMessageRanges(threadId: number): Promise<MessageRange[]> {
-    const right = await this.getMessageHead(threadId);
+    const right = await this.getMessageEndSeq(threadId);
     return right ? [{ threadId, left: 0, right, state: 'LOCAL_COVERED' }] : [];
   }
 

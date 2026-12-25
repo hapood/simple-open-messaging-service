@@ -602,27 +602,12 @@ export class NativeClientStorage
     });
   }
 
-  async getMessageHead(threadId: number): Promise<number | undefined> {
+  async getMessageEndSeq(threadId: number): Promise<number | undefined> {
     return (
-      (await this.historyInvoke<number | null>('native_db_get_message_head', {
+      (await this.historyInvoke<number | null>('native_db_get_message_end_seq', {
         threadId,
       })) ?? undefined
     );
-  }
-
-  async putMessageHead(
-    threadId: number,
-    knownNewestSeq: number,
-  ): Promise<void> {
-    if (!Number.isSafeInteger(knownNewestSeq) || knownNewestSeq < 0)
-      throw new Error('known newest message sequence is invalid');
-    return this.runMessageOperation(async () => {
-      await this.historyInvoke('native_db_put_message_head', {
-        threadId,
-        knownNewestSeq,
-      });
-      return;
-    });
   }
 
   async getMessage(

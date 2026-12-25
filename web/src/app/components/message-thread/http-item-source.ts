@@ -516,7 +516,7 @@ export class HttpItemSource implements CbSource, GapSource {
           upper: right,
         });
         const page: Page = { threadId, scan, gaps: [], messages: [] };
-        if (upper !== undefined) page.knownNewestSeq = upper;
+        if (upper !== undefined) page.messageEndSeq = upper;
         let previous = reported.left;
         for (const item of data.items) {
           if (item.kind === 'message') {
@@ -664,7 +664,7 @@ export class HttpItemSource implements CbSource, GapSource {
       return result;
     }
 
-    upper = await awaitAbortable(repo.getMessageHead(threadId), signal);
+    upper = await awaitAbortable(repo.getMessageEndSeq(threadId), signal);
     signal.throwIfAborted();
     if (upper === undefined && query.kind !== 'older') {
       const bounds = await request({ threadId });

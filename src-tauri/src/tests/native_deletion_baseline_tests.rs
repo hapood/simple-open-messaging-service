@@ -38,23 +38,19 @@ fn fresh_creation_uses_server_baseline_and_preserves_progress() {
     }
 }
 
-#[test]
-fn thread_progress_accepts_monotone_message_head() {
+#[tokio::test]
+async fn message_pages_merge_optional_target_without_regressing_feed_progress() {
     let mut conn = database();
     initialize(&mut conn, 17);
-    let tx = conn.transaction().unwrap();
-    update_message_head(&tx, 42, 7, 8).unwrap();
-    update_message_head(&tx, 42, 7, 3).unwrap();
-    tx.commit().unwrap();
-    let values: (i64, i64, i64) = conn
-        .query_row(
-            "SELECT threads.deleted_hwm,threads.message_head,targets.message_end_seq
-             FROM threads JOIN thread_resource_sync targets USING(user_id,thread_id)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(values, (0, 8, 0));
+    crate::native_db::thread_resource_sync::advance(&conn, 42, 7, 6, 0, "0").unwrap();
+    let owner = owner(conn);
+    let work = owner.capture_database_work().unwrap();
+    for (incoming, expected) in [(Some(3), 6), (Some(8), 8), (None, 8)] {
+        commit_native_message_page(work.clone(), 42, 7, None, vec![], vec![], incoming)
+            .await
+            .unwrap();
+        assert_eq!(read_native_message_end_seq(&work, 42, 7).await.unwrap(), Some(expected));
+    }
 }
 
 #[tokio::test]
@@ -107,7 +103,7 @@ async fn body_clear_preserves_cursor_and_stub_without_cancelling_parallel_work()
     owner
         .with_database(|conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
-            update_message_head(&tx, 42, 7, 50)?;
+            crate::native_db::thread_resource_sync::advance(&tx, 42, 7, 50, 0, "0")?;
             tx.commit().map_err(|e| e.to_string())
         })
         .unwrap();
@@ -124,7 +120,7 @@ async fn body_clear_preserves_cursor_and_stub_without_cancelling_parallel_work()
     reset_thread_message_cache(&owner, 42, 7).unwrap();
     assert!(!work.cancellation().is_cancelled());
     assert_eq!(
-        read_native_message_head(&work, 42, 7).await.unwrap(),
+        read_native_message_end_seq(&work, 42, 7).await.unwrap(),
         Some(50)
     );
     commit_native_message_page(

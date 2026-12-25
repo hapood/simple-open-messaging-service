@@ -69,17 +69,17 @@ fn raw(conn: &Connection, seq: i64) -> Value {
 }
 
 #[tokio::test]
-async fn cutoff_uses_actual_rows_not_head_or_absent_facts() {
+async fn cutoff_uses_actual_rows_not_target_or_absent_facts() {
     let owner = owner();
     delete(&owner).await;
     owner
         .with_database(|conn| {
             assert_eq!(read_tombstone_cutoff(conn, 1, 42)?, 4);
             let tx = conn.transaction().unwrap();
-            update_message_head(&tx, 1, 42, 100)?;
+            crate::native_db::thread_resource_sync::advance(&tx, 1, 42, 100, 0, "0")?;
             put_cached_messages(&tx, 1, vec![body(4), body(20)], None)?;
             tx.commit().unwrap();
-            // The tuple is still at zero, the remembered head at 100, actual maximum at 20.
+            // The target is 100, but only rows through 20 are stored.
             assert_eq!(read_tombstone_cutoff(conn, 1, 42)?, 20);
             let tx = conn.transaction().unwrap();
             store_message_deletion(&tx, 1, 42, 20, "USER_RETRACTION")?;

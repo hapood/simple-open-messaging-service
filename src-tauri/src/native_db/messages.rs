@@ -61,12 +61,12 @@ pub(crate) async fn native_db_get_message_ranges(
 }
 
 #[tauri::command]
-pub(crate) async fn native_db_get_message_head(
+pub(crate) async fn native_db_get_message_end_seq(
     session_id: LoginSessionId,
     user_id: i64,
     thread_id: i64,
 ) -> Result<Option<i64>, String> {
-    read_native_message_head(&history_work(&session_id)?, user_id, thread_id).await
+    read_native_message_end_seq(&history_work(&session_id)?, user_id, thread_id).await
 }
 
 #[derive(Deserialize)]
@@ -76,7 +76,7 @@ pub(crate) struct CommitMessagePageInput {
     scan: Option<MessageInterval>,
     messages: Vec<Value>,
     gaps: Vec<ServerMessageRange>,
-    known_newest_seq: Option<i64>,
+    message_end_seq: Option<i64>,
 }
 
 #[tauri::command]
@@ -101,7 +101,7 @@ pub(crate) async fn native_db_commit_message_page(
         input.scan,
         input.messages,
         input.gaps,
-        input.known_newest_seq,
+        input.message_end_seq,
     )
     .await?;
     work.assert_current().map_err(|e| e.to_string())?;
@@ -674,26 +674,22 @@ async fn read_native_message_ranges(
     .map_err(|error| format!("join native message range read: {error}"))?
 }
 
-async fn read_native_message_head(
+async fn read_native_message_end_seq(
     work: &DatabaseWork,
     user_id: i64,
     thread_id: i64,
 ) -> Result<Option<i64>, String> {
     super::spawn_owned_database(Ok(work.clone()), move |conn| {
-        let head: Option<i64> = conn
-            .query_row(
-                // Match IndexedDB: only an explicit history head suppresses bootstrap.
-                "SELECT message_head FROM threads WHERE user_id=?1 AND thread_id=?2",
-                params![user_id, thread_id],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .optional()
-            .map_err(|error| format!("read native message head: {error}"))?
-            .ok_or("thread message progress is not initialized")?;
-        Ok(head)
+        conn.query_row(
+            "SELECT message_end_seq FROM thread_resource_sync WHERE user_id=?1 AND thread_id=?2",
+            params![user_id, thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("read native message end sequence: {error}"))
     })
     .await
-    .map_err(|error| format!("join native message head read: {error}"))?
+    .map_err(|error| format!("join native message end sequence read: {error}"))?
 }
 
 fn load_live_messages_by_seqs(
@@ -754,12 +750,12 @@ pub(crate) async fn commit_native_message_page(
     scan: Option<MessageInterval>,
     messages: Vec<Value>,
     gaps: Vec<ServerMessageRange>,
-    known_newest_seq: Option<i64>,
+    message_end_seq: Option<i64>,
 ) -> Result<CommittedMessagePage, String> {
     let commit_work = work.clone();
     super::spawn_owned_database(Ok(work), move |conn| {
-        if known_newest_seq.is_some_and(|seq| !(0..=9_007_199_254_740_991).contains(&seq)) {
-            return Err("known newest message sequence is invalid".to_string());
+        if message_end_seq.is_some_and(|seq| !(0..=9_007_199_254_740_991).contains(&seq)) {
+            return Err("message end sequence is invalid".to_string());
         }
         if user_id <= 0 || thread_id <= 0 {
             return Err("message page has invalid owner or thread".into());
@@ -819,8 +815,8 @@ pub(crate) async fn commit_native_message_page(
         )
         .map_err(|e| format!("insert canonical message ranges: {e}"))?;
 
-        if let Some(incoming) = known_newest_seq {
-            update_message_head(&tx, user_id, thread_id, incoming)?;
+        if let Some(incoming) = message_end_seq {
+            super::thread_resource_sync::advance(&tx, user_id, thread_id, incoming, 0, "0")?;
         }
         commit_work.assert_current().map_err(|e| e.to_string())?;
         tx.commit()
@@ -981,28 +977,6 @@ pub(crate) async fn native_db_put_cached_messages(
     Ok(live)
 }
 
-#[tauri::command]
-pub(crate) async fn native_db_put_message_head(
-    session_id: LoginSessionId,
-    user_id: i64,
-    thread_id: i64,
-    known_newest_seq: i64,
-) -> Result<(), String> {
-    if user_id <= 0 || thread_id <= 0 || known_newest_seq < 0 {
-        return Err("invalid native message head".to_string());
-    }
-    super::spawn_owned_database(history_work(&session_id), move |conn| {
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| format!("begin message head write: {error}"))?;
-        update_message_head(&tx, user_id, thread_id, known_newest_seq)?;
-        tx.commit()
-            .map_err(|error| format!("commit message head write: {error}"))
-    })
-    .await
-    .map_err(|error| format!("join message head write: {error}"))?
-}
-
 pub(super) fn read_tombstone_cutoff(
     conn: &Connection,
     user_id: i64,
@@ -1107,29 +1081,6 @@ pub(super) async fn apply_deleted_messages(
     })
     .await
     .map_err(|e| format!("join deleted-message write: {e}"))?
-}
-
-fn update_message_head(
-    tx: &rusqlite::Transaction<'_>,
-    user_id: i64,
-    thread_id: i64,
-    incoming: i64,
-) -> Result<(), String> {
-    if incoming < 0 {
-        return Err("known newest message sequence is invalid".to_string());
-    }
-    let updated = tx
-        .execute(
-            "UPDATE threads SET message_head=CASE
-           WHEN message_head IS NULL THEN ?3 ELSE MAX(message_head,?3) END
-         WHERE user_id=?1 AND thread_id=?2",
-            params![user_id, thread_id, incoming],
-        )
-        .map_err(|error| format!("put message head: {error}"))?;
-    if updated != 1 {
-        return Err("thread message progress is not initialized".into());
-    }
-    Ok(())
 }
 
 #[tauri::command]

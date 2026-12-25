@@ -35,10 +35,10 @@ export class MessageRepository {
     return this.database.getMessageRanges(...args);
   }
 
-  getMessageHead(
-    ...args: Parameters<ClientStorage['getMessageHead']>
-  ): ReturnType<ClientStorage['getMessageHead']> {
-    return this.database.getMessageHead(...args);
+  getMessageEndSeq(
+    ...args: Parameters<ClientStorage['getMessageEndSeq']>
+  ): ReturnType<ClientStorage['getMessageEndSeq']> {
+    return this.database.getMessageEndSeq(...args);
   }
 
   commitMessagePage(

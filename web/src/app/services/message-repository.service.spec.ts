@@ -102,11 +102,11 @@ describe('MessageRepository page transactions', () => {
         scan: { left: 9, right: 10 },
         messages: [message(10)],
         gaps: [],
-        knownNewestSeq: 10,
+        messageEndSeq: 10,
       }),
     ).rejects.toThrow('missing thread');
     expect(await repo.queryCachedMessages(42, 'asc', 10)).toEqual([]);
     expect(await repo.getMessageRanges(42)).toEqual([]);
-    await expect(repo.getMessageHead(42)).rejects.toThrow('missing thread');
+    await expect(repo.getMessageEndSeq(42)).rejects.toThrow('missing thread');
   });
 });

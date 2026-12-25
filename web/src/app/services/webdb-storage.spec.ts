@@ -134,7 +134,9 @@ describe('shared background storage', () => {
       }),
       committed,
     );
-    expect(committed).toHaveBeenCalledExactlyOnceWith(1);
+    expect(committed).toHaveBeenCalledExactlyOnceWith(1, [
+      { threadId: 7, threadFeedId: 1, seq: 2, author: { account: 'peer', namespaceId: 0 } },
+    ]);
     expect(await Promise.all(committedRows)).toEqual([
       [expect.objectContaining({ threadId: 7, threadFeedId: 1 })],
     ]);
@@ -635,7 +637,7 @@ describe('shared background storage', () => {
         syncThreadFeed(background, 1, request, backgroundComplete),
       ]);
       // One page fetch, but each host completes its own synchronization round.
-      expect(foregroundComplete).toHaveBeenCalledExactlyOnceWith(1);
+      expect(foregroundComplete).toHaveBeenCalledExactlyOnceWith(1, []);
       expect(backgroundComplete).toHaveBeenCalledExactlyOnceWith(1);
       expect(request).toHaveBeenCalledOnce();
       expect(lock.mock.calls.map((call) => call[0])).toEqual([

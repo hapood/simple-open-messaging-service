@@ -506,11 +506,10 @@ message-cache schema version is incremented; validation requires exactly the
 new stores and index. A mismatch deletes and recreates the rebuildable message
 database.
 
-The former `MessageCoverageState.coveredTail` is removed. Explicit ranges own
-coverage. If an independently persisted newest-sequence hint is still required
-for SSE/thread-summary reconciliation, it is retained as a small
-`messageHead:<threadId>` setting containing only `knownNewestSeq`; it does not
-duplicate range boundaries.
+Explicit ranges alone own coverage. History queries and conversation sync share
+one durable target: `threadResourceSync.messageEndSeq` (SQLite:
+`thread_resource_sync.message_end_seq`). Advance it monotonically in the same
+transaction as the incoming page or feed. A target is not proof of coverage.
 
 ### 10.5 Native message database
 
@@ -556,7 +555,7 @@ interface CommitMessagePageInput {
       state: 'SERVER_PENDING' | 'SERVER_UNAVAILABLE';
     }
   >;
-  knownNewestSeq?: number;
+  messageEndSeq?: number;
 }
 
 interface CommittedMessagePage {
@@ -915,9 +914,8 @@ paths for:
 - native marker columns, indexes, commands, and Rust section helpers; and
 - tests whose asserted contract is the row-attached sparse-section model.
 
-An independently useful `knownNewestSeq` hint may remain only under the narrow
-contract in section 10.4. Cache schema mismatch recreates the cache; no marker
-migration, dual read, or compatibility adapter is added.
+Upgrade existing thread records in place, merging their former sequence hint
+into the shared target once and removing the redundant field. Do not dual-read.
 
 ### 12.4 Reducer and storage verification
 

@@ -358,7 +358,6 @@ describe('ClientStorage native SQLite routing', () => {
     expect(await service.readQuoteTarget(9, anchor)).toEqual(outcome);
     responses.set('native_db_read_quote_target', null);
     expect(await service.readQuoteTarget(9, anchor)).toBeUndefined();
-    await service.putMessageHead(9, 8);
     expect(await service.getMessage(9, 3)).toEqual(message);
     expect(await service.getNewestMessages([9])).toEqual([message]);
     await service.deleteMessagesByThread(9);
@@ -383,17 +382,6 @@ describe('ClientStorage native SQLite routing', () => {
           sessionId,
           userId: 42,
           messages: [message],
-        },
-      }),
-    );
-    expect(calls).toContainEqual(
-      expect.objectContaining({
-        cmd: 'native_db_put_message_head',
-        args: {
-          sessionId,
-          userId: 42,
-          threadId: 9,
-          knownNewestSeq: 8,
         },
       }),
     );

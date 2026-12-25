@@ -41,7 +41,7 @@ use messages::{
     MessageInterval, MessageRange, MessageRangeState, ServerMessageRange,
 };
 
-const CACHE_SCHEMA_VERSION: i64 = 3;
+const CACHE_SCHEMA_VERSION: i64 = 4;
 
 /// Whether one immutable login owner is still the admitted cache owner. Identity admission for
 /// platform callbacks and notification batches; never opens or creates a connection.
@@ -450,11 +450,29 @@ fn validate_cache_schema(conn: &Connection) -> Result<(), String> {
             |row| row.get(0),
         )
         .map_err(|e| format!("read native cache schema version: {e}"))?;
+    if version == 3 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(
+            "INSERT INTO thread_resource_sync(user_id,thread_id,message_end_seq)
+             SELECT user_id,thread_id,COALESCE(message_head,0) FROM threads WHERE true
+             ON CONFLICT(user_id,thread_id) DO UPDATE SET
+               message_end_seq=MAX(message_end_seq,excluded.message_end_seq);
+             ALTER TABLE threads DROP COLUMN message_head;
+             UPDATE cache_meta SET value_json='4' WHERE key='schemaVersion';",
+        )
+        .map_err(|e| format!("migrate native message targets: {e}"))?;
+        validate_cache_layout(&tx)?;
+        return tx.commit().map_err(|e| format!("commit native cache migration: {e}"));
+    }
     if version != CACHE_SCHEMA_VERSION {
         return Err(format!(
             "native cache schema version mismatch: expected {CACHE_SCHEMA_VERSION}, got {version}"
         ));
     }
+    validate_cache_layout(conn)
+}
+
+fn validate_cache_layout(conn: &Connection) -> Result<(), String> {
     for object in [
         "profile_namespaces",
         "profile_namespace_tombs",

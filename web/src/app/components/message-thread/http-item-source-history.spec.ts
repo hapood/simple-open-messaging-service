@@ -47,8 +47,8 @@ function bounds(resumeAfter: number, resumeBefore: number) {
 function setup(ranges: MessageRange[] = [], head = 10) {
   const queryMessageHistoryPage =
     vi.fn<MsgService['queryMessageHistoryPage']>();
-  const getMessageHead = vi
-    .fn<MessageRepository['getMessageHead']>()
+  const getMessageEndSeq = vi
+    .fn<MessageRepository['getMessageEndSeq']>()
     .mockResolvedValue(head);
   const getMessageRanges = vi.fn().mockResolvedValue(ranges);
   const queryCachedMessages = vi
@@ -61,7 +61,7 @@ function setup(ranges: MessageRange[] = [], head = 10) {
       {
         provide: MessageRepository,
         useValue: {
-          getMessageHead,
+          getMessageEndSeq,
           getMessageRanges,
           queryCachedMessages,
           commitMessagePage,
@@ -85,7 +85,7 @@ function setup(ranges: MessageRange[] = [], head = 10) {
     source,
     run,
     controller,
-    getMessageHead,
+    getMessageEndSeq,
     getMessageRanges,
     queryCachedMessages,
     commitMessagePage,
@@ -180,7 +180,7 @@ describe('HttpItemSource repository and transport', () => {
   });
   it('bootstraps latest and normalizes a descending empty partial scan', async () => {
     const s = setup();
-    s.getMessageHead.mockResolvedValue(undefined);
+    s.getMessageEndSeq.mockResolvedValue(undefined);
     s.http
       .mockReturnValueOnce(bounds(3, 15))
       .mockReturnValueOnce(page(9, true));
@@ -193,7 +193,7 @@ describe('HttpItemSource repository and transport', () => {
       hasOld: true,
       hasNew: false,
       items: [],
-      pendingPages: [{ scan: { left: 8, right: 14 }, knownNewestSeq: 14 }],
+      pendingPages: [{ scan: { left: 8, right: 14 }, messageEndSeq: 14 }],
     });
   });
   it('places the around target on the newer side and handles older and newer independently', async () => {
@@ -278,7 +278,7 @@ describe('HttpItemSource repository and transport', () => {
       through: 4,
       take: 5,
     });
-    expect(s.getMessageHead).not.toHaveBeenCalled();
+    expect(s.getMessageEndSeq).not.toHaveBeenCalled();
   });
   it('rejects nonprogress and items outside the reported scan even on completion', async () => {
     const s = setup();

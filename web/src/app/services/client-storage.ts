@@ -216,8 +216,7 @@ export interface MessageStorage {
     self: MessageCreator,
   ): Promise<number>;
   getMessageRanges(threadId: number): Promise<MessageRange[]>;
-  getMessageHead(threadId: number): Promise<number | undefined>;
-  putMessageHead(threadId: number, knownNewestSeq: number): Promise<void>;
+  getMessageEndSeq(threadId: number): Promise<number | undefined>;
   commitMessagePage(
     input: CommitMessagePageInput,
     lifetime?: AbortSignal,

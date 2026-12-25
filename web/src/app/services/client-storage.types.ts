@@ -71,7 +71,7 @@ export interface CommitMessagePageInput {
   scan: MessageInterval | null;
   messages: MessageQueryRow[];
   gaps: ServerMessageRange[];
-  knownNewestSeq?: number;
+  messageEndSeq?: number;
 }
 
 export interface CommittedMessagePage {

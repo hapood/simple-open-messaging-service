@@ -697,7 +697,7 @@ describe('ClientStorage', () => {
         scan: { left: 3, right: 6 },
         messages: [message, { ...message, seq: 5 }, live],
         gaps: [],
-        knownNewestSeq: 6,
+        messageEndSeq: 6,
       });
       expect(committed.messages).toEqual([live]);
       expect(await webdb.queryCachedMessages(42, 'asc', 10)).toEqual(
@@ -932,7 +932,7 @@ describe('ClientStorage', () => {
         'threadResourceSync',
         'threads',
       ]);
-      expect((await webdb.db()).version).toBe(4);
+      expect((await webdb.db()).version).toBe(5);
       expect(await webdb.readAccountState()).not.toHaveProperty(
         'schemaVersion',
       );
@@ -954,7 +954,7 @@ describe('ClientStorage', () => {
 
       await webdb.openForUser('1');
 
-      expect((await webdb.db()).version).toBe(4);
+      expect((await webdb.db()).version).toBe(5);
       expect((await webdb.readAccountState()).intentRequestEndId).toBeNull();
     });
 
@@ -1027,7 +1027,7 @@ describe('ClientStorage', () => {
         isDeleted: false,
       });
       await webdb.close();
-      const newer = await openDB(session.indexedDbName, 5);
+      const newer = await openDB(session.indexedDbName, 6);
       newer.close();
 
       await expect(webdb.openExistingForUser('1')).rejects.toThrowError(
@@ -1113,12 +1113,12 @@ describe('ClientStorage', () => {
         isDeleted: false,
       });
       await webdb.close();
-      const newer = await openDB(session.indexedDbName, 5);
+      const newer = await openDB(session.indexedDbName, 6);
       newer.close();
 
       await webdb.openForUser('1');
 
-      expect((await webdb.db()).version).toBe(4);
+      expect((await webdb.db()).version).toBe(5);
       expect(await webdb.readAccountState()).not.toHaveProperty(
         'schemaVersion',
       );
@@ -1153,7 +1153,7 @@ describe('ClientStorage', () => {
           { threadId: 7, seq: 40, content: '', isDeleted: false } as Message,
         ],
         gaps: [{ left: 19, right: 30, state: 'SERVER_PENDING' }],
-        knownNewestSeq: 50,
+        messageEndSeq: 50,
       });
 
       expect(page.messages.map((message) => message.seq)).toEqual([10, 40]);
@@ -1215,7 +1215,7 @@ describe('ClientStorage', () => {
           { threadId: 7, seq: 1, content: '', isDeleted: false } as Message,
         ],
         gaps: [],
-        knownNewestSeq: 1,
+        messageEndSeq: 1,
       };
       const pending = webdb.commitMessagePage(input, lifetime.signal);
       await entered;
@@ -1234,7 +1234,7 @@ describe('ClientStorage', () => {
       expect(await webdb.getMessageRanges(7)).toEqual([
         { threadId: 7, left: 0, right: 1, state: 'LOCAL_COVERED' },
       ]);
-      expect(await webdb.getMessageHead(7)).toBe(1);
+      expect(await webdb.getMessageEndSeq(7)).toBe(1);
     });
 
     it('serializes complete page commits for one thread before opening either transaction', async () => {
@@ -1297,7 +1297,7 @@ describe('ClientStorage', () => {
             { threadId, seq: 1, content: '', isDeleted: false } as Message,
           ],
           gaps: [],
-          knownNewestSeq: 1,
+          messageEndSeq: 1,
         });
       }
 
@@ -1305,7 +1305,7 @@ describe('ClientStorage', () => {
 
       expect(await webdb.getMessage(7, 1)).toBeUndefined();
       expect(await webdb.getMessageRanges(7)).toEqual([]);
-      expect(await webdb.getMessageHead(7)).toBe(1);
+      expect(await webdb.getMessageEndSeq(7)).toBe(1);
       expect((await webdb.getMessage(8, 1))?.seq).toBe(1);
       expect(await webdb.getMessageRanges(8)).toHaveLength(1);
     });
@@ -2004,7 +2004,7 @@ describe('ClientStorage', () => {
         scan: { left: 0, right: 1 },
         messages: [{ threadId: 7, seq: 1 } as never],
         gaps: [],
-        knownNewestSeq: 1,
+        messageEndSeq: 1,
       });
 
       await webdb.recreateMessageCache();
@@ -2015,7 +2015,7 @@ describe('ClientStorage', () => {
       ).toBe('x');
       expect(await webdb.getMessage(7, 1)).toBeUndefined();
       expect(await webdb.getMessageRanges(7)).toEqual([]);
-      expect(await webdb.getMessageHead(7)).toBe(1);
+      expect(await webdb.getMessageEndSeq(7)).toBe(1);
     });
 
     it('evicts message bodies atomically without retiring the shared session lifetime', async () => {

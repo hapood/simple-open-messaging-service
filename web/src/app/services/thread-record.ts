@@ -30,8 +30,6 @@ export interface LocalThreadState {
   unreadCount: number;
   /** Durable deletion progress, initialized only when this thread is created. */
   deletedHwm: number;
-  /** Known history ceiling; null until learned by the message source. */
-  messageHead: number | null;
   muted: boolean;
   pinned: boolean;
   pinnedAt: number | null;
@@ -82,7 +80,6 @@ export function createLocalThreadState(
   return {
     ...threadAttentionFields(state),
     deletedHwm: 0,
-    messageHead: null,
   };
 }
 

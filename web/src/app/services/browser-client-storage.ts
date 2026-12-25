@@ -180,11 +180,11 @@ function readDeletedHwm(value: unknown): number {
     return value as number;
   throw new Error('deleted-message HWM must be a non-negative integer');
 }
-function readMessageHead(value: unknown): number | undefined {
+function readMessageEndSeq(value: unknown): number | undefined {
   if (value === undefined) return undefined;
   if (Number.isSafeInteger(value) && (value as number) >= 0)
     return value as number;
-  throw new Error('message head must be a non-negative integer');
+  throw new Error('message end sequence must be a non-negative integer');
 }
 /** Thread preview projection stored alongside account and message state. */
 type ThreadPreview = NonNullable<ThreadFeedSnapshot['previews']>[number];
@@ -348,7 +348,7 @@ export interface BrowserClientSchema extends DBSchema {
     };
   };
 }
-const IDB_FORMAT_VERSION = 4;
+const IDB_FORMAT_VERSION = 5;
 type QuoteKey = [threadId: number, namespaceId: number, seq: number];
 function quoteKey(threadId: number, anchor: HistoryAnchor): QuoteKey {
   return anchor.kind === 'local'
@@ -923,7 +923,7 @@ export class BrowserClientStorage
         throw unreadableCache(name, error);
       throw new LocalCacheUnavailableError(`unreadable local cache: ${name}`);
     }
-    if (db.version === 3) db = await this.upgradeQuoteEvidence(db);
+    if (db.version === 3 || db.version === 4) db = await this.upgradeCache(db);
     this.observeCacheDeletion(db);
     if (db.version !== IDB_FORMAT_VERSION) {
       db.close();
@@ -940,23 +940,43 @@ export class BrowserClientStorage
     throw invalidCache(name);
   }
   /** Version 3 already has all message and account data. Never rebuild on upgrade failure. */
-  private async upgradeQuoteEvidence(db: IDBPDatabase<BrowserClientSchema>) {
+  private async upgradeCache(db: IDBPDatabase<BrowserClientSchema>) {
     db.close();
     return openDB<BrowserClientSchema>(db.name, IDB_FORMAT_VERSION, {
       upgrade(next, oldVersion, _version, tx) {
-        if (oldVersion !== 3) {
+        if (oldVersion !== 3 && oldVersion !== 4) {
           // The cache disappeared or was replaced between opens.
           void tx.done.catch(() => undefined);
           tx.abort();
           return;
         }
-        next.createObjectStore('quoteEvidence');
-        tx.objectStore('messages').createIndex('byLocalOrigin', [
-          'threadId',
-          'seq',
-          'publisherNamespaceId',
-          'originSeq',
-        ]);
+        if (oldVersion === 3) {
+          next.createObjectStore('quoteEvidence');
+          tx.objectStore('messages').createIndex('byLocalOrigin', [
+            'threadId', 'seq', 'publisherNamespaceId', 'originSeq',
+          ]);
+        }
+        // Fold legacy history hints into the feed target once, atomically.
+        const targets = tx.objectStore('threadResourceSync');
+        const migrate = async () => {
+          let cursor = await tx.objectStore('threads').openCursor();
+          while (cursor) {
+            const row = cursor.value;
+            if ('messageHead' in row) {
+              const { messageHead, ...thread } = row;
+              const id = thread.threadId;
+              if (messageHead != null) {
+                await targets.put(advanceThreadResourceTargets(
+                  await targets.get(id), id, { messageEndSeq: readMessageEndSeq(messageHead) },
+                ));
+              }
+              await cursor.update(thread);
+            }
+            cursor = await cursor.continue();
+          }
+        };
+        void tx.done.catch(() => undefined);
+        void migrate().catch(() => tx.abort());
       },
     });
   }
@@ -970,8 +990,8 @@ export class BrowserClientStorage
     } catch {
       // Unreadable caches follow the same one-shot rebuild as obsolete formats.
     }
-    if (existing?.version === 3)
-      existing = await this.upgradeQuoteEvidence(existing);
+    if (existing?.version === 3 || existing?.version === 4)
+      existing = await this.upgradeCache(existing);
     const valid =
       existing?.version === IDB_FORMAT_VERSION &&
       (await this.isCurrentSchema(existing));
@@ -2987,32 +3007,15 @@ export class BrowserClientStorage
       this.getMessageRangesInternal(threadId),
     );
   }
-  async getMessageHead(threadId: number): Promise<number | undefined> {
+  async getMessageEndSeq(threadId: number): Promise<number | undefined> {
     return this.runMessageOperation(async () => {
-      const record = await (await this.db()).get('threads', threadId);
-      if (!record) throw new Error('missing thread for message head');
-      return readMessageHead(
-        record.messageHead === null ? undefined : record.messageHead,
-      );
-    });
-  }
-  async putMessageHead(
-    threadId: number,
-    knownNewestSeq: number,
-  ): Promise<void> {
-    if (!Number.isSafeInteger(knownNewestSeq) || knownNewestSeq < 0)
-      throw new Error('known newest message sequence is invalid');
-    return this.runMessageOperation(async () => {
-      await this.withMessageThreadCommit(threadId, async () => {
-        const tx = (await this.db()).transaction('threads', 'readwrite');
-        const thread = await tx.store.get(threadId);
-        if (!thread) throw new Error('missing thread for message head');
-        await tx.store.put({
-          ...thread,
-          messageHead: Math.max(thread.messageHead ?? 0, knownNewestSeq),
-        });
-        await tx.done;
-      });
+      const tx = (await this.db()).transaction(['threads', 'threadResourceSync']);
+      const [thread, target] = await Promise.all([
+        tx.objectStore('threads').getKey(threadId),
+        tx.objectStore('threadResourceSync').get(threadId),
+      ]);
+      if (thread === undefined) throw new Error('missing thread for message target');
+      return readMessageEndSeq(target?.messageEndSeq);
     });
   }
   private async getMessageRangesInternal(
@@ -3045,8 +3048,8 @@ export class BrowserClientStorage
     if (input.messages.some((message) => message.threadId !== input.threadId))
       throw new Error('message page contains a message from another thread');
     if (
-      input.knownNewestSeq !== undefined &&
-      (!Number.isSafeInteger(input.knownNewestSeq) || input.knownNewestSeq < 0)
+      input.messageEndSeq !== undefined &&
+      (!Number.isSafeInteger(input.messageEndSeq) || input.messageEndSeq < 0)
     )
       throw new Error('known newest message sequence is invalid');
     validateMessageRows(input.messages);
@@ -3057,7 +3060,7 @@ export class BrowserClientStorage
       input.messages.map((message) => message.seq),
     );
     const tx = (await this.db()).transaction(
-      ['messages', 'messageRanges', 'threads', 'quoteEvidence'],
+      ['messages', 'messageRanges', 'threads', 'quoteEvidence', 'threadResourceSync'],
       'readwrite',
     );
     let ranges: MessageRange[];
@@ -3081,13 +3084,14 @@ export class BrowserClientStorage
         gaps: input.gaps,
         messageSeqs: input.messages.map((message) => message.seq),
       });
-      if (input.knownNewestSeq !== undefined) {
-        const thread = await tx.objectStore('threads').get(input.threadId);
-        if (!thread) throw new Error('missing thread for message head');
-        await tx.objectStore('threads').put({
-          ...thread,
-          messageHead: Math.max(thread.messageHead ?? 0, input.knownNewestSeq),
-        });
+      if (input.messageEndSeq !== undefined) {
+        const id = input.threadId;
+        if (await tx.objectStore('threads').getKey(id) === undefined)
+          throw new Error('missing thread for message target');
+        const targets = tx.objectStore('threadResourceSync');
+        await targets.put(advanceThreadResourceTargets(
+          await targets.get(id), id, { messageEndSeq: input.messageEndSeq },
+        ));
       }
       await rangeStore.delete(rangeKey);
       await Promise.all(ranges.map((range) => rangeStore.put(range)));
