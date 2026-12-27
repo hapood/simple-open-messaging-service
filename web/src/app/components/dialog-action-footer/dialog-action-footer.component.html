@@ -1,15 +1,40 @@
 <footer class="dialog-action-footer">
-  <button mat-button type="button" (click)="cancelled.emit()">
-    {{ cancelLabel() }}
-  </button>
-  @if (primaryLabel(); as label) {
-    <button
-      mat-flat-button
-      type="button"
-      [disabled]="primaryDisabled()"
-      (click)="confirmed.emit()"
-    >
-      {{ label }}
-    </button>
-  }
+  <div class="dialog-action-footer__leading">
+    <ng-content select="[dialogFooterLeading]" />
+  </div>
+  <div class="dialog-action-footer__actions">
+    @if (cancelLabel(); as cancel) {
+      <button
+        mat-stroked-button
+        type="button"
+        class="app-secondary-action"
+        (click)="cancelled.emit()"
+      >
+        {{ cancel }}
+      </button>
+    }
+    @if (secondaryLabel(); as secondary) {
+      <button
+        mat-stroked-button
+        type="button"
+        [color]="secondaryColor()"
+        [class.app-secondary-action]="!secondaryColor()"
+        [disabled]="secondaryDisabled()"
+        (click)="secondaryTriggered.emit()"
+      >
+        {{ secondary }}
+      </button>
+    }
+    @if (primaryLabel(); as label) {
+      <button
+        mat-flat-button
+        type="button"
+        [color]="primaryColor()"
+        [disabled]="primaryDisabled()"
+        (click)="confirmed.emit()"
+      >
+        {{ label }}
+      </button>
+    }
+  </div>
 </footer>

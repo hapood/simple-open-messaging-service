@@ -5,6 +5,7 @@ import { ActivityEntryComponent } from './activity-entry.component';
 import { ChatboxHighlightMotion } from './chatbox-highlight-motion';
 import {
   ChatboxRelativePlayer,
+  planTargetTravel,
   type ScrollCompletion,
 } from './chatbox-relative-player';
 import { ChatboxCheckSchedule } from './chatbox-check-schedule';
@@ -328,16 +329,27 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       complete({ status: 'cancelled' });
       return;
     }
+    const viewportHeight = this.viewportRef()!.nativeElement.clientHeight;
     const geometry = this.motionGeometry();
     const target = Math.max(
       0,
-      Math.min(
-        geometry.maximum,
-        element.offsetTop - this.viewportRef()!.nativeElement.clientHeight / 2,
-      ),
+      Math.min(geometry.maximum, element.offsetTop - viewportHeight / 2),
     );
+    this.travelToTarget(geometry.position, target, viewportHeight, complete);
+  }
+
+  private travelToTarget(
+    position: number,
+    target: number,
+    viewportHeight: number,
+    complete: (result: ScrollCompletion) => void,
+  ): void {
+    const plan = planTargetTravel(position, target, viewportHeight);
     this.scrolling = true;
-    this.player.travel(target - geometry.position, complete);
+    if (plan.preJumpPosition !== undefined) {
+      this.positionGeometry(plan.preJumpPosition);
+    }
+    this.player.travel(plan.travelDistance, complete);
     this.scrolling = this.player.running;
   }
 
@@ -1127,19 +1139,29 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
 
   onViewportScroll(arrival?: SpinnerSlot): void {
     if (!this.interactionActive()) return;
+    const viewport = this.viewportRef()?.nativeElement;
+    const content = this.contentRef()?.nativeElement;
+    if (!viewport || !content) {
+      if (!arrival) {
+        this.scrolling = true;
+        this.atBottom.set(false);
+      }
+      return;
+    }
+    // Single layout sample per scroll tick: avoids interleaved style writes and double reflows.
+    const metrics = chatGeometry.readViewportMetrics(viewport, content, this.overscroll);
     // A result rechecks its own edge without starting a scroll or admitting ordinary work.
     if (!arrival) {
       this.scrolling = true;
-      this.publishBottom();
+      this.publishBottom(metrics);
     }
-    const viewport = this.viewportRef()?.nativeElement;
-    if (!viewport || viewport.clientHeight <= 0) return;
-    if (arrival !== 'bottom-spinner' && viewport.scrollTop <= viewport.clientHeight)
+    if (metrics.clientHeight <= 0) return;
+    if (arrival !== 'bottom-spinner' && metrics.scrollTop <= metrics.clientHeight)
       this.checkChanges('top-spinner');
     if (
       arrival !== 'top-spinner' &&
-      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <=
-      viewport.clientHeight
+      metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight <=
+      metrics.clientHeight
     )
       this.checkChanges('bottom-spinner');
     if (!arrival) this.checkPadding();
@@ -1432,9 +1454,15 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   private readonly follow = new ChatboxFollow();
   private following = false;
 
-  private publishBottom(): void {
-    this.atBottom.set(this.noNewer && !!this.viewportRef()?.nativeElement.clientHeight &&
-      atAppliedBottom(true, this.motionGeometry()));
+  private publishBottom(metrics?: { position: number; maximum: number; clientHeight?: number }): void {
+    const hasHeight = metrics?.clientHeight !== undefined
+      ? metrics.clientHeight > 0
+      : !!this.viewportRef()?.nativeElement.clientHeight;
+    this.atBottom.set(
+      this.noNewer &&
+        hasHeight &&
+        atAppliedBottom(true, metrics ?? this.motionGeometry()),
+    );
   }
 
   // Native read commands require Rust admission. Motion state never gates hit testing.
@@ -2243,7 +2271,8 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
           messageKey: 'chat.multiSend.message',
           messageParams: { count },
           confirmKey: 'chat.multiSend.combined',
-          cancelKey: 'chat.multiSend.separate',
+          secondaryKey: 'chat.multiSend.separate',
+          danger: false,
         },
         (result) =>
           resolve(result === undefined ? null : result.action === 'confirm'),
@@ -2575,10 +2604,14 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       this.loadWindow({ kind: 'latest' }, complete);
       return;
     }
+    const viewportHeight = this.viewportRef()!.nativeElement.clientHeight;
     const geometry = this.motionGeometry();
-    this.scrolling = true;
-    this.player.travel(geometry.maximum - geometry.position, complete);
-    this.scrolling = this.player.running;
+    this.travelToTarget(
+      geometry.position,
+      geometry.maximum,
+      viewportHeight,
+      complete,
+    );
   }
 
   /** End binding-owned work. Workspace owns exit animation and composer hiding. */

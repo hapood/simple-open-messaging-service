@@ -55,13 +55,13 @@ describe('GroupAnnouncementComponent', () => {
     expect(times?.textContent).not.toContain('Published:');
   });
 
-  it('closes via its owner-bound dialog reference when header back button is clicked', () => {
+  it('closes via its owner-bound dialog reference when header close button is clicked', () => {
     const ref = createComponent();
     const element: HTMLElement = ref.location.nativeElement;
 
-    const backButton =
-      element.querySelector<HTMLButtonElement>('.page-header__back')!;
-    backButton.click();
+    const closeButton =
+      element.querySelector<HTMLButtonElement>('.modal-header__close')!;
+    closeButton.click();
 
     expect(closeDialog).toHaveBeenCalledTimes(1);
   });
@@ -71,7 +71,7 @@ describe('GroupAnnouncementComponent', () => {
     const element: HTMLElement = ref.location.nativeElement;
 
     const confirmButton = element.querySelector<HTMLButtonElement>(
-      '.announcement-actions button[mat-flat-button]',
+      'app-dialog-action-footer button[mat-flat-button]',
     )!;
     confirmButton.click();
 
@@ -103,7 +103,7 @@ describe('GroupAnnouncementComponent', () => {
     TestBed.tick?.();
 
     const retryButton = element.querySelector<HTMLButtonElement>(
-      '.announcement-actions button[color="warn"]',
+      'app-dialog-action-footer button[mat-stroked-button]',
     );
     expect(retryButton).not.toBeNull();
     expect(retryButton?.textContent).toContain('Retry');

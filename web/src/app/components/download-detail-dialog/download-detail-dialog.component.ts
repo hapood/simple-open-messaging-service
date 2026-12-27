@@ -306,42 +306,55 @@ export class DownloadDetailDialogComponent implements DialogLifecycle {
     const failed = this.failedCount();
     if (completed === 0 && failed === 0) return;
 
-    const hasSavedFiles = completed > 0;
+    const saved = this.tasks().filter(
+      (task) => task.phase === 'completed' && task.destination,
+    ).length;
+    const copy = {
+      titleKey: 'downloadTasks.clearHistory',
+      messageKey: completed
+        ? 'downloadTasks.clearHistoryConfirm'
+        : 'downloadTasks.clearFailedConfirm',
+      messageParams: { count: completed ? saved : failed },
+      confirmKey: 'downloadTasks.clearHistoryAction',
+    };
+    if (saved > 0) {
+      this.route.popupDlg(
+        PopupType.DOWNLOAD_DELETE,
+        {
+          ...copy,
+          checkboxKey: 'downloadTasks.deleteFilesCount',
+          checkedConfirmKey: 'downloadTasks.clearAndDeleteAction',
+        },
+        (result) => {
+          if (result) this.clearHistory(result.deleteFiles);
+        },
+      );
+      return;
+    }
     this.route.popupDlg(
       PopupType.CONFIRM,
       {
+        ...copy,
         icon: AppIconType.TRASH,
-        titleKey: 'downloadTasks.clearHistory',
-        messageKey: hasSavedFiles
-          ? 'downloadTasks.clearHistoryConfirm'
-          : 'downloadTasks.clearFailedConfirm',
-        messageParams: { count: hasSavedFiles ? completed : failed },
-        confirmKey: 'downloadTasks.clearHistoryAction',
-        ...(hasSavedFiles
-          ? {
-              checkboxKey: 'downloadTasks.deleteFilesCount',
-              checkedConfirmKey: 'downloadTasks.clearAndDeleteAction',
-              checkedDanger: true,
-              danger: false,
-            }
-          : {
-              danger: true,
-            }),
+        secondaryKey: 'common.cancel',
+        danger: true,
       },
       (result) => {
-        if (result?.action !== 'confirm') return;
-        const deleteFiles = result.checked;
-        void this.downloads.clearHistory(deleteFiles).then(() => {
-          this.toast?.info(
-            this.transloco.translate(
-              deleteFiles
-                ? 'downloadTasks.clearedWithFilesToast'
-                : 'downloadTasks.clearedToast',
-            ),
-          );
-        });
+        if (result?.action === 'confirm') this.clearHistory(false);
       },
     );
+  }
+
+  private clearHistory(deleteFiles: boolean): void {
+    void this.downloads.clearHistory(deleteFiles).then(() => {
+      this.toast?.info(
+        this.transloco.translate(
+          deleteFiles
+            ? 'downloadTasks.clearedWithFilesToast'
+            : 'downloadTasks.clearedToast',
+        ),
+      );
+    });
   }
 
   confirmRemoveCompleted(task: DownloadTask, event?: Event): void {
@@ -351,28 +364,36 @@ export class DownloadDetailDialogComponent implements DialogLifecycle {
       this.dismiss(task.id);
       return;
     }
-    const canDeleteFile = Boolean(task.destination);
-    if (!canDeleteFile) {
-      this.dismiss(task.id, false);
+    const copy = {
+      titleKey: 'downloadTasks.removeTitle',
+      messageKey: 'downloadTasks.removeConfirm',
+      messageParams: { name: task.request.filename },
+      confirmKey: 'downloadTasks.removeAction',
+    };
+    if (!task.destination) {
+      this.route.popupDlg(
+        PopupType.CONFIRM,
+        {
+          ...copy,
+          icon: AppIconType.TRASH,
+          secondaryKey: 'common.cancel',
+          danger: false,
+        },
+        (result) => {
+          if (result?.action === 'confirm') this.dismiss(task.id, false);
+        },
+      );
       return;
     }
     this.route.popupDlg(
-      PopupType.CONFIRM,
+      PopupType.DOWNLOAD_DELETE,
       {
-        icon: AppIconType.TRASH,
-        titleKey: 'downloadTasks.removeTitle',
-        messageKey: 'downloadTasks.removeConfirm',
-        messageParams: { name: task.request.filename },
-        confirmKey: 'downloadTasks.removeAction',
+        ...copy,
         checkboxKey: 'downloadTasks.deleteSingleFile',
         checkedConfirmKey: 'downloadTasks.deleteAction',
-        checkedDanger: true,
-        danger: false,
       },
       (result) => {
-        if (result?.action === 'confirm') {
-          this.dismiss(task.id, result.checked);
-        }
+        if (result) this.dismiss(task.id, result.deleteFiles);
       },
     );
   }

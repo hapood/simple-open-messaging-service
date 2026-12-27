@@ -24,6 +24,8 @@ Chatbox owners submit depth changes when activated/deactivated and when their in
 
 Authentication observes ServerConfigurationWorkService for admission blocking and start/end notifications, not popup visibility. ServerConfigDialogService is now page-provided and opens ServerConfigDialogComponent on the page's actual global stack. The application-root overlay and its visibility state are removed. The business dialog owns its frame and delegates Back to the configuration form; embedded forms no longer register a separate global Back handler.
 
+Page dialogs follow the page owner, not the current session. Panel dialogs follow their bound content. Session-owned business operations must enforce their own admission and cancellation. Authentication and explicit logout interactions do not inherit a previous session’s abort signal. Home owns the logout decision and retry windows through its existing page stack; the profile window may close before either opens.
+
 DialogRef exposes closed$, a single replayed release reason (close, stack-cleared or owner-destroyed), then completes. Parent work cancellation does not emit closure. No controller destroyedSignal or separate releasedSignal is exposed. Popup owners detach entries before release notification; page destruction prohibits reopening on that owner. Business results remain separate and suppressed on teardown.
 
 Configuration admission begins before opening the ref, so synchronous pre-login work invalidation precedes capture of the dialog's work. The opener subscribes to closed$ to end configuration work: ordinary close may resume QR, while clearing/destruction does not. Failure to open releases the barrier without resuming. TODO: Verify concurrent page replacement/configuration admission and commit-time teardown before claiming runtime completeness.
@@ -34,7 +36,7 @@ Rust server configuration commit already runs in an owned worker with transition
 
 ## Independent startup recovery
 
-The database initialization recovery prompt is an intentional standalone startup dialog. It does not use page popup ownership or history-depth accounting. Startup controls its Material presentation and explicit rebuild/exit decisions, even when no page exists. Do not migrate it into a page stack merely to eliminate Material usage, and do not create an application-global popup controller for it.
+Database recovery belongs to the Angular launch surface below the logo, outside page dialogs and history-depth accounting. After its first paint, the injected launch adapter releases the static cover independently of session recovery and navigation. A cache rebuild requires explicit consent and retains the authenticated session; a full login reset is a separate decision.
 
 ## Settings dialog ownership
 

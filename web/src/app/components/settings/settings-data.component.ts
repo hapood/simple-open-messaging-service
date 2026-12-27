@@ -112,7 +112,9 @@ export class SettingsDataComponent implements OnInit {
         icon: AppIconType.TRASH,
         titleKey: 'settings.clearChatCache',
         messageKey: 'settings.clearChatCacheConfirm',
+        messageParams: {},
         confirmKey: 'settings.clearChatCacheAction',
+        secondaryKey: 'common.cancel',
         danger: true,
       },
       (confirmed) => {

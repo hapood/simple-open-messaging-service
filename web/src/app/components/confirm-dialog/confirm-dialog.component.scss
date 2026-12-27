@@ -1,0 +1,76 @@
+.confirm {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: 20px 24px;
+  text-align: left;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 8px;
+}
+
+.leading-icon {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--app-action-primary);
+}
+
+.confirm.warning .leading-icon {
+  color: var(--app-warning);
+}
+
+.confirm.danger .leading-icon {
+  color: var(--app-danger);
+}
+
+.title {
+  margin: 0;
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+  color: var(--app-text);
+}
+
+.message {
+  margin: 0 0 20px;
+  padding-left: 32px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--app-text-muted);
+  white-space: normal;
+  word-break: break-word;
+}
+
+.checkbox-row {
+  margin: -8px 0 16px;
+  padding-left: 24px;
+  line-height: 20px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+
+.actions button {
+  box-sizing: border-box;
+  min-width: 72px;
+  height: 36px;
+  padding: 0 14px;
+  line-height: 20px;
+}

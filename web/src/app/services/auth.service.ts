@@ -18,7 +18,7 @@ import { WebPushService } from './web-push.service';
 
 import { BROWSER_SESSION } from './browser-session.service';
 import { injectPlatform } from './platform-bridge';
-import { LogoutDecisionService } from './logout-decision.service';
+import type { LogoutOperation } from './session/logout-operation';
 import { BusinessHttp } from './business-http';
 import { BrowserPreferenceStorage } from './preference-storage';
 import {
@@ -127,14 +127,15 @@ export class AuthService {
    *  {@link restoreSession} flips it after re-establishing the session from secure storage. */
   private readonly platform = injectPlatform();
   private readonly sessionState = inject(SessionStateService);
-  private readonly logoutDecision = inject(LogoutDecisionService);
   private readonly businessHttp = inject(BusinessHttp);
   private readonly browserSession = inject(BROWSER_SESSION);
   private readonly lifecycle = inject(SessionLifecycleService);
   private readonly appData = inject(AppDataLifetime);
   private readonly restartDocument = inject(RESTART_APP_DOCUMENT);
   private readonly startup = inject(SessionStartupService);
-  private readonly serverConfigurationWork = inject(ServerConfigurationWorkService);
+  private readonly serverConfigurationWork = inject(
+    ServerConfigurationWorkService,
+  );
   readonly loggedIn = this.sessionState.loggedIn;
 
   constructor(
@@ -146,7 +147,8 @@ export class AuthService {
     private toast: ToastService,
   ) {
     this.serverConfigurationWork.started$.subscribe(() => {
-      if (this.platform.kind !== 'browser' && !this.isLoggedIn()) this.lifecycle.invalidateSession();
+      if (this.platform.kind !== 'browser' && !this.isLoggedIn())
+        this.lifecycle.invalidateSession();
     });
   }
 
@@ -169,23 +171,34 @@ export class AuthService {
     this.sessionState.clearPresenceCookie();
   }
 
-  /** Classified database init failures wait for the Material dialog. Exit does not rebuild. */
-  private async answerDatabaseInit(
+  /** Each destructive attempt needs its own decision, including retries. */
+  private async recoverDatabase(
     error: unknown,
-    work?: SessionWorkScope,
-  ): Promise<'rebuild' | 'exit' | null> {
-    if (work && !this.lifecycle.isCurrent(work)) return null;
-    if (isSessionSupersededError(error)) return null;
+    scope: 'cache' | 'frontend',
+    repair: () => Promise<unknown>,
+  ): Promise<void> {
     const kind = classifyDatabaseInitFailure(error);
-    if (!kind) return null;
-    console.error('[session] local database initialization failed', error);
-    const choice = await this.startup.decideDatabase(kind);
-    if (choice === 'exit') {
-      await this.platform.exitApplication();
-      // Keep the logo screen up. A resolved restore would mount routed UI before the process exits.
-      return new Promise(() => {});
+    if (!kind || isSessionSupersededError(error)) throw error;
+    let retry = false;
+    try {
+      for (;;) {
+        const choice = await this.startup.decideDatabase(kind, scope, retry);
+        if (choice === 'exit') {
+          await this.platform.exitApplication();
+          return new Promise<never>(() => {});
+        }
+        try {
+          await repair();
+          return;
+        } catch (failure) {
+          if (isSessionSupersededError(failure)) throw failure;
+          console.error('[session] database recovery failed', failure);
+          retry = true;
+        }
+      }
+    } finally {
+      this.startup.finishDatabaseRecovery();
     }
-    return choice;
   }
 
   private async resetBrowserFrontend(): Promise<void> {
@@ -442,16 +455,20 @@ export class AuthService {
 
   /** QR-login: the phone (already logged in) scans a desktop QR → marks it 'scanned'. Authenticated. */
   qrScan(qrToken: string) {
-    return this.businessHttp.withWork(http => http.post<{ code: number }>(`${apiPrefix()}/auth/qr/scan`, {
-      qrToken,
-    }));
+    return this.businessHttp.withWork((http) =>
+      http.post<{ code: number }>(`${apiPrefix()}/auth/qr/scan`, {
+        qrToken,
+      }),
+    );
   }
 
   /** QR-login: the phone confirms a scanned QR → the desktop's next poll receives its session. Authenticated. */
   qrConfirm(qrToken: string) {
-    return this.businessHttp.withWork(http => http.post<{ code: number }>(`${apiPrefix()}/auth/qr/confirm`, {
-      qrToken,
-    }));
+    return this.businessHttp.withWork((http) =>
+      http.post<{ code: number }>(`${apiPrefix()}/auth/qr/confirm`, {
+        qrToken,
+      }),
+    );
   }
 
   /** Activate a freshly obtained session token (login/OTP/QR success). Persists it to OS secure storage
@@ -512,7 +529,11 @@ export class AuthService {
     this.lifecycle.assertCurrent(context.work);
     this.lifecycle.assertCanAuthenticate();
     // The original operation supplies the UUID, never the mutable current-login mirror.
-    const snapshot = await this.platform.nativeSession.activate(token, context.id, account);
+    const snapshot = await this.platform.nativeSession.activate(
+      token,
+      context.id,
+      account,
+    );
     this.lifecycle.assertCurrent(context.work);
     if (snapshot.sessionUuid !== context.id) throw new SessionSupersededError();
     const confirmed = parseSessionAccount(snapshot.account);
@@ -556,7 +577,8 @@ export class AuthService {
       }
     }
 
-    if (this.platform.kind !== 'browser' && !this.lifecycle.isCurrent(work)) return;
+    if (this.platform.kind !== 'browser' && !this.lifecycle.isCurrent(work))
+      return;
 
     // Restore the durably active browser UUID and its fixed cache before routing.
     // The presence cookie alone never authorizes adoption of residual local data.
@@ -565,23 +587,25 @@ export class AuthService {
       const hint = this.sessionState.hasBrowserSessionHint();
       this.sessionState.clear();
       try {
-        await browser.restore(hint, undefined, (restored) => {
-          if (!restored) {
-            this.sessionState.clear();
-            this.clearPresenceCookie();
-          }
-        });
+        await browser.restore(
+          hint,
+          undefined,
+          (restored) => {
+            if (!restored) {
+              this.sessionState.clear();
+              this.clearPresenceCookie();
+            }
+          },
+          (error, repair) => this.recoverDatabase(error, 'cache', repair),
+        );
       } catch (error) {
         if (isSessionSupersededError(error)) return;
-        const choice = await this.answerDatabaseInit(error);
-        if (choice === 'rebuild') {
+        await this.recoverDatabase(error, 'frontend', async () => {
           await this.resetBrowserFrontend();
           await new SessionStore().initialize();
           this.sessionState.clear();
           this.clearPresenceCookie();
-        } else if (choice !== 'exit') {
-          throw error;
-        }
+        });
       }
       return;
     }
@@ -589,6 +613,7 @@ export class AuthService {
       work,
       sessionUuid: null as string | null,
       rustActivated: false,
+      cacheOwner: null as string | null,
     };
     try {
       const login = await this.platform.readStoredLogin();
@@ -608,7 +633,8 @@ export class AuthService {
     recovery: {
       work: SessionWorkScope;
       sessionUuid: string | null;
-      rustActivated?: boolean;
+      rustActivated: boolean;
+      cacheOwner: string | null;
     },
   ): Promise<void> {
     if (
@@ -616,9 +642,11 @@ export class AuthService {
       isSessionSupersededError(error)
     )
       return;
-    const choice = await this.answerDatabaseInit(error, recovery.work);
-    if (choice === 'rebuild') {
-      await this.resetNativeFrontend(recovery);
+    if (classifyDatabaseInitFailure(error)) {
+      if (recovery.cacheOwner) throw error;
+      await this.recoverDatabase(error, 'frontend', () =>
+        this.resetNativeFrontend(recovery),
+      );
     } else if (recovery.rustActivated || recovery.work.sessionId) {
       // A transient cache read is not permission to delete the database. But this
       // renderer already admitted data work, so retire its owner and restart only
@@ -640,14 +668,18 @@ export class AuthService {
     recovery: {
       work: SessionWorkScope;
       sessionUuid: string | null;
-      rustActivated?: boolean;
+      rustActivated: boolean;
+      cacheOwner: string | null;
     },
   ): Promise<void> {
     const work = recovery.work;
     this.lifecycle.assertCurrent(work);
     let snapshot: { sessionUuid: string; account: SessionAccount } | null;
     try {
-      snapshot = await this.platform.nativeSession.restore(credential.token, credential.sessionUuid);
+      snapshot = await this.platform.nativeSession.restore(
+        credential.token,
+        credential.sessionUuid,
+      );
     } catch (error) {
       this.lifecycle.assertCurrent(work);
       if (
@@ -664,40 +696,46 @@ export class AuthService {
     }
     const id = parseLoginSessionId(snapshot.sessionUuid);
     parseSessionAccount(snapshot.account);
+    if (credential.sessionUuid !== id) throw new SessionSupersededError();
     this.nativeLoginUuid = id;
-    try {
+    recovery.cacheOwner = id;
+    const admit = async () => {
       await this.platform.nativeSession.validateCache();
+      this.lifecycle.assertCurrent(work);
+      // Rust must admit the recovered owner before account-cache reads. The renderer remains
+      // unauthenticated until those reads finish, and carries the admitted scope across them.
+      const admitted = await this.setSessionToken(
+        credential.token,
+        {
+          host: 'native',
+          id,
+          work,
+        },
+        snapshot.account,
+        (scope) => {
+          recovery.work = scope;
+        },
+        () => {
+          recovery.rustActivated = true;
+        },
+      );
+      recovery.work = admitted;
+      this.lifecycle.assertCurrent(admitted);
+      if (!this.sessionState.loggedIn())
+        throw new Error('Session owner did not publish an admitted account');
+    };
+    try {
+      await admit();
     } catch (error) {
       this.lifecycle.assertCurrent(work);
-      if (
-        typeof error === 'string' &&
-        error.startsWith('SESSION_DATABASE_ERROR:')
-      )
-        throw new DatabaseRestorationError(error);
-      throw error;
+      if (!classifyDatabaseInitFailure(error)) throw error;
+      await this.recoverDatabase(error, 'cache', async () => {
+        this.lifecycle.assertCurrent(work);
+        await this.platform.nativeSession.recreateCache(id);
+        this.lifecycle.assertCurrent(work);
+        await admit();
+      });
     }
-    this.lifecycle.assertCurrent(work);
-    // Rust must admit the recovered owner before account-cache reads. The renderer remains
-    // unauthenticated until those reads finish, and carries the admitted scope across them.
-    const admitted = await this.setSessionToken(
-      credential.token,
-      {
-        host: 'native',
-        id,
-        work,
-      },
-      snapshot.account,
-      (scope) => {
-        recovery.work = scope;
-      },
-      () => {
-        recovery.rustActivated = true;
-      },
-    );
-    recovery.work = admitted;
-    this.lifecycle.assertCurrent(admitted);
-    if (!this.sessionState.loggedIn())
-      throw new Error('Session owner did not publish an admitted account');
   }
 
   /** Synchronous local-state clear: flip the login flag + drop the in-memory trust/keep flags. Does NOT
@@ -766,17 +804,19 @@ export class AuthService {
           duration: IMPORTANT_NOTICE_MS,
         });
       });
-      await this.platform.clearSessionNotifications().catch((error) =>
-        console.warn('[notification] logout cleanup failed', error),
-      );
+      await this.platform
+        .clearSessionNotifications()
+        .catch((error) =>
+          console.warn('[notification] logout cleanup failed', error),
+        );
     });
   }
 
   private browserLogout: Promise<void> | null = null;
 
-  private requestBrowserLogout(): Promise<void> {
+  private requestBrowserLogout(decide: LogoutOperation['decide']): Promise<void> {
     if (this.browserLogout) return this.browserLogout;
-    const pending = this.performBrowserLogout();
+    const pending = this.performBrowserLogout(decide);
     this.browserLogout = pending;
     // Clear the single-flight slot on either outcome without creating an unhandled rejection.
     void pending.then(
@@ -790,7 +830,7 @@ export class AuthService {
     return pending;
   }
 
-  private async performBrowserLogout(): Promise<void> {
+  private async performBrowserLogout(decide: LogoutOperation['decide']): Promise<void> {
     const completion = await this.requireBrowserSession().logoutWithDecision(
       async (signal) => {
         const authority = new LogoutRequestAuthority(signal);
@@ -808,7 +848,7 @@ export class AuthService {
           authority.signal,
         );
       },
-      (outcome) => this.logoutDecision.decide(outcome),
+      decide,
       async () => {
         await this.webPush.unsubscribe().catch((error) => {
           console.warn('[push] logout unsubscribe failed', error);
@@ -818,9 +858,11 @@ export class AuthService {
         });
         this.clearLocalSessionState();
         this.clearPresenceCookie();
-        await this.platform.clearSessionNotifications().catch((error) =>
-          console.warn('[notification] logout cleanup failed', error),
-        );
+        await this.platform
+          .clearSessionNotifications()
+          .catch((error) =>
+            console.warn('[notification] logout cleanup failed', error),
+          );
       },
     );
     if (completion === 'superseded') throw new SessionSupersededError();
@@ -829,9 +871,9 @@ export class AuthService {
 
   private nativeLogout: Promise<void> | null = null;
 
-  private requestNativeLogout(): Promise<void> {
+  private requestNativeLogout(decide: LogoutOperation['decide']): Promise<void> {
     if (this.nativeLogout) return this.nativeLogout;
-    const pending = this.performNativeLogout();
+    const pending = this.performNativeLogout(decide);
     this.nativeLogout = pending;
     void pending.then(
       () => {
@@ -844,7 +886,7 @@ export class AuthService {
     return pending;
   }
 
-  private async performNativeLogout(): Promise<void> {
+  private async performNativeLogout(decide: LogoutOperation['decide']): Promise<void> {
     // Rust retains the credential and auth transition, including between IPC commands.
     // The login stays admitted until revocation succeeds or the user forces local cleanup.
     await this.platform.nativeSession.beginLogout();
@@ -856,7 +898,7 @@ export class AuthService {
         if (outcome.status === 'revoked') break;
         if (outcome.status === 'superseded')
           throw new Error('Logout interrupted');
-        const decision = await this.logoutDecision.decide(outcome);
+        const decision = await decide(outcome);
         if (decision === 'localOnly') {
           localOnly = true;
           break;
@@ -872,28 +914,12 @@ export class AuthService {
     this.appData.restart(this.restartDocument);
   }
 
-  logout() {
+  logout(decide: LogoutOperation['decide']) {
     this.appData.end();
-    if (this.platform.kind === 'browser') {
-      if (!this.browserLogout) this.announceSessionEnding();
-      return from(this.requestBrowserLogout()).pipe(
-        tap({
-          error: () =>
-            this.toast.warn(this.t('auth.notice.logoutCacheClearFailed'), {
-              duration: IMPORTANT_NOTICE_MS,
-            }),
-        }),
-      );
-    }
-    if (!this.nativeLogout) this.announceSessionEnding();
-    return from(this.requestNativeLogout()).pipe(
-      tap({
-        error: () =>
-          this.toast.warn(this.t('auth.notice.logoutClearFailed'), {
-            duration: IMPORTANT_NOTICE_MS,
-          }),
-      }),
-    );
+    if (!this.browserLogout && !this.nativeLogout) this.announceSessionEnding();
+    return from(this.platform.kind === 'browser'
+      ? this.requestBrowserLogout(decide)
+      : this.requestNativeLogout(decide));
   }
 
   private async endNativeSession(): Promise<boolean> {
@@ -903,7 +929,9 @@ export class AuthService {
     }
     const endedLogin = this.nativeLoginUuid;
     if (!endedLogin) {
-      throw new Error('Native session termination requires an owned login UUID');
+      throw new Error(
+        'Native session termination requires an owned login UUID',
+      );
     }
     this.nativeLoginUuid = null;
     this.clearLocalSessionState();
@@ -960,34 +988,42 @@ export class AuthService {
   /** List the current user's active sessions. Every request carries the session token (Rust-injected
    *  Bearer on native), so the server can flag the requesting row `isCurrent`. */
   getSessions() {
-    return this.businessHttp.withWork(http => http.post<{
-      code: number;
-      message: string;
-      data?: SessionInfo[];
-    }>(`${apiPrefix()}/auth/sessions`, {}));
+    return this.businessHttp.withWork((http) =>
+      http.post<{
+        code: number;
+        message: string;
+        data?: SessionInfo[];
+      }>(`${apiPrefix()}/auth/sessions`, {}),
+    );
   }
 
   getSessionSettings() {
-    return this.businessHttp.withWork(http => http.get<{
-      code: number;
-      message: string;
-      data?: { autoTerminateDays: AutoTerminateDays };
-    }>(`${apiPrefix()}/auth/session-settings`));
+    return this.businessHttp.withWork((http) =>
+      http.get<{
+        code: number;
+        message: string;
+        data?: { autoTerminateDays: AutoTerminateDays };
+      }>(`${apiPrefix()}/auth/session-settings`),
+    );
   }
 
   setSessionAutoTerminateDays(days: AutoTerminateDays) {
-    return this.businessHttp.withWork(http => http.put<{ code: number; message: string }>(
-      `${apiPrefix()}/auth/session-settings`,
-      { days },
-    ));
+    return this.businessHttp.withWork((http) =>
+      http.put<{ code: number; message: string }>(
+        `${apiPrefix()}/auth/session-settings`,
+        { days },
+      ),
+    );
   }
 
   /** Revoke a single session by its device-list row id. Ownership is verified server-side. */
   revokeSession(id: number) {
-    return this.businessHttp.withWork(http => http.post<{ code: number; message: string }>(
-      `${apiPrefix()}/auth/revoke-session`,
-      { id },
-    ));
+    return this.businessHttp.withWork((http) =>
+      http.post<{ code: number; message: string }>(
+        `${apiPrefix()}/auth/revoke-session`,
+        { id },
+      ),
+    );
   }
 
   /** Client kind for the session-token lifetime policy + the device-list badge: the Android Tauri shell is

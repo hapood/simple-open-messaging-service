@@ -35,7 +35,7 @@ import { abortWork } from './session/abort-work';
 import { sessionRequest } from './session/session-request';
 import { BROWSER_SESSION } from './browser-session.service';
 import { apiPrefix } from './constants';
-import { LogoutDecisionService } from './logout-decision.service';
+import type { LogoutOperation } from './session/logout-operation';
 import {
   notificationDouble,
   registrationDouble,
@@ -80,8 +80,10 @@ describe('AuthService (session-token contract, browser path)', () => {
   let svc: AuthService;
   let httpMock: HttpTestingController;
   let closeNotification: Mock;
+  let decision: Mock<LogoutOperation['decide']>;
 
   beforeEach(async () => {
+    decision = vi.fn<LogoutOperation['decide']>().mockResolvedValue('localOnly');
     closeNotification = vi.fn();
     vi.spyOn(navigator.serviceWorker, 'getRegistration').mockResolvedValue(
       registrationDouble({
@@ -115,10 +117,6 @@ describe('AuthService (session-token contract, browser path)', () => {
         provideHttpClientTesting(),
         AuthService,
         { provide: RESTART_APP_DOCUMENT, useValue: vi.fn() },
-        {
-          provide: LogoutDecisionService,
-          useValue: { decide: vi.fn().mockResolvedValue('localOnly') },
-        },
         provideClientStorage(),
         { provide: STATE_FEED_WORKER_FACTORY, useValue: () => null },
         // AuthService resolves i18n keys for its rare keyring-failure toasts; stub the translator (returns
@@ -308,7 +306,7 @@ describe('AuthService (session-token contract, browser path)', () => {
     await expect(firstValueFrom(svc.getSessions())).rejects.toBeInstanceOf(SessionSupersededError);
     httpMock.expectNone(() => true);
 
-    const logout = firstValueFrom(svc.logout());
+    const logout = firstValueFrom(svc.logout(decision));
     const request = await vi.waitFor(() => httpMock.expectOne(`${apiPrefix()}/auth/logout`));
     const authority = request.request.context.get(LOGOUT_REQUEST_AUTHORITY);
     expect(authority).toBeInstanceOf(LogoutRequestAuthority);
@@ -340,7 +338,7 @@ describe('AuthService (session-token contract, browser path)', () => {
         namespaceId: 0,
       }),
     );
-    const done = firstValueFrom(svc.logout());
+    const done = firstValueFrom(svc.logout(decision));
     expect(TestBed.inject(AppDataLifetime).signal.aborted).toBe(true);
     expect(TestBed.inject(WebPushService).unsubscribe).not.toHaveBeenCalled();
     const req = await vi.waitFor(() =>
@@ -353,7 +351,7 @@ describe('AuthService (session-token contract, browser path)', () => {
     req.flush({ code: 0, message: 'ok' });
     await done;
     expect(TestBed.inject(WebPushService).unsubscribe).toHaveBeenCalledOnce();
-    expect(TestBed.inject(LogoutDecisionService).decide).not.toHaveBeenCalled();
+    expect(decision).not.toHaveBeenCalled();
     expect(TestBed.inject(RESTART_APP_DOCUMENT)).toHaveBeenCalledOnce();
 
     // Presence is cleared only after revocation and local cleanup finish.
@@ -367,16 +365,14 @@ describe('AuthService (session-token contract, browser path)', () => {
     );
     document.cookie = 'logged_in=1; Path=/';
     let decide!: (choice: 'localOnly') => void;
-    const decision = vi
-      .spyOn(TestBed.inject(LogoutDecisionService), 'decide')
-      .mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            decide = resolve;
-          }),
-      );
-    const done = firstValueFrom(svc.logout());
-    const duplicate = firstValueFrom(svc.logout());
+    decision.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          decide = resolve;
+        }),
+    );
+    const done = firstValueFrom(svc.logout(decision));
+    const duplicate = firstValueFrom(svc.logout(decision));
     const req = await vi.waitFor(() =>
       httpMock.expectOne((r) => /\/auth\/logout$/.test(r.url)),
     );
@@ -401,15 +397,13 @@ describe('AuthService (session-token contract, browser path)', () => {
     );
     document.cookie = 'logged_in=1; Path=/';
     let decide!: (choice: 'retry') => void;
-    const decision = vi
-      .spyOn(TestBed.inject(LogoutDecisionService), 'decide')
-      .mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            decide = resolve;
-          }),
-      );
-    const done = firstValueFrom(svc.logout());
+    decision.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          decide = resolve;
+        }),
+    );
+    const done = firstValueFrom(svc.logout(decision));
     const first = await vi.waitFor(() =>
       httpMock.expectOne((r) => /\/auth\/logout$/.test(r.url)),
     );
@@ -446,7 +440,7 @@ describe('AuthService (session-token contract, browser path)', () => {
     );
     const exited = vi.fn().mockName('exited');
 
-    svc.logout().subscribe(exited);
+    svc.logout(decision).subscribe(exited);
 
     expect(exited).not.toHaveBeenCalled();
     httpMock.expectNone((request) => /\/auth\/logout$/.test(request.url));
@@ -473,35 +467,48 @@ describe('AuthService (session-token contract, browser path)', () => {
       new Error('cache busy'),
     );
 
-    svc.logout().subscribe({ error: () => {} });
-    await vi.waitFor(() =>
-      expect(TestBed.inject(ToastService).warn).toHaveBeenCalled(),
-    );
+    await expect(firstValueFrom(svc.logout(decision))).rejects.toThrow('cache busy');
+    expect(TestBed.inject(ToastService).warn).not.toHaveBeenCalled();
+    expect(decision).not.toHaveBeenCalled();
 
     // Failure before revocation must preserve the credential and avoid remote dispatch.
     expect(document.cookie).toContain('logged_in=1');
     httpMock.expectNone((request) => /\/auth\/logout$/.test(request.url));
   });
 
-  it('clears local databases and stays signed out when local-cache initialization fails', async () => {
+  it('repairs only the cache after consent and retains the browser login', async () => {
     await prepareTestSessionCache();
     document.cookie = 'logged_in=1; Path=/';
-    vi.mocked(TestBed.inject(UserService).restoreWebdb).mockRejectedValue(
-      new DatabaseRestorationError(new Error('missing cache')),
-    );
+    const restore = vi.mocked(TestBed.inject(UserService).restoreWebdb);
+    restore.mockRejectedValueOnce(new DatabaseRestorationError(new Error('missing cache')));
+    const recreate = vi.spyOn(TestBed.inject(ClientStorage), 'recreateSessionCache');
     const startup = TestBed.inject(SessionStartupService);
-    void vi
-      .waitFor(() => expect(startup.databaseFailure()).toBe('structural'))
-      .then(() => startup.answerDatabase('rebuild'));
+    const pending = svc.restoreSession();
+    await vi.waitFor(() => expect(startup.databaseRecovery()).toMatchObject({
+      kind: 'structural', scope: 'cache', rebuilding: false,
+    }));
+    expect(recreate).not.toHaveBeenCalled();
+    startup.answerDatabase('rebuild');
+    await pending;
 
-    await svc.restoreSession();
-
-    expect(
-      TestBed.inject(AppNavigationService).redirect,
-    ).not.toHaveBeenCalled();
+    expect(recreate).toHaveBeenCalledOnce();
+    expect(restore).toHaveBeenCalledTimes(2);
+    expect(startup.databaseRecovery()).toBeNull();
+    expect(TestBed.inject(AppNavigationService).redirect).not.toHaveBeenCalled();
     httpMock.expectNone((request) => /\/auth\/logout$/.test(request.url));
-    expect(document.cookie).not.toContain('logged_in=1');
-    expect(svc.isLoggedIn()).toBe(false);
+    expect(document.cookie).toContain('logged_in=1');
+    expect(svc.isLoggedIn()).toBe(true);
+  });
+
+  it('propagates unclassified cache errors without offering frontend reset', async () => {
+    await prepareTestSessionCache();
+    document.cookie = 'logged_in=1; Path=/';
+    const failure = new Error('temporary read failure');
+    vi.mocked(TestBed.inject(UserService).restoreWebdb).mockRejectedValueOnce(failure);
+    const decide = vi.spyOn(TestBed.inject(SessionStartupService), 'decideDatabase');
+    await expect(svc.restoreSession()).rejects.toBe(failure);
+    expect(decide).not.toHaveBeenCalled();
+    expect(document.cookie).toContain('logged_in=1');
   });
 
   it.each(['login', 'logout'] as const)(

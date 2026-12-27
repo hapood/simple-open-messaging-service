@@ -225,6 +225,7 @@ export class SettingsDevicesComponent implements OnInit {
         messageKey: 'session.revokeConfirm',
         messageParams: { device: this.deviceLabel(s) },
         confirmKey: 'session.revoke',
+        secondaryKey: 'common.cancel',
         danger: true,
       },
       (result) => {
@@ -258,6 +259,7 @@ export class SettingsDevicesComponent implements OnInit {
         messageKey: 'session.terminateOthersConfirm',
         messageParams: { count: others.length },
         confirmKey: 'session.terminateOthers',
+        secondaryKey: 'common.cancel',
         danger: true,
       },
       (result) => {
@@ -327,7 +329,10 @@ export class SettingsDevicesComponent implements OnInit {
         icon: AppIconType.DEVICES,
         titleKey: 'session.linkDevice',
         messageKey: 'session.linkDeviceConfirm',
+        messageParams: {},
         confirmKey: 'session.linkDeviceAuthorize',
+        secondaryKey: 'common.cancel',
+        danger: false,
       },
       (result) => {
         if (result?.action !== 'confirm') return;

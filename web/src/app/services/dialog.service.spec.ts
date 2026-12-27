@@ -5,12 +5,10 @@ import { GlobalDialogController } from './dialog-controller';
 import { presentationOf } from './dialog-presentation';
 import { DialogService } from './dialog.service';
 import { PanelDialogController } from './panel-dialog.service';
-import { SessionLifecycleService } from './session-lifecycle.service';
 
 function setup(local = false) {
   TestBed.configureTestingModule({ providers: [
     provideDialogComponents(), DialogService, GlobalDialogController,
-    { provide: SessionLifecycleService, useValue: { capture: () => new AbortController() } },
     ...(local ? [PanelDialogController] : []),
   ] });
   const page = TestBed.inject(GlobalDialogController);
@@ -34,7 +32,7 @@ describe('dialog-owned presentation policies', () => {
       .toEqual(['adaptive', 'adaptive', 'adaptive', 'settings', 'adaptive']);
   });
 
-  it('keeps Chatbox surfaces local, including modal forwarding and transfer inputs', () => {
+  it('keeps Chatbox surfaces local, including adaptive forwarding and transfer inputs', () => {
     const { service, page, owner } = setup(true);
     service.popupDlg(PopupType.GROUP_INFO);
     service.popupDlg(PopupType.PEER_PROFILE);
@@ -48,6 +46,6 @@ describe('dialog-owned presentation policies', () => {
     expect(page.entries()).toHaveLength(0);
     expect(owner.entries().at(-1)?.inputs?.['threadId']).toBe(17);
     expect(owner.entries().map(entry => presentationOf(entry.component).layout))
-      .toEqual(['drawer', 'drawer', 'modal', 'modal', 'adaptive', 'adaptive']);
+      .toEqual(['drawer', 'drawer', 'adaptive', 'modal', 'modal', 'adaptive']);
   });
 });

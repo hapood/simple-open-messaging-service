@@ -359,6 +359,38 @@ describe('mounted conversation window', () => {
     expect(travel).not.toHaveBeenCalled();
   });
 
+  it('truncates multi-screen in-window scrollToBottom and scrollToMessage before spring travel', async () => {
+    const { host, viewport } = setup(40, 40);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    viewport.style.height = '120px';
+    viewport.style.flex = 'none';
+    const maxScroll = viewport.scrollHeight - viewport.clientHeight;
+    expect(maxScroll).toBeGreaterThan(2.5 * viewport.clientHeight);
+    expect(host['noNewer']).toBe(true);
+
+    viewport.scrollTop = 0;
+
+    const travel = vi.spyOn(host['player'], 'travel');
+    const completeBottom = vi.fn();
+    host.scrollToBottom(completeBottom);
+    const expectedReveal = 1.5 * viewport.clientHeight;
+    expect(travel).toHaveBeenCalledOnce();
+    expect(travel.mock.calls[0][0]).toBeCloseTo(expectedReveal);
+    host.finishAnimation();
+    expect(completeBottom).toHaveBeenCalledWith({ status: 'completed' });
+    expect(viewport.scrollTop).toBe(maxScroll);
+
+    travel.mockClear();
+    const firstMsg = host.entries().find(row => row.kind === 'message')!;
+    expect(firstMsg.kind).toBe('message');
+    const completeTop = vi.fn();
+    host.scrollToMessage(firstMsg.kind === 'message' ? firstMsg.message.seq : 1, completeTop);
+    expect(travel).toHaveBeenCalledOnce();
+    expect(Math.abs(travel.mock.calls[0][0])).toBeCloseTo(expectedReveal);
+    host.finishAnimation();
+    expect(completeTop).toHaveBeenCalledWith({ status: 'completed' });
+  });
+
   it.each([null, 0, 31])('opens a short chat again without staging it below the viewport (read %s)', async readSeq => {
     const { host, fixture, viewport } = setup(readSeq);
     fixture.nativeElement.style.height = '10000px';

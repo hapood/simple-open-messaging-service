@@ -17,6 +17,10 @@
   overscroll-behavior: contain;
 }
 
+.dialog-panel.moving {
+  will-change: transform;
+}
+
 :host([data-surface='fullscreen']) {
   --shell-safe-top: var(--dialog-safe-top, 0px);
   --shell-safe-bottom: var(--dialog-safe-bottom, 0px);
@@ -36,7 +40,8 @@
   overflow: visible;
 }
 
-:host([data-surface='modal']), :host([data-surface='drawer']) {
+:host([data-surface='modal']),
+:host([data-surface='drawer']) {
   background: rgb(0 0 0 / 32%);
 }
 

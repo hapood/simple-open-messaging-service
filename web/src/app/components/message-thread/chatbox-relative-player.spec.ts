@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ChatboxRelativePlayer } from './chatbox-relative-player';
+import {
+  ChatboxRelativePlayer,
+  LONG_TRAVEL_REVEAL_VIEWPORTS,
+  LONG_TRAVEL_SKIP_VIEWPORTS,
+  planTargetTravel,
+} from './chatbox-relative-player';
 let now: number;
 let frames: Map<number, FrameRequestCallback>;
 let id: number;
@@ -198,14 +203,20 @@ it('reads geometry once per frame and leaves the clock independent of compensati
   const { player, geometry, read } = fixture();
   player.travel(500, vi.fn());
   frame(10);
-  expect(player.velocity).toBeCloseTo(60);
+  const omega = 18;
+  const v10 = 500 * omega * omega * 0.01 * Math.exp(-omega * 0.01);
+  expect(player.velocity).toBeCloseTo(v10);
   const remaining = player.remaining;
   geometry.position += 100;
   read.mockClear();
   frame(20);
   expect(read).toHaveBeenCalledTimes(1);
-  expect(player.velocity).toBeCloseTo(180);
-  expect(player.remaining).toBeCloseTo(remaining - 2.4);
+  // Analytical spring matches exact 30ms trajectory regardless of host geometry compensation.
+  const v30 = 500 * omega * omega * 0.03 * Math.exp(-omega * 0.03);
+  const totalDisp30 = 500 - 500 * (1 + omega * 0.03) * Math.exp(-omega * 0.03);
+  const disp10 = 500 - remaining;
+  expect(player.velocity).toBeCloseTo(v30);
+  expect(player.remaining).toBeCloseTo(remaining - (totalDisp30 - disp10));
 });
 it('does not rewind the clock when a first RAF timestamp predates acceptance', () => {
   const { player } = fixture();
@@ -214,27 +225,99 @@ it('does not rewind the clock when a first RAF timestamp predates acceptance', (
   frame(-5);
   expect(player.velocity).toBe(0);
   frame(15);
-  expect(player.velocity).toBeCloseTo(60);
+  expect(player.velocity).toBeCloseTo(500 * 18 * 18 * 0.01 * Math.exp(-18 * 0.01));
 });
-it('integrates constant velocity for the rest of a frame after reaching the speed cap', () => {
+it('integrates constant velocity for the rest of a frame after reaching the speed cap and decelerates smoothly without overshoot', () => {
   const { player, geometry } = fixture();
   geometry.maximum = 10000;
-  player.travel(8000, vi.fn());
-  for (let i = 0; i < 12; i++) frame(32);
-  expect(player.velocity).toBeCloseTo(2304);
+  const done = vi.fn();
+  player.travel(8000, done);
+  // Large distance reaches the 3000px/s cruise cap within the first frame via sub-frame hit integration.
+  frame(16);
+  expect(player.velocity).toBeCloseTo(3000);
   const previous = geometry.position;
   frame(32);
-  expect(player.velocity).toBeCloseTo(2400);
-  expect(geometry.position - previous).toBeCloseTo(2352 * 0.016 + 2400 * 0.016);
+  expect(player.velocity).toBeCloseTo(3000);
+  expect(geometry.position - previous).toBeCloseTo(3000 * 0.032);
+  // Continue until entering the critically damped braking zone and settling cleanly.
+  let maxPosition = geometry.position;
+  for (let i = 0; i < 400 && player.running; i++) {
+    frame(16);
+    expect(player.velocity).toBeGreaterThanOrEqual(0);
+    expect(player.velocity).toBeLessThanOrEqual(3000);
+    maxPosition = Math.max(maxPosition, geometry.position);
+  }
+  expect(player.running).toBe(false);
+  expect(maxPosition).toBeCloseTo(8500);
+  expect(geometry.position).toBeCloseTo(8500);
+  expect(done.mock.calls).toEqual([[{ status: 'completed' }]]);
 });
 it('caps a delayed frame to the existing 32ms integration budget', () => {
   const { player, geometry } = fixture();
   player.travel(500, vi.fn());
   frame(1000);
-  expect(player.velocity).toBeCloseTo(192);
-  expect(geometry.position).toBeCloseTo(503.072);
+  const omega = 18;
+  const v32 = 500 * omega * omega * 0.032 * Math.exp(-omega * 0.032);
+  const disp32 = 500 - 500 * (1 + omega * 0.032) * Math.exp(-omega * 0.032);
+  expect(player.velocity).toBeCloseTo(v32);
+  expect(geometry.position).toBeCloseTo(500 + disp32);
   frame(16);
-  expect(player.velocity).toBeCloseTo(288);
+  // Second frame crosses the 3000px/s speed cap and clamps cleanly.
+  expect(player.velocity).toBeCloseTo(3000);
+});
+it('is frame-rate independent across 60Hz and 120Hz for critically damped travel and recovery', () => {
+  const a = fixture(500);
+  const b = fixture(500);
+  a.player.travel(240, vi.fn());
+  frame(16);
+  const pos60 = a.geometry.position;
+  const vel60 = a.player.velocity;
+  a.player.cancel();
+
+  b.player.travel(240, vi.fn());
+  frame(8);
+  frame(8);
+  expect(b.geometry.position).toBeCloseTo(pos60, 5);
+  expect(b.player.velocity).toBeCloseTo(vel60, 5);
+  b.player.cancel();
+
+  const rec = fixture(-120);
+  rec.player.recover();
+  let previousDisplacement = Infinity;
+  for (let i = 0; i < 60 && rec.player.running; i++) {
+    const before = rec.geometry.position;
+    frame(16);
+    const step = rec.geometry.position - before;
+    expect(step).toBeGreaterThan(0);
+    // Critically damped recovery from v=0 peaks early and settles monotonically without oscillation.
+    if (i >= 3 && rec.player.running) {
+      expect(step).toBeLessThan(previousDisplacement);
+    }
+    previousDisplacement = step;
+  }
+  expect(rec.player.running).toBe(false);
+  expect(rec.geometry.position).toBeCloseTo(0);
+});
+it('plans silent pre-jumps only when target travel exceeds the multi-viewport skip threshold', () => {
+  expect(planTargetTravel(100, 900, 400)).toEqual({
+    travelDistance: 800,
+  });
+  expect(
+    planTargetTravel(100, 100 + LONG_TRAVEL_SKIP_VIEWPORTS * 400, 400),
+  ).toEqual({
+    travelDistance: LONG_TRAVEL_SKIP_VIEWPORTS * 400,
+  });
+  expect(planTargetTravel(100, 2500, 400)).toEqual({
+    preJumpPosition: 2500 - LONG_TRAVEL_REVEAL_VIEWPORTS * 400,
+    travelDistance: LONG_TRAVEL_REVEAL_VIEWPORTS * 400,
+  });
+  expect(planTargetTravel(3000, 200, 400)).toEqual({
+    preJumpPosition: 200 + LONG_TRAVEL_REVEAL_VIEWPORTS * 400,
+    travelDistance: -LONG_TRAVEL_REVEAL_VIEWPORTS * 400,
+  });
+  expect(planTargetTravel(0, 5000, 0)).toEqual({
+    travelDistance: 5000,
+  });
 });
 it('does not complete twice or overwrite a successor after a failed write', () => {
   const successor = vi.fn();

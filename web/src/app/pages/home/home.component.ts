@@ -1,4 +1,5 @@
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { LogoutService } from '../../services/logout.service';
 import { HomeLifetime } from '../../services/home-lifetime.service';
 import { RootPopupComponent } from '../../components/root-popup/root-popup.component';
 import { PageDialogScopeDirective } from '../../services/page-dialog-scope.directive';
@@ -18,17 +19,19 @@ import { HomeShellComponent } from '../../components/home-shell/home-shell.compo
 @Component({
   selector: 'app-home',
   hostDirectives: [PageDialogScopeDirective],
+  providers: [LogoutService],
   imports: [
     RootPopupComponent,
     HomeShellComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <app-home-shell />
+    <app-home-shell [inert]="logout.pending()" />
     <app-root-popup />
   `,
 })
 export class HomeComponent {
+  protected readonly logout = inject(LogoutService);
   private readonly home = inject(HomeLifetime);
 
   constructor() {

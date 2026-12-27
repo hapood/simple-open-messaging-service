@@ -230,13 +230,14 @@ describe('FriendInviteDialog profile references', () => {
     expect(
       element.querySelector('app-page-header button[pageHeaderAction]'),
     ).toBeNull();
-    expect(element.querySelector('.invite-dialog__header')).not.toBeNull();
+    expect(element.querySelector('app-modal-header')).not.toBeNull();
+    expect(element.querySelector('.modal-header__close')).not.toBeNull();
 
     mode.set('compact');
     fixture.detectChanges();
 
     expect(element.querySelector('app-dialog-action-footer')).toBeNull();
-    expect(element.querySelector('.invite-dialog__header')).toBeNull();
+    expect(element.querySelector('app-modal-header')).toBeNull();
     const headerAction = element.querySelector<HTMLButtonElement>(
       'app-page-header button[pageHeaderAction]',
     );

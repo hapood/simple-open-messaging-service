@@ -582,10 +582,6 @@ body {
   );
 }
 
-// App-shell splash (the inline spinner inside <app-root> in index.html). Pure HTML/CSS, shown on first
-// parse before Angular boots — so a freshly-created / reloading main window never flashes a blank frame
-// during the two-window handoff. Replaced when Angular replaces <app-root>'s content. Integer-px metrics
-// per the CSS rule (this is a fixed splash, not a measured-list item, but kept consistent).
 .active-page-message {
   margin: 0;
   padding: 32px;
@@ -593,24 +589,56 @@ body {
   text-align: center;
 }
 
-// Keep the static logo visible while the database theme is being resolved.
-html[data-theme-pending] app-root > :not(.app-splash) {
-  visibility: hidden;
-}
-
+// Equal outer tracks keep the logo centered at exact viewport center (50%)
+// to match native launch overlays without vertical jitter during handoff.
+// In a very short window the whole surface can scroll to reach Reload.
 .app-splash {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
   position: fixed;
   inset: 0;
+  z-index: calc(var(--app-layer-launch) + 1);
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 96px minmax(min-content, 1fr);
+  justify-items: center;
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  padding: 0 max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
   background: var(--app-bg);
+  color: var(--app-text-muted);
 }
+
 .app-splash__mark {
+  grid-row: 2;
   display: block;
   width: 96px;
   height: 96px;
+}
+
+.app-splash__slow {
+  grid-row: 3;
+  padding: 20px 0 max(20px, env(safe-area-inset-bottom));
+  text-align: center;
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.app-splash__slow button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin: 12px auto 0;
+  padding: 10px 24px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--app-action-primary);
+  color: var(--app-on-action-primary);
+  font: inherit;
+  font-weight: 500;
+  line-height: 20px;
+  cursor: pointer;
 }
 /* Message selection belongs to the virtual-row host, outside each dynamically-created component's
  * emulated style scope. Keep the highlight height-neutral so the scroller's measurements remain exact. */

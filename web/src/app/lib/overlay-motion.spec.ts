@@ -1,99 +1,168 @@
-import { OverlayMotion, type OverlayFrameClock } from './overlay-motion';
+import { OverlayMotion } from './overlay-motion';
+
+const nextFrame = (): Promise<void> =>
+  new Promise((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
 
 function setup() {
-  let now = 0;
-  let next = 0;
-  const pending = new Map<number, FrameRequestCallback>();
-  const clock: OverlayFrameClock = {
-    now: () => now,
-    request: (callback) => {
-      pending.set(++next, callback);
-      return next;
-    },
-    cancel: (handle) => pending.delete(handle),
-  };
-  function advance(ms: number) {
-    now += ms;
-    const frames = [...pending.values()];
-    pending.clear();
-    frames.forEach((frame) => frame(now));
-  }
+  const el = document.createElement('div');
+  el.style.width = '400px';
+  el.style.height = '800px';
+  document.body.append(el);
   const events: (string | number)[] = [];
   const motion = new OverlayMotion(
-    (value) => events.push(value),
+    {
+      element: () => el,
+      applyState: (state) => events.push(state),
+    },
     () => events.push('freeze'),
     () => events.push('thaw'),
-    clock,
   );
-  return { motion, advance, pending, events };
+  async function advance(ms: number) {
+    for (const animation of el.getAnimations()) {
+      const current =
+        typeof animation.currentTime === 'number' ? animation.currentTime : 0;
+      const timing = animation.effect?.getComputedTiming();
+      const duration =
+        typeof timing?.duration === 'number' ? timing.duration : 0;
+      const next = current + ms;
+      if (next >= duration) {
+        animation.finish();
+      } else {
+        animation.pause();
+        animation.currentTime = next;
+      }
+    }
+    await nextFrame();
+  }
+  return {
+    el,
+    motion,
+    advance,
+    events,
+    cleanup: () => {
+      motion.destroy();
+      el.remove();
+    },
+  };
 }
 
 describe('OverlayMotion', () => {
-  it('paints and completes synchronously for snaps and settled targets', () => {
-    const { motion, pending, events } = setup();
-    motion.update(true, false, () => events.push('snap'));
-    motion.update(true, true, () => events.push('already open'));
-    expect(events).toEqual([1, 'snap', 1, 'already open']);
-    expect(pending.size).toBe(0);
-    expect(motion.animating()).toBe(false);
+  it('applies resting transforms and completes synchronously for snaps and settled targets', () => {
+    const { el, motion, events, cleanup } = setup();
+    try {
+      motion.update(true, false, () => events.push('snap'));
+      expect(el.style.transform).toBe('none');
+      motion.update(true, true, () => events.push('already open'));
+      expect(events).toEqual([1, 'snap', 1, 'already open']);
+      expect(el.getAnimations()).toHaveLength(0);
+      expect(motion.animating()).toBe(false);
+    } finally {
+      cleanup();
+    }
   });
 
-  it('uses the opening and closing curves and settles after the final paint and thaw', () => {
-    const { motion, advance, events } = setup();
-    motion.update(true, true, () => events.push('opened'));
-    expect(motion.animating()).toBe(true);
-    advance(73.5);
-    expect(events.at(-1)).toBeCloseTo(0.77, 4);
-    advance(226.5);
-    expect(events.slice(-3)).toEqual([1, 'thaw', 'opened']);
-    expect(motion.animating()).toBe(false);
-    motion.update(false, true, () => events.push('closed'));
-    advance(130);
-    expect(events.at(-1)).toBeCloseTo(0.5, 4);
-    advance(70);
-    expect(events.slice(-3)).toEqual([0, 'thaw', 'closed']);
+  it('runs compositor WAAPI curves and settles after thaw', async () => {
+    const { el, motion, advance, events, cleanup } = setup();
+    try {
+      motion.update(true, true, () => events.push('opened'));
+      expect(motion.animating()).toBe(true);
+      expect(el.getAnimations()).toHaveLength(1);
+      await advance(73.5);
+      const midTx = getComputedStyle(el).transform;
+      expect(midTx).not.toBe('none');
+      await advance(226.5);
+      expect(el.style.transform).toBe('none');
+      expect(events.slice(-3)).toEqual(['thaw', 1, 'opened']);
+      expect(motion.animating()).toBe(false);
+
+      motion.update(false, true, () => events.push('closed'));
+      expect(el.getAnimations()).toHaveLength(1);
+      await advance(130);
+      expect(motion.animating()).toBe(true);
+      await advance(70);
+      expect(el.style.transform).toContain('100%');
+      expect(events.slice(-3)).toEqual(['thaw', 0, 'closed']);
+    } finally {
+      cleanup();
+    }
   });
 
-  it('reverses from the painted position without releasing reflow or accepting stale frames', () => {
-    const { motion, advance, pending, events } = setup();
-    motion.update(true, true, () => events.push('stale'));
-    advance(73.5);
-    const [stale] = pending.values();
-    const progress = events.at(-1);
-    motion.update(false, true, () => events.push('closed'));
-    stale(500);
-    expect(events).toEqual([0, 'freeze', progress]);
-    advance(153);
-    expect(motion.animating()).toBe(true);
-    advance(2);
-    expect(events.slice(-3)).toEqual([0, 'thaw', 'closed']);
-    expect(pending.size).toBe(0);
+  it('reverses from the rendered mid-flight position without releasing reflow or accepting stale completions', async () => {
+    const { el, motion, advance, events, cleanup } = setup();
+    try {
+      motion.update(true, true, () => events.push('stale'));
+      const [opening] = el.getAnimations();
+      await advance(73.5);
+      motion.update(false, true, () => events.push('closed'));
+      expect(opening.playState).toBe('idle');
+      expect(events).toEqual(['freeze', 'moving', 'moving']);
+      const [closing] = el.getAnimations();
+      const keyframes =
+        closing.effect instanceof KeyframeEffect
+          ? closing.effect.getKeyframes()
+          : [];
+      // Reversed from ~77% progress (~23% translate3d), not 0% or 100%.
+      expect(String(keyframes[0]?.['transform'])).not.toContain(
+        'translate3d(0%',
+      );
+      expect(String(keyframes[0]?.['transform'])).not.toContain(
+        'translate3d(100%',
+      );
+      await advance(152);
+      expect(motion.animating()).toBe(true);
+      await advance(5);
+      expect(events.slice(-3)).toEqual(['thaw', 0, 'closed']);
+      expect(el.getAnimations()).toHaveLength(0);
+    } finally {
+      cleanup();
+    }
   });
 
-  it('replaces same-target completion without restarting the clock', () => {
-    const { motion, advance, events } = setup();
-    motion.update(true, true, () => events.push('stale'));
-    advance(100);
-    motion.update(true, true, () => events.push('latest'));
-    advance(200);
-    expect(events).not.toContain('stale');
-    expect(events.slice(-3)).toEqual([1, 'thaw', 'latest']);
+  it('replaces same-target completion without restarting the active animation', async () => {
+    const { el, motion, advance, events, cleanup } = setup();
+    try {
+      motion.update(true, true, () => events.push('stale'));
+      const [initial] = el.getAnimations();
+      await advance(100);
+      motion.update(true, true, () => events.push('latest'));
+      expect(el.getAnimations()[0]).toBe(initial);
+      await advance(200);
+      expect(events).not.toContain('stale');
+      expect(events.slice(-3)).toEqual(['thaw', 1, 'latest']);
+    } finally {
+      cleanup();
+    }
   });
 
-  it('invalidates pending work on a snap or destruction, even before the first frame', () => {
-    const { motion, pending, events } = setup();
-    motion.update(true, true, () => events.push('stale'));
-    const [opening] = pending.values();
-    motion.update(true, false, () => events.push('snap'));
-    opening(300);
-    motion.update(false, true, () => events.push('stale'));
-    const [closing] = pending.values();
-    motion.destroy();
-    motion.destroy();
-    closing(500);
-    motion.update(false, false, () => events.push('disposed'));
-    expect(events).toEqual([0, 'freeze', 'thaw', 1, 'snap', 1, 'freeze', 'thaw']);
-    expect(pending.size).toBe(0);
-    expect(motion.animating()).toBe(false);
+  it('invalidates pending animations on a snap or destruction', () => {
+    const { el, motion, events, cleanup } = setup();
+    try {
+      motion.update(true, true, () => events.push('stale'));
+      const [opening] = el.getAnimations();
+      motion.update(true, false, () => events.push('snap'));
+      expect(opening.playState).toBe('idle');
+      motion.update(false, true, () => events.push('stale'));
+      const [closing] = el.getAnimations();
+      motion.destroy();
+      motion.destroy();
+      expect(closing.playState).toBe('idle');
+      motion.update(false, false, () => events.push('disposed'));
+      expect(events).toEqual([
+        'freeze',
+        'moving',
+        'thaw',
+        1,
+        'snap',
+        'freeze',
+        'moving',
+        'thaw',
+      ]);
+      expect(el.getAnimations()).toHaveLength(0);
+      expect(motion.animating()).toBe(false);
+    } finally {
+      cleanup();
+    }
   });
 });

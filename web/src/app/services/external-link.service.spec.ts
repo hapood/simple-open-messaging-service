@@ -56,7 +56,7 @@ describe('external link navigation policy', () => {
       onResult({ action: 'secondary' });
       onResult(undefined);
       expect(open).not.toHaveBeenCalled();
-      onResult({ action: 'confirm', checked: false });
+      onResult({ action: 'confirm' });
       expect(open).toHaveBeenCalledWith(
         'mailto:alice@example.com',
         '_blank',

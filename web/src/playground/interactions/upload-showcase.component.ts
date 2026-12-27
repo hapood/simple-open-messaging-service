@@ -726,7 +726,8 @@ class DemoUploadTransferState {
             titleKey="chat.multiSend.title"
             messageKey="chat.multiSend.message"
             confirmKey="chat.multiSend.combined"
-            cancelKey="chat.multiSend.separate"
+            secondaryKey="chat.multiSend.separate"
+            [danger]="false"
             [messageParams]="{ count: combineCount() }"
           />
         </div>

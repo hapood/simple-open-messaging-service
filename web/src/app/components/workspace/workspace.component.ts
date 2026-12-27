@@ -73,7 +73,8 @@ import { NavigationDepth } from '../../services/navigation-depth.service';
     :host { display:flex; flex:1 1 auto; min-width:0; min-height:0; position:relative; pointer-events:none; }
     .panel,.shield { position:absolute; inset:0; min-height:0; min-width:0; }
     .shield.blocking { pointer-events:auto; }
-    .panel { display:flex; flex-direction:column; visibility:hidden; background:var(--app-chat-pane-bg); }
+    .panel { display:flex; flex-direction:column; visibility:hidden; background:var(--app-chat-pane-bg); contain:layout paint style; }
+    .panel.moving { will-change:transform; }
     .workspace-controls { display:flex; height:40px; flex:0 0 40px; }
     button { height:40px; padding:0 12px; line-height:24px; border:0; background:transparent; color:inherit; }
     .tabs { display:flex; height:40px; flex:0 0 40px; overflow-x:auto; }
@@ -167,12 +168,18 @@ export class WorkspaceComponent {
   readonly selectedTabId = this.selectedTab.asReadonly();
   private compact = false;
   private readonly motion = new OverlayMotion(
-    (progress) => {
-      const element = this.panel()?.nativeElement;
-      if (!element) return;
-      element.style.transform = this.compact ? `translate3d(${(1 - progress) * 100}%,0,0)` : 'none';
-      element.style.visibility = progress > 0 ? 'visible' : 'hidden';
-      element.style.pointerEvents = progress > 0 ? 'auto' : 'none';
+    {
+      element: () => this.panel()?.nativeElement,
+      applyState: (state) => {
+        const element = this.panel()?.nativeElement;
+        if (!element) return;
+        const moving = state === 'moving';
+        const visible = moving || state === 1;
+        element.classList.toggle('moving', moving);
+        if (!this.compact && !moving) element.style.transform = 'none';
+        element.style.visibility = visible ? 'visible' : 'hidden';
+        element.style.pointerEvents = visible ? 'auto' : 'none';
+      },
     },
     () => this.layout.freezeReflow(),
     () => this.layout.thawReflow(),

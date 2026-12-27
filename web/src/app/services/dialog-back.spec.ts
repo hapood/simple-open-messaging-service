@@ -1,12 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import { GlobalDialogController } from './dialog-controller';
 import { PanelDialogController } from './panel-dialog.service';
-import { SessionLifecycleService } from './session-lifecycle.service';
 
 describe('dialog registry ownership', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({ providers: [GlobalDialogController, PanelDialogController,
-      { provide: SessionLifecycleService, useValue: { capture: () => new AbortController() } },
     ] });
     TestBed.inject(PanelDialogController).bind(new AbortController().signal);
   });

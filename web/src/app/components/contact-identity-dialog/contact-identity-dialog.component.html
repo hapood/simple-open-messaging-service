@@ -1,16 +1,21 @@
 <section class="identity-dialog">
-  <header class="identity-dialog__header">
-    {{
+  <app-modal-header
+    [title]="
       (isGroup() ? 'contactCard.groupProfileTitle' : 'contactCard.profileTitle')
         | transloco
-    }}
-  </header>
+    "
+    (closed)="cancel()"
+  />
   <div class="identity-summary">
     <app-demand-avatar
       [type]="avatarType()"
       [name]="identity().name"
       [account]="identity().account"
-      [domainSource]="{ type: 'profile-namespace', publisherNamespaceId: identity().profile.publisherNamespaceId, profileNamespaceId: identity().profile.profileNamespaceId }"
+      [domainSource]="{
+        type: 'profile-namespace',
+        publisherNamespaceId: identity().profile.publisherNamespaceId,
+        profileNamespaceId: identity().profile.profileNamespaceId
+      }"
       [profile]="identity().profile"
     />
     <div class="identity-copy">
@@ -38,7 +43,7 @@
     />
   } @else {
     <app-dialog-action-footer
-      [cancelLabel]="'common.cancel' | transloco"
+      [cancelLabel]="'common.close' | transloco"
       (cancelled)="cancel()"
     />
   }

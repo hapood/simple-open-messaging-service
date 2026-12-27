@@ -1,91 +1,85 @@
 import {
-ChangeDetectionStrategy,
-Component,
-inject,
-input,
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  inject,
+  input,
+  signal,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
 import type { DialogPresentation } from '../../services/dialog-presentation';
-
-import { ExternalLinkService } from '../../services/external-link.service';
 import { DialogService } from '../../services/dialog.service';
+import { ExternalLinkService } from '../../services/external-link.service';
 import { injectPlatform } from '../../services/platform-bridge';
+import { DialogActionFooterComponent } from '../dialog-action-footer/dialog-action-footer.component';
+import { ModalHeaderComponent } from '../modal-header/modal-header.component';
 
 @Component({
   selector: 'app-link-original-dialog',
   standalone: true,
-  imports: [TranslocoPipe],
+  imports: [ModalHeaderComponent, DialogActionFooterComponent, TranslocoPipe],
   template: `
     <section class="original">
-      <h2>{{ 'linkCard.original' | transloco }}</h2>
-      <div class="body">{{ text() }}</div>
-      <div class="url">{{ url() }}</div>
-      <div class="actions">
-        <button type="button" class="secondary" (click)="copy()">
-          {{ 'linkCard.copy' | transloco }}
-        </button>
-        <button type="button" class="primary" (click)="open()">
-          {{ 'linkCard.open' | transloco }}
-        </button>
+      <app-modal-header
+        [title]="'linkCard.original' | transloco"
+        (closed)="close()"
+      />
+      <div class="content">
+        <div class="body">{{ text() }}</div>
+        <div class="url">{{ url() }}</div>
       </div>
+      <app-dialog-action-footer
+        [secondaryLabel]="
+          (copied() ? 'common.saved' : 'linkCard.copy') | transloco
+        "
+        [primaryLabel]="'linkCard.open' | transloco"
+        (secondaryTriggered)="copy()"
+        (confirmed)="open()"
+      />
     </section>
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [
     `
+      :host {
+        display: block;
+        width: 100%;
+        min-height: 0;
+      }
       .original {
         display: flex;
         flex-direction: column;
-        align-items: center;
-        padding: 28px 24px;
-        text-align: center;
+        max-height: 100%;
+        color: var(--app-text);
       }
-      h2 {
-        margin: 0 0 18px;
-        font-size: 22px;
-        line-height: 28px;
+      .content {
+        min-height: 0;
+        flex: 1 1 auto;
+        overflow-y: auto;
+        padding: 16px 20px;
+        text-align: left;
       }
       .body {
         width: 100%;
-        max-height: 52vh;
-        overflow: auto;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
         user-select: text;
-        font-size: 20px;
-        line-height: 30px;
-      }
-      .url {
-        margin-top: 16px;
-        color: var(--app-brand);
-        user-select: text;
-        overflow-wrap: anywhere;
-        font-size: 18px;
-        line-height: 26px;
-      }
-      .actions {
-        display: flex;
-        gap: 12px;
-        width: 100%;
-        margin-top: 24px;
-      }
-      button {
-        flex: 1;
-        min-height: 44px;
-        border-radius: var(--app-radius-md);
-        font: inherit;
-        cursor: pointer;
-      }
-      .secondary {
-        border: 1px solid var(--app-border);
-        background: transparent;
+        font-size: 14px;
+        line-height: 22px;
         color: var(--app-text);
       }
-      .primary {
-        border: 0;
-        background: var(--app-brand);
-        color: white;
+      .url {
+        margin-top: 12px;
+        padding: 8px 12px;
+        border: 1px solid var(--app-border);
+        border-radius: var(--app-radius-sm);
+        background: var(--app-surface-subtle);
+        color: var(--app-action-primary);
+        user-select: text;
+        overflow-wrap: anywhere;
+        font-size: 13px;
+        line-height: 20px;
       }
     `,
   ],
@@ -98,21 +92,33 @@ export class LinkOriginalDialogComponent implements DialogLifecycle {
 
   private readonly platform = injectPlatform();
   private readonly dialogRef = inject(DialogRef);
-
-  requestBack(): void { this.close(); }
-
   private readonly externalLinks = inject(ExternalLinkService);
   private readonly dialogs = inject(DialogService);
   readonly text = input.required<string>();
   readonly url = input.required<string>();
+  readonly copied = signal(false);
+  private copiedTimer?: ReturnType<typeof setTimeout>;
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => clearTimeout(this.copiedTimer));
+  }
+
+  requestBack(): void {
+    this.close();
+  }
 
   async copy(): Promise<void> {
     await this.platform.clipboard.writeText(this.text());
+    this.copied.set(true);
+    clearTimeout(this.copiedTimer);
+    this.copiedTimer = setTimeout(() => this.copied.set(false), 1500);
   }
+
   async open(): Promise<void> {
     if (this.dialogRef.signal.aborted) return;
     await this.externalLinks.open(this.url(), this.dialogs);
   }
+
   close(): void {
     this.dialogRef.close();
   }

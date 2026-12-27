@@ -40,21 +40,31 @@ class Confirm {
 
 describe('dynamic page dialogs', () => {
   const mode = signal<LayoutMode>('compact');
-  const frames = new Map<number, FrameRequestCallback>();
-  let id = 0;
-  const advance = (ms: number) => {
-    const scheduled = [...frames.values()];
-    frames.clear();
-    scheduled.forEach(frame => frame(performance.now() + ms));
+  let fixtureRef: { nativeElement: HTMLElement } | undefined;
+  const nextFrame = (): Promise<void> =>
+    new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  const advance = async (ms: number) => {
+    const root = fixtureRef?.nativeElement ?? document;
+    for (const panel of root.querySelectorAll<HTMLElement>('.dialog-panel')) {
+      for (const animation of panel.getAnimations()) {
+        const current = typeof animation.currentTime === 'number' ? animation.currentTime : 0;
+        const timing = animation.effect?.getComputedTiming();
+        const duration = typeof timing?.duration === 'number' ? timing.duration : 0;
+        if (current + ms >= duration) {
+          animation.finish();
+        } else {
+          animation.pause();
+          animation.currentTime = current + ms;
+        }
+      }
+    }
+    await nextFrame();
   };
   beforeEach(() => {
     mode.set('compact');
-    frames.clear();
-    vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => {
-      frames.set(++id, frame);
-      return id;
-    });
-    vi.stubGlobal('cancelAnimationFrame', (handle: number) => frames.delete(handle));
+    fixtureRef = undefined;
     TestBed.configureTestingModule({ providers: [
       GlobalDialogController,
       provideTransloco({
@@ -70,47 +80,48 @@ describe('dynamic page dialogs', () => {
   function setup() {
     const owner = TestBed.inject(GlobalDialogController);
     const fixture = TestBed.createComponent(RootPopupComponent);
+    fixtureRef = fixture;
     fixture.detectChanges();
     const layer = (): HTMLElement => fixture.nativeElement.querySelector('app-dialog-shell');
     return { owner, fixture, layer };
   }
 
-  it('keeps the shield and consumes Back until the last exit frame', () => {
+  it('keeps the shield and consumes Back until the last exit frame', async () => {
     const { owner, fixture, layer } = setup();
     const result = vi.fn();
     const ref = owner.openEntry({ component: Profile, onResult: result });
     fixture.detectChanges();
     expect(layer().dataset['surface']).toBe('fullscreen');
-    expect(layer().querySelector<HTMLElement>('.dialog-panel')!.style.transform).toContain('100%');
-    advance(350);
+    expect(layer().querySelector<HTMLElement>('.dialog-panel')!.getAnimations()).toHaveLength(1);
+    await advance(350);
     ref.close(true);
     expect(result).toHaveBeenCalledWith(true);
     expect(ref.signal.aborted).toBe(true);
     expect(owner.handleBack()).toBe(true);
     expect(layer().textContent).toContain('Profile');
-    advance(250);
+    await advance(250);
     expect(layer()).toBeNull();
     expect(owner.handleBack()).toBe(false);
   });
 
-  it('reverses an exiting singleton without reviving its closed business ref', () => {
+  it('reverses an exiting singleton without reviving its closed business ref', async () => {
     const { owner, fixture, layer } = setup();
     const first = owner.openEntry({ component: Profile });
     fixture.detectChanges();
     const shell = layer();
-    advance(120);
+    await advance(120);
     first.close();
-    advance(40);
+    await advance(40);
     const next = owner.openEntry({ component: Profile });
     expect(next).not.toBe(first);
     expect(owner.openEntry({ component: Profile })).toBe(next);
     fixture.detectChanges();
-    advance(400);
+    await advance(400);
     expect(layer()).toBe(shell);
     expect(owner.entries()).toHaveLength(1);
     owner.handleBack();
     expect(next.closed).toBe(true);
-    advance(250);
+    await advance(250);
     expect(layer()).toBeNull();
   });
 

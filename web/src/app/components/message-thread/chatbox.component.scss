@@ -21,9 +21,12 @@
 
 .msg-entry {
   // Child rows own their integer-pixel layout; wrappers must not add line boxes.
+  // Keep style containment only; layout containment would make .msg-entry an offsetParent
+  // and break row.offsetParent === .msg-content for entryTop measurements.
   display: flow-root;
   line-height: 24px;
   overflow-wrap: anywhere;
+  contain: style;
 }
 
 .msg-container {

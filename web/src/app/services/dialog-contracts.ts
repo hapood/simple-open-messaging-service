@@ -1,3 +1,4 @@
+import type { LogoutDecision, UnconfirmedLogout } from './session/logout-operation';
 import type { Type } from '@angular/core';
 import type { Subject } from 'rxjs';
 import type { ContactIdentityDialogData } from '../components/contact-identity-dialog/contact-identity-dialog.component';
@@ -24,6 +25,9 @@ export enum PopupType {
   EDIT_PROFILE,
   AVATAR_EDITOR,
   CONFIRM,
+  DOWNLOAD_DELETE,
+  LOGOUT_DECISION,
+  LOGOUT_RETRY,
   CLIENT_INCOMPATIBLE,
   UPLOAD_DETAIL,
   DOWNLOAD_DETAIL,
@@ -41,7 +45,7 @@ export enum PopupType {
 
 // per-popup input contracts — what each dialog's input() fields accept
 export type ConfirmDialogResult =
-  | { action: 'confirm'; checked: boolean }
+  | { action: 'confirm' }
   | { action: 'secondary' };
 
 export interface PopupInput {
@@ -62,20 +66,25 @@ export interface PopupInput {
   [PopupType.NEW_GROUP]: undefined;
   [PopupType.EDIT_PROFILE]: undefined;
   [PopupType.AVATAR_EDITOR]: { file: File };
-  /** Generic confirm dialog. `messageKey` is required; the rest are optional presentation knobs. */
   [PopupType.CONFIRM]: {
-    requireChoice?: boolean;
-    titleKey?: string;
+    titleKey: string;
     messageKey: string;
-    messageParams?: Record<string, unknown>;
-    confirmKey?: string;
-    cancelKey?: string;
-    danger?: boolean;
-    icon?: AppIconType;
-    checkboxKey?: string;
-    checkedConfirmKey?: string;
-    checkedDanger?: boolean;
+    messageParams: Record<string, unknown>;
+    confirmKey: string;
+    secondaryKey: string;
+    danger: boolean;
+    icon: AppIconType;
   };
+  [PopupType.DOWNLOAD_DELETE]: {
+    titleKey: string;
+    messageKey: string;
+    messageParams: Record<string, unknown>;
+    confirmKey: string;
+    checkboxKey: string;
+    checkedConfirmKey: string;
+  };
+  [PopupType.LOGOUT_DECISION]: { outcome: UnconfirmedLogout };
+  [PopupType.LOGOUT_RETRY]: undefined;
   /** Once-per-launch shell↔backend incompatibility notice. `serverVersion` is interpolated into the copy. */
   [PopupType.CLIENT_INCOMPATIBLE]: { serverVersion: string };
   [PopupType.DOWNLOAD_DETAIL]: Record<string, never>;
@@ -136,6 +145,9 @@ export interface PopupResult {
   [PopupType.AVATAR_EDITOR]: { file: File } | undefined;
   // Explicit choices use one object contract; dismissal has no result.
   [PopupType.CONFIRM]: ConfirmDialogResult | undefined;
+  [PopupType.DOWNLOAD_DELETE]: { deleteFiles: boolean } | undefined;
+  [PopupType.LOGOUT_DECISION]: LogoutDecision | undefined;
+  [PopupType.LOGOUT_RETRY]: 'retry' | undefined;
   // acknowledge-only — no meaningful result (undefined on dismiss).
   [PopupType.CLIENT_INCOMPATIBLE]: undefined;
   [PopupType.UPLOAD_DETAIL]: undefined;

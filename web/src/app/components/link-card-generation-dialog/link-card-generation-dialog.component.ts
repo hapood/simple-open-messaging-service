@@ -19,7 +19,9 @@ type LinkCardGenerationStatus,
 } from '../../services/link-card-generation.service';
 
 import { linkCardSource } from '../../lib/link-card-display';
+import { DialogActionFooterComponent } from '../dialog-action-footer/dialog-action-footer.component';
 import { LinkCardContentComponent } from '../message-cards/link-card-content/link-card-content.component';
+import { ModalHeaderComponent } from '../modal-header/modal-header.component';
 
 export type LinkCardGenerationMode = 'composer' | 'share';
 
@@ -31,7 +33,12 @@ export type LinkCardGenerationDialogResult =
 @Component({
   selector: 'app-link-card-generation-dialog',
   standalone: true,
-  imports: [TranslocoPipe, LinkCardContentComponent],
+  imports: [
+    TranslocoPipe,
+    ModalHeaderComponent,
+    DialogActionFooterComponent,
+    LinkCardContentComponent,
+  ],
   templateUrl: './link-card-generation-dialog.component.html',
   styleUrl: './link-card-generation-dialog.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

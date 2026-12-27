@@ -4,43 +4,32 @@ import { ConfirmDialogComponent } from './confirm-dialog.component';
 
 describe('ConfirmDialog result contract', () => {
   function setup() {
-    const closeDialog = vi.fn();
+    const close = vi.fn();
     TestBed.configureTestingModule({
-      providers: [
-        { provide: DialogRef, useValue: { close: closeDialog } },
-      ],
+      providers: [{ provide: DialogRef, useValue: { close } }],
     });
     TestBed.overrideComponent(ConfirmDialogComponent, {
       set: { template: '', imports: [] },
     });
-    const fixture = TestBed.createComponent(ConfirmDialogComponent);
-    fixture.componentRef.setInput('messageKey', 'common.confirm');
-    return { fixture, closeDialog };
+    const { componentInstance } = TestBed.createComponent(ConfirmDialogComponent);
+    return { dialog: componentInstance, close };
   }
 
-  it('returns an object with unchecked state without a checkbox', () => {
-    const { fixture, closeDialog } = setup();
-    fixture.componentInstance.confirm();
-    expect(closeDialog).toHaveBeenCalledWith({
-      action: 'confirm',
-      checked: false,
-    });
+  it('returns only the confirm action on confirmation', () => {
+    const { dialog, close } = setup();
+    dialog.confirm();
+    expect(close).toHaveBeenCalledWith({ action: 'confirm' });
   });
 
-  it.each([false, true])(
-    'returns the checkbox state %s on confirmation',
-    (checked) => {
-      const { fixture, closeDialog } = setup();
-      fixture.componentRef.setInput('checkboxKey', 'downloadTasks.deleteFiles');
-      fixture.componentInstance.checked.set(checked);
-      fixture.componentInstance.confirm();
-      expect(closeDialog).toHaveBeenCalledWith({ action: 'confirm', checked });
-    },
-  );
+  it('returns the secondary action on an explicit secondary choice', () => {
+    const { dialog, close } = setup();
+    dialog.secondary();
+    expect(close).toHaveBeenCalledWith({ action: 'secondary' });
+  });
 
-  it('distinguishes the secondary choice from dismissal', () => {
-    const { fixture, closeDialog } = setup();
-    fixture.componentInstance.cancel();
-    expect(closeDialog).toHaveBeenCalledWith({ action: 'secondary' });
+  it('dismisses without choosing either action on back', () => {
+    const { dialog, close } = setup();
+    dialog.requestBack();
+    expect(close).toHaveBeenCalledWith();
   });
 });

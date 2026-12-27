@@ -4,6 +4,9 @@ import { ClientIncompatibleDialogComponent } from '../components/client-incompat
 import { ConfirmDialogComponent } from '../components/confirm-dialog/confirm-dialog.component';
 import { ContactIdentityDialogComponent } from '../components/contact-identity-dialog/contact-identity-dialog.component';
 import { ContactPickerDialogComponent } from '../components/contact-picker-dialog/contact-picker-dialog.component';
+import { DownloadDeleteDialogComponent } from '../components/download-detail-dialog/download-delete-dialog.component';
+import { LogoutDecisionDialogComponent } from '../components/logout-dialog/logout-decision-dialog.component';
+import { LogoutRetryDialogComponent } from '../components/logout-dialog/logout-retry-dialog.component';
 import { DownloadDetailDialogComponent } from '../components/download-detail-dialog/download-detail-dialog.component';
 import { EditProfileComponent } from '../components/edit-profile/edit-profile.component';
 import { ForwardDialogComponent } from '../components/forward-dialog/forward-dialog.component';
@@ -33,6 +36,9 @@ const componentDict: Record<PopupType, () => Type<DialogLifecycle>> = {
   [PopupType.EDIT_PROFILE]: () => EditProfileComponent,
   [PopupType.AVATAR_EDITOR]: () => AvatarEditorComponent,
   [PopupType.CONFIRM]: () => ConfirmDialogComponent,
+  [PopupType.DOWNLOAD_DELETE]: () => DownloadDeleteDialogComponent,
+  [PopupType.LOGOUT_DECISION]: () => LogoutDecisionDialogComponent,
+  [PopupType.LOGOUT_RETRY]: () => LogoutRetryDialogComponent,
   [PopupType.CLIENT_INCOMPATIBLE]: () => ClientIncompatibleDialogComponent,
   [PopupType.UPLOAD_DETAIL]: () => UploadDetailDialogComponent,
   [PopupType.DOWNLOAD_DETAIL]: () => DownloadDetailDialogComponent,

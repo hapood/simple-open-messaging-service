@@ -1,58 +1,50 @@
 import {
-afterNextRender,
-ChangeDetectionStrategy,
-Component,
-computed,
-inject,
-input,
-OnDestroy,
-signal,
+  afterNextRender,
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  OnDestroy,
+  signal,
 } from '@angular/core';
-import { MatButtonModule } from '@angular/material/button';
 import { TranslocoPipe } from '@jsverse/transloco';
 import dayjs from 'dayjs';
 import { firstValueFrom } from 'rxjs';
-import { DialogRef,DialogLifecycle } from '../../services/dialog-lifecycle';
+import { DialogRef, DialogLifecycle } from '../../services/dialog-lifecycle';
 import type { DialogPresentation } from '../../services/dialog-presentation';
 import { GroupService } from '../../services/group.service';
-
-import { PageHeaderComponent } from '../page-header/page-header.component';
+import { DialogActionFooterComponent } from '../dialog-action-footer/dialog-action-footer.component';
+import { ModalHeaderComponent } from '../modal-header/modal-header.component';
 
 /** Conversation-scoped, plain-text announcement. Acknowledgement is tied to
  * the coordinate captured when this particular dialog opened. */
 @Component({
   selector: 'app-group-announcement',
-  imports: [PageHeaderComponent, MatButtonModule, TranslocoPipe],
+  imports: [ModalHeaderComponent, DialogActionFooterComponent, TranslocoPipe],
   template: `
     <section class="announcement">
-      <app-page-header
+      <app-modal-header
         [title]="'group.announcement' | transloco"
-        (back)="close()"
+        (closed)="close()"
       />
       <div class="announcement-text">{{ text() }}</div>
-      <footer class="announcement-actions">
-        <div class="announcement-times">
+      <app-dialog-action-footer
+        [secondaryLabel]="
+          failed() ? ('group.announcementRetry' | transloco) : undefined
+        "
+        [secondaryColor]="failed() ? 'warn' : undefined"
+        [primaryLabel]="'common.confirm' | transloco"
+        (secondaryTriggered)="acknowledge()"
+        (confirmed)="confirm()"
+      >
+        <div dialogFooterLeading class="announcement-times">
           <span class="announcement-time">{{
-            'group.announcementReceivedAt' | transloco
-              : { time: receivedAtLabel() }
+            'group.announcementReceivedAt'
+              | transloco: { time: receivedAtLabel() }
           }}</span>
         </div>
-        <div class="announcement-buttons">
-          @if (failed()) {
-            <button mat-button color="warn" type="button" (click)="acknowledge()">
-              {{ 'group.announcementRetry' | transloco }}
-            </button>
-          }
-          <button
-            mat-flat-button
-            color="primary"
-            type="button"
-            (click)="confirm()"
-          >
-            {{ 'common.confirm' | transloco }}
-          </button>
-        </div>
-      </footer>
+      </app-dialog-action-footer>
     </section>
   `,
   styles: [
@@ -81,16 +73,6 @@ import { PageHeaderComponent } from '../page-header/page-header.component';
         padding: 16px 20px;
         color: var(--app-text);
       }
-      .announcement-actions {
-        box-sizing: border-box;
-        min-height: 60px;
-        padding: 10px 16px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        border-top: 1px solid var(--app-border-strong);
-      }
       .announcement-times {
         min-width: 0;
         display: flex;
@@ -105,19 +87,6 @@ import { PageHeaderComponent } from '../page-header/page-header.component';
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .announcement-buttons {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-shrink: 0;
-      }
-      .announcement-actions button {
-        box-sizing: border-box;
-        min-width: 72px;
-        height: 40px;
-        padding: 0 16px;
-        line-height: 20px;
-      }
     `,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -131,7 +100,9 @@ export class GroupAnnouncementComponent implements OnDestroy, DialogLifecycle {
 
   private readonly dialogRef = inject(DialogRef);
 
-  requestBack(): void { /* This notice requires explicit acknowledgement. */ }
+  requestBack(): void {
+    /* This notice requires explicit acknowledgement. */
+  }
 
   readonly threadId = input.required<number>();
   readonly feedId = input.required<string>();
@@ -184,7 +155,8 @@ export class GroupAnnouncementComponent implements OnDestroy, DialogLifecycle {
       // The acknowledgement is not a local projection commit. The shared
       // conversation feed owns the read marker, including other open surfaces.
     } catch {
-      if (!this.destroyed && !this.dialogRef.signal.aborted) this.failed.set(true);
+      if (!this.destroyed && !this.dialogRef.signal.aborted)
+        this.failed.set(true);
     } finally {
       this.pending = false;
     }

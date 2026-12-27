@@ -72,9 +72,12 @@ export class EntrySceneComponent implements AfterViewInit, OnDestroy {
   ngAfterViewInit() {
     const element = this.panel().nativeElement;
     this.motion = new OverlayMotion(
-      (progress) => {
-        element.style.transform = `translate3d(${(1 - progress) * 100}%, 0, 0)`;
-        element.style.visibility = progress > 0 ? 'visible' : 'hidden';
+      {
+        element: () => element,
+        applyState: (state) => {
+          element.style.visibility =
+            state === 'moving' || state === 1 ? 'visible' : 'hidden';
+        },
       },
       () => {},
       () => {},

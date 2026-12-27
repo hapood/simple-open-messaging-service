@@ -1,4 +1,9 @@
 <div class="link-generation-dialog">
+  <app-modal-header
+    [title]="'linkCard.generateTitle' | transloco"
+    (closed)="cancel()"
+  />
+
   <main class="link-generation-dialog__body">
     @switch (displayStatus()) {
       @case ('pending') {
@@ -46,42 +51,21 @@
     }
   </main>
 
-  <footer class="link-generation-dialog__actions">
-    <button
-      type="button"
-      class="link-generation-dialog__cancel"
-      (click)="cancel()"
-    >
-      {{ 'common.cancel' | transloco }}
-    </button>
-    <div class="link-generation-dialog__primary-actions">
-      @if (status() === 'failed') {
-        <button
-          type="button"
-          class="link-generation-dialog__retry"
-          (click)="retry()"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M20 11a8 8 0 1 0-2.34 5.66" />
-            <path d="M20 4v7h-7" />
-          </svg>
-          {{ 'linkCard.retry' | transloco }}
-        </button>
-      }
-      @if (canConfirm()) {
-        <button
-          type="button"
-          class="link-generation-dialog__send"
-          (click)="confirm()"
-        >
-          {{
-            (status() === 'failed' && !content()
-              ? 'linkCard.sendText'
-              : 'linkCard.send'
-            ) | transloco
-          }}
-        </button>
-      }
-    </div>
-  </footer>
+  <app-dialog-action-footer
+    [cancelLabel]="'common.cancel' | transloco"
+    [secondaryLabel]="
+      status() === 'failed' ? ('linkCard.retry' | transloco) : undefined
+    "
+    [primaryLabel]="
+      canConfirm()
+        ? ((status() === 'failed' && !content()
+            ? 'linkCard.sendText'
+            : 'linkCard.send'
+          ) | transloco)
+        : undefined
+    "
+    (cancelled)="cancel()"
+    (secondaryTriggered)="retry()"
+    (confirmed)="confirm()"
+  />
 </div>

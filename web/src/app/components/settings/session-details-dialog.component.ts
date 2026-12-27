@@ -1,9 +1,10 @@
 import { A11yModule } from '@angular/cdk/a11y';
 import { ChangeDetectionStrategy, Component, inject, input } from '@angular/core';
+import { TranslocoPipe } from '@jsverse/transloco';
 import { DialogRef, type DialogLifecycle } from '../../services/dialog-lifecycle';
 import type { DialogPresentation } from '../../services/dialog-presentation';
-import { MatButtonModule } from '@angular/material/button';
-import { TranslocoPipe } from '@jsverse/transloco';
+import { DialogActionFooterComponent } from '../dialog-action-footer/dialog-action-footer.component';
+import { ModalHeaderComponent } from '../modal-header/modal-header.component';
 
 export interface SessionDetailsDialogData {
   device: string;
@@ -18,7 +19,12 @@ export interface SessionDetailsDialogData {
 
 @Component({
   selector: 'app-session-details-dialog',
-  imports: [A11yModule, MatButtonModule, TranslocoPipe],
+  imports: [
+    A11yModule,
+    TranslocoPipe,
+    ModalHeaderComponent,
+    DialogActionFooterComponent,
+  ],
   template: `
     <section
       role="dialog"
@@ -29,49 +35,59 @@ export interface SessionDetailsDialogData {
       [cdkTrapFocusAutoCapture]="true"
       (keydown)="onKeydown($event)"
     >
-    <h2>{{ data().device }}</h2>
-    <div class="content">
-      <dl>
-        <div>
-          <dt>{{ 'session.client' | transloco }}</dt>
-          <dd>{{ data().client }}</dd>
-        </div>
-        @if (data().userAgent) {
+      <app-modal-header [title]="data().device" (closed)="close()" />
+      <div class="content">
+        <dl>
           <div>
-            <dt>{{ 'session.userAgent' | transloco }}</dt>
-            <dd class="break">{{ data().userAgent }}</dd>
+            <dt>{{ 'session.client' | transloco }}</dt>
+            <dd>{{ data().client }}</dd>
           </div>
-        }
-        <div>
-          <dt>{{ 'session.ipLabel' | transloco }}</dt>
-          <dd>{{ data().ip }}</dd>
-        </div>
-        <div>
-          <dt>{{ 'session.signedInLabel' | transloco }}</dt>
-          <dd>{{ data().signedIn }}</dd>
-        </div>
-        <div>
-          <dt>{{ 'session.lastActiveLabel' | transloco }}</dt>
-          <dd>{{ data().lastActive }}</dd>
-        </div>
-        <div>
-          <dt>{{ 'session.expiresLabel' | transloco }}</dt>
-          <dd>{{ data().expires }}</dd>
-        </div>
-      </dl>
-    </div>
-    <footer>
-      <button mat-button cdkFocusInitial (click)="close()" type="button">
-        {{ 'common.close' | transloco }}
-      </button>
-    </footer>
+          @if (data().userAgent) {
+            <div>
+              <dt>{{ 'session.userAgent' | transloco }}</dt>
+              <dd class="break">{{ data().userAgent }}</dd>
+            </div>
+          }
+          <div>
+            <dt>{{ 'session.ipLabel' | transloco }}</dt>
+            <dd>{{ data().ip }}</dd>
+          </div>
+          <div>
+            <dt>{{ 'session.signedInLabel' | transloco }}</dt>
+            <dd>{{ data().signedIn }}</dd>
+          </div>
+          <div>
+            <dt>{{ 'session.lastActiveLabel' | transloco }}</dt>
+            <dd>{{ data().lastActive }}</dd>
+          </div>
+          <div>
+            <dt>{{ 'session.expiresLabel' | transloco }}</dt>
+            <dd>{{ data().expires }}</dd>
+          </div>
+        </dl>
+      </div>
+      <app-dialog-action-footer
+        [cancelLabel]="'common.close' | transloco"
+        (cancelled)="close()"
+      />
     </section>
   `,
   styles: `
-    :host { display: block; width: 100%; min-height: 0; overflow-y: auto; }
-    h2 { margin: 0; padding: 16px; font-size: 20px; line-height: 28px; }
-    .content { padding: 0 16px; }
-    footer { display: flex; justify-content: flex-end; padding: 12px 16px; }
+    :host {
+      display: block;
+      width: 100%;
+      min-height: 0;
+    }
+    .card {
+      display: flex;
+      flex-direction: column;
+      max-height: 100%;
+    }
+    .content {
+      min-height: 0;
+      overflow-y: auto;
+      padding: 4px 20px;
+    }
     dl {
       margin: 0;
     }
@@ -118,6 +134,10 @@ export class SessionDetailsDialogComponent implements DialogLifecycle {
     this.close();
   }
 
-  requestBack(): void { this.close(); }
-  close(): void { this.ref.close(); }
+  requestBack(): void {
+    this.close();
+  }
+  close(): void {
+    this.ref.close();
+  }
 }

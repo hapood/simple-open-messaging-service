@@ -1,6 +1,5 @@
 import { DestroyRef, Injectable, inject, signal, untracked } from '@angular/core';
 import { DialogRef, type DialogReleaseReason } from './dialog-lifecycle';
-import { SessionLifecycleService } from './session-lifecycle.service';
 import type { DlgInfo } from './dialog-contracts';
 import { presentationOf } from './dialog-presentation';
 
@@ -151,10 +150,4 @@ export class DialogController {
 }
 
 @Injectable()
-export class GlobalDialogController extends DialogController {
-  private readonly sessions = inject(SessionLifecycleService);
-
-  protected override captureDialogSignal(): AbortSignal {
-    return this.sessions.capture().signal;
-  }
-}
+export class GlobalDialogController extends DialogController {}

@@ -18,9 +18,12 @@
         </button>
       </app-page-header>
     } @else {
-      <header class="invite-dialog__header">
-        {{ titleKey() | transloco }}
-      </header>
+      <app-modal-header
+        class="invite-dialog__header"
+        [title]="titleKey() | transloco"
+        [closeDisabled]="sending()"
+        (closed)="cancel()"
+      />
     }
   }
 

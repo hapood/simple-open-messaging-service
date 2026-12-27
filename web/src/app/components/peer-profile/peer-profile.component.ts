@@ -565,8 +565,9 @@ export class PeerProfileComponent {
         icon: AppIconType.PERSON_REMOVE,
         titleKey: 'chat.unfriendConfirmTitle',
         messageKey: 'chat.unfriendConfirmBody',
+        messageParams: {},
         confirmKey: 'chat.menuUnfriend',
-        cancelKey: 'common.cancel',
+        secondaryKey: 'common.cancel',
         danger: true,
       },
       (result) => {

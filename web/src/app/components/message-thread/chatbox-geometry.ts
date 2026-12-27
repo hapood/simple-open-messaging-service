@@ -40,34 +40,76 @@ export function visibleReadSeq(
   return undefined;
 }
 
-export function motionGeometry(
+export interface ViewportScrollMetrics {
+  readonly scrollTop: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+  readonly position: number;
+  readonly maximum: number;
+}
+
+/** Read viewport scroll geometry without dirtying styles when no overscroll transform is active. */
+export function readViewportMetrics(
   viewport: HTMLElement,
   content: HTMLElement,
   residual: number,
-) {
+): ViewportScrollMetrics {
   const transform = content.style.transform;
+  if (!transform) {
+    const scrollTop = viewport.scrollTop;
+    const scrollHeight = viewport.scrollHeight;
+    const clientHeight = viewport.clientHeight;
+    return {
+      scrollTop,
+      scrollHeight,
+      clientHeight,
+      position: scrollTop + residual,
+      maximum: Math.max(0, scrollHeight - clientHeight),
+    };
+  }
   content.style.transform = '';
   try {
+    const scrollTop = viewport.scrollTop;
+    const scrollHeight = viewport.scrollHeight;
+    const clientHeight = viewport.clientHeight;
     return {
-      position: viewport.scrollTop + residual,
-      maximum: Math.max(0, viewport.scrollHeight - viewport.clientHeight),
+      scrollTop,
+      scrollHeight,
+      clientHeight,
+      position: scrollTop + residual,
+      maximum: Math.max(0, scrollHeight - clientHeight),
     };
   } finally {
     content.style.transform = transform;
   }
 }
 
-/** Compensation is purely geometric: never change the player's integration state. */
+export function motionGeometry(
+  viewport: HTMLElement,
+  content: HTMLElement,
+  residual: number,
+) {
+  const { position, maximum } = readViewportMetrics(viewport, content, residual);
+  return { position, maximum };
+}
+
+/** Compensation is purely geometric: never change the player's integration state.
+ * Keep style.transform empty whenever residual === 0 so normal scrolling neither
+ * promotes the full message list into an oversized GPU layer nor dirties styles. */
 export function positionGeometry(
   viewport: HTMLElement,
   content: HTMLElement,
   position: number,
 ) {
-  content.style.transform = '';
+  if (content.style.transform) content.style.transform = '';
   const maximum = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-  viewport.scrollTop = Math.max(0, Math.min(maximum, position));
+  const clamped = Math.max(0, Math.min(maximum, position));
+  if (viewport.scrollTop !== clamped) viewport.scrollTop = clamped;
   const residual = position - viewport.scrollTop;
-  content.style.transform = `translateY(${-residual}px)`;
+  const nextTransform = residual === 0 ? '' : `translateY(${-residual}px)`;
+  if (content.style.transform !== nextTransform) {
+    content.style.transform = nextTransform;
+  }
   return residual;
 }
 

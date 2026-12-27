@@ -29,7 +29,7 @@ import { ThreadSendOutbox } from './thread-send-outbox.service';
 import { BROWSER_SESSION } from './browser-session.service';
 import { PushService } from './push.service';
 import { ServerConfigurationWorkService } from './server-configuration-work.service';
-import { LogoutDecisionService } from './logout-decision.service';
+import type { LogoutOperation } from './session/logout-operation';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { SessionStartupService } from './session-startup.service';
 import { DatabaseRestorationError } from './session/database-restoration-error';
@@ -61,6 +61,9 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
   // so those are simply removed to keep other suites seeing isTauri()=false).
   let originalUserAgent: string;
 
+  const decide = vi.fn<LogoutOperation['decide']>(async () => {
+    throw new Error('Unexpected logout decision');
+  });
   let svc: AuthService;
   let httpMock: HttpTestingController;
   let invokeSpy: Mock;
@@ -197,9 +200,11 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
     });
     window.__TAURI_INTERNALS__ = {}; // isTauri() true; isAndroidNative() = isTauri() && UA has "Android"
     window.__TAURI__ = nativeTauriFixture({ core: { invoke: invokeSpy } });
-    const getLoginSessionId = vi.fn<() => string | null>().mockReturnValue(
-      storedToken ? '22222222-3333-4444-8555-666666666666' : null,
-    );
+    const getLoginSessionId = vi
+      .fn<() => string | null>()
+      .mockReturnValue(
+        storedToken ? '22222222-3333-4444-8555-666666666666' : null,
+      );
     const bridge = {
       setSessionToken: set,
       getSessionToken: get,
@@ -252,14 +257,6 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
         provideHttpClientTesting(),
         AuthService,
         { provide: RESTART_APP_DOCUMENT, useValue: vi.fn() },
-        {
-          provide: LogoutDecisionService,
-          useValue: {
-            decide: vi.fn<LogoutDecisionService['decide']>(async () => {
-              throw new Error('Unexpected logout decision');
-            }),
-          } satisfies LogoutDecisionService,
-        },
         {
           provide: ThreadSendOutbox,
           useValue: { clear: vi.fn().mockResolvedValue(undefined) },
@@ -552,6 +549,8 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       });
       invokeSpy.mockImplementation(
         (command: string, args?: Record<string, unknown>) => {
+          if (command === 'secure_get_login')
+            return Promise.resolve({ token: 'stored-token', sessionUuid: firstId });
           if (command === 'login_session_for_token')
             return Promise.resolve({
               sessionUuid: firstId,
@@ -571,10 +570,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       await passwordLogin('next-token');
       fail(new Error('old cache unavailable'));
       await restoration;
-      expect(invokeSpy).not.toHaveBeenCalledWith(
-        'native_db_recreate_cache',
-        undefined,
-      );
+      expect(invokeSpy.mock.calls.some(([cmd]) => cmd === 'native_db_recreate_cache')).toBe(false);
       expect(invokeSpy).not.toHaveBeenCalledWith('set_session_token', {
         token: 'stored-token',
         sessionUuid: firstId,
@@ -607,9 +603,15 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
         const first = svc.clearToken();
         expect(TestBed.inject(AppDataLifetime).signal.aborted).toBe(true);
         expect(svc.clearToken()).toBe(first);
-        await expect(first).rejects.toThrow('Native session termination requires an owned login UUID');
-        await expect(svc.clearToken()).rejects.toThrow('Native session termination requires an owned login UUID');
-        expect(TestBed.inject(UserService).releaseSession).not.toHaveBeenCalled();
+        await expect(first).rejects.toThrow(
+          'Native session termination requires an owned login UUID',
+        );
+        await expect(svc.clearToken()).rejects.toThrow(
+          'Native session termination requires an owned login UUID',
+        );
+        expect(
+          TestBed.inject(UserService).releaseSession,
+        ).not.toHaveBeenCalled();
         expect(TestBed.inject(RESTART_APP_DOCUMENT)).not.toHaveBeenCalled();
         expect(invokeSpy).not.toHaveBeenCalled();
         if (android) {
@@ -628,12 +630,15 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       await passwordLogin('old-token');
       invokeSpy.mockClear();
       const error = new Error('renderer release failed');
-      vi.mocked(TestBed.inject(UserService).releaseSession).mockRejectedValueOnce(
-        error,
+      vi.mocked(
+        TestBed.inject(UserService).releaseSession,
+      ).mockRejectedValueOnce(error);
+      await expect(svc.clearToken()).rejects.toBe(error);
+      await expect(svc.clearToken()).rejects.toBe(error);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        'clear_session_token',
+        expect.objectContaining({ sessionUuid: expect.any(String) }),
       );
-      await expect(svc.clearToken()).rejects.toBe(error);
-      await expect(svc.clearToken()).rejects.toBe(error);
-      expect(invokeSpy).toHaveBeenCalledWith('clear_session_token', expect.objectContaining({ sessionUuid: expect.any(String) }));
       expect(TestBed.inject(RESTART_APP_DOCUMENT)).not.toHaveBeenCalled();
       expect(TestBed.inject(AppDataLifetime).signal.aborted).toBe(true);
     });
@@ -737,7 +742,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
               })
             : invoke(command, args),
       );
-      const done = firstValueFrom(svc.logout());
+      const done = firstValueFrom(svc.logout(decide));
       expect(lifetime.signal.aborted).toBe(true);
       await expect(
         firstValueFrom(svc.login({ account: 'next', password: 'pw' })),
@@ -871,7 +876,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       invokeSpy.mockClear();
 
       // Completion waits for resource release and the Rust-owned bounded revoke.
-      await firstValueFrom(svc.logout());
+      await firstValueFrom(svc.logout(decide));
 
       expect(svc.loggedIn()).toBe(false);
       expect(invokeSpy).not.toHaveBeenCalledWith(
@@ -984,72 +989,81 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       });
     });
 
-    it('resets a classified cache database failure without attempting token admission', async () => {
+    it('waits for consent on v2 and revalidates without resetting login', async () => {
       desktopGlobals({ keyringToken: 'stored-token' });
       const invoke = invokeSpy.getMockImplementation()!;
+      let validations = 0;
       invokeSpy.mockImplementation(
         (command: string, args?: Record<string, unknown>) => {
-          if (command === 'native_db_validate_cache')
-            return Promise.reject('SESSION_DATABASE_ERROR:invalid schema');
+          if (command === 'native_db_validate_cache' && ++validations === 1)
+            return Promise.reject(
+              'SESSION_DATABASE_ERROR:native cache schema version mismatch: expected 4, got 2',
+            );
           return invoke(command, args);
         },
       );
       const startup = TestBed.inject(SessionStartupService);
-      void vi
-        .waitFor(() => expect(startup.databaseFailure()).toBe('structural'))
-        .then(() => startup.answerDatabase('rebuild'));
-      await svc.restoreSession();
-      expect(invokeSpy).toHaveBeenCalledWith('native_reset_frontend_storage', {
-        sessionUuid: '22222222-3333-4444-8555-666666666666',
-      });
+      const restoring = svc.restoreSession();
+      await vi.waitFor(() => expect(startup.databaseFailure()).toBe('version'));
       expect(
         invokeSpy.mock.calls.some(
-          ([command]) => command === 'set_session_token',
+          ([cmd]) => cmd === 'native_db_recreate_cache',
         ),
       ).toBe(false);
-      expect(svc.loggedIn()).toBe(false);
+      startup.answerDatabase('rebuild');
+      startup.answerDatabase('rebuild');
+      await restoring;
+      expect(
+        invokeSpy.mock.calls.filter(
+          ([cmd]) => cmd === 'native_db_recreate_cache',
+        ),
+      ).toEqual([
+        [
+          'native_db_recreate_cache',
+          { sessionUuid: '22222222-3333-4444-8555-666666666666' },
+        ],
+      ]);
+      expect(
+        invokeSpy.mock.calls.some(
+          ([cmd]) => cmd === 'native_reset_frontend_storage',
+        ),
+      ).toBe(false);
+      expect(validations).toBe(2);
+      expect(svc.loggedIn()).toBe(true);
+      expect(startup.databaseRecovery()).toBeNull();
     });
 
-    it('does not report successful recovery when database deletion fails', async () => {
+    it('requires another decision after a failed repair and preserves the admitted UUID', async () => {
       desktopGlobals({ keyringToken: 'stored-token' });
       const invoke = invokeSpy.getMockImplementation()!;
       vi.mocked(TestBed.inject(UserService).restoreWebdb).mockRejectedValueOnce(
         new DatabaseRestorationError(new Error('cache read failed')),
       );
+      let repairs = 0;
       invokeSpy.mockImplementation(
         (command: string, args?: Record<string, unknown>) => {
-          if (command === 'native_reset_frontend_storage')
+          if (command === 'native_db_recreate_cache' && ++repairs === 1)
             return Promise.reject(new Error('database deletion blocked'));
           return invoke(command, args);
         },
       );
       const startup = TestBed.inject(SessionStartupService);
-      void vi
-        .waitFor(() => expect(startup.databaseFailure()).toBe('structural'))
-        .then(() => startup.answerDatabase('rebuild'));
-      await expect(svc.restoreSession()).rejects.toThrow(
-        'database deletion blocked',
+      const restoring = svc.restoreSession();
+      await vi.waitFor(() =>
+        expect(startup.databaseFailure()).toBe('structural'),
+      );
+      startup.answerDatabase('rebuild');
+      await vi.waitFor(() =>
+        expect(startup.databaseRecovery()?.retry).toBe(true),
       );
       expect(svc.loggedIn()).toBe(false);
-    });
-
-    it('recovers a genuine cache-read failure after restore admission using the admitted UUID', async () => {
-      desktopGlobals({ keyringToken: 'stored-token' });
-      vi.mocked(TestBed.inject(UserService).restoreWebdb).mockRejectedValueOnce(
-        new DatabaseRestorationError(new Error('cache read failed')),
+      expect(repairs).toBe(1);
+      startup.answerDatabase('rebuild');
+      await restoring;
+      expect(TestBed.inject(SessionLifecycleService).capture().sessionId).toBe(
+        '22222222-3333-4444-8555-666666666666',
       );
-      const startup = TestBed.inject(SessionStartupService);
-      void vi
-        .waitFor(() => expect(startup.databaseFailure()).toBe('structural'))
-        .then(() => startup.answerDatabase('rebuild'));
-      await svc.restoreSession();
-      expect(invokeSpy).toHaveBeenCalledWith('native_reset_frontend_storage', {
-        sessionUuid: '22222222-3333-4444-8555-666666666666',
-      });
-      expect(svc.loggedIn()).toBe(false);
-      expect(
-        TestBed.inject(SessionLifecycleService).capture().sessionId,
-      ).toBeNull();
+      expect(svc.loggedIn()).toBe(true);
     });
 
     it.each(['logout'] as const)(
@@ -1068,7 +1082,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
             TestBed.inject(UserService).restoreWebdb,
           ).toHaveBeenCalledOnce(),
         );
-        await firstValueFrom(svc.logout());
+        await firstValueFrom(svc.logout(decide));
         fail(new DatabaseRestorationError(new Error('old read failed')));
         await restoring;
         expect(
@@ -1154,7 +1168,10 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       );
       // Native login preparation owns notification cleanup, never the renderer.
       expect(clear).not.toHaveBeenCalled();
-      expect(invokeSpy).toHaveBeenCalledWith('native_db_begin_login', undefined);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        'native_db_begin_login',
+        undefined,
+      );
       // Android now ALSO reaches set_session_token (ProxyState.token) — api_request runs on Android too.
       expect(invokeSpy).toHaveBeenCalledWith('set_session_token', {
         account: { userId: 1, account: 'alice', namespaceId: 0 },
@@ -1286,7 +1303,7 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
 
       set.mockClear();
       invokeSpy.mockClear();
-      await firstValueFrom(svc.logout());
+      await firstValueFrom(svc.logout(decide));
 
       expect(set).not.toHaveBeenCalled();
       expect(invokeSpy).toHaveBeenCalledWith('begin_logout', undefined);

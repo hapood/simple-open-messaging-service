@@ -113,6 +113,16 @@ describe('AvatarComponent: pure presentation', () => {
     expect(fixture.nativeElement.querySelector('[role="img"]')).toBeNull();
   });
 
+  it('uses the opaque skeleton surface across theme changes', () => {
+    const host = mount({ loading: true }).nativeElement as HTMLElement;
+    const tile = host.querySelector('.avatar-placeholder')!;
+    for (const color of ['rgb(236, 236, 234)', 'rgb(32, 38, 44)']) {
+      host.style.setProperty('--app-bg-muted', color);
+      expect(getComputedStyle(tile).backgroundColor).toBe(color);
+      expect(getComputedStyle(tile, '::after').backgroundImage).toContain('linear-gradient');
+    }
+  });
+
   it('keeps identity color selection outside the renderer', () => {
     const user = avatarColorKey({
       account: 'same',

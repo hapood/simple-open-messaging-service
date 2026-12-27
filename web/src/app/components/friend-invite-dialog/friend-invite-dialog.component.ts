@@ -21,6 +21,7 @@ import { LayoutService } from '../../services/layout.service';
 import { displayUserName, type InviteSubject } from '../../services/model';
 import { RelationshipService } from '../../services/relationship.service';
 import { DialogActionFooterComponent } from '../dialog-action-footer/dialog-action-footer.component';
+import { ModalHeaderComponent } from '../modal-header/modal-header.component';
 import { PageHeaderComponent } from '../page-header/page-header.component';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType } from '../user-avatar/model';
@@ -35,6 +36,7 @@ import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.componen
     SnapshotAvatarComponent,
     DemandAvatarComponent,
     DialogActionFooterComponent,
+    ModalHeaderComponent,
     PageHeaderComponent,
   ],
   templateUrl: './friend-invite-dialog.component.html',

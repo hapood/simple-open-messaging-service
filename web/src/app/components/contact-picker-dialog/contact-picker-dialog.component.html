@@ -1,8 +1,11 @@
 <section class="contact-picker">
-  <header>{{ 'contactCard.choose' | transloco }}</header>
+  <app-modal-header
+    [title]="'contactCard.choose' | transloco"
+    (closed)="requestBack()"
+  />
   <div class="contact-picker-list">
     @for (item of items(); track item.threadId) {
-      <button type="button" (click)="choose(item)">
+      <button class="contact-picker-item" type="button" (click)="choose(item)">
         <app-demand-avatar
           [type]="avatarType(item)"
           [name]="displayName(item)"

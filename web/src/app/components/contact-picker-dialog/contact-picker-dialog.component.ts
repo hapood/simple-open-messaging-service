@@ -6,6 +6,7 @@ import type { DialogPresentation } from '../../services/dialog-presentation';
 import { displayThreadName,type ConversationItem } from '../../services/model';
 
 import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
+import { ModalHeaderComponent } from '../modal-header/modal-header.component';
 import {
 conversationAvatarAccount,
 conversationAvatarNamespaceId,
@@ -16,7 +17,7 @@ import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 @Component({
   selector: 'app-contact-picker-dialog',
   standalone: true,
-  imports: [DemandAvatarComponent, TranslocoPipe],
+  imports: [DemandAvatarComponent, ModalHeaderComponent, TranslocoPipe],
   templateUrl: './contact-picker-dialog.component.html',
   styleUrl: './contact-picker-dialog.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

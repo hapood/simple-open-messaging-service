@@ -18,6 +18,7 @@ import type { ProfileUserRef } from '../../services/model';
 import { NavStateMachineService } from '../../services/nav-state.service';
 import { UserService } from '../../services/user.service';
 import { DialogActionFooterComponent } from '../dialog-action-footer/dialog-action-footer.component';
+import { ModalHeaderComponent } from '../modal-header/modal-header.component';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType } from '../user-avatar/model';
 
@@ -47,7 +48,12 @@ export type RelationshipState =
   providers: [LocalDomainService],
   selector: 'app-contact-identity-dialog',
   standalone: true,
-  imports: [DemandAvatarComponent, TranslocoPipe, DialogActionFooterComponent],
+  imports: [
+    DemandAvatarComponent,
+    TranslocoPipe,
+    ModalHeaderComponent,
+    DialogActionFooterComponent,
+  ],
   templateUrl: './contact-identity-dialog.component.html',
   styleUrl: './contact-identity-dialog.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

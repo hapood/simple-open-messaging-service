@@ -46,6 +46,8 @@ export class ExternalLinkService {
         messageKey: 'linkCard.externalSchemePrompt',
         messageParams: { scheme: new URL(url).protocol.slice(0, -1), url },
         confirmKey: 'linkCard.open',
+        secondaryKey: 'common.cancel',
+        danger: false,
       },
       (result) => {
         if (result?.action === 'confirm')

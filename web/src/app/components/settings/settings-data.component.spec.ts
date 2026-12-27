@@ -52,7 +52,7 @@ describe('SettingsDataComponent storage statistics', () => {
     );
     component.confirmClear();
     expect(clearChatCache).not.toHaveBeenCalled();
-    confirm!({ action: 'confirm', checked: false });
+    confirm!({ action: 'confirm' });
     expect(component.clearing()).toBe(true);
     await vi.waitFor(() => expect(component.clearing()).toBe(false));
     expect(clearChatCache).toHaveBeenCalledTimes(1);

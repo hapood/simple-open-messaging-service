@@ -191,16 +191,56 @@ describe('account download panel', () => {
 
     fixture.componentInstance.confirmRemoveCompleted(saved);
     expect(popupDlg).toHaveBeenCalledWith(
-      PopupType.CONFIRM,
+      PopupType.DOWNLOAD_DELETE,
       expect.objectContaining({
         checkboxKey: 'downloadTasks.deleteSingleFile',
-        checkedDanger: true,
+        checkedConfirmKey: 'downloadTasks.deleteAction',
       }),
       expect.any(Function),
     );
-    const callback = popupDlg.mock.calls[0][2] as (res: unknown) => void;
-    callback({ action: 'confirm', checked: true });
+    const callback = popupDlg.mock.calls[0][2];
+    callback(undefined);
+    expect(service.dismiss).not.toHaveBeenCalled();
+    callback({ deleteFiles: true });
     expect(service.dismiss).toHaveBeenCalledWith('report', true);
+  });
+
+  it('uses ordinary confirmation when clearing failed downloads', () => {
+    const { fixture, events, service, popupDlg } = setup();
+    events.next({
+      type: 'snapshot',
+      tasks: [{ ...task('failed', 1), phase: 'failed' }],
+    });
+    fixture.componentInstance.confirmClear();
+    const [type, inputs, callback] = popupDlg.mock.calls[0];
+    expect(type).toBe(PopupType.CONFIRM);
+    expect(inputs.secondaryKey).toBe('common.cancel');
+    expect(inputs).not.toHaveProperty('checkboxKey');
+    callback(undefined);
+    callback({ action: 'secondary' });
+    expect(service.clearHistory).not.toHaveBeenCalled();
+    callback({ action: 'confirm' });
+    expect(service.clearHistory).toHaveBeenCalledWith(false);
+  });
+
+  it('counts only saved files and allows clearing history without deleting them', () => {
+    const { fixture, events, service, popupDlg } = setup();
+    events.next({
+      type: 'snapshot',
+      tasks: [
+        { ...task('saved', 1), phase: 'completed', destination: '/saved' },
+        { ...task('other', 1), phase: 'completed' },
+      ],
+    });
+    fixture.componentInstance.confirmClear();
+    const [type, inputs, callback] = popupDlg.mock.calls[0];
+    expect(type).toBe(PopupType.DOWNLOAD_DELETE);
+    expect(inputs.messageParams).toEqual({ count: 1 });
+    expect(inputs.checkboxKey).toBe('downloadTasks.deleteFilesCount');
+    callback(undefined);
+    expect(service.clearHistory).not.toHaveBeenCalled();
+    callback({ deleteFiles: false });
+    expect(service.clearHistory).toHaveBeenCalledWith(false);
   });
 
   it('delegates actions and suppresses duplicate retries', async () => {

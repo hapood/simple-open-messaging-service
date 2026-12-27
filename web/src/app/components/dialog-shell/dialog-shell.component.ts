@@ -38,9 +38,11 @@ export class DialogShellComponent implements DialogLayer {
   private mode?: LayoutMode;
   private unregister?: () => void;
   private dispose!: () => void;
-  private readonly motion = new OverlayMotion(progress => {
-    this.panel.nativeElement.style.transform = progress === 1 ? 'none'
-      : `translate3d(${(1 - progress) * 100}%,0,0)`;
+  private readonly motion = new OverlayMotion({
+    element: () => this.panel?.nativeElement,
+    applyState: (state) => {
+      this.panel?.nativeElement.classList.toggle('moving', state === 'moving');
+    },
   }, () => this.layout.freezeReflow(), () => this.layout.thawReflow());
 
   constructor() {

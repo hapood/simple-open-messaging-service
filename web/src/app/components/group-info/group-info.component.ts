@@ -273,7 +273,9 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         icon: AppIconType.TRASH,
         titleKey: 'group.announcementClear',
         messageKey: 'group.announcementClearConfirm',
+        messageParams: {},
         confirmKey: 'group.announcementClear',
+        secondaryKey: 'common.cancel',
         danger: true,
       },
       (confirmed) => {
@@ -492,7 +494,8 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
           : 'group.unsetAdminConfirm',
         messageParams: { name: m.name },
         confirmKey: settingAdmin ? 'group.setAdmin' : 'group.unsetAdmin',
-        cancelKey: 'common.cancel',
+        secondaryKey: 'common.cancel',
+        danger: false,
         icon: AppIconType.PERSON_ADMIN,
       },
       (result) => {
@@ -532,7 +535,8 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         messageKey: 'group.kickConfirm',
         messageParams: { name: m.name },
         confirmKey: 'group.kick',
-        cancelKey: 'common.cancel',
+        secondaryKey: 'common.cancel',
+        danger: false,
         icon: AppIconType.PERSON_REMOVE,
       },
       (result) => {
@@ -549,7 +553,7 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         messageKey: 'group.transferOwnerConfirm',
         messageParams: { name: m.name },
         confirmKey: 'group.confirmTransfer',
-        cancelKey: 'common.cancel',
+        secondaryKey: 'common.cancel',
         danger: true,
       },
       (result) => {
@@ -610,8 +614,10 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
           icon: AppIconType.PERSON_ADMIN,
           titleKey: 'group.leaveOwnerTitle',
           messageKey: 'group.leaveOwnerConfirm',
+          messageParams: {},
           confirmKey: 'group.transferIdentity',
-          cancelKey: 'common.cancel',
+          secondaryKey: 'common.cancel',
+          danger: false,
         },
         (result) => {
           if (result?.action !== 'confirm') return;
@@ -626,8 +632,9 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         icon: AppIconType.LOG_OUT,
         titleKey: 'chat.leaveConfirmTitle',
         messageKey: 'chat.menuLeaveGroupConfirm',
+        messageParams: {},
         confirmKey: 'group.leave',
-        cancelKey: 'common.cancel',
+        secondaryKey: 'common.cancel',
         danger: true,
       },
       (result) => {
@@ -663,8 +670,9 @@ export class GroupInfoComponent implements OnInit, OnDestroy {
         icon: AppIconType.TRASH,
         titleKey: 'group.dissolve',
         messageKey: 'group.dissolveConfirm',
+        messageParams: {},
         confirmKey: 'group.dissolve',
-        cancelKey: 'common.cancel',
+        secondaryKey: 'common.cancel',
         danger: true,
       },
       (result) => {

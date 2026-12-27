@@ -4,6 +4,175 @@ export interface ScrollGeometry {
   maximum: number;
 }
 
+const TARGET_OMEGA = 18;
+const RECOVERY_OMEGA = 22;
+const TARGET_MAX_SPEED = 3000;
+const SNAP_DISTANCE_PX = 0.5;
+const SNAP_VELOCITY_PX_PER_S = 12;
+
+export const LONG_TRAVEL_SKIP_VIEWPORTS = 2.5;
+export const LONG_TRAVEL_REVEAL_VIEWPORTS = 1.5;
+
+/** Compute an optional silent pre-jump before animated travel so multi-screen
+ * in-window navigation settles within ~400ms instead of cruising for seconds. */
+export function planTargetTravel(
+  position: number,
+  target: number,
+  viewportHeight: number,
+): { preJumpPosition?: number; travelDistance: number } {
+  const distance = target - position;
+  if (
+    viewportHeight > 0 &&
+    Math.abs(distance) > LONG_TRAVEL_SKIP_VIEWPORTS * viewportHeight
+  ) {
+    const revealDistance =
+      Math.sign(distance) * LONG_TRAVEL_REVEAL_VIEWPORTS * viewportHeight;
+    return {
+      preJumpPosition: target - revealDistance,
+      travelDistance: revealDistance,
+    };
+  }
+  return { travelDistance: distance };
+}
+
+function springStep(
+  distance: number,
+  velocity: number,
+  dt: number,
+  omega: number,
+): { displacement: number; velocity: number } {
+  const x0 = -distance;
+  const exp = Math.exp(-omega * dt);
+  const c2 = velocity + omega * x0;
+  const x1 = (x0 + c2 * dt) * exp;
+  const v1 = (velocity - c2 * omega * dt) * exp;
+  return { displacement: x1 - x0, velocity: v1 };
+}
+
+function integrateSpringMotion(
+  distance: number,
+  velocity: number,
+  dt: number,
+  kind: 'target' | 'recovery',
+): { displacement: number; velocity: number; arrived: boolean } {
+  if (distance === 0) return { displacement: 0, velocity: 0, arrived: true };
+  if (dt <= 0) return { displacement: 0, velocity, arrived: false };
+
+  const omega = kind === 'recovery' ? RECOVERY_OMEGA : TARGET_OMEGA;
+  const direction = Math.sign(distance);
+  let remainingDistance = distance;
+  let currentVelocity = velocity;
+  let remainingTime = dt;
+  let totalDisplacement = 0;
+
+  if (kind === 'target') {
+    const cap = TARGET_MAX_SPEED;
+    const brakeDistance = (2 * cap) / omega;
+
+    // 1. Accelerate via analytical spring until reaching cruise cap (if peak exceeds cap).
+    if (direction * currentVelocity < cap) {
+      const full = springStep(
+        remainingDistance,
+        currentVelocity,
+        remainingTime,
+        omega,
+      );
+      const x0 = -remainingDistance;
+      const c2 = currentVelocity + omega * x0;
+      let peakExceeds = direction * full.velocity > cap;
+      if (!peakExceeds && direction * c2 < 0) {
+        const tPeak = (currentVelocity + c2 / omega) / c2;
+        if (tPeak > 0 && tPeak < remainingTime) {
+          const peak = springStep(
+            remainingDistance,
+            currentVelocity,
+            tPeak,
+            omega,
+          );
+          if (direction * peak.velocity > cap) peakExceeds = true;
+        }
+      }
+
+      if (!peakExceeds) {
+        totalDisplacement += full.displacement;
+        remainingDistance -= full.displacement;
+        currentVelocity = full.velocity;
+        remainingTime = 0;
+      } else {
+        let high = remainingTime;
+        if (direction * c2 < 0) {
+          const tPeak = (currentVelocity + c2 / omega) / c2;
+          if (tPeak > 0 && tPeak < high) high = tPeak;
+        }
+        let low = 0;
+        for (let i = 0; i < 24; i++) {
+          const mid = (low + high) / 2;
+          const sample = springStep(
+            remainingDistance,
+            currentVelocity,
+            mid,
+            omega,
+          );
+          if (direction * sample.velocity < cap) low = mid;
+          else high = mid;
+        }
+        const hit = springStep(
+          remainingDistance,
+          currentVelocity,
+          high,
+          omega,
+        );
+        totalDisplacement += hit.displacement;
+        remainingDistance -= hit.displacement;
+        currentVelocity = direction * cap;
+        remainingTime -= high;
+      }
+    }
+
+    // 2. Cruise at capped speed until entering the C^2-continuous spring braking zone.
+    if (remainingTime > 0 && direction * currentVelocity >= cap) {
+      currentVelocity = direction * cap;
+      const excessDistance = Math.abs(remainingDistance) - brakeDistance;
+      if (excessDistance > 0) {
+        const cruiseTime = Math.min(remainingTime, excessDistance / cap);
+        const cruiseDisplacement = currentVelocity * cruiseTime;
+        totalDisplacement += cruiseDisplacement;
+        remainingDistance -= cruiseDisplacement;
+        remainingTime -= cruiseTime;
+      }
+    }
+  }
+
+  // 3. Analytical critically damped spring for braking / short travel / recovery.
+  if (remainingTime > 0) {
+    const rest = springStep(
+      remainingDistance,
+      currentVelocity,
+      remainingTime,
+      omega,
+    );
+    totalDisplacement += rest.displacement;
+    remainingDistance -= rest.displacement;
+    currentVelocity = rest.velocity;
+  }
+
+  const crossed =
+    Math.sign(totalDisplacement) === direction &&
+    Math.abs(totalDisplacement) >= Math.abs(distance);
+  const settled =
+    Math.abs(remainingDistance) <= SNAP_DISTANCE_PX &&
+    Math.abs(currentVelocity) <= SNAP_VELOCITY_PX_PER_S;
+
+  if (crossed || settled) {
+    return { displacement: distance, velocity: 0, arrived: true };
+  }
+  return {
+    displacement: totalDisplacement,
+    velocity: currentVelocity,
+    arrived: false,
+  };
+}
+
 /** Relative motion only. Geometry compensation belongs to the host and never
  * writes velocity, remaining travel or the integration timestamp. */
 export class ChatboxRelativePlayer {
@@ -158,25 +327,15 @@ export class ChatboxRelativePlayer {
       operation.time = Math.max(operation.time, time);
       const distance =
         operation.kind === 'recovery' ? recovery : operation.remaining;
-      const acceleration = 6000;
-      const desired =
-        Math.sign(distance) *
-        Math.min(2400, Math.sqrt(2 * acceleration * Math.abs(distance)));
-      const previous = operation.velocity;
-      const acceleratingTime = Math.min(
+      const step = integrateSpringMotion(
+        distance,
+        operation.velocity,
         dt,
-        Math.abs(desired - previous) / acceleration,
+        operation.kind,
       );
-      operation.velocity +=
-        Math.sign(desired - previous) * acceleration * acceleratingTime;
-      let displacement =
-        ((previous + operation.velocity) * acceleratingTime) / 2 +
-        operation.velocity * (dt - acceleratingTime);
-      const arrived =
-        distance === 0 ||
-        (Math.sign(displacement) === Math.sign(distance) &&
-          Math.abs(displacement) >= Math.abs(distance));
-      if (arrived) displacement = distance;
+      operation.velocity = step.velocity;
+      const displacement = step.displacement;
+      const arrived = step.arrived;
       let position = geometry.position + displacement;
       // Target travel cannot create new overscroll. A moved boundary explicitly
       // skips invisible travel, rather than treating compensation as progress.
