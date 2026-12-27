@@ -62,9 +62,17 @@ describe('common row timestamps', () => {
     expect(syncState).not.toContain(
       '"messageProcessedThroughSeq" <= "messageTargetSeq"',
     );
+    expect(allMigrationsSql).toContain('DROP COLUMN "previewDeletedSeqs"');
+    expect(allMigrationsSql).toContain(
+      'ADD COLUMN "notificationPreviewSeqs" integer[]',
+    );
+    expect(schema.accountThreadState.notificationPreviewSeqs.notNull).toBe(
+      true,
+    );
+    expect(schema.accountThreadState).not.toHaveProperty('previewDeletedSeqs');
     const attention = finalTables.get('AccountThreadState')!;
     for (const column of [
-      'previewDeletedSeqs',
+      'previewSeqs',
       'tombstoneVisibleThroughSeq',
       'groupMetaVisibleThroughId',
     ]) {
@@ -121,9 +129,7 @@ describe('common row timestamps', () => {
       expect(config.columns.map((column) => column.name)).not.toContain(
         obsolete,
       );
-      expect(finalTables.get('UploadSession')).not.toContain(
-        `"${obsolete}"`,
-      );
+      expect(finalTables.get('UploadSession')).not.toContain(`"${obsolete}"`);
     }
     expect(schema.uploadSession.id.getSQLType()).toBe('bigserial');
     expect(
@@ -151,9 +157,7 @@ describe('common row timestamps', () => {
     expect(baseline).toContain(
       'REFERENCES public."Message"(id) ON DELETE SET NULL',
     );
-    expect(finalTables.get('UploadSession')).not.toContain(
-      '"clientMessageId"',
-    );
+    expect(finalTables.get('UploadSession')).not.toContain('"clientMessageId"');
     const indexNames = config.indexes.map((index) => index.config.name);
     for (const suffix of ['partId', 'position']) {
       expect(indexNames).toContain(

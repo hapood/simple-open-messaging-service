@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ClientStateFeedService } from '../client-state-feed/client-state-feed.service.js';
 import { ThreadFanoutTaskHandler } from './thread-fanout-task.handler.js';
 import { DurableTaskDispatcherService } from '../durable-task/durable-task-dispatcher.service.js';
 import type { DurableTask } from '../durable-task/durable-task.types.js';
@@ -16,7 +17,7 @@ function setup() {
     notifyFeedUpdates: vi.fn(),
   };
   const push = { enqueueForMessage: vi.fn().mockResolvedValue(undefined) };
-  const sse = { onThreadFeedUpdated: vi.fn() };
+  const sse = { onThreadFeedUpdated: vi.fn(), onStateFeedUpdated: vi.fn() };
   sse.onThreadFeedUpdated.mockImplementation(
     (userId: number, data: { threadFeedEndId: number }) =>
       feed.notifyFeedUpdates([
@@ -38,9 +39,13 @@ function setup() {
           userId,
           unreadCountChanged: userId !== 2,
           previewChanged: false,
+          notificationPreviewChanged: false,
         },
       ]),
     yieldToNewer: vi.fn().mockResolvedValue(false),
+    yieldTombToNewer: vi.fn().mockResolvedValue(false),
+    projectActiveTombAccount: vi.fn().mockResolvedValue([]),
+    projectAccount: vi.fn(),
   };
   const handler = new ThreadFanoutTaskHandler(
     dispatcher,
@@ -49,6 +54,7 @@ function setup() {
     push as never,
     progress as never,
     sse as never,
+    new ClientStateFeedService(undefined as never, sse as never, push as never),
   );
   handler.onModuleInit();
   const task = {
@@ -77,6 +83,56 @@ function setup() {
 }
 
 describe('durable thread fanout handler', () => {
+  it.each(['active', 'retained'])(
+    'wakes %s tomb recipients once without a preview or unread change',
+    async (path) => {
+      const h = setup();
+      const update = {
+        kind: 'thread-tomb-head',
+        userId: 1,
+        feedId: 8,
+        threadFeedEndId: 43,
+      };
+      if (path === 'active') {
+        h.progress.projectActiveTombAccount.mockResolvedValueOnce([update]);
+        await h.dispatcher.execute({
+          ...h.task,
+          taskType: 'FAN_OUT_THREAD_TOMB',
+          scopeKey: '["THREAD_TOMB_FANOUT",7]',
+          payload: { threadId: 7, tombstoneEndSeq: 3 },
+        });
+      } else {
+        h.progress.projectAccount.mockResolvedValue({
+          projected: [
+            {
+              userId: 1,
+              unreadCountChanged: false,
+              previewChanged: false,
+              notificationPreviewChanged: false,
+            },
+          ],
+          clientUpdates: [update],
+        });
+        await h.dispatcher.execute({
+          ...h.task,
+          taskType: 'FAN_OUT_ACCOUNT_THREAD_CONTENT',
+          scopeKey: '["ACCOUNT_THREAD_FANOUT",7,1]',
+          payload: { ...h.task.payload, accountId: 1 },
+        });
+      }
+      expect(h.sse.onThreadFeedUpdated).toHaveBeenCalledExactlyOnceWith(1, {
+        threadFeedEndId: 43,
+        notificationRelevant: true,
+      });
+      expect(h.sse.onStateFeedUpdated).toHaveBeenCalledExactlyOnceWith(1, {
+        feedId: 8,
+      });
+      expect(h.push.enqueueForMessage).toHaveBeenCalledExactlyOnceWith([
+        { userId: 1, threadFeedEndId: 43 },
+      ]);
+    },
+  );
+
   it.each([0, 1, 2, 50, 51, 101])(
     'uses the same direct batch loop for %s recipients',
     async (count) => {
@@ -178,7 +234,7 @@ describe('durable thread fanout handler', () => {
     });
   });
 
-  it('marks only synchronization completion or preview changes as receipt-bearing SSE hints', async () => {
+  it('marks only synchronization completion or notification preview changes as receipt-bearing SSE hints', async () => {
     const h = setup();
     h.participants.getActiveParticipantUserIds.mockResolvedValue(
       [1, 2, 3].map((userId) => ({
@@ -193,7 +249,8 @@ describe('durable thread fanout handler', () => {
           userId,
           unreadCountChanged: userId === 2,
           synchronizationCompleted: userId === 2,
-          previewChanged: userId === 3,
+          previewChanged: userId === 1,
+          notificationPreviewChanged: userId === 3,
         },
       ],
     );
@@ -211,6 +268,9 @@ describe('durable thread fanout handler', () => {
       [2, true],
       [3, true],
     ]);
+    expect(
+      h.push.enqueueForMessage.mock.calls.map(([batch]) => batch[0].userId),
+    ).toEqual([2, 3]);
   });
 
   it('does not fail database fanout when SSE hint registration throws', async () => {

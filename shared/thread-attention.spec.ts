@@ -5,6 +5,8 @@ import {
   mergeThreadAttention,
   projectThreadAttention,
   threadNotificationChanged,
+  selectedThreadPreview,
+  selectedNotificationPreview,
   threadNotificationAlerts,
   type ThreadFeedSnapshot,
 } from './thread-attention.js';
@@ -21,9 +23,13 @@ const snapshot: ThreadFeedSnapshot = {
   threadId: 7,
   threadFeedId: 1,
   messageEndSeq: 200,
-  tombstoneEndSeq: 0,
+  threadOrderId: 1,
+  muted: false,
+  pinned: false,
+  pinnedAt: null,
+  previews: [],
+  notificationPreviews: [],
   alias: null,
-  groupMetaFeedEndId: null,
   joinRequestEndFeedId: 0,
   joinRequestReadFeedId: -1,
   groupInviteEndFeedId: 0,
@@ -33,6 +39,26 @@ const snapshot: ThreadFeedSnapshot = {
 };
 
 describe('server-owned gap-aware attention', () => {
+  it('requires both arrays even when no preview is visible', () => {
+    for (const key of ['previews', 'notificationPreviews']) {
+      expect(() => mergeThreadAttention(undefined, { ...snapshot, [key]: undefined })).toThrow(/previews/);
+    }
+  });
+  it('selects each maximum independently and keeps a deleted list slot', () => {
+    const peer = {
+      seq: 198, createdAt: '2026-01-01',
+      sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
+      status: 'LIVE' as const, presentation: { kind: 'text' as const, text: 'hello' },
+    };
+    const deleted = {
+      seq: 200, createdAt: '2026-01-02', sender: { ...peer.sender, account: 'self' },
+      status: 'USER_RETRACTION' as const,
+    };
+    const state = { ...snapshot, previews: [peer, deleted], notificationPreviews: [peer] };
+    expect(selectedThreadPreview(state)).toBe(deleted);
+    expect(selectedNotificationPreview(state)).toBe(peer);
+    expect(threadNotificationChanged({ ...state, previews: [peer] }, state)).toBe(false);
+  });
   it('accepts only the syncing sentinel or exact nonnegative integer counts', () => {
     expect(decodeUnreadCount(-1)).toEqual({ kind: 'syncing' });
     expect(decodeUnreadCount(10000)).toEqual({ kind: 'known', count: 10000 });
@@ -101,10 +127,17 @@ describe('server-owned gap-aware attention', () => {
       status: 'LIVE' as const,
       presentation: { kind: 'text' as const, text: 'hello' },
     };
-    const before = { ...snapshot, previews: [preview] };
+    const before = { ...snapshot, previews: [preview], notificationPreviews: [preview] };
+    const selfSend = {
+      ...before,
+      messageEndSeq: 201,
+      previews: [{ ...preview, seq: 201, sender: { ...preview.sender, account: 'self' } }],
+    };
+    expect(threadNotificationChanged(before, selfSend)).toBe(false);
+    expect(threadNotificationAlerts(before, selfSend, 'live')).toBe(false);
     const next = {
       ...before,
-      previews: [
+      notificationPreviews: [
         {
           ...preview,
           status: 'USER_RETRACTION' as const,
@@ -120,7 +153,7 @@ describe('server-owned gap-aware attention', () => {
         {
           ...before,
           messageEndSeq: 201,
-          previews: [{ ...preview, seq: 201 }],
+          notificationPreviews: [{ ...preview, seq: 201 }],
         },
         'live',
       ),
@@ -128,7 +161,7 @@ describe('server-owned gap-aware attention', () => {
     const recoveredTail = {
       ...before,
       messageEndSeq: 201,
-      previews: [{ ...preview, seq: 201 }],
+      notificationPreviews: [{ ...preview, seq: 201 }],
     };
     const recovering = { ...before, unreadCount: -1 };
     expect(threadNotificationChanged(recovering, recoveredTail)).toBe(true);

@@ -465,7 +465,8 @@ export class ThreadFeedQueryDto {
     default: 0,
     minimum: 0,
     maximum: THREAD_PREVIEW_LIMIT,
-    description: 'Number of memory previews, up to 3.',
+    description:
+      'Latest entries per array: previews (all senders) and notificationPreviews (other senders). Zero omits both.',
   })
   @IsOptional()
   @Type(() => Number)

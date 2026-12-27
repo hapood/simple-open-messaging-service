@@ -206,7 +206,9 @@ function localMember(input: GroupMembershipAcceptanceInput): SQL {
         "unreadCount" = CASE WHEN (SELECT availability = 'AVAILABLE' FROM local_member) AND NOT (SELECT "wasActive" FROM join_source)
           THEN 0 ELSE "AccountThreadState"."unreadCount" END,
         "previewSeqs" = CASE WHEN (SELECT availability = 'AVAILABLE' FROM local_member) AND NOT (SELECT "wasActive" FROM join_source)
-          THEN '{}'::integer[] ELSE "AccountThreadState"."previewSeqs" END
+          THEN '{}'::integer[] ELSE "AccountThreadState"."previewSeqs" END,
+        "notificationPreviewSeqs" = CASE WHEN (SELECT availability = 'AVAILABLE' FROM local_member) AND NOT (SELECT "wasActive" FROM join_source)
+          THEN '{}'::integer[] ELSE "AccountThreadState"."notificationPreviewSeqs" END
       RETURNING "accountId"
     ), audience_change AS (
       INSERT INTO "ThreadAudience" ("threadId", "targetNamespaceId", "localUserId", "groupMetaVisibleAfter")

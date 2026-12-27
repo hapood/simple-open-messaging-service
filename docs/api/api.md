@@ -421,12 +421,15 @@ Successful message pages additionally include `gaps` and nullable `resolvedAncho
   `joinRequestReadFeedId` is `-1` for non-managers; otherwise a join-request
   notification is unread when it is smaller than `joinRequestEndFeedId`.
 - `previewCount` defaults to zero and cannot exceed one. When requested,
-  `previews` is required (possibly empty). Previews include sequence, sender identity
+  `previews` (conversation, including self) and `notificationPreviews` (other senders only)
+  are both required arrays, possibly empty. Each is independently bounded by `previewCount`.
+  Previews include sequence, sender identity
   and profile revision, timestamp, and live/retracted/removed status. Live entries carry
   structured `presentation: { kind, text?, count? }` for client localization, rather than English
   placeholder markers. Deleted entries contain no original presentation. Clients persist only
-  the greatest-sequence preview and never fall back to an older preview when it is invalidated.
-  Missing/invalid previews display localized unread-count fallback when count is positive,
+  the greatest sequence per purpose. A retracted or removed list preview retains its
+  coordinate and displays the corresponding localized notice, never older content.
+  Missing previews display localized unread-count fallback when count is positive,
   syncing when count is unknown, and an empty subtitle when count is zero.
 - Initial consumption uses `after: 0`; omitted through captures the current head.
   Subsequent pages reuse through. Persist items and scannedThrough atomically.

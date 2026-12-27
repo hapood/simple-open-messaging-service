@@ -625,13 +625,13 @@ export const accountThreadState = pgTable(
     messageEndSeq: integer().notNull().default(0),
     unreadCount: integer().default(0).notNull(),
     unreadRevision: integer().default(0).notNull(),
-    /** Latest eligible local message sequences, descending; includes tomb slots. */
+    /** Latest visible conversation references, including own messages and tomb slots. */
     previewSeqs: integer()
       .array()
       .notNull()
       .default(sql`'{}'::integer[]`),
-    /** Subset of previewSeqs currently soft-deleted; bumps threadFeedId when a preview becomes deleted. */
-    previewDeletedSeqs: integer()
+    /** Independent other-sender references used only for notifications. */
+    notificationPreviewSeqs: integer()
       .array()
       .notNull()
       .default(sql`'{}'::integer[]`),

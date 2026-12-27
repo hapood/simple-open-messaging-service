@@ -17,8 +17,8 @@ The server owns unread count and completeness. Clients render the committed serv
 - Keep local viewport read tracking, read submission, unread-boundary navigation, scroll anchoring, and optimistic message sending.
 - Remove numeric badges from the chat header/back control and scroll-to-latest control. Retain navigation controls and update accessibility labels.
 - Show exact badge values through 9999 and `9999+` above 9999. Never cap persisted or calculated counts.
-- Only group preview content receives a sender-name prefix. Use the selected sender profile name, without contact aliases; fall back to account/domain. Conversation titles retain their separate alias rules.
-- When the selected preview is missing, retracted, deleted, or otherwise unavailable, do not refill it from older previews. With positive count, use localized unread-count fallback; with zero count, leave the thread-list preview empty and remove the message notification.
+- Own messages and drafts display a localized `Me:` prefix in direct and group conversations. A draft adds the localized `[Draft]` marker before its text. Other group senders use their selected profile name without contact aliases; fall back to account/domain. Other direct messages and system messages have no sender prefix.
+- Never refill a selected preview from older entries. Show a localized withdrawal or moderation notice for a deleted conversation preview. Absent content uses the localized unread-count fallback for positive counts, otherwise an empty subtitle. Notifications independently use only the other-sender array and disappear at zero.
 - Unknown count displays localized syncing presentation. Never format `-1` as a count.
 
 ## Count domain
@@ -113,11 +113,11 @@ Maximum comparison alone is not enough for deletion, clearing, or visibility cha
 Presentation priority:
 
 1. Unknown count: localized syncing presentation.
-2. Exact count and valid selected preview: localized content; group content is prefixed with sender name.
+2. Exact count and selected conversation preview: localized content with the sender rules above, or a localized deletion notice in the same slot.
 3. Exact positive count and invalid/absent selected preview: localized `N unread` fallback.
 4. Exact zero count and invalid/absent selected preview: empty thread-list subtitle; no message notification.
 
-Zero count always removes the message notification, even if a valid read preview remains available for the thread list. The implementation retains one selected preview reference. Requests accept `previewCount` zero or one; no old three-preview request compatibility is retained.
+Zero count always removes the message notification, even if a valid read preview remains available for the thread list. The implementation currently retains one selected reference per array: `previews` for the list and `notificationPreviews` for notifications. Requests accept `previewCount` zero or one; no old three-preview request compatibility is retained.
 
 Use structured preview kinds and parameters for media/system placeholders instead of recognizing English marker strings. Localize in the consuming client. Literal user text such as `[Photo]` must remain literal. Cover photo, video, file, file-set counts, voice, forwarded history, system placeholders, syncing, and unread count fallback across Web and native notifications.
 
@@ -126,11 +126,11 @@ Use structured preview kinds and parameters for media/system placeholders instea
 Resolve group preview senders through the existing revision-aware profile mechanisms using publisher namespace, profile namespace, account, and profile revision. Do not join by a bare account string or fetch an arbitrary latest revision.
 
 - Group sender prefix: profile name, then account/domain fallback; no personal-contact alias.
-- P2P preview: no additional sender-name prefix under this change.
+- P2P preview: only own messages and drafts receive a localized self prefix.
 - Conversation title: existing conversation-alias precedence, independently of sender prefix.
 - System messages: localized system presentation rather than a raw `$system` sender label.
 
-Current native group notification sender resolution already follows profile identity rather than applying a contact alias. Web ordinary incoming previews currently lack the group sender prefix.
+Group notification sender resolution follows profile identity rather than applying a contact alias. A list-only preview change does not trigger a notification.
 
 ## Client contract and notifications
 

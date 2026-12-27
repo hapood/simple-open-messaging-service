@@ -1,11 +1,17 @@
 import { sql } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../database/database.service.js';
+import { THREAD_PREVIEW_LIMIT } from './thread-preview-limit.js';
+
+function different(a: number[], b: number[]) {
+  return a.length !== b.length || a.some((seq, index) => seq !== b[index]);
+}
+
 type ThreadProjectionState = {
+  notificationPreviewSeqs: number[];
   unreadCount: number;
   unreadRevision: number;
   currentUnreadRevision: number;
   previewSeqs: number[];
-  previewDeletedSeqs: number[];
   lastReadSeq: number;
   messageEndSeq: number;
   threadProfileRev: number;
@@ -19,6 +25,7 @@ export interface ThreadProjectionChange {
   unreadCountChanged: boolean;
   synchronizationCompleted?: boolean;
   previewChanged: boolean;
+  notificationPreviewChanged: boolean;
 }
 
 /** Publish content coordinates and counts; the row trigger allocates the shared feed ID. */
@@ -30,11 +37,11 @@ export class ThreadFeedHeadWriter {
   ) {
     const result = await tx.execute<ThreadProjectionState>(sql`
       SELECT s."unreadRevision" AS "unreadRevision", t."unreadRevision" AS "currentUnreadRevision",
-         s."unreadCount", s."previewSeqs", s."previewDeletedSeqs", s."lastReadSeq", s."messageEndSeq",
+         s."unreadCount", s."previewSeqs", s."notificationPreviewSeqs",
+         s."lastReadSeq", s."messageEndSeq",
         s."threadProfileRev", s."profileSourceId", s.blocked, t."clearedSeq", s."messageVisibleThroughSeq"
       FROM "AccountThreadState" s
       JOIN "MessageThread" t ON t.id = s."threadId"
-      LEFT JOIN "IdentityNamespace" origin ON origin.id = t."authorityNamespaceId"
       WHERE s."accountId" = ${accountId} AND s."threadId" = ${threadId}
       FOR NO KEY UPDATE OF s`);
     return result.rows[0];
@@ -128,46 +135,50 @@ export class ThreadFeedHeadWriter {
     return state.unreadCount + range.sign * delta.count;
   }
 
-  /**
-   * Extend the stored preview memory only with newly published eligible messages.
-   * Read cursors do not own this projection: an ineligible message or mark-read
-   * must not evict the last useful conversation preview.
-   */
+  /** Each descending window is its own high-water fence. Keep unavailable slots
+   * behind a temporary ceiling and never replace tombstones with predecessors. */
   static async previewSeqsInTx(
     tx: DatabaseTransaction,
     accountId: number,
     threadId: number,
     previous: ThreadProjectionState,
     next: { messageEndSeq: number },
-  ): Promise<number[]> {
+  ) {
     const lower = previous.clearedSeq ?? 0;
-    const retained = previous.previewSeqs
-      .filter(
-        (seq) =>
-          seq > lower &&
-          (previous.messageVisibleThroughSeq === null ||
-            seq <= previous.messageVisibleThroughSeq),
-      )
-      .slice(0, 1);
-    if (previous.blocked) return retained;
     const upper = Math.min(
       next.messageEndSeq,
       previous.messageVisibleThroughSeq ?? next.messageEndSeq,
     );
-    // Keep the selected maximum even when unavailable: it is also the fence
-    // preventing a later retry from refilling an older preview.
-    if (lower >= upper) return retained;
-    const result = await tx.execute<{ seq: number }>(sql`
-      SELECT m.seq FROM "Message" m
-      JOIN "AccountThreadState" s ON s."threadId" = m."threadId" AND s."accountId" = ${accountId}
-      JOIN "MessageThread" t ON t.id = m."threadId"
-      WHERE m."threadId" = ${threadId}
-        AND m.seq > ${Math.max(previous.previewSeqs[0] ?? 0, lower)} AND m.seq <= ${upper}
-        AND NOT m."isDeleted" AND attention_message_eligible(m, s, t."clearedSeq")
-      ORDER BY m.seq DESC LIMIT ${1}`);
-    return [...new Set([...result.rows.map((row) => row.seq), ...retained])]
-      .sort((left, right) => right - left)
-      .slice(0, 1);
+    const listAfter = Math.max(previous.previewSeqs[0] ?? 0, lower);
+    const peerAfter = Math.max(previous.notificationPreviewSeqs[0] ?? 0, lower);
+    const candidates =
+      previous.blocked || Math.min(listAfter, peerAfter) >= upper
+        ? []
+        : (
+            await tx.execute<{ seq: number; notification: boolean }>(sql`
+        (SELECT m.seq, false AS notification FROM "Message" m
+          WHERE m."threadId" = ${threadId} AND m.seq > ${listAfter} AND m.seq <= ${upper}
+          ORDER BY m.seq DESC LIMIT ${THREAD_PREVIEW_LIMIT})
+        UNION ALL
+        (SELECT m.seq, true AS notification FROM "Message" m
+          JOIN "AccountThreadState" s ON s."threadId" = m."threadId" AND s."accountId" = ${accountId}
+          WHERE m."threadId" = ${threadId} AND m.seq > ${peerAfter} AND m.seq <= ${upper}
+            AND attention_message_eligible(m, s, ${lower})
+          ORDER BY m.seq DESC LIMIT ${THREAD_PREVIEW_LIMIT})`)
+          ).rows;
+    const extend = (stored: number[], notification: boolean) =>
+      [
+        ...candidates
+          .filter((row) => row.notification === notification)
+          .map((row) => row.seq),
+        ...stored.filter((seq) => seq > lower),
+      ]
+        .sort((a, b) => b - a)
+        .slice(0, THREAD_PREVIEW_LIMIT);
+    return {
+      previewSeqs: extend(previous.previewSeqs, false),
+      notificationPreviewSeqs: extend(previous.notificationPreviewSeqs, true),
+    };
   }
 
   /** Publish the end-anchored group profile revision to members whose stored
@@ -238,11 +249,15 @@ export class ThreadFeedHeadWriter {
       profileRev?: number;
     },
   ): Promise<ThreadProjectionChange> {
-    const unchanged = { unreadCountChanged: false, previewChanged: false };
+    const unchanged = {
+      unreadCountChanged: false,
+      previewChanged: false,
+      notificationPreviewChanged: false,
+    };
     const state = await this.readStateInTx(tx, accountId, target.threadId);
     if (!state || state.blocked) return unchanged;
     const messageEndSeq = Math.max(state.messageEndSeq, target.messageEndSeq);
-    const previewSeqs = await this.previewSeqsInTx(
+    const { previewSeqs, notificationPreviewSeqs } = await this.previewSeqsInTx(
       tx,
       accountId,
       target.threadId,
@@ -251,27 +266,12 @@ export class ThreadFeedHeadWriter {
         messageEndSeq,
       },
     );
-    const previewDeletedRows =
-      previewSeqs.length === 0
-        ? []
-        : (
-            await tx.execute<{ seq: number }>(sql`
-              SELECT seq FROM "Message"
-              WHERE "threadId" = ${target.threadId}
-                AND seq = ANY(${sql.param(previewSeqs)}::integer[])
-                AND "isDeleted" = true
-              ORDER BY seq ASC`)
-          ).rows;
-    const previewDeletedSeqs = previewDeletedRows.map((row) => row.seq);
-    const previewSeqsChanged =
-      previewSeqs.length !== state.previewSeqs.length ||
-      previewSeqs.some((seq, index) => seq !== state.previewSeqs[index]);
-    const previewDeletedChanged =
-      previewDeletedSeqs.length !== state.previewDeletedSeqs.length ||
-      previewDeletedSeqs.some(
-        (seq, index) => seq !== state.previewDeletedSeqs[index],
-      );
-    const previewChanged = previewSeqsChanged || previewDeletedChanged;
+    // Tomb publication advances the feed independently of these reference changes.
+    const previewChanged = different(previewSeqs, state.previewSeqs);
+    const notificationPreviewChanged = different(
+      notificationPreviewSeqs,
+      state.notificationPreviewSeqs,
+    );
     const unreadCount = await this.countInTx(
       tx,
       accountId,
@@ -282,6 +282,7 @@ export class ThreadFeedHeadWriter {
     );
     if (
       !previewChanged &&
+      !notificationPreviewChanged &&
       messageEndSeq === state.messageEndSeq &&
       unreadCount === state.unreadCount &&
       state.unreadRevision === state.currentUnreadRevision
@@ -304,7 +305,7 @@ export class ThreadFeedHeadWriter {
       UPDATE "AccountThreadState" SET
         "updatedAt" = CURRENT_TIMESTAMP,
         "previewSeqs" = ${sql.param(previewSeqs)}::integer[],
-        "previewDeletedSeqs" = ${sql.param(previewDeletedSeqs)}::integer[],
+        "notificationPreviewSeqs" = ${sql.param(notificationPreviewSeqs)}::integer[],
         "unreadCount" = ${unreadCount},
         "unreadRevision" = ${state.currentUnreadRevision},
         "messageEndSeq" = GREATEST("AccountThreadState"."messageEndSeq", ${target.messageEndSeq}),
@@ -326,11 +327,12 @@ export class ThreadFeedHeadWriter {
           OR "AccountThreadState"."unreadRevision" IS DISTINCT FROM ${state.currentUnreadRevision}::integer
            OR "AccountThreadState"."unreadCount" IS DISTINCT FROM ${unreadCount}::integer
           OR "AccountThreadState"."previewSeqs" IS DISTINCT FROM ${sql.param(previewSeqs)}::integer[]
-          OR "AccountThreadState"."previewDeletedSeqs" IS DISTINCT FROM ${sql.param(previewDeletedSeqs)}::integer[])`);
+          OR "AccountThreadState"."notificationPreviewSeqs" IS DISTINCT FROM ${sql.param(notificationPreviewSeqs)}::integer[])`);
     return {
       unreadCountChanged: unreadCount !== state.unreadCount,
       synchronizationCompleted: state.unreadCount === -1 && unreadCount >= 0,
       previewChanged,
+      notificationPreviewChanged,
     };
   }
 }

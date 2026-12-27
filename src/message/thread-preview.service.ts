@@ -17,16 +17,6 @@ import { enqueueMessageFanoutsInTx } from './thread-fanout-task.js';
 import { THREAD_PREVIEW_LIMIT } from './thread-preview-limit.js';
 import type { MessageDeleteType } from '../database/enums.js';
 
-// TODO: Separate thread-list preview head from peer-only notification/unread head.
-// Preview must include successful self messages as well as peer messages and expose
-// their exact author. Audit existing references first: a dedicated preview seq may
-// suffice if content/author can be resolved from that same message consistently.
-// Update on authoritative message commit, including self sends; deletion/retraction
-// invalidates the referenced preview and publishes the changed thread projection.
-// Guard invalidation by seq so an old revoke cannot clear a newer preview. Define
-// whether invalidation clears or selects a predecessor; do not silently infer it.
-// Keep notification/read coordinates unchanged. Propagate browser/native feed data
-// atomically; add any needed schema field through a new migration, not old SQL edits.
 /** Database-backed preview references and source message publication. */
 @Injectable()
 export class ThreadPreviewService {
@@ -63,8 +53,10 @@ export class ThreadPreviewService {
         threadId,
         localReadHwm: owner.lastReadSeq,
       });
-      await tx.execute(sql`UPDATE "AccountThreadState" SET "updatedAt" = CURRENT_TIMESTAMP, "previewSeqs" = '{}'
-        WHERE "accountId" = ${owner.accountId} AND "threadId" = ${threadId} AND "previewSeqs" <> '{}'::integer[]`);
+      await tx.execute(sql`UPDATE "AccountThreadState" SET "updatedAt" = CURRENT_TIMESTAMP,
+        "previewSeqs" = '{}', "notificationPreviewSeqs" = '{}'
+        WHERE "accountId" = ${owner.accountId} AND "threadId" = ${threadId}
+          AND (cardinality("previewSeqs") > 0 OR cardinality("notificationPreviewSeqs") > 0)`);
     }
   }
 
@@ -76,6 +68,8 @@ export class ThreadPreviewService {
     take: number,
   ) {
     const result = await tx.execute<{
+      inList: boolean;
+      inNotifications: boolean;
       seq: number;
       createdAt: string;
       creatorAccount: string;
@@ -86,13 +80,15 @@ export class ThreadPreviewService {
       contentType: string | null;
       content: string | null;
     }>(sql`
-      SELECT m.seq, m."createdAt"::text AS "createdAt", m."creatorAccount",
+      SELECT m.seq = ANY(s."previewSeqs"[1:${take}]) AS "inList",
+        m.seq = ANY(s."notificationPreviewSeqs"[1:${take}]) AS "inNotifications",
+        m.seq, m."createdAt"::text AS "createdAt", m."creatorAccount",
         m."profileNamespaceId", m."profileRev", m."isDeleted",
         COALESCE(d.type, federated.type) AS "deletionType",
         CASE WHEN m."isDeleted" THEN NULL ELSE m."contentType" END AS "contentType",
         CASE WHEN m."isDeleted" THEN NULL ELSE m.content::text END AS content
       FROM "AccountThreadState" s
-      JOIN "Message" m ON m."threadId" = s."threadId" AND m.seq = ANY(s."previewSeqs"[1:1])
+      JOIN "Message" m ON m."threadId" = s."threadId" AND m.seq = ANY(s."previewSeqs"[1:${take}] || s."notificationPreviewSeqs"[1:${take}])
       LEFT JOIN "DeletedMessage" d
         ON d."threadId" = m."threadId"
         AND d."messageSeq" = m.seq

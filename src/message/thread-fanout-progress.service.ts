@@ -190,6 +190,7 @@ export class ThreadFanoutProgressService {
             bounds.messageEndSeq < effectiveMessageEnd ||
             change.unreadCountChanged ||
             change.previewChanged ||
+            change.notificationPreviewChanged ||
             change.synchronizationCompleted
           ) {
             projected.push({ userId: target.accountId, ...change });
@@ -207,25 +208,20 @@ export class ThreadFanoutProgressService {
               userId: target.accountId,
               unreadCountChanged: false,
               previewChanged: false,
+              notificationPreviewChanged: false,
             });
           }
           if (
             bounds.tombstoneVisibleThroughSeq !== null &&
             bounds.tombstoneVisibleThroughSeq > 0
           ) {
-            const feedId = await this.clientStateFeed.publishThreadTombHeadInTx(
+            const update = await this.clientStateFeed.publishThreadTombHeadInTx(
               tx,
               target.accountId,
               target.threadId,
               bounds.tombstoneVisibleThroughSeq,
             );
-            if (feedId !== null) {
-              clientUpdates.push({
-                kind: 'thread-tomb-head',
-                userId: target.accountId,
-                feedId,
-              });
-            }
+            if (update) clientUpdates.push(update);
           }
           if (
             bounds.groupMetaVisibleThroughId !== null &&
@@ -283,6 +279,7 @@ export class ThreadFanoutProgressService {
             userId,
             unreadCountChanged: false,
             previewChanged: false,
+            notificationPreviewChanged: false,
           });
       }
       await saveTaskCheckpointInTx(tx, taskId, {
@@ -325,15 +322,13 @@ export class ThreadFanoutProgressService {
                   target.tombstoneEndSeq,
                   state.tombstoneVisibleThroughSeq,
                 );
-          const feedId = await this.clientStateFeed.publishThreadTombHeadInTx(
+          const update = await this.clientStateFeed.publishThreadTombHeadInTx(
             tx,
             userId,
             target.threadId,
             effectiveEnd,
           );
-          if (feedId !== null) {
-            updates.push({ kind: 'thread-tomb-head', userId, feedId });
-          }
+          if (update) updates.push(update);
         }
       }
       await saveTaskCheckpointInTx(tx, taskId, {

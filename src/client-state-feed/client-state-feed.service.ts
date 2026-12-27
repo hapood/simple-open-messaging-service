@@ -1,7 +1,11 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { PushService } from '../push/push.service.js';
 import { and, eq, gt, lte, sql } from 'drizzle-orm';
-import { account, clientStateFeed } from '../database/schema.js';
+import {
+  account,
+  accountThreadState,
+  clientStateFeed,
+} from '../database/schema.js';
 import { ClientStateFeedType } from '../database/enums.js';
 import type { DatabaseTransaction } from '../database/database.service.js';
 import { DatabaseService } from '../database/database.service.js';
@@ -26,12 +30,7 @@ export type PendingClientStateFeedUpdate =
       feedId: number;
       threadFeedEndId: number;
     }
-  | {
-      /** A thread tombstone head advanced in ClientStateFeed. */
-      kind: 'thread-tomb-head';
-      userId: number;
-      feedId: number;
-    }
+  | ThreadTombHeadUpdate
   | {
       /** A group meta head advanced in ClientStateFeed. */
       kind: 'thread-meta-head';
@@ -52,6 +51,13 @@ export type PendingClientStateFeedUpdate =
     }
   | GroupRequestArrivalEvent
   | GroupRequestReadEvent;
+
+export interface ThreadTombHeadUpdate {
+  kind: 'thread-tomb-head';
+  userId: number;
+  feedId: number;
+  threadFeedEndId: number;
+}
 
 /** A group join application reached this manager. */
 export interface GroupRequestArrivalEvent {
@@ -106,7 +112,24 @@ export class ClientStateFeedService {
           threadFeedEndId: update.threadFeedEndId,
         });
         break;
-      case 'thread-tomb-head':
+      case 'thread-tomb-head': {
+        const { userId, threadFeedEndId } = update;
+        // Even a deletion outside the preview can invalidate cached content.
+        void this.push
+          .enqueueForMessage([{ userId, threadFeedEndId }])
+          .catch((error: unknown) => {
+            this.logger.warn(`Thread push hint failed: ${String(error)}`);
+          });
+        try {
+          this.sse.onThreadFeedUpdated(userId, {
+            threadFeedEndId,
+            notificationRelevant: true,
+          });
+        } catch (error) {
+          this.logger.warn(`Thread SSE hint failed: ${String(error)}`);
+        }
+        break;
+      }
       case 'thread-meta-head':
         break;
     }
@@ -185,13 +208,14 @@ export class ClientStateFeedService {
       previous.requestReadId === body.requestReadId
     )
       return null;
-    return this.upsertItemInTx(
+    const { feedId } = await this.upsertItemInTx(
       tx,
       userId,
       ClientStateFeedType.REQUEST_HEAD,
       0,
       body,
     );
+    return feedId;
   }
 
   /** Caller holds the account feed allocator lock for userId. */
@@ -200,7 +224,7 @@ export class ClientStateFeedService {
     userId: number,
     threadId: number,
     tombstoneEndSeq: number,
-  ): Promise<number | null> {
+  ): Promise<ThreadTombHeadUpdate | null> {
     if (!Number.isSafeInteger(tombstoneEndSeq) || tombstoneEndSeq < 0)
       throw new Error('invalid tombstoneEndSeq for client state feed');
     const [current] = await tx
@@ -217,13 +241,27 @@ export class ClientStateFeedService {
     const previous = current?.body as ThreadTombHead | undefined;
     if (previous && previous.tombstoneEndSeq >= tombstoneEndSeq) return null;
     const body: ThreadTombHead = { threadId, tombstoneEndSeq };
-    return this.upsertItemInTx(
+    const heads = await this.upsertItemInTx(
       tx,
       userId,
       ClientStateFeedType.THREAD_TOMB_HEAD,
       threadId,
       body,
     );
+    // A tomb advances synchronization, not conversation display order.
+    const [state] = await tx
+      .update(accountThreadState)
+      .set({ threadFeedId: heads.threadFeedEndId, updatedAt: new Date() })
+      .where(
+        and(
+          eq(accountThreadState.accountId, userId),
+          eq(accountThreadState.threadId, threadId),
+        ),
+      )
+      .returning({ threadFeedId: accountThreadState.threadFeedId });
+    if (state?.threadFeedId !== heads.threadFeedEndId)
+      throw new Error('tombstone thread feed allocation mismatch');
+    return { kind: 'thread-tomb-head', userId, ...heads };
   }
 
   /** Caller holds the account feed allocator lock for userId. */
@@ -253,13 +291,14 @@ export class ClientStateFeedService {
       threadId,
       groupMetaFeedEndId: String(groupMetaFeedEndId),
     };
-    return this.upsertItemInTx(
+    const { feedId } = await this.upsertItemInTx(
       tx,
       userId,
       ClientStateFeedType.THREAD_META_HEAD,
       threadId,
       body,
     );
+    return feedId;
   }
 
   private async upsertItemInTx(
@@ -268,15 +307,22 @@ export class ClientStateFeedService {
     type: ClientStateFeedType,
     threadId: number,
     body: IncomingRequestHead | ThreadTombHead | ThreadMetaHead,
-  ): Promise<number> {
+  ): Promise<{ feedId: number; threadFeedEndId: number }> {
     const [allocated] = await tx
       .update(account)
       .set({
         clientStateFeedEndId: sql`${account.clientStateFeedEndId} + 1`,
+        threadFeedEndId:
+          type === ClientStateFeedType.THREAD_TOMB_HEAD
+            ? sql`${account.threadFeedEndId} + 1`
+            : undefined,
         updatedAt: new Date(),
       })
       .where(eq(account.id, userId))
-      .returning({ feedId: account.clientStateFeedEndId });
+      .returning({
+        feedId: account.clientStateFeedEndId,
+        threadFeedEndId: account.threadFeedEndId,
+      });
     if (!allocated) throw new Error('client state feed owner missing');
     await tx
       .insert(clientStateFeed)
@@ -299,7 +345,7 @@ export class ClientStateFeedService {
           updatedAt: new Date(),
         },
       });
-    return allocated.feedId;
+    return allocated;
   }
 
   query(

@@ -9,8 +9,8 @@ const state = {
   clearedSeq: null,
   messageVisibleThroughSeq: null,
   blocked: false,
+  notificationPreviewSeqs: [],
   previewSeqs: [5],
-  previewDeletedSeqs: [],
   threadProfileRev: 0,
   profileSourceId: null,
 };

@@ -7,6 +7,8 @@ describe('thread feed database previews', () => {
       [1, 2, 3].slice(-take).map((seq) => ({
         seq,
         createdAt: '2026-09-08T00:00:0' + (seq - 1) + 'Z',
+        inList: true,
+        inNotifications: true,
         creatorAccount: 'peer',
         profileNamespaceId: 0,
         profileRev: seq,
@@ -64,6 +66,7 @@ describe('thread feed database previews', () => {
     const { service, read } = setup();
     const result = await service.queryThreadFeedDelta(1, { after: 0 });
     expect(result.items[0]).not.toHaveProperty('previews');
+    expect(result.items[0]).not.toHaveProperty('notificationPreviews');
     expect(result.items[0]).not.toHaveProperty('establishedAt');
     expect(result.items[0]).toMatchObject({
       announcementReadFeedId: 2,
@@ -86,6 +89,9 @@ describe('thread feed database previews', () => {
       after: 0,
       previewCount: 3,
     });
+    expect(result.items[0].notificationPreviews).toEqual(
+      result.items[0].previews,
+    );
     expect(result.items[0].previews).toEqual([
       {
         seq: 1,
@@ -134,6 +140,8 @@ describe('thread feed database previews', () => {
       [0, 7].map((profileNamespaceId) => ({
         seq: profileNamespaceId + 1,
         createdAt: '2026-09-08T00:00:00Z',
+        inList: true,
+        inNotifications: true,
         creatorAccount: 'peer',
         profileNamespaceId,
         profileRev: 3,
@@ -231,6 +239,8 @@ describe('thread feed database previews', () => {
       {
         seq: 3,
         createdAt: '2026-09-08T00:00:02Z',
+        inList: true,
+        inNotifications: true,
         creatorAccount: 'peer',
         profileNamespaceId: 0,
         profileRev: 3,

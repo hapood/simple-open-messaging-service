@@ -140,7 +140,9 @@ export function mirrorMembershipActivationSql(
         "unreadCount" = CASE WHEN (SELECT availability = 'AVAILABLE' FROM "Account" WHERE id = ${input.localMemberId})
           THEN 0 ELSE "AccountThreadState"."unreadCount" END,
         "previewSeqs" = CASE WHEN (SELECT availability = 'AVAILABLE' FROM "Account" WHERE id = ${input.localMemberId})
-          THEN '{}'::integer[] ELSE "AccountThreadState"."previewSeqs" END
+          THEN '{}'::integer[] ELSE "AccountThreadState"."previewSeqs" END,
+        "notificationPreviewSeqs" = CASE WHEN (SELECT availability = 'AVAILABLE' FROM "Account" WHERE id = ${input.localMemberId})
+          THEN '{}'::integer[] ELSE "AccountThreadState"."notificationPreviewSeqs" END
       RETURNING "accountId"
     )
     SELECT

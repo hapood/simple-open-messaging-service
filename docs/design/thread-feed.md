@@ -18,7 +18,8 @@ writer. State feed still carries relationships and other non-content events.
 ## Database and client storage
 
 One `AccountThreadState` row per account/thread is the compacted feed. There is
-no append-only thread-feed table. The row stores a bounded previewSeqs array.
+no append-only thread-feed table. The row stores independent bounded `previewSeqs`
+and `notificationPreviewSeqs` arrays.
 
 | Existing field or index                           | Target                                                               |
 | ------------------------------------------------- | -------------------------------------------------------------------- |
@@ -32,10 +33,9 @@ no append-only thread-feed table. The row stores a bounded previewSeqs array.
 | Local `attentionFeedCursor`                       | `threadFeedCursor`                                                   |
 
 Web and native each store one flat, typed `threads` row per feed snapshot with
-presentation and `localReadSeq`. Native cache schema 36 discards the old separate
-state table. Preview rows remain separate, not submission state. Only the
-highest-sequence preview is persisted per thread; requested previews (up to
-three) remain available for immediate rendering and notification decisions. All feed/sequence coordinates remain int32. Allocation
+presentation and `localReadSeq`. Preview rows remain separate, not submission state.
+Only the highest sequence per purpose is persisted per thread. Both wire arrays
+remain available for immediate rendering and notification decisions. All feed/sequence coordinates remain int32. Allocation
 must hold the account lock through commit: a later committed ID cannot hide an
 earlier uncommitted update. Multiple accounts use deterministic lock ordering.
 
@@ -46,8 +46,11 @@ caches, without old-cache imports, runtime fallbacks, or dual writes.
 
 ## Transaction and publication boundaries
 
-- Source message/tombstone transactions store facts and admit the single content
-  task. They do not update recipient counts or published content heads.
+- Source transactions store facts and enqueue message fanout. Deletion also
+  enqueues independent tomb fanout. Under the account allocator lock, a strictly
+  newer visible `THREAD_TOMB_HEAD` advances both the client state feed and the
+  thread feed in one transaction. The tomb update alone preserves `threadOrderId`.
+  Replayed and superseded tomb heads allocate neither ID.
 - Preview references commit with fanout projections. Read projections leave them unchanged.
   There is no cache barrier.
   Fanout remains durable, checkpointed, and yieldable.
@@ -83,9 +86,9 @@ inside the business transaction, using the shared read writer. Repeated activati
 and profile/role updates do not reset active members. Departures and namespace
 retirement do not delete preview state; later activation owns initialization.
 
-Read advancement does not mutate preview references. New eligible messages extend
-the bounded preview memory; ineligible messages, including the account's own
-messages, leave it unchanged. History clearing and visibility changes may prune
+Read advancement does not mutate preview references. New visible messages extend
+conversation previews regardless of sender. Own messages leave notification
+previews and unread counts unchanged. History clearing and visibility changes may prune
 references that are no longer visible. There is no startup hydration, cache
 deletion, or cache queue.
 Use canonical Account State / Relationship Pair / Thread Content ordering for
@@ -103,7 +106,7 @@ interface ThreadFeedRequest {
   after: number;
   through?: number;
   take?: number; // default 100, 1..200
-  previewCount?: number; // default 0, 0..3
+  previewCount?: number; // default 0, current maximum 1 per array
 }
 interface ThreadFeedState {
   threadId: number;
@@ -127,13 +130,14 @@ interface ThreadFeedState {
   lastReadSeq: number;
   lastMentionSeq: number | null;
   previews?: ThreadPreview[]; // required whenever previewCount > 0
+  notificationPreviews?: ThreadPreview[]; // same requirement, other senders only
 }
 interface ThreadPreview {
   seq: number;
   createdAt: string;
   sender: { account: string; profileNamespaceId: number; profileRev: number };
   status: 'LIVE' | 'USER_RETRACTION' | 'MODERATION_REMOVAL';
-  text?: string; // live preview text only; never included for deleted entries
+  presentation?: MessagePreviewPresentation; // live only; no original text on deletion
 }
 interface ThreadFeedResponse {
   threadFeedEndId: number;
@@ -160,15 +164,14 @@ there is no invisible placeholder or `THREAD_STATE` projection. Clients must
 not reconstruct list order from timestamps, local arrival order, thread IDs,
 or a separately persisted order array.
 
-Preview count zero omits the array. Otherwise the array is required (even if
-empty) and contains up to the requested number of latest other-sender entries,
-ordered by seq ascending. Own messages never
-occupy slots. Retractions retain stored slots; queries attach current deletion facts. Deleted text
+Preview count zero omits both arrays. Otherwise both are required (even if
+empty) and each contains up to the requested number of latest entries ordered by
+seq ascending. Only `notificationPreviews` excludes the viewer's own messages. Retractions retain stored slots; queries attach current deletion facts. Deleted text
 is localized by the client; no original text is returned. Avatars are supplied
 only by client-side profiles or the agreed logo/account fallback.
 
-`previewSeqs` contains unique, positive thread-local message sequences in strict
-descending order, bounded to three entries. It stores references only,
+`previewSeqs` and `notificationPreviewSeqs` each contain unique, positive thread-local
+message sequences in strict descending order, bounded by `THREAD_PREVIEW_LIMIT`. It stores references only,
 never copied content, authors, timestamps, or deletion status. Read advancement
 and forced backwards reads leave references unchanged. A newly published eligible
 message rotates the bounded set; an ineligible message does not replace it.
@@ -179,11 +182,12 @@ attention head field. State SSE remains independent. SSE only signals a target;
 it does not transport the snapshot bodies.
 
 After a fanout batch commits, every authorized account projection enters the SSE
-channel without filtering on notification changes. Each projection also returns
-`unreadCountChanged` and `previewChanged`, computed from locked transaction state.
-Only results with either flag enter offline Push. Preview changes include a new
-deletion within the retained preview references, even when their sequence array
-and unread count are unchanged. Deleted preview entries continue to expose
+channel without filtering on notification changes. Message projections distinguish
+`previewChanged` from `notificationPreviewChanged` and `unreadCountChanged`.
+Tomb publication independently sends a silent sync hint even when all three are
+false. Clients compare notification coordinates and statuses, silently replacing
+an affected notice or removing it at zero unread. A list-only change or an unrelated
+tomb is not a notification change. Deleted preview entries continue to expose
 `USER_RETRACTION` or `MODERATION_REMOVAL` for client localization.
 
 Thread SSE and message Push use independent per-account throttles: one second
@@ -250,7 +254,7 @@ against advancing the cursor after a complete notification-consumed feed page.
 
 #### Native notification cutover contract
 
-- Every client synchronization requests the server-defined three previews through
+- Every client synchronization requests both bounded preview arrays through
   the same executor and snapshot/cursor transaction. Native
   drains serialize cursor ownership and recheck cache lifetime after admission.
 - A notification target at or below the shared durable thread-feed cursor is
@@ -402,7 +406,7 @@ against advancing the cursor after a complete notification-consumed feed page.
   close background handles and invalidate late writes. Feed drains share a per-account
   Web Lock; Push execution requires Web Locks rather than running unsynchronized.
   In-memory account epochs are not shared between contexts.
-- Push requests three previews and persists only the newest one. Presentation uses
+- Push requests both arrays and persists only the newest entry per purpose. Presentation uses
   current local read progress and the transient preview batch. Already-consumed
   targets do not fetch or post again, and do not consume pending page presentation.
   Completed background writes send a validated COMMITTED wake to the page, which

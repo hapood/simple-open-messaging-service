@@ -11,6 +11,7 @@ import {
   vi,
 } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
+import { lockAccountFeedAllocatorsInTx } from '../src/common/locks/account-feed-allocator-lock.js';
 import { ClientStateFeedService } from '../src/client-state-feed/client-state-feed.service.js';
 import { DatabaseService } from '../src/database/database.service.js';
 import {
@@ -568,17 +569,19 @@ describe('transactional thread attention', () => {
   });
 
   it.each(['USER_RETRACTION', 'MODERATION_REMOVAL'] as const)(
-    'marks preview changes for %s while retaining references and recounting live unread',
+    'hydrates unchanged preview slots for %s while retaining references and recounting live unread',
     async (type) => {
       for (let seq = 1; seq <= 7; seq++) await put(seq);
       expect(await projectCurrentHeads()).toEqual({
         unreadCountChanged: true,
         previewChanged: true,
+        notificationPreviewChanged: true,
         synchronizationCompleted: false,
       });
       expect(await projectCurrentHeads()).toEqual({
         unreadCountChanged: false,
         previewChanged: false,
+        notificationPreviewChanged: false,
       });
       const before = await state();
       await db.db.transaction(async (tx) => {
@@ -597,7 +600,8 @@ describe('transactional thread attention', () => {
       });
       expect(await projectCurrentHeads()).toEqual({
         unreadCountChanged: true,
-        previewChanged: true,
+        previewChanged: false,
+        notificationPreviewChanged: false,
         synchronizationCompleted: false,
       });
       expect(await state()).toMatchObject({
@@ -617,37 +621,80 @@ describe('transactional thread attention', () => {
       expect(await projectCurrentHeads()).toEqual({
         unreadCountChanged: true,
         previewChanged: false,
+        notificationPreviewChanged: false,
         synchronizationCompleted: false,
       });
     },
   );
 
-  it('persists other-sender preview slots and queries exact references after restart', async () => {
+  it('publishes a read tomb once without moving the thread or its slots', async () => {
+    await put(1);
+    await projectCurrentHeads();
+    await run({ threadId, localReadHwm: 1 });
+    const before = await state();
+    await retractMention(1, 1);
+    const feed = new ClientStateFeedService(db, {} as never, {} as never);
+    const publish = () =>
+      db.db.transaction(async (tx) => {
+        await requireThreadContentLockInTx(tx, threadId);
+        await lockAccountFeedAllocatorsInTx(tx, [userId]);
+        return feed.publishThreadTombHeadInTx(tx, userId, threadId, 1);
+      });
+    const results = await Promise.all([publish(), publish()]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const after = await state();
+    expect(after.threadFeedId).toBe(before.threadFeedId + 1);
+    expect(after.threadOrderId).toBe(before.threadOrderId);
+    const delta = await service.queryThreadFeedDelta(userId, {
+      after: before.threadFeedId,
+      previewCount: 1,
+    });
+    const tomb = { seq: 1, status: 'USER_RETRACTION' };
+    expect(delta.items[0]).toMatchObject({
+      previews: [tomb],
+      notificationPreviews: [tomb],
+    });
+  });
+
+  it('persists independent preview slots and queries exact references after restart', async () => {
     for (let seq = 1; seq <= 7; seq++) await put(seq);
     for (let seq = 8; seq <= 12; seq++)
       await put(seq, 'own', { creatorAccount: 'reader' });
     expect((await state()).previewSeqs).toEqual([]);
     await projectCurrentHeads();
-    expect((await state()).previewSeqs).toEqual([7]);
+    expect(await state()).toMatchObject({
+      previewSeqs: [12],
+      notificationPreviewSeqs: [7],
+    });
     Object.assign(service, { previews: new ThreadPreviewService(db) });
     const delta = await service.queryThreadFeedDelta(userId, {
       after: 0,
       previewCount: 1,
     });
-    expect(delta.items[0].previews?.map((row) => row.seq)).toEqual([7]);
+    expect(delta.items[0].previews?.map((row) => row.seq)).toEqual([12]);
+    expect(delta.items[0].notificationPreviews?.map((row) => row.seq)).toEqual([
+      7,
+    ]);
     await retractMention(7, 1);
     await projectCurrentHeads();
-    expect((await state()).previewSeqs).toEqual([7]);
+    expect(await state()).toMatchObject({
+      previewSeqs: [12],
+      notificationPreviewSeqs: [7],
+    });
     const deleted = await service.queryThreadFeedDelta(userId, {
       after: 0,
       previewCount: 1,
     });
-    expect(deleted.items[0].previews?.map((row) => row.seq)).toEqual([7]);
-    expect(deleted.items[0].previews?.at(-1)).toMatchObject({
+    expect(
+      deleted.items[0].notificationPreviews?.map((row) => row.seq),
+    ).toEqual([7]);
+    expect(deleted.items[0].notificationPreviews?.at(-1)).toMatchObject({
       seq: 7,
       status: 'USER_RETRACTION',
     });
-    expect(deleted.items[0].previews?.at(-1)).not.toHaveProperty('text');
+    expect(deleted.items[0].notificationPreviews?.at(-1)).not.toHaveProperty(
+      'text',
+    );
   });
 
   it('preserves previews across read movement and prunes only cleared history', async () => {
@@ -672,10 +719,13 @@ describe('transactional thread attention', () => {
       unreadCount: 0,
       previewSeqs: [1],
     });
-    // A new own message advances the content head without adding an unread or preview slot.
+    // A new own message advances the content head without adding an unread or notification slot.
     await put(2, 'own', { creatorAccount: 'reader' });
     await projectCurrentHeads();
-    expect((await state()).previewSeqs).toEqual([1]);
+    expect(await state()).toMatchObject({
+      previewSeqs: [2],
+      notificationPreviewSeqs: [1],
+    });
     await db.db.transaction(async (tx) => {
       await requireThreadContentLockInTx(tx, threadId);
       await tx
@@ -683,20 +733,29 @@ describe('transactional thread attention', () => {
         .set({ messageVisibleThroughSeq: 2 })
         .where(eq(accountThreadState.accountId, userId));
     });
-    expect((await state()).previewSeqs).toEqual([1]);
+    expect(await state()).toMatchObject({
+      previewSeqs: [2],
+      notificationPreviewSeqs: [1],
+    });
     const delta = await service.queryThreadFeedDelta(userId, {
       after: 0,
       previewCount: 1,
     });
-    expect(delta.items[0].previews?.map((row) => row.seq)).toEqual([1]);
+    expect(delta.items[0].previews?.map((row) => row.seq)).toEqual([2]);
     await run({ threadId, localReadHwm: 2 });
-    expect((await state()).previewSeqs).toEqual([1]);
+    expect(await state()).toMatchObject({
+      previewSeqs: [2],
+      notificationPreviewSeqs: [1],
+    });
     await put(3, 'own again', { creatorAccount: 'reader' });
     await projectCurrentHeads();
-    expect((await state()).previewSeqs).toEqual([1]);
+    expect(await state()).toMatchObject({
+      previewSeqs: [2],
+      notificationPreviewSeqs: [1],
+    });
   });
 
-  it('keeps a system preview after mark-read and later own messages', async () => {
+  it('keeps a system notification preview after mark-read and later own messages', async () => {
     await put(1, '', {
       contentType: 'SYSTEM',
       content: JSON.stringify({
@@ -724,12 +783,12 @@ describe('transactional thread attention', () => {
     await put(2, 'own', { creatorAccount: 'reader' });
     await projectCurrentHeads();
     await run({ threadId, localReadHwm: 2 });
-    expect((await state()).previewSeqs).toEqual([1]);
+    expect((await state()).previewSeqs).toEqual([2]);
     const delta = await service.queryThreadFeedDelta(userId, {
       after: 0,
       previewCount: 1,
     });
-    expect(delta.items[0].previews).toEqual([
+    expect(delta.items[0].notificationPreviews).toEqual([
       expect.objectContaining({
         seq: 1,
         sender: expect.objectContaining({

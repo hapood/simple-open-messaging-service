@@ -53,6 +53,7 @@ export interface ThreadFeedState {
   announcementReadFeedId: number;
   unreadCount: number;
   previews?: ThreadFeedPreview[];
+  notificationPreviews?: ThreadFeedPreview[];
 }
 
 /** Unified compacted thread snapshots. */
@@ -153,15 +154,16 @@ export class ThreadFeedService {
           });
         if (previewCount > 0) {
           for (const item of items) {
-            item.previews = (
-              await this.previews.readInTx(
-                tx,
-                accountId,
-                item.threadId,
-                previewCount,
-              )
-            ).map(
-              (preview): ThreadFeedPreview => ({
+            const rows = await this.previews.readInTx(
+              tx,
+              accountId,
+              item.threadId,
+              previewCount,
+            );
+            item.previews = [];
+            item.notificationPreviews = [];
+            for (const preview of rows) {
+              const entry: ThreadFeedPreview = {
                 seq: preview.seq,
                 createdAt: new Date(preview.createdAt).toISOString(),
                 sender: {
@@ -179,8 +181,11 @@ export class ThreadFeedService {
                       ),
                     }
                   : {}),
-              }),
-            );
+              };
+              if (preview.inList) item.previews.push(entry);
+              if (preview.inNotifications)
+                item.notificationPreviews.push(entry);
+            }
           }
         }
         return {

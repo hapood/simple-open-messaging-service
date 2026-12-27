@@ -30,17 +30,21 @@ export interface ThreadFeedSnapshot extends ThreadStateSnapshot {
   /** Account-local acknowledgement in the group-meta coordinate space. */
   announcementReadFeedId: number;
   unreadCount: number;
-  previews?: Array<{
-    seq: number;
-    createdAt: string;
-    sender: {
-      account: string;
-      profileNamespaceId: number;
-      profileRev: number;
-    };
-    status: 'LIVE' | 'USER_RETRACTION' | 'MODERATION_REMOVAL';
-    presentation?: MessagePreviewPresentation;
-  }>;
+  /** Sync always requests both arrays. A self send advances only the first. */
+  previews: ThreadPreview[];
+  notificationPreviews: ThreadPreview[];
+}
+
+export interface ThreadPreview {
+  seq: number;
+  createdAt: string;
+  sender: {
+    account: string;
+    profileNamespaceId: number;
+    profileRev: number;
+  };
+  status: 'LIVE' | 'USER_RETRACTION' | 'MODERATION_REMOVAL';
+  presentation?: MessagePreviewPresentation;
 }
 
 /** A committed feed snapshot plus the independent local read position. */
@@ -94,6 +98,8 @@ export function mergeThreadAttention(
   coordinate(incoming.lastReadSeq, 'server read position');
   coordinate(incoming.announcementReadFeedId, 'announcement read position');
   decodeUnreadCount(incoming.unreadCount);
+  if (!Array.isArray(incoming.previews) || !Array.isArray(incoming.notificationPreviews))
+    throw new Error('Thread sync requires conversation and notification previews');
   if (current && current.threadId !== incoming.threadId)
     throw new Error('Attention snapshot belongs to another thread');
   if (current && incoming.threadFeedId <= current.threadFeedId) return current;
@@ -159,17 +165,25 @@ export function threadNotificationChanged(
     previous.blocked !== next.blocked ||
     (previous.unreadCount !== 0 && next.unreadCount === 0) ||
     (previous.unreadCount === -1 && next.unreadCount >= 0) ||
-    JSON.stringify(selectedThreadPreview(previous)) !==
-      JSON.stringify(selectedThreadPreview(next))
+    JSON.stringify(selectedNotificationPreview(previous)) !==
+      JSON.stringify(selectedNotificationPreview(next))
   );
 }
 
 export function selectedThreadPreview(
   state: Pick<ThreadFeedSnapshot, 'previews'>,
 ) {
-  return state.previews?.reduce<
-    NonNullable<ThreadFeedSnapshot['previews']>[number] | undefined
-  >(
+  return latestPreview(state.previews);
+}
+
+export function selectedNotificationPreview(
+  state: Pick<ThreadFeedSnapshot, 'notificationPreviews'>,
+) {
+  return latestPreview(state.notificationPreviews);
+}
+
+function latestPreview(previews: readonly ThreadPreview[]) {
+  return previews.reduce<ThreadPreview | undefined>(
     (latest, preview) =>
       !latest || preview.seq > latest.seq ? preview : latest,
     undefined,
@@ -186,7 +200,7 @@ export function threadNotificationAlerts(
   next: ThreadFeedSnapshot,
   context: 'live' | 'reconstruction',
 ): boolean {
-  const preview = selectedThreadPreview(next);
+  const preview = selectedNotificationPreview(next);
   return (
     context === 'live' &&
     previous?.unreadCount !== -1 &&

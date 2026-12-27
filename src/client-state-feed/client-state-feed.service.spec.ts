@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { account, accountThreadState } from '../database/schema.js';
 import { ClientStateFeedService } from './client-state-feed.service.js';
 
 describe('ClientStateFeedService', () => {
@@ -83,6 +84,64 @@ describe('ClientStateFeedService', () => {
     expect(onStateFeedUpdated).toHaveBeenNthCalledWith(2, 1, { feedId: 7 });
     expect(onStateFeedUpdated).toHaveBeenNthCalledWith(3, 2, { feedId: 2 });
     expect(onStateFeedUpdated).toHaveBeenNthCalledWith(4, 3, { feedId: 5 });
+  });
+
+  it('allocates both heads once, leaves display order alone and ignores duplicate or older tombs', async () => {
+    let body = { threadId: 9, tombstoneEndSeq: 2 };
+    const values = vi.fn((item: { body: typeof body }) => ({
+      onConflictDoUpdate: () => {
+        body = item.body;
+      },
+    }));
+    const allocate = vi.fn().mockReturnValue({
+      where: () => ({
+        returning: async () => [{ feedId: 7, threadFeedEndId: 41 }],
+      }),
+    });
+    const advance = vi.fn().mockReturnValue({
+      where: () => ({ returning: async () => [{ threadFeedId: 41 }] }),
+    });
+    const tx = {
+      select: () => ({
+        from: () => ({ where: () => ({ limit: async () => [{ body }] }) }),
+      }),
+      update: vi.fn((table: unknown) => ({
+        set: table === account ? allocate : advance,
+      })),
+      insert: () => ({ values }),
+    };
+    const service = new ClientStateFeedService(
+      undefined as never,
+      undefined as never,
+      undefined as never,
+    );
+    const publish = (end: number) =>
+      service.publishThreadTombHeadInTx(tx as never, 1, 9, end);
+    await expect(publish(3)).resolves.toEqual({
+      kind: 'thread-tomb-head',
+      userId: 1,
+      feedId: 7,
+      threadFeedEndId: 41,
+    });
+    await expect(publish(3)).resolves.toBeNull();
+    await expect(publish(1)).resolves.toBeNull();
+    expect(tx.update.mock.calls).toEqual([[account], [accountThreadState]]);
+    expect(allocate).toHaveBeenCalledExactlyOnceWith({
+      clientStateFeedEndId: expect.anything(),
+      threadFeedEndId: expect.anything(),
+      updatedAt: expect.any(Date),
+    });
+    expect(advance).toHaveBeenCalledExactlyOnceWith({
+      threadFeedId: 41,
+      updatedAt: expect.any(Date),
+    });
+    expect(values).toHaveBeenCalledExactlyOnceWith({
+      userId: 1,
+      threadId: 9,
+      type: 'THREAD_TOMB_HEAD',
+      feedId: 7,
+      body: { threadId: 9, tombstoneEndSeq: 3 },
+    });
   });
 
   it.each([false, true])(

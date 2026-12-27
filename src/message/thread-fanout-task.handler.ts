@@ -219,7 +219,10 @@ export class ThreadFanoutTaskHandler implements OnModuleInit, OnModuleDestroy {
       task.id,
       target,
     );
-    await this.wakeBatch(projected);
+    // This single-account tomb wake already covers any earlier projection
+    // in the same transaction, including completion and preview changes.
+    if (!clientUpdates.some(({ kind }) => kind === 'thread-tomb-head'))
+      await this.wakeBatch(projected);
     this.clientStateFeed.notifyFeedUpdates(clientUpdates);
   }
 
@@ -237,18 +240,18 @@ export class ThreadFanoutTaskHandler implements OnModuleInit, OnModuleDestroy {
       userId,
       feedId,
       synchronizationCompleted,
-      previewChanged,
+      notificationPreviewChanged,
     } of heads) {
       try {
         this.sse.onThreadFeedUpdated(userId, {
           threadFeedEndId: feedId,
           notificationRelevant:
-            synchronizationCompleted === true || previewChanged,
+            synchronizationCompleted === true || notificationPreviewChanged,
         });
       } catch (error) {
         this.logger.warn(`Thread SSE hint failed: ${String(error)}`);
       }
-      if (synchronizationCompleted === true || previewChanged) {
+      if (synchronizationCompleted === true || notificationPreviewChanged) {
         try {
           await this.push.enqueueForMessage([
             { userId, threadFeedEndId: feedId },
