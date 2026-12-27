@@ -35,6 +35,10 @@ export class BrowserSessionService extends BrowserSessionOwner {
           database.bindSessionCache(session);
           await user.restoreWebdb(signal, account);
         },
+        recreate: async (session) => {
+          database.bindSessionCache(session);
+          await database.recreateSessionCache();
+        },
         delete: deleteBrowserSessionCache,
         prepareFreshCache: resetNotificationSince,
         resetState: () => {

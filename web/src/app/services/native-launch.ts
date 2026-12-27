@@ -1,25 +1,7 @@
-import type {
-  LaunchThemeMode,
-  PlatformLaunch,
-  PlatformShell,
-} from './platform-bridge';
-export type { LaunchThemeMode } from './platform-bridge';
+import type { PlatformLaunch, PlatformShell } from './platform-bridge';
 
-export async function setLaunchTheme(
-  launch: PlatformLaunch,
-  mode: LaunchThemeMode,
-): Promise<void> {
-  try {
-    await launch.report({ kind: 'theme', mode });
-  } catch {
-    // Theme presentation must not prevent application bootstrap if a native adapter fails.
-  }
-}
-
-/** Local configuration is applied. Native removes its static cover; web motion starts afterwards. */
-export async function notifyNativeLaunchReady(
-  launch: PlatformLaunch,
-): Promise<void> {
+/** The interactive startup surface can replace the host cover, even with routing gated. */
+export async function notifyLaunchReady(launch: PlatformLaunch): Promise<void> {
   try {
     await launch.report({ kind: 'ready' });
   } catch {
@@ -42,9 +24,9 @@ export function failNativeLaunch(error: unknown): void {
 /** Yield two rendering opportunities after the routed DOM has settled. CPU load delays readiness
  * rather than allowing a wall-clock timer to uncover an unfinished page. */
 export async function waitForLaunchPaint(
-  whenStable: () => Promise<unknown>,
+  whenStable: (() => Promise<unknown>) | null,
   frame: (callback: FrameRequestCallback) => number = requestAnimationFrame,
 ): Promise<void> {
-  await whenStable();
+  if (whenStable) await whenStable();
   await new Promise<void>((resolve) => frame(() => frame(() => resolve())));
 }

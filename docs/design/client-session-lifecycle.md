@@ -52,8 +52,8 @@ Native persistent login metadata now exists in Rust: a device-scoped journal in
 the preferences database records the login UUID, a credential fingerprint (never
 the credential), and pending cache cleanup. Fresh-login preparation runs before
 the authentication request: the renderer invokes `native_db_begin_login`, Rust drains
-cache work, deletes retired per-login cache files, mints the UUID, and creates
-the dedicated `soms-session-<uuid>.sqlite` cache file; cache schema metadata
+cache work, deletes the retired cache and sidecars, mints the UUID, and creates
+the dedicated `soms-session.sqlite` cache file; cache schema metadata
 lives inside that file. The native journal validates supplied UUIDs for activation
 and logout, and a persisted credential whose login ended is discarded at
 restoration instead of reviving the session. Runtime credential transitions are
@@ -67,11 +67,12 @@ instead of minting a login per attempt; a retry after the connection was
 released re-establishes the same file, and only an activated or ended login
 runs the full boundary again.
 
-UUID-named SQLite cache files are implemented: the shared preferences file keeps
-only device/account preferences, and each login owns `soms-session-<uuid>.sqlite`
-(retained at logout, deleted by the next fresh login). Legacy numeric admission
-helpers and implicit cache-opening/current-path APIs have been removed. Schema
-maintenance retains a plain read/write exclusion lock, without an epoch counter.
+The UUID identifies the owner, not a filename. The preferences journal and the
+fixed SQLite cache have separate lifetimes. Explicitly confirmed cache repair
+checks the expected UUID against the live owner and durable journal under the
+cache lifetime fence. It discards local-only work and download history but retains
+credentials and settings. Full frontend reset is a separate operation, never a
+fallback for failed cache repair.
 
 The Rust `LoginConnection` now owns an immutable UUID, one physical SQLite
 connection, a credential and cancellation state. Shell and headless Android

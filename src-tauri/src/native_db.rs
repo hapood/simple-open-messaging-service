@@ -92,27 +92,37 @@ pub(crate) fn resume_local_cleanup() -> Result<(), String> {
     let Some(id) = pending else {
         return Ok(());
     };
-    delete_login_cache_files(&id)?;
-    preferences.with_database(|conn| {
-        crate::login_session_store::SessionStore::finish_cleaning(conn)
-    })?;
-    Ok(())
+    finish_local_cleanup(&id)
 }
 
-/// Removes the cache of a login whose deletion is recorded as `cleaning`. A partial deletion
-/// is safe to repeat.
-pub(crate) fn delete_login_cache_files(
+/// A delayed cleanup must never unlink the fixed file after another login has taken over.
+pub(crate) fn finish_local_cleanup(
     id: &crate::login_session_store::LoginSessionId,
 ) -> Result<(), String> {
+    let replacement = lifetime::CACHE_LIFETIME.invalidate()?;
+    preferences_connection()?.with_database(|conn| {
+        if current_login()?.is_some()
+            || crate::login_session_store::SessionStore::read(conn)?.cleaning_session() != Some(id)
+        {
+            return Err("SESSION_SUPERSEDED".into());
+        }
+        delete_cache_files(&replacement)?;
+        crate::login_session_store::SessionStore::finish_cleaning(conn)?;
+        Ok(())
+    })
+}
+
+/// The database and WAL sidecars share a location across logins. Partial deletion is retryable.
+fn delete_cache_files(_replacement: &std::sync::RwLockWriteGuard<'_, ()>) -> Result<(), String> {
     let directory = location::directory()?;
     if !directory.is_absolute() {
         return Err("native cache directory must be absolute".into());
     }
-    for path in id.cache_files(&directory) {
+    for path in location::cache_files(&directory) {
         match std::fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("remove ended login cache: {error}")),
+            Err(error) => return Err(format!("remove native session cache: {error}")),
         }
     }
     Ok(())
@@ -138,7 +148,7 @@ pub(crate) fn initialize_login_cache() -> Result<(), String> {
             .cloned())
     })?;
     let Some(id) = id else { return Ok(()) };
-    let path = location::directory()?.join(id.sqlite_filename());
+    let path = location::cache_path(&location::directory()?);
     let database = (|| -> Result<Option<Connection>, String> {
         if !path
             .try_exists()
@@ -415,11 +425,7 @@ pub(crate) fn end_login_durable(
     if let Some(owner) = &owner {
         release_login_connection(owner)?;
     }
-    delete_login_cache_files(id)?;
-    preferences.with_database(|conn| {
-        crate::login_session_store::SessionStore::finish_cleaning(conn)
-    })?;
-    Ok(())
+    finish_local_cleanup(id)
 }
 
 /// End the current login only when it matches `id`; a superseded or absent login is a no-op.
@@ -450,20 +456,6 @@ fn validate_cache_schema(conn: &Connection) -> Result<(), String> {
             |row| row.get(0),
         )
         .map_err(|e| format!("read native cache schema version: {e}"))?;
-    if version == 3 {
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        tx.execute_batch(
-            "INSERT INTO thread_resource_sync(user_id,thread_id,message_end_seq)
-             SELECT user_id,thread_id,COALESCE(message_head,0) FROM threads WHERE true
-             ON CONFLICT(user_id,thread_id) DO UPDATE SET
-               message_end_seq=MAX(message_end_seq,excluded.message_end_seq);
-             ALTER TABLE threads DROP COLUMN message_head;
-             UPDATE cache_meta SET value_json='4' WHERE key='schemaVersion';",
-        )
-        .map_err(|e| format!("migrate native message targets: {e}"))?;
-        validate_cache_layout(&tx)?;
-        return tx.commit().map_err(|e| format!("commit native cache migration: {e}"));
-    }
     if version != CACHE_SCHEMA_VERSION {
         return Err(format!(
             "native cache schema version mismatch: expected {CACHE_SCHEMA_VERSION}, got {version}"
@@ -806,7 +798,10 @@ fn prepare_fresh_login(
         login_connections::LOGIN_CONNECTIONS.release(owner)?;
     }
     crate::notification_platform::clear()?;
-    let _lifetime = lifetime::CACHE_LIFETIME.invalidate()?;
+    let replacement = lifetime::CACHE_LIFETIME.invalidate()?;
+    if current_login()?.is_some() {
+        return Err("SESSION_SUPERSEDED".into());
+    }
     preferences.with_database(|conn| {
         let directory = location::directory()?;
         let record = crate::login_session_store::SessionStore::read(conn)?;
@@ -823,13 +818,12 @@ fn prepare_fresh_login(
             (crate::login_session_store::LifecycleState::Cleaning, id) => id,
             _ => None,
         };
-        if let Some(id) = pending {
-            delete_login_cache_files(&id)?;
+        delete_cache_files(&replacement)?;
+        if pending.is_some() {
             crate::login_session_store::SessionStore::finish_cleaning(conn)?;
         }
         let id = crate::login_session_store::LoginSessionId::new();
-        delete_login_cache_files(&id)?;
-        let cache = directory.join(id.sqlite_filename());
+        let cache = location::cache_path(&directory);
         let conn = Connection::open(&cache).map_err(|e| format!("create login cache file: {e}"))?;
         configure(&conn)?;
         create_cache_schema(&conn)?;
@@ -842,77 +836,44 @@ fn prepare_fresh_login(
 /// Repair the captured login's cache (damaged/missing schema), retaining its physical connection
 /// when it exists. Only this explicit lifecycle operation may create a missing file.
 #[tauri::command]
-pub(crate) async fn native_db_recreate_cache() -> Result<(), String> {
-    let owner = login_connections::LOGIN_CONNECTIONS.current()?;
-    let preferences = preferences_connection()?;
-    let id = preferences.with_database(|conn| {
-        crate::login_session_store::SessionStore::read(conn)?
-
-            .active_session()
-            .cloned()
-            .ok_or_else(|| "no native login to repair".to_string())
-    })?;
+pub(crate) async fn native_db_recreate_cache(session_uuid: String) -> Result<(), String> {
+    let expected = crate::login_session_store::LoginSessionId::try_from(session_uuid)?;
+    let owner = current_login()?.ok_or("SESSION_SUPERSEDED")?;
+    validate_recovery_owner(Some(&expected), Some(&owner))?;
     tauri::async_runtime::spawn_blocking(move || {
-        let _lifetime = lifetime::CACHE_LIFETIME.invalidate()?;
-        preferences.with_database(|conn| {
-            let current = crate::login_session_store::SessionStore::read(conn)?
-                .active_session()
-                .cloned();
-            if current.as_ref() != Some(&id) {
-                return Err("native login superseded".into());
+        let replacement = lifetime::CACHE_LIFETIME.invalidate()?;
+        let current = current_login()?.ok_or("SESSION_SUPERSEDED")?;
+        if !std::sync::Arc::ptr_eq(&owner, &current) {
+            return Err("SESSION_SUPERSEDED".into());
+        }
+        let account = preferences_connection()?.with_database(|conn| {
+            let record = crate::login_session_store::SessionStore::read(conn)?;
+            if record.active_session() != Some(&expected) {
+                return Err("SESSION_SUPERSEDED".into());
             }
-            Ok(())
+            record.account.ok_or_else(|| "native session account is required".to_string())
         })?;
-        let owner = match owner {
-            Some(owner) => {
-                if owner.id() != &id {
-                    return Err("native login superseded".into());
-                }
-                owner
-            }
-            None => {
-                let conn = Connection::open(location::directory()?.join(id.sqlite_filename()))
-                    .map_err(|e| format!("open login cache for repair: {e}"))?;
-                configure(&conn)?;
-                login_connections::LOGIN_CONNECTIONS.install(id, conn)?
-            }
-        };
+        account.validate()?;
+        validate_recovery_owner(Some(&expected), Some(&owner))?;
         owner
             .invalidate_database_work()
             .map_err(|e| e.to_string())?;
         owner
             .initialize_missing_cache(|| {
-                let directory = location::directory()?;
-                let path = directory.join(owner.id().sqlite_filename());
-                let open = || -> Result<Connection, String> {
-                    let conn = Connection::open(&path)
-                        .map_err(|e| format!("open login cache for repair: {e}"))?;
-                    configure(&conn)?;
-                    Ok(conn)
-                };
-                match open() {
-                    Ok(conn) => Ok(conn),
-                    Err(error) => {
-                        // This is the explicit disposable-cache repair boundary, never restoration.
-                        // A corrupt SQLite header cannot be healed by schema DDL.
-                        log::warn!("recreating unreadable login cache: {error}");
-                        for file in owner.id().cache_files(&directory) {
-                            match std::fs::remove_file(file) {
-                                Ok(()) => {}
-                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                                Err(error) => {
-                                    return Err(format!("remove corrupt login cache: {error}"))
-                                }
-                            }
-                        }
-                        open()
-                    }
-                }
+                // Restoration could not attach this file. Discard unreadable headers and
+                // orphaned sidecars only here, after validating the caller and journal.
+                delete_cache_files(&replacement)?;
+                let conn = Connection::open(location::cache_path(&location::directory()?))
+                    .map_err(|e| format!("open login cache for repair: {e}"))?;
+                configure(&conn)?;
+                Ok(conn)
             })
             .map_err(|e| e.to_string())?;
         owner
             .with_initialization_database(|conn| {
                 recreate_cache_schema(conn)?;
+                validate_cache_schema(conn)?;
+                account_state::prepare_session_account(conn, &account)?;
                 profile_avatars::clear()
             })
             .map_err(|e| e.to_string())
@@ -1089,7 +1050,7 @@ fn reset_frontend_storage(
     let expected = expected.ok_or("SESSION_SUPERSEDED")?;
     // The captured UUID must still own the slot even when the journal itself is unreadable.
     validate_recovery_owner(Some(&expected), owner.as_deref())?;
-    reset_frontend_storage_owned(owner, &_guard)?;
+    reset_frontend_storage_owned(owner, &_replacement)?;
     drop(_replacement);
     crate::notification_platform::clear()
 }
@@ -1097,7 +1058,7 @@ fn reset_frontend_storage(
 /// Only callers already holding the replacement fence and validated recovery authority enter here.
 fn reset_frontend_storage_owned(
     owner: Option<std::sync::Arc<crate::login_connection::LoginConnection>>,
-    _guard: &crate::auth_lifecycle::TransitionGuard,
+    replacement: &std::sync::RwLockWriteGuard<'_, ()>,
 ) -> Result<(), String> {
     let configured = crate::server_setup::has_persisted_configuration();
     if let Some(owner) = owner {
@@ -1105,7 +1066,7 @@ fn reset_frontend_storage_owned(
         // Release drains notification delivery before closing the connection.
         login_connections::LOGIN_CONNECTIONS.release(&owner)?;
     }
-    delete_login_cache_files(&crate::login_session_store::LoginSessionId::new())?;
+    delete_cache_files(replacement)?;
     preferences_connection()?.with_database(|conn| {
         // Server selection is installation state, not failed-login recovery data.
         conn.execute_batch("DELETE FROM settings; DELETE FROM app_state WHERE key != 'serverConfig';")
@@ -1250,7 +1211,7 @@ mod login_cache_tests {
         let lifecycle = std::sync::Arc::new(crate::auth_lifecycle::AuthLifecycle::default());
         let guard = lifecycle.enter(crate::auth_lifecycle::Phase::Login).unwrap();
         let stale = LoginSessionId::new();
-        let cache = directory.path().join(stale.sqlite_filename());
+        let cache = location::cache_path(directory.path());
         std::fs::write(&cache, b"old cache").unwrap();
         // A healthy signed-out journal plus residual credential is not corruption.
         assert!(restore_session_journal(&stale.to_string(), &guard).unwrap().is_none());
@@ -1284,7 +1245,7 @@ mod login_cache_tests {
     }
 
     #[test]
-    fn per_login_cache_files_follow_the_login_journal() {
+    fn fixed_cache_file_follows_the_login_journal() {
         let _filesystem = FILESYSTEM_TEST_LOCK.lock().unwrap();
         let temp = shared_test_location();
 
@@ -1359,7 +1320,7 @@ mod login_cache_tests {
             })
             .unwrap();
 
-        // Fresh login #1: a UUID-named cache file is created and activated.
+        // Fresh login #1: the fixed cache file is created and activated.
         let lifecycle = std::sync::Arc::new(crate::auth_lifecycle::AuthLifecycle::default());
         let guard = lifecycle
             .enter(crate::auth_lifecycle::Phase::Login)
@@ -1369,7 +1330,8 @@ mod login_cache_tests {
         )
         .unwrap();
         drop(guard);
-        let first_file = temp.path().join(first.sqlite_filename());
+        let first_file = location::cache_path(temp.path());
+        assert_eq!(first_file, temp.path().join("soms-session.sqlite"));
         assert!(first_file.exists());
         let first_owner = login_connection(&first).unwrap();
         assert!(!is_login_session_current(&first));
@@ -1391,7 +1353,7 @@ mod login_cache_tests {
             .with_database(|conn| SessionStore::activate(conn, &first, &crate::login_session_store::SessionAccount { user_id: 42, ..crate::login_session_store::SessionAccount::fixture() }))
             .unwrap();
         tauri::async_runtime::block_on(native_db_validate_cache()).unwrap();
-        tauri::async_runtime::block_on(native_db_recreate_cache()).unwrap();
+        tauri::async_runtime::block_on(native_db_recreate_cache(first.to_string())).unwrap();
         first_owner
             .with_initialization_database(|conn| {
                 let value: i64 = conn
@@ -1463,8 +1425,16 @@ mod login_cache_tests {
             })
             .unwrap();
         assert!(tauri::async_runtime::block_on(native_db_validate_cache()).is_err());
-        tauri::async_runtime::block_on(native_db_recreate_cache()).unwrap();
+        assert_eq!(
+            tauri::async_runtime::block_on(native_db_recreate_cache(LoginSessionId::new().to_string())),
+            Err("SESSION_SUPERSEDED".into())
+        );
+        assert!(tauri::async_runtime::block_on(native_db_recreate_cache(String::new())).is_err());
+        stale_work.assert_current().unwrap();
+        assert!(tauri::async_runtime::block_on(native_db_validate_cache()).is_err());
+        tauri::async_runtime::block_on(native_db_recreate_cache(first.to_string())).unwrap();
         tauri::async_runtime::block_on(native_db_validate_cache()).unwrap();
+        tauri::async_runtime::block_on(account_state::native_db_read_account_state(42)).unwrap();
         assert!(stale_work.assert_current().is_err());
         assert!(std::sync::Arc::ptr_eq(
             &first_owner,
@@ -1502,7 +1472,7 @@ mod login_cache_tests {
         // existing frontend validate/recreate flow repairs it without replacing the owner or epoch.
         first_owner.end().unwrap();
         release_login_connection(&first_owner).unwrap();
-        for file in first.cache_files(temp.path()) {
+        for file in location::cache_files(temp.path()) {
             if file.exists() {
                 std::fs::remove_file(file).unwrap();
             }
@@ -1519,7 +1489,7 @@ mod login_cache_tests {
         assert!(first_owner.credential().is_err());
         assert!(capture_database_work().is_err());
         assert!(tauri::async_runtime::block_on(native_db_validate_cache()).is_err());
-        tauri::async_runtime::block_on(native_db_recreate_cache()).unwrap();
+        tauri::async_runtime::block_on(native_db_recreate_cache(first.to_string())).unwrap();
         assert_eq!(restore_login_credential("secret-one", &first.to_string()).unwrap(), Some(first.to_string()));
         assert_eq!(first_owner.credential().unwrap(), "secret-one");
         assert!(std::sync::Arc::ptr_eq(
@@ -1560,7 +1530,9 @@ mod login_cache_tests {
         .unwrap();
         drop(guard);
         assert_ne!(first, second);
-        assert!(temp.path().join(second.sqlite_filename()).exists());
+        assert!(finish_local_cleanup(&first).is_err());
+        assert!(tauri::async_runtime::block_on(native_db_recreate_cache(second.to_string())).is_err());
+        assert!(first_file.exists());
         let second_owner = login_connection(&second).unwrap();
         assert!(!std::sync::Arc::ptr_eq(&first_owner, &second_owner));
         assert!(first_owner.credential().is_err());
@@ -1679,7 +1651,7 @@ mod login_cache_tests {
         .unwrap();
         drop(guard);
         assert_ne!(second, third);
-        assert!(temp.path().join(third.sqlite_filename()).exists());
+        assert!(first_file.exists());
         let third_owner = login_connection(&third).unwrap();
         third_owner.end().unwrap();
         release_login_connection(&third_owner).unwrap();
@@ -1737,7 +1709,7 @@ mod login_cache_tests {
                         Ok(())
                     })
                     .unwrap();
-                assert!(!directory.join(id.sqlite_filename()).exists());
+                assert!(!location::cache_path(directory).exists());
                 initialize_login_cache().unwrap();
                 assert!(current_login().unwrap().is_none());
                 // Repeated initialization cannot revive an ended login or lose its cleanup plan.

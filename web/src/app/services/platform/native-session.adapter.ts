@@ -10,6 +10,8 @@ export const nativeSession: NativeSession = {
   restore: (token, sessionUuid) =>
     tauriInvoke('login_session_for_token', { token, sessionUuid }),
   validateCache: () => tauriInvoke('native_db_validate_cache'),
+  recreateCache: (sessionUuid) =>
+    tauriInvoke('native_db_recreate_cache', { sessionUuid }),
   clearToken: (sessionUuid) =>
     tauriInvoke('clear_session_token', { sessionUuid }),
   beginLogout: () => tauriInvoke('begin_logout'),

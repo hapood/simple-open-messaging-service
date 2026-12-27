@@ -41,15 +41,37 @@ describe('session startup gate', () => {
           release = resolve;
         }),
     );
-    const choice = service.decideDatabase('permission');
+    const choice = service.decideDatabase('permission', 'cache');
     expect(service.databaseFailure()).toBe('permission');
     expect(service.restoring()).toBe(true);
     service.answerDatabase('rebuild');
     await expect(choice).resolves.toBe('rebuild');
     expect(service.databaseFailure()).toBeNull();
+    service.answerDatabase('exit');
+    expect(service.databaseRecovery()?.rebuilding).toBe(true);
+    expect(service.restoring()).toBe(true);
+    service.finishDatabaseRecovery();
+    expect(service.databaseRecovery()).toBeNull();
     release();
     await pending;
     expect(service.restoring()).toBe(false);
+  });
+
+  it('replaces progress with a fresh decision and cancels it on teardown', async () => {
+    const service = new SessionStartupService();
+    const choice = service.decideDatabase('structural', 'frontend');
+    service.answerDatabase('rebuild');
+    await expect(choice).resolves.toBe('rebuild');
+    const retry = service.decideDatabase('busy', 'frontend', true);
+    expect(service.databaseFailure()).toBe('busy');
+    expect(service.databaseRecovery()).toMatchObject({
+      scope: 'frontend',
+      retry: true,
+      rebuilding: false,
+    });
+    service.ngOnDestroy();
+    await expect(retry).resolves.toBe('exit');
+    expect(service.databaseRecovery()).toBeNull();
   });
 
   it('closes an already restored gate and clears backoff on presentation failure', () => {
@@ -70,9 +92,12 @@ describe('session startup gate', () => {
   it('does not reopen the gate when restoration finishes after a presentation failure', async () => {
     const service = new SessionStartupService();
     let complete!: () => void;
-    const pending = service.run(() => new Promise<void>((resolve) => {
-      complete = resolve;
-    }));
+    const pending = service.run(
+      () =>
+        new Promise<void>((resolve) => {
+          complete = resolve;
+        }),
+    );
     service.fail();
     complete();
     await pending;

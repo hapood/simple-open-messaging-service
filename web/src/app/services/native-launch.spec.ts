@@ -1,10 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
-import {
-  notifyNativeLaunchReady,
-  setLaunchTheme,
-  waitForLaunchPaint,
-} from './native-launch';
+import { notifyLaunchReady, waitForLaunchPaint } from './native-launch';
 
 import { bootstrapPlatform } from './platform/platform.factory';
 import type { PlatformLaunch } from './platform-bridge';
@@ -31,8 +27,7 @@ describe('native launch renderer facts', () => {
     delete window.SomsShell;
     const invoke = vi.fn();
     window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
-    await setLaunchTheme(bootstrapPlatform().launch, 'dark');
-    await notifyNativeLaunchReady(bootstrapPlatform().launch);
+    await notifyLaunchReady(bootstrapPlatform().launch);
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -46,10 +41,8 @@ describe('native launch renderer facts', () => {
       window.__TAURI_INTERNALS__ = {};
       const invoke = vi.fn().mockResolvedValue(undefined);
       window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
-      await setLaunchTheme(bootstrapPlatform().launch, 'dark');
-      await notifyNativeLaunchReady(bootstrapPlatform().launch);
+      await notifyLaunchReady(bootstrapPlatform().launch);
       expect(invoke.mock.calls).toEqual([
-        ['launch_update', { update: { kind: 'theme', mode: 'dark' } }],
         ['launch_update', { update: { kind: 'ready' } }],
       ]);
     },
@@ -63,10 +56,8 @@ describe('native launch renderer facts', () => {
       value: 'Mozilla/5.0 (Linux; Android 14)',
       configurable: true,
     });
-    await setLaunchTheme(bootstrapPlatform().launch, 'system');
-    await notifyNativeLaunchReady(bootstrapPlatform().launch);
+    await notifyLaunchReady(bootstrapPlatform().launch);
     expect(invoke.mock.calls).toEqual([
-      ['launch_update', { update: { kind: 'theme', mode: 'system' } }],
       ['launch_update', { update: { kind: 'ready' } }],
     ]);
   });
@@ -74,12 +65,8 @@ describe('native launch renderer facts', () => {
   it('reports through the explicit capability without selecting a host', async () => {
     const report = vi.fn<PlatformLaunch['report']>().mockResolvedValue();
     const launch: PlatformLaunch = { report };
-    await setLaunchTheme(launch, 'light');
-    await notifyNativeLaunchReady(launch);
-    expect(report.mock.calls).toEqual([
-      [{ kind: 'theme', mode: 'light' }],
-      [{ kind: 'ready' }],
-    ]);
+    await notifyLaunchReady(launch);
+    expect(report.mock.calls).toEqual([[{ kind: 'ready' }]]);
   });
 
   it('retains a captured browser capability after the live host changes', async () => {
@@ -89,9 +76,9 @@ describe('native launch renderer facts', () => {
     window.__TAURI_INTERNALS__ = {};
     const invoke = vi.fn().mockResolvedValue(undefined);
     window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
-    await notifyNativeLaunchReady(launch);
+    await notifyLaunchReady(launch);
     expect(invoke).not.toHaveBeenCalled();
-    await notifyNativeLaunchReady(bootstrapPlatform().launch);
+    await notifyLaunchReady(bootstrapPlatform().launch);
     expect(invoke).toHaveBeenCalledOnce();
   });
 
@@ -102,8 +89,7 @@ describe('native launch renderer facts', () => {
     window.__TAURI__ = nativeTauriFixture({ core: { invoke } });
     const launch = bootstrapPlatform().launch;
     await expect(launch.report({ kind: 'ready' })).rejects.toBe(error);
-    await expect(setLaunchTheme(launch, 'dark')).resolves.toBeUndefined();
-    await expect(notifyNativeLaunchReady(launch)).resolves.toBeUndefined();
+    await expect(notifyLaunchReady(launch)).resolves.toBeUndefined();
   });
 
   it('keeps synchronous adapter failures within the existing startup policy', async () => {
@@ -112,8 +98,7 @@ describe('native launch renderer facts', () => {
         throw new Error('missing adapter');
       },
     };
-    await expect(setLaunchTheme(launch, 'dark')).resolves.toBeUndefined();
-    await expect(notifyNativeLaunchReady(launch)).resolves.toBeUndefined();
+    await expect(notifyLaunchReady(launch)).resolves.toBeUndefined();
   });
 
   it('does not equate stability or the first animation frame with painted readiness', async () => {

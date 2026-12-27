@@ -37,9 +37,6 @@ struct CacheMeta {
     /** ETag (preferred) or Last-Modified. Prevents mixing ranges from different object versions. */
     #[serde(default)]
     validator: Option<String>,
-    /** SHA-256 for each fully cached fixed-size block. Used to turn local corruption back into holes. */
-    #[serde(default)]
-    blocks: Vec<CachedBlock>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -48,12 +45,6 @@ pub(crate) struct CachedRange {
     pub(crate) start: u64,
     /** Exclusive byte offset. */
     pub(crate) end: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-struct CachedBlock {
-    index: u64,
-    sha256: String,
 }
 
 fn default_complete() -> bool {
@@ -222,13 +213,8 @@ pub(crate) async fn fetch_thumbnail(
         output, owner.id().to_string(), request, owner.cancellation(),
         move || current_owner.assert_active().is_ok(),
     ).await;
-    if result.is_ok() {
-        let maintenance = CACHE_MAINTENANCE.get_or_init(|| RwLock::new(()));
-        let _guard = maintenance.read().await;
-        if let Ok(root) = app.path().app_cache_dir().map(|p| p.join(CACHE_DIR)) {
-            prune_cache(app, &root, &key).await;
-        }
-    }
+    // Thumbnail bytes are tiny and grow the budget negligibly; budget enforcement runs at full-media
+    // growth points instead, so a hit or fetch never pays a cache-directory census before responding.
     owner.assert_active().map_err(|e| e.to_string())?;
     result
 }
@@ -247,38 +233,17 @@ async fn key_lock(key: &str) -> KeyLock {
     lock
 }
 
-async fn read_cached(
-    data_path: &Path,
-    meta_path: &Path,
-    expected: Option<&str>,
-    load_bytes: bool,
-) -> Option<CachedMedia> {
+async fn read_cached(data_path: &Path, meta_path: &Path, load_bytes: bool) -> Option<CachedMedia> {
+    // Integrity is established at write time: the CAS digest is verified while streaming, coverage
+    // holes are tracked as ranges, and truncation is caught by the size check below. Reads trust the
+    // metadata instead of re-hashing the file, so a cache hit costs one stat plus the byte read.
     let encoded = tokio::fs::read(meta_path).await.ok()?;
-    let mut meta: CacheMeta = serde_json::from_slice(&encoded).ok()?;
+    let meta: CacheMeta = serde_json::from_slice(&encoded).ok()?;
     if !meta.complete {
         return None;
     }
     let file_size = tokio::fs::metadata(data_path).await.ok()?.len();
     if file_size != meta.size {
-        return None;
-    }
-    let whole = CachedRange {
-        start: 0,
-        end: meta.size,
-    };
-    if meta.blocks.is_empty() {
-        if !verify_complete_digest(data_path, expected).await.ok()? {
-            meta.complete = false;
-            meta.ranges.clear();
-            let _ = write_meta(meta_path, &meta).await;
-            return None;
-        }
-        meta.blocks = block_hashes_for_file(data_path, meta.size).await.ok()?;
-    } else if invalidate_corrupt_blocks(data_path, &mut meta, whole)
-        .await
-        .ok()?
-    {
-        let _ = write_meta(meta_path, &meta).await;
         return None;
     }
     // Metadata mtime is the LRU clock. Rewriting the tiny sidecar avoids touching or reopening the
@@ -403,37 +368,6 @@ fn intersecting_missing_ranges(meta: &CacheMeta, requested: CachedRange) -> Vec<
         .collect()
 }
 
-fn remove_range(ranges: &mut Vec<CachedRange>, removed: CachedRange) {
-    let mut kept = Vec::new();
-    for range in ranges.drain(..) {
-        if range.end <= removed.start || range.start >= removed.end {
-            kept.push(range);
-            continue;
-        }
-        if range.start < removed.start {
-            kept.push(CachedRange {
-                start: range.start,
-                end: removed.start,
-            });
-        }
-        if range.end > removed.end {
-            kept.push(CachedRange {
-                start: removed.end,
-                end: range.end,
-            });
-        }
-    }
-    *ranges = kept;
-}
-
-fn block_range(index: u64, total: u64) -> CachedRange {
-    let start = index.saturating_mul(CACHE_BLOCK_SIZE);
-    CachedRange {
-        start,
-        end: start.saturating_add(CACHE_BLOCK_SIZE).min(total),
-    }
-}
-
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -464,68 +398,6 @@ async fn read_file_range(path: &Path, range: CachedRange) -> Result<Vec<u8>, Str
     Ok(bytes)
 }
 
-async fn hash_file_range(path: &Path, range: CachedRange) -> Result<String, String> {
-    Ok(sha256_hex(&read_file_range(path, range).await?))
-}
-
-async fn refresh_block_hashes(
-    path: &Path,
-    meta: &mut CacheMeta,
-    touched: CachedRange,
-) -> Result<(), String> {
-    if meta.size == 0 {
-        return Ok(());
-    }
-    let first = touched.start / CACHE_BLOCK_SIZE;
-    let last = (touched.end.saturating_sub(1)) / CACHE_BLOCK_SIZE;
-    for index in first..=last {
-        let range = block_range(index, meta.size);
-        meta.blocks.retain(|block| block.index != index);
-        if range_is_cached(meta, range) {
-            meta.blocks.push(CachedBlock {
-                index,
-                sha256: hash_file_range(path, range).await?,
-            });
-        }
-    }
-    meta.blocks.sort_by_key(|block| block.index);
-    Ok(())
-}
-
-/** Verify cached blocks touched by a read. Bad blocks are removed from coverage and become holes. */
-async fn invalidate_corrupt_blocks(
-    path: &Path,
-    meta: &mut CacheMeta,
-    requested: CachedRange,
-) -> Result<bool, String> {
-    let candidates: Vec<CachedBlock> = meta
-        .blocks
-        .iter()
-        .filter(|block| {
-            let range = block_range(block.index, meta.size);
-            range.start < requested.end && range.end > requested.start
-        })
-        .cloned()
-        .collect();
-    let mut changed = false;
-    for block in candidates {
-        let range = block_range(block.index, meta.size);
-        if hash_file_range(path, range).await? != block.sha256 {
-            if meta.complete {
-                meta.ranges = vec![CachedRange {
-                    start: 0,
-                    end: meta.size,
-                }];
-            }
-            remove_range(&mut meta.ranges, range);
-            meta.blocks.retain(|item| item.index != block.index);
-            meta.complete = false;
-            changed = true;
-        }
-    }
-    Ok(changed)
-}
-
 async fn verify_complete_digest(path: &Path, expected: Option<&str>) -> Result<bool, String> {
     let Some(expected) = expected else {
         return Ok(true);
@@ -534,32 +406,6 @@ async fn verify_complete_digest(path: &Path, expected: Option<&str>) -> Result<b
         .await
         .map_err(|e| format!("read media for digest verification: {e}"))?;
     Ok(sha256_hex(&bytes) == expected)
-}
-
-fn block_hashes_for_bytes(bytes: &[u8]) -> Vec<CachedBlock> {
-    bytes
-        .chunks(CACHE_BLOCK_SIZE as usize)
-        .enumerate()
-        .map(|(index, chunk)| CachedBlock {
-            index: index as u64,
-            sha256: sha256_hex(chunk),
-        })
-        .collect()
-}
-
-async fn block_hashes_for_file(path: &Path, size: u64) -> Result<Vec<CachedBlock>, String> {
-    if size == 0 {
-        return Ok(Vec::new());
-    }
-    let last = (size - 1) / CACHE_BLOCK_SIZE;
-    let mut blocks = Vec::with_capacity((last + 1) as usize);
-    for index in 0..=last {
-        blocks.push(CachedBlock {
-            index,
-            sha256: hash_file_range(path, block_range(index, size)).await?,
-        });
-    }
-    Ok(blocks)
 }
 
 async fn write_file_range(
@@ -670,18 +516,6 @@ pub(crate) async fn get_or_fetch_range(
 
     if let Some(mut meta) = read_meta(&meta_path).await {
         if let Some(range) = requested_range(range_header, meta.size) {
-            if meta.complete && meta.blocks.is_empty() {
-                if !verify_complete_digest(&data_path, expected_digest(path)).await? {
-                    meta.complete = false;
-                    meta.ranges.clear();
-                } else {
-                    meta.blocks = block_hashes_for_file(&data_path, meta.size).await?;
-                }
-                write_meta(&meta_path, &meta).await?;
-            }
-            if invalidate_corrupt_blocks(&data_path, &mut meta, range).await? {
-                write_meta(&meta_path, &meta).await?;
-            }
             if range_is_cached(&meta, range) {
                 let bytes = read_file_range(&data_path, range).await?;
                 let _ = write_meta(&meta_path, &meta).await;
@@ -740,7 +574,6 @@ pub(crate) async fn get_or_fetch_range(
                     stream_response_range(response, &data_path, missing, meta.size, None, 0)
                         .await?;
                     merge_range(&mut meta.ranges, missing);
-                    refresh_block_hashes(&data_path, &mut meta, missing).await?;
                     write_meta(&meta_path, &meta).await?;
                 }
                 if filled && range_is_cached(&meta, range) {
@@ -834,7 +667,6 @@ pub(crate) async fn get_or_fetch_range(
                 complete: false,
                 ranges: Vec::new(),
                 validator: validator.clone(),
-                blocks: Vec::new(),
             });
             if meta.complete {
                 // A complete cache should have served above. A malformed request that could not be
@@ -842,7 +674,6 @@ pub(crate) async fn get_or_fetch_range(
             } else {
                 write_file_range(&data_path, range, total, &bytes).await?;
                 merge_range(&mut meta.ranges, range);
-                refresh_block_hashes(&data_path, &mut meta, range).await?;
                 meta.complete = meta.ranges.len() == 1
                     && meta.ranges[0].start == 0
                     && meta.ranges[0].end == total;
@@ -857,7 +688,6 @@ pub(crate) async fn get_or_fetch_range(
         if expected_digest(path).is_some_and(|expected| sha256_hex(&bytes) != expected) {
             return Err("media SHA-256 did not match its content-addressed URL".into());
         }
-        let blocks = block_hashes_for_bytes(&bytes);
         let temporary = data_path.with_extension("part");
         tokio::fs::write(&temporary, &bytes)
             .await
@@ -874,7 +704,6 @@ pub(crate) async fn get_or_fetch_range(
                 complete: true,
                 ranges: Vec::new(),
                 validator,
-                blocks,
             },
         )
         .await?;
@@ -925,9 +754,7 @@ async fn get_or_fetch_inner(
     let lock = key_lock(&key).await;
     let _guard = lock.lock().await;
 
-    if let Some(cached) =
-        read_cached(&data_path, &meta_path, expected_digest(path), load_bytes).await
-    {
+    if let Some(cached) = read_cached(&data_path, &meta_path, load_bytes).await {
         if let Some(observer) = observer {
             let size = tokio::fs::metadata(&data_path)
                 .await
@@ -1008,7 +835,6 @@ async fn get_or_fetch_inner(
             .await?;
             cached_bytes = cached_bytes.saturating_add(missing.end - missing.start);
             merge_range(&mut meta.ranges, missing);
-            refresh_block_hashes(&data_path, &mut meta, missing).await?;
             write_meta(&meta_path, &meta).await?;
         }
         meta.complete = !restart_full && missing_ranges(&meta).is_empty();
@@ -1096,7 +922,6 @@ async fn get_or_fetch_inner(
         complete: false,
         ranges: Vec::new(),
         validator: validator.clone(),
-        blocks: Vec::new(),
     };
     if total > 0 {
         write_meta(&meta_path, &partial_meta).await?;
@@ -1205,7 +1030,6 @@ async fn get_or_fetch_inner(
         complete: true,
         ranges: Vec::new(),
         validator,
-        blocks: block_hashes_for_file(&data_path, size).await?,
     };
     let encoded = serde_json::to_vec(&meta).map_err(|e| format!("encode cache metadata: {e}"))?;
     tokio::fs::write(&meta_path, encoded)
@@ -1603,9 +1427,7 @@ pub(crate) async fn has_cached_media(
     let (data, meta) = cache_paths(&app, &key)?;
     let lock = key_lock(&key).await;
     let _guard = lock.lock().await;
-    let found = read_cached(&data, &meta, expected_digest(&path), false)
-        .await
-        .is_some();
+    let found = read_cached(&data, &meta, false).await.is_some();
     Ok(found && request_identity(&proxy, &path).2 == key)
 }
 
@@ -1724,9 +1546,7 @@ async fn copy_cached_or_stream(
     let copied = {
         let lock = key_lock(&key).await;
         let _guard = lock.lock().await;
-        let cached = read_cached(&data_path, &meta_path, expected_digest(path), false)
-            .await
-            .is_some();
+        let cached = read_cached(&data_path, &meta_path, false).await.is_some();
         if cached {
             Some(
                 copy_cached_file_to_writer(

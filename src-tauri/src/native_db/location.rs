@@ -46,7 +46,21 @@ pub(super) fn path() -> Result<&'static Path, String> {
     LOCATION.path()
 }
 
-/// The directory holding every native database file (preferences + per-login caches).
+const CACHE_FILENAME: &str = "soms-session.sqlite";
+
+pub(crate) fn cache_path(directory: &Path) -> PathBuf {
+    directory.join(CACHE_FILENAME)
+}
+
+pub(super) fn cache_files(directory: &Path) -> [PathBuf; 3] {
+    [
+        cache_path(directory),
+        directory.join(format!("{CACHE_FILENAME}-wal")),
+        directory.join(format!("{CACHE_FILENAME}-shm")),
+    ]
+}
+
+/// The directory holding both the device preferences and the fixed session cache.
 pub(crate) fn directory() -> Result<PathBuf, String> {
     Ok(path()?
         .parent()

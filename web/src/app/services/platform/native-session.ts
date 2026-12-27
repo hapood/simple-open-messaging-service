@@ -20,6 +20,7 @@ export interface NativeSession {
     sessionUuid: string,
   ): Promise<NativeSessionSnapshot | null>;
   validateCache(): Promise<void>;
+  recreateCache(sessionUuid: string): Promise<void>;
   clearToken(sessionUuid: string): Promise<void>;
   beginLogout(): Promise<void>;
   logoutStatus(): Promise<string>;

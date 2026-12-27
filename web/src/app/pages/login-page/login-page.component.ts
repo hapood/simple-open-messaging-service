@@ -11,7 +11,6 @@ import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { AuthBrandComponent } from '../../components/auth-brand/auth-brand.component';
 import { AuthToolbarComponent } from '../../components/auth-toolbar/auth-toolbar.component';
-import { BrandLogoComponent } from '../../components/brand-logo/brand-logo.component';
 import {
   AppIconType,
   IconComponent,
@@ -34,7 +33,6 @@ import { ServerConfigDialogService } from '../../services/server-config-dialog.s
     LoginComponent,
     AuthBrandComponent,
     AuthToolbarComponent,
-    BrandLogoComponent,
     TranslocoPipe,
     MatButtonModule,
     MatProgressSpinnerModule,

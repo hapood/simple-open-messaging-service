@@ -82,9 +82,11 @@ describe('web startup route handoff', () => {
   }
 
   it('keeps the web gate until the async initial route completes', async () => {
-    const { context, events, finish, run } = setup('/config', false);
+    const { context, events, finish, report, run } = setup('/config', false);
     const ready = run();
-    await Promise.resolve();
+    await vi.waitFor(() =>
+      expect(report).toHaveBeenCalledWith({ kind: 'ready' }),
+    );
     expect(finish).not.toHaveBeenCalled();
     expect(context.applicationRef.whenStable).not.toHaveBeenCalled();
     events.next(new NavigationEnd(1, '/', '/config'));
@@ -134,7 +136,9 @@ describe('web startup route handoff', () => {
       }),
     );
     const ready = run();
-    await Promise.resolve();
+    await vi.waitFor(() =>
+      expect(context.config.ensureLoaded).toHaveBeenCalledOnce(),
+    );
     expect(finish).not.toHaveBeenCalled();
     configured();
     await ready;

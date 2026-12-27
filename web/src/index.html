@@ -7,11 +7,10 @@
        updates this to match the resolved theme, so the browser chrome blends from the very first
        frame — placed before the script so the script can find it via querySelector. -->
     <meta name="theme-color" content="#f3f3f1" />
-    <!-- Pre-paint system-theme and language fallback. Application content stays hidden until the
-       database-first theme is applied before Angular starts. Loaded as an EXTERNAL 'self' script so the
+    <!-- Pre-paint system-theme and language bootstrap. Loaded as an EXTERNAL 'self' script so the
        somsapp:// CSP `script-src 'self'` admits it without a nonce — an inline <script> would be blocked.
        Synchronous (classic, no defer) so it runs during head parsing, before <body> paints. ThemeService /
-       LanguageService own runtime updates after boot. Referenced by RELATIVE path
+       LanguageService restore database preferences after boot. Referenced by RELATIVE path
        so it resolves against <base href>, which the Pages build rewrites to the deploy sub-path. -->
     <script src="boot.js"></script>
     <title>SOMS.im — Simple Open Messaging Service | Self-Hosted Federated Chat</title>
@@ -101,12 +100,28 @@
     <meta name="apple-mobile-web-app-title" content="SOMS.im" />
   </head>
   <body>
-    <!-- Static first-paint surface. Angular replaces it with the same logo geometry;
-       only the application owns subsequent brand motion. -->
-    <app-root>
-      <div class="app-splash">
-        <img class="app-splash__mark" src="logo.svg" alt="" />
+    <!-- Outside Angular's mount point so bootstrap cannot dismiss the cover. -->
+    <div class="app-splash">
+      <svg class="app-splash__mark" xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 108 108" shape-rendering="geometricPrecision" aria-hidden="true">
+        <g transform="translate(54 54) scale(1.14) translate(-54 -54)">
+          <path fill="#f8f4ec" stroke="#bbaf9f" stroke-width="1.5" d="M54 17 C76 17 93 32 93 52 C93 72 76 86 55 86 C48 86 41 85 35 82 L25 87 L28 76 C20 68 15 61 15 52 C15 32 32 17 54 17 Z" />
+          <g transform="translate(1 -2)">
+            <path d="M34 68 V40 L54 57 L74 40 V68" fill="none" stroke="#19212a" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />
+            <g fill="#19212a">
+              <circle cx="34" cy="40" r="6.5" />
+              <circle cx="34" cy="68" r="6.5" />
+              <circle cx="74" cy="40" r="6.5" />
+              <circle cx="74" cy="68" r="6.5" />
+            </g>
+            <circle cx="54" cy="57" r="7" fill="#f04b3a" />
+          </g>
+        </g>
+      </svg>
+      <div class="app-splash__slow" hidden>
+        <div role="status">Taking longer than usual to start.</div>
+        <button type="button">Reload</button>
       </div>
-    </app-root>
+    </div>
+    <app-root></app-root>
   </body>
 </html>

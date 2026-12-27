@@ -1,14 +1,15 @@
 //! Durable app lifecycle and login identity. No credential is stored here: secure storage keeps
 //! the token together with the same UUID, and a login is restorable only while both records agree.
 
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
 
 use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::native_db::app_state::{self, LIFECYCLE_STATE_KEY, SESSION_UUID_KEY};
 
-/// One login generation. It fences in-flight work and names the login's cache; it is never a
+/// One login generation. It fences in-flight work independently of the cache path; it is never a
 /// credential or a server session. It crosses command boundaries as its UUID text.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -17,19 +18,6 @@ pub(crate) struct LoginSessionId(uuid::Uuid);
 impl LoginSessionId {
     pub(crate) fn new() -> Self {
         Self(uuid::Uuid::new_v4())
-    }
-
-    pub(crate) fn sqlite_filename(&self) -> String {
-        "soms-session.sqlite".to_string()
-    }
-
-    pub(crate) fn cache_files(&self, directory: &Path) -> [PathBuf; 3] {
-        let filename = self.sqlite_filename();
-        [
-            directory.join(&filename),
-            directory.join(format!("{filename}-wal")),
-            directory.join(format!("{filename}-shm")),
-        ]
     }
 }
 

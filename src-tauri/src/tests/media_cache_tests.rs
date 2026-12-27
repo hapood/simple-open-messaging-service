@@ -2,7 +2,7 @@
 use super::{partial_save_path, sanitize_filename};
 use super::{
     cache_key, expected_digest, intersecting_missing_ranges, merge_range, missing_ranges,
-    remove_range, requested_range, valid_download_task_id, validate_path, CacheMeta, CachedRange,
+    requested_range, valid_download_task_id, validate_path, CacheMeta, CachedRange,
 };
 
 #[test]
@@ -47,7 +47,6 @@ fn sparse_ranges_merge_and_report_only_the_holes() {
         complete: false,
         ranges,
         validator: Some("\"v1\"".into()),
-        blocks: Vec::new(),
     };
     assert_eq!(
         missing_ranges(&meta),
@@ -87,27 +86,10 @@ fn overlapping_player_request_fetches_only_its_holes() {
             CachedRange { start: 30, end: 40 },
         ],
         validator: Some("\"v1\"".into()),
-        blocks: Vec::new(),
     };
     assert_eq!(
         intersecting_missing_ranges(&meta, CachedRange { start: 10, end: 35 }),
         vec![CachedRange { start: 20, end: 30 }]
-    );
-}
-
-#[test]
-fn corrupt_block_is_removed_without_discarding_good_coverage() {
-    let mut ranges = vec![CachedRange { start: 0, end: 100 }];
-    remove_range(&mut ranges, CachedRange { start: 20, end: 30 });
-    assert_eq!(
-        ranges,
-        vec![
-            CachedRange { start: 0, end: 20 },
-            CachedRange {
-                start: 30,
-                end: 100
-            },
-        ]
     );
 }
 

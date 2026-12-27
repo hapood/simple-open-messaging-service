@@ -301,6 +301,10 @@ mod tests {
                 subject_account: "peer".into(),
                 thread_id: 7,
                 thread_feed_id: 8,
+                thread_order_id: 8,
+                muted: false,
+                pinned: false,
+                pinned_at: None,
                 alias: None,
                 message_end_seq: 10,
                 author: Some(super::super::attention::ThreadAuthor {
@@ -314,7 +318,8 @@ mod tests {
                 last_read_seq: 2,
                 announcement_read_feed_id: 0,
                 unread_count: 8,
-                    previews: vec![
+                previews: vec![preview(10, 1, "LIVE", Some("self-only list text"))],
+                notification_previews: vec![
                     preview(5, 1, "USER_RETRACTION", None),
                     preview(6, 1, "LIVE", Some("hello")),
                 ],
@@ -413,6 +418,7 @@ mod tests {
         let batch = assemble(&mut conn, 1, vec![delivered.clone()], None).unwrap();
         let metadata: Value = serde_json::from_str(&batch.metadata).unwrap();
         assert_eq!(batch.avatars, vec![bytes]);
+        assert_eq!(batch.threads[0].previews[0]["presentation"]["text"], "hello");
         assert_eq!(metadata["threads"][0]["previews"][0]["avatarIndex"], 0);
         assert_eq!(metadata["threads"][0]["previews"].as_array().unwrap().len(), 1);
         assert_eq!(
@@ -442,7 +448,7 @@ mod tests {
             let mut delivered = state(2);
             let mut value = serde_json::to_value(preview(6, 1, "LIVE", Some("hello"))).unwrap();
             value["createdAt"] = serde_json::json!(timestamp);
-            delivered.server.as_mut().unwrap().previews =
+            delivered.server.as_mut().unwrap().notification_previews =
                 vec![serde_json::from_value(value).unwrap()];
             save(&conn, &delivered);
             let batch = assemble(&mut conn, 1, vec![delivered], None).unwrap();
@@ -458,7 +464,7 @@ mod tests {
     fn preview_sender_revision_wins_over_stale_thread_peer_avatar() {
         let mut conn = db();
         let mut delivered = state(2);
-        delivered.server.as_mut().unwrap().previews = vec![preview(6, 2, "LIVE", Some("new"))];
+        delivered.server.as_mut().unwrap().notification_previews = vec![preview(6, 2, "LIVE", Some("new"))];
         save(&conn, &delivered);
         let _filesystem = avatar_store();
         let bytes = vec![10_u8, 20, 30];
@@ -695,34 +701,24 @@ fn assemble(
         let count = if server.blocked { 0 } else {
             projected_count(&tx, user_id, &current, owner.as_ref())?
         };
-        let mut thread = super::thread_store::read(&tx, user_id, i64::from(current.thread_id))?
-            .unwrap_or(Value::Null);
-        if !thread.is_null() {
-            super::thread_store::apply_selected_profile(
-                &tx,
-                user_id,
-                i64::from(current.thread_id),
-                &mut thread,
-            )?;
-        }
+        // Resolve the thread title without materializing the conversation list preview.
+        let mut thread = serde_json::json!({"account": server.subject_account});
+        super::thread_store::apply_selected_profile(
+            &tx,
+            user_id,
+            i64::from(current.thread_id),
+            &mut thread,
+        )?;
         let mut previews = Vec::new();
-        for preview in delivered
-            .server
-            .as_ref()
-            .ok_or("missing delivered notification snapshot")?
-            .previews
-            .iter()
-            .max_by_key(|preview| preview.seq)
-            .filter(|_| !server.blocked)
-            .into_iter()
+        if let Some(preview) = server.latest_notification()
+            .filter(|preview| !server.blocked && preview.seq > local)
         {
             let preview = serde_json::to_value(preview)
                 .map_err(|e| format!("encode notification preview: {e}"))?;
             let account = preview["sender"]["account"]
                 .as_str()
                 .ok_or("invalid preview sender")?;
-            let publisher_namespace =
-                i64::from(delivered.server.as_ref().unwrap().authority_namespace_id);
+            let publisher_namespace = i64::from(server.authority_namespace_id);
             let profile_namespace = preview["sender"]["profileNamespaceId"]
                 .as_i64()
                 .ok_or("invalid preview sender namespace")?;
@@ -792,7 +788,7 @@ fn assemble(
             message_end_seq: server.message_end_seq,
             unread_count: count,
             last_read_seq: local,
-            muted: thread["muted"].as_bool().unwrap_or(false) || delivered.notification_silent,
+            muted: server.muted || delivered.notification_silent,
             title,
             is_group: server.kind == "GROUP",
             previews,

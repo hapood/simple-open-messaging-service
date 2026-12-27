@@ -600,10 +600,10 @@ mod tests {
     }
 
     #[test]
-    fn release_retains_the_uuid_file_until_explicit_fresh_login_cleanup() {
+    fn release_does_not_delete_the_session_cache() {
         let directory = tempfile::tempdir().unwrap();
         let id = LoginSessionId::try_from(uuid::Uuid::new_v4().to_string()).unwrap();
-        let path = directory.path().join(id.sqlite_filename());
+        let path = crate::native_db::location::cache_path(directory.path());
         let conn = LoginConnection::preparing(id, Connection::open(&path).unwrap());
         conn.begin_activation()
             .unwrap()

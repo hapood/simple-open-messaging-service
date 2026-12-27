@@ -7,14 +7,12 @@ import {
   HostListener,
   inject,
 } from '@angular/core';
-import { MatDialog } from '@angular/material/dialog';
 import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { TranslocoService } from '@jsverse/transloco';
 import { filter, firstValueFrom, take } from 'rxjs';
 import { stringifyTextMessageContent } from '../../../shared/text-message-content';
 import { AppLaunchOverlayComponent } from './components/app-launch-overlay/app-launch-overlay.component';
 import { ConnectionBannerComponent } from './components/connection-banner/connection-banner.component';
-import { DatabaseInitDialogComponent } from './components/database-init-dialog/database-init-dialog.component';
 import { DebugLogFabComponent } from './components/debug-log/debug-log-fab.component';
 import { IndicatorSlotComponent } from './components/indicator-slot/indicator-slot.component';
 import { UpdateBannerComponent } from './components/update-banner/update-banner.component';
@@ -34,7 +32,7 @@ import { LanguageService } from './services/language.service';
 import { MsgService } from './services/message.service';
 import {
   failNativeLaunch,
-  notifyNativeLaunchReady,
+  notifyLaunchReady,
   waitForLaunchPaint,
 } from './services/native-launch';
 import { NativeRecordingAdmissionService } from './services/native-recording-admission.service';
@@ -66,8 +64,6 @@ import { WebPushService } from './services/web-push.service';
 export class AppComponent {
   private readonly platform = injectPlatform();
   protected readonly startup = inject(SessionStartupService);
-  private readonly dialog = inject(MatDialog);
-  private databaseDialogOpen = false;
   // Eagerly instantiate so their effects + listeners are live for the whole session.
   private readonly snackbarGeometry = inject(SnackbarGeometryService);
   // Register the Android ACTION_SEND pull hook before any recipient UI exists. Payloads remain native-owned
@@ -129,28 +125,6 @@ export class AppComponent {
   private incompatiblePromptShown = false;
   private nativeShareDialogId: string | null = null;
   constructor() {
-    effect(() => {
-      const kind = this.startup.databaseFailure();
-      if (!kind || this.databaseDialogOpen) return;
-      this.databaseDialogOpen = true;
-      // Independent startup recovery dialog, intentionally outside page popup
-      // ownership and history-depth accounting. Startup owns its presentation and
-      // rebuild/exit decisions; no application-global popup stack is needed.
-      // Keep the opaque launch surface behind this CDK dialog.
-      this.dialog
-        .open(DatabaseInitDialogComponent, {
-          data: kind,
-          disableClose: true,
-          autoFocus: 'first-tabbable',
-        })
-        .afterClosed()
-        .subscribe((choice: 'rebuild' | 'exit' | undefined) => {
-          this.databaseDialogOpen = false;
-          this.startup.answerDatabase(
-            choice === 'rebuild' ? 'rebuild' : 'exit',
-          );
-        });
-    });
     // Dialog and workspace owners run before top-level and platform fallback.
     this.appBack.setFallback(() => {
       if (
@@ -266,12 +240,6 @@ export class AppComponent {
     event.preventDefault();
   }
 
-  /**
-   * Keep native presentation above the first routed frame, including asynchronous config guards.
-   * First-run setup must not request remote login configuration from an unconfigured server.
-   * Paint waits let DOM updates settle; the native host confirms WebView visual readiness
-   * before removing its overlay.
-   */
   protected retryStartup(): void {
     window.location.reload();
   }
@@ -282,6 +250,9 @@ export class AppComponent {
   }
 
   private async finishWebStartupWhenReady(): Promise<void> {
+    // Recovery is interactive before the router can start. Never await global stability here.
+    await waitForLaunchPaint(null);
+    await notifyLaunchReady(this.platform.launch);
     if (!this.router.navigated) {
       await firstValueFrom(
         this.router.events.pipe(
@@ -295,18 +266,25 @@ export class AppComponent {
     if (loggedIn) {
       this.startup.setLaunchMode('skeleton');
       this.startup.setStage('interface');
+      await waitForLaunchPaint(() => this.applicationRef.whenStable());
     } else {
+      const introStartedAt = performance.now();
       this.startup.setLaunchMode('brand-intro');
       if (this.router.url.startsWith('/auth/')) {
         this.startup.setStage('config');
         await this.config.ensureLoaded();
       }
       this.startup.setStage('interface');
-    }
-    await waitForLaunchPaint(() => this.applicationRef.whenStable());
-    await notifyNativeLaunchReady(this.platform.launch);
-    if (!loggedIn) {
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 420));
+      await waitForLaunchPaint(() => this.applicationRef.whenStable());
+      const remainingIntroMs = Math.max(
+        0,
+        420 - (performance.now() - introStartedAt),
+      );
+      if (remainingIntroMs > 0) {
+        await new Promise<void>((resolve) =>
+          window.setTimeout(resolve, remainingIntroMs),
+        );
+      }
     }
     if (this.startup.failed()) return;
     this.startup.setLaunchMode('ready');

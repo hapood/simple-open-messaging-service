@@ -20,8 +20,9 @@ pub(crate) fn install(window: &tauri::Window, dark: bool) -> tauri::Result<()> {
     let logo = gtk::DrawingArea::new();
     logo.set_size_request(96, 96);
     logo.connect_draw(|_, context| {
+        context.translate(48.0, 48.0);
         context.scale(96.0 / 108.0 * 1.14, 96.0 / 108.0 * 1.14);
-        context.translate(-6.0, -6.0);
+        context.translate(-54.0, -54.0);
         context.new_path();
         context.move_to(54.0, 17.0);
         context.curve_to(76.0, 17.0, 93.0, 32.0, 93.0, 52.0);
@@ -32,9 +33,25 @@ pub(crate) fn install(window: &tauri::Window, dark: bool) -> tauri::Result<()> {
         context.curve_to(15.0, 32.0, 32.0, 17.0, 54.0, 17.0);
         context.close_path();
         context.set_source_rgb(0.9725, 0.9569, 0.9255); context.fill_preserve().ok();
-        context.set_source_rgb(0.8706, 0.8392, 0.7922); context.set_line_width(1.5); context.stroke().ok();
-        context.move_to(34.0, 68.0); context.line_to(34.0, 40.0); context.line_to(54.0, 57.0); context.line_to(74.0, 40.0); context.line_to(74.0, 68.0);
-        context.set_source_rgb(0.0980, 0.1294, 0.1647); context.set_line_width(8.0); context.set_line_cap(gtk::cairo::LineCap::Round); context.stroke().ok();
+        context.set_source_rgb(0.7333, 0.6863, 0.6235); context.set_line_width(1.5); context.stroke().ok();
+        context.new_path();
+        context.move_to(35.0, 66.0); context.line_to(35.0, 38.0); context.line_to(55.0, 55.0); context.line_to(75.0, 38.0); context.line_to(75.0, 66.0);
+        context.set_source_rgb(0.0980, 0.1294, 0.1647);
+        context.set_line_width(8.0);
+        context.set_line_cap(gtk::cairo::LineCap::Round);
+        context.set_line_join(gtk::cairo::LineJoin::Round);
+        context.stroke().ok();
+        for x in [35.0, 75.0] {
+            for y in [38.0, 66.0] {
+                context.new_sub_path();
+                context.arc(x, y, 6.5, 0.0, std::f64::consts::TAU);
+                context.fill().ok();
+            }
+        }
+        context.set_source_rgb(0.9412, 0.2941, 0.2275);
+        context.new_sub_path();
+        context.arc(55.0, 55.0, 7.0, 0.0, std::f64::consts::TAU);
+        context.fill().ok();
         false.into()
     });
     layout.pack_start(&logo, false, false, 0);

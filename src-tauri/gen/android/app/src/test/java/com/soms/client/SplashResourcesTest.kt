@@ -31,11 +31,9 @@ class SplashResourcesTest {
     @Test
     fun rustLaunchEntryPointsAreKeptForReleaseJniLookup() {
         val activity = File("src/main/java/com/soms/client/MainActivity.kt").readText()
-        listOf("applyLaunchThemeFromRust", "finishLaunchFromRust").forEach { method ->
-            assertTrue("JNI entry point $method must survive R8", Regex(
-                "@Keep\\s+@JvmStatic\\s+fun $method\\(",
-            ).containsMatchIn(activity))
-        }
+        assertTrue("JNI entry point finishLaunchFromRust must survive R8", Regex(
+            "@Keep\\s+@JvmStatic\\s+fun finishLaunchFromRust\\(",
+        ).containsMatchIn(activity))
     }
 
     @Test
@@ -46,8 +44,8 @@ class SplashResourcesTest {
         assertEquals("@color/splash_background", layers.first().getAttribute("android:drawable"))
         val icon = layers.single { it.getAttribute("android:drawable") == "@drawable/splash_logo" }
         assertEquals("center", icon.getAttribute("android:gravity"))
-        assertEquals("288dp", icon.getAttribute("android:width"))
-        assertEquals("288dp", icon.getAttribute("android:height"))
+        assertEquals("96dp", icon.getAttribute("android:width"))
+        assertEquals("96dp", icon.getAttribute("android:height"))
         val vector = resource("drawable/splash_logo.xml")
         assertEquals("vector", vector.tagName)
         assertEquals(icon.getAttribute("android:width"), vector.getAttribute("android:width"))
@@ -57,7 +55,7 @@ class SplashResourcesTest {
     @Test
     fun modernSystemSplashUsesTheVectorAndIsNotShadowedByANightTheme() {
         val theme = launchTheme("values-v31/themes.xml")
-        assertEquals("@drawable/splash_logo", theme["android:windowSplashScreenAnimatedIcon"])
+        assertEquals("@drawable/splash_logo_system", theme["android:windowSplashScreenAnimatedIcon"])
         assertEquals("@color/splash_background", theme["android:windowSplashScreenBackground"])
         assertEquals("@drawable/splash_window", theme["android:windowBackground"])
         // A night-qualified style would take precedence over the version-only style on dark devices.
@@ -120,7 +118,7 @@ class SplashResourcesTest {
     fun brandCopyUsesTheExistingLocalizedSloganRatherThanTheProductExpansion() {
         val expected = mapOf(
             "values" to "Open chat. Simple and instant.",
-            "values-zh-rCN" to "开放聊天，简单即时。",
+            "values-zh-rCN" to "开放聊天，简单即时",
         )
         expected.forEach { (qualifier, slogan) ->
             val strings = children(resource("$qualifier/strings.xml"), "string")

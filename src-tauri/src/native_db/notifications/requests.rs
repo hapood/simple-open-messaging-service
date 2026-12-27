@@ -359,7 +359,7 @@ mod tests {
             "type":"GROUP","publisherNamespaceId":0,"selfMentionNamespaceId":null,"conversationState":"ACTIVE",
             "blocked":false,"role":"ADMIN","profileAccount":"!group","threadId":7,"threadFeedId":1,"alias":"Group alias",
             "messageEndSeq":0,"profileRev":0,            "joinRequestEndFeedId":5,"joinRequestReadFeedId":0,"groupInviteEndFeedId":0,"lastReadSeq":0,
-            "announcementReadFeedId":0,"unreadCount":0,"previews":[]
+            "announcementReadFeedId":0,"unreadCount":0,"previews":[],"notificationPreviews":[]
         })).unwrap();
         super::super::super::thread_store::insert(&conn, 1, &snapshot, 0).unwrap();
         let values = read(&conn, 1).unwrap();

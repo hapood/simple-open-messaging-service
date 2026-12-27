@@ -13,16 +13,16 @@
             android:strokeWidth="1.5" />
         <path
             android:fillColor="@android:color/transparent"
-            android:pathData="M34,68 L34,40 54,57 74,40 74,68"
+            android:pathData="M35,66 L35,38 55,55 75,38 75,66"
             android:strokeColor="@color/splash_mark"
             android:strokeWidth="8"
             android:strokeLineCap="round"
             android:strokeLineJoin="round" />
         <path
             android:fillColor="@color/splash_mark"
-            android:pathData="M27.5,40 A6.5,6.5 0,1 0,40.5,40 A6.5,6.5 0,1 0,27.5,40 M27.5,68 A6.5,6.5 0,1 0,40.5,68 A6.5,6.5 0,1 0,27.5,68 M67.5,40 A6.5,6.5 0,1 0,80.5,40 A6.5,6.5 0,1 0,67.5,40 M67.5,68 A6.5,6.5 0,1 0,80.5,68 A6.5,6.5 0,1 0,67.5,68" />
+            android:pathData="M28.5,38 A6.5,6.5 0,1 0,41.5,38 A6.5,6.5 0,1 0,28.5,38 M28.5,66 A6.5,6.5 0,1 0,41.5,66 A6.5,6.5 0,1 0,28.5,66 M68.5,38 A6.5,6.5 0,1 0,81.5,38 A6.5,6.5 0,1 0,68.5,38 M68.5,66 A6.5,6.5 0,1 0,81.5,66 A6.5,6.5 0,1 0,68.5,66" />
         <path
             android:fillColor="@color/splash_accent"
-            android:pathData="M47,57 A7,7 0,1 0,61,57 A7,7 0,1 0,47,57" />
+            android:pathData="M48,55 A7,7 0,1 0,62,55 A7,7 0,1 0,48,55" />
     </group>
 </vector>

@@ -95,7 +95,7 @@ export const appConfig: ApplicationConfig = {
         ) =>
         () => {
           workers.start();
-          // Do not block bootstrap: a database failure is answered by a Material dialog on the logo screen.
+          // Recovery needs the interactive launch surface even while routing is gated.
           void startup
             .run(() => coordinator.restoreSession())
             .then(() => {

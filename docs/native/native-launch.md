@@ -2,17 +2,16 @@
 
 ## Host coverage
 
-macOS creates its primary OS window and installs an AppKit launch layer before
-opening client storage or constructing WebKit. Android keeps a static native logo
-until Rust tells the current Activity to recolor or dismiss it. Windows and Linux
-still use their existing startup path; their native presentation adapters are not
-implemented.
+Desktop (macOS, Windows, Linux) creates its primary OS window and installs a
+static native launch layer before opening client storage or constructing the
+WebView. Android keeps a static native logo until Rust tells the current
+Activity to dismiss it.
 
-The macOS artwork, light/dark palette, 288-point logo canvas, 24-point lift,
-320 ms logo movement, 100 ms delayed 220 ms brand reveal, and 180 ms dismissal
-follow the Android launch presentation. Reduce Motion disables these animations.
-The first frame follows the system theme; the database-resolved application theme
-then recolors the existing layer without recreating it.
+All native launch covers and the initial Angular launch frame follow the
+operating system theme so the native-to-web handoff is seamless. Stored user
+theme preferences are restored asynchronously from the database by
+`ThemeService` after the web surface takes over. Reduce Motion disables web
+brand-intro and dismissal transitions.
 
 ## Ownership and readiness
 
@@ -25,9 +24,12 @@ then recolors the existing layer without recreating it.
   retained by the primary window. There is no second browser or splash window.
   It does not read preferences, restore sessions or decide when to dismiss.
 - [Renderer bridge](../../web/src/app/services/native-launch.ts) reports presentation
-  facts. Desktop reports include the Rust-injected launch identity; Android does not.
-  The root component waits for the first completed route, login configuration when
-  relevant, Angular stability and two rendering opportunities before reporting ready.
+  facts through the injected platform adapter. Ready releases the static HTML and
+  native covers after Angular renders its launch surface and yields two frames.
+  It is not a session, route or update-health acknowledgement. Android additionally
+  waits for the WebView visual-state callback. Recovery is interactive below the logo
+  while initial navigation remains gated. Only the subsequent transition to routed
+  content waits for navigation, relevant login configuration and Angular stability.
   First-run `/config` does not request remote login configuration.
 - Storage initialization runs off the macOS event thread. Attaching the sole child
   WebView and restoring overlay stacking occur in the same main-thread callback.

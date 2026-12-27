@@ -28,7 +28,7 @@ import {
   BROWSER_SESSION,
   BrowserSessionService,
 } from '../browser-session.service';
-import { LogoutDecisionService } from '../logout-decision.service';
+import type { LogoutOperation } from './logout-operation';
 import { BusinessHttp } from '../business-http';
 import { ClientStorage } from '../client-storage';
 import { bootstrapPlatform } from '../platform/platform.factory';
@@ -145,14 +145,6 @@ function client(
       { provide: AppDataLifetime, useValue: appData },
       { provide: RESTART_APP_DOCUMENT, useValue: vi.fn() },
       BrowserSessionService,
-      {
-        provide: LogoutDecisionService,
-        useValue: {
-          decide: vi
-            .fn<LogoutDecisionService['decide']>()
-            .mockResolvedValue('localOnly'),
-        } satisfies LogoutDecisionService,
-      },
       { provide: SessionStateService, useValue: state },
       { provide: SessionLifecycleService, useValue: lifecycle },
       {
@@ -167,6 +159,7 @@ function client(
   const auth = injector.get(AuthService);
   return {
     auth,
+    decide: vi.fn<LogoutOperation['decide']>().mockResolvedValue('localOnly'),
     owner,
     preferences,
     requests,
@@ -320,7 +313,7 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
   it('deletes the fixed cache at logout before the next login POST', async () => {
     const app = client();
     const previous = await signIn(app);
-    const exited = firstValueFrom(app.auth.logout());
+    const exited = firstValueFrom(app.auth.logout(app.decide));
     expect(app.auth.isLoggedIn()).toBe(false);
     await vi.waitFor(() => expect(app.requests.length).toBe(2));
     expect(app.requests[1].url).toMatch(/\/auth\/logout$/);
@@ -486,7 +479,7 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
     const app = client();
     await signIn(app);
     vi.useFakeTimers();
-    const exited = firstValueFrom(app.auth.logout());
+    const exited = firstValueFrom(app.auth.logout(app.decide));
     await vi.waitFor(() => expect(app.requests.length).toBe(2));
     await vi.advanceTimersByTimeAsync(10_000);
     await exited;
@@ -592,7 +585,7 @@ describe('native logout adapter integration', () => {
         invoke.mockClear();
         setToken.mockClear();
         let finished = false;
-        const done = firstValueFrom(app.auth.logout()).then(() => {
+        const done = firstValueFrom(app.auth.logout(app.decide)).then(() => {
           finished = true;
         });
         try {
@@ -667,8 +660,8 @@ describe('native logout adapter integration', () => {
       const app = client(undefined, false);
       await restoreNative(app);
       invoke.mockClear();
-      const first = firstValueFrom(app.auth.logout());
-      const second = firstValueFrom(app.auth.logout());
+      const first = firstValueFrom(app.auth.logout(app.decide));
+      const second = firstValueFrom(app.auth.logout(app.decide));
       await vi.waitFor(() =>
         expect(invoke).toHaveBeenCalledWith('finish_logout', {
           localOnly: false,
@@ -711,10 +704,12 @@ describe('native logout adapter integration', () => {
       const app = client(undefined, false);
       await restoreNative(app);
       invoke.mockClear();
-      await expect(firstValueFrom(app.auth.logout())).rejects.toThrow(
+      await expect(firstValueFrom(app.auth.logout(app.decide))).rejects.toThrow(
         'storage unavailable',
       );
-      await firstValueFrom(app.auth.logout());
+      expect(app.toast.warn).not.toHaveBeenCalled();
+      expect(cleanupAttempts).toBe(1);
+      await firstValueFrom(app.auth.logout(app.decide));
       expect(
         invoke.mock.calls.filter(([command]) => command === 'try_logout'),
       ).toHaveLength(1);
@@ -733,6 +728,7 @@ describe('native logout adapter integration', () => {
     const owner = Injector.create({
       providers: [
         UserService,
+        { provide: PLATFORM, useFactory: bootstrapPlatform },
         { provide: SessionStateService, useValue: app.state },
         { provide: SessionLifecycleService, useValue: app.lifecycle },
         { provide: ClientStorage, useValue: app.database },

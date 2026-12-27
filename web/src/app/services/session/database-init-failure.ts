@@ -1,10 +1,15 @@
 import { DatabaseRestorationError } from './database-restoration-error';
 
 /** Local database initialization failures the user can rebuild or leave. */
-export type DatabaseInitFailureKind = 'permission' | 'busy' | 'structural';
+export type DatabaseInitFailureKind =
+  | 'permission'
+  | 'busy'
+  | 'structural'
+  | 'version';
 
 function errorText(error: unknown): { name: string; message: string } {
-  if (error instanceof Error) return { name: error.name, message: error.message };
+  if (error instanceof Error)
+    return { name: error.name, message: error.message };
   if (typeof error === 'string') return { name: '', message: error };
   return { name: '', message: '' };
 }
@@ -25,9 +30,15 @@ export function classifyDatabaseInitFailure(
   if (error instanceof DatabaseRestorationError) {
     return classifyDatabaseInitFailure(error.cause) ?? 'structural';
   }
-  if (isCorruption(error)) return 'structural';
   const { name, message } = errorText(error);
-  if (message.startsWith('SESSION_DATABASE_ERROR:')) return 'structural';
+  if (
+    name === 'LocalCacheVersionMismatchError' ||
+    message.startsWith(
+      'SESSION_DATABASE_ERROR:native cache schema version mismatch:',
+    )
+  )
+    return 'version';
+  if (isCorruption(error)) return 'structural';
   if (
     name === 'SecurityError' ||
     name === 'NotAllowedError' ||
@@ -41,5 +52,6 @@ export function classifyDatabaseInitFailure(
   ) {
     return 'busy';
   }
+  if (message.startsWith('SESSION_DATABASE_ERROR:')) return 'structural';
   return null;
 }

@@ -189,11 +189,7 @@ impl LogoutCoordinator {
                 crate::desktop_badge::reset();
                 crate::logout_platform::cleanup(&app, &String::from(id.clone()))?;
                 crate::media_cache::clear_owned_upload_cache(&app)?;
-                crate::native_db::delete_login_cache_files(&id)?;
-                preferences.with_database(|conn| {
-                    crate::login_session_store::SessionStore::finish_cleaning(conn)
-                })?;
-                Ok(())
+                crate::native_db::finish_local_cleanup(&id)
             }));
         }
         let result = operation.cleanup_task.as_mut().unwrap().await;

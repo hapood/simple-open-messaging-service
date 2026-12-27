@@ -277,7 +277,7 @@ fn test_thread_snapshot(kind: &str, feed: i64, lifecycle: &str) -> serde_json::V
         "profileAccount":account,"profileRev":3,
         "alias":null,"messageEndSeq":0,        "joinRequestEndFeedId":0,"joinRequestReadFeedId":-1,
         "groupInviteEndFeedId":0,"lastReadSeq":0,"announcementReadFeedId":0,
-        "unreadCount":0,"previews":[],
+        "unreadCount":0,"previews":[],"notificationPreviews":[],
     })
 }
 
@@ -782,29 +782,17 @@ fn cache_schema_rejects_missing_deletion_progress() {
 }
 
 #[test]
-fn v3_cache_migrates_history_targets_without_losing_data() {
+fn obsolete_cache_validation_never_mutates_the_schema() {
     let conn = profile_cache_db();
-    for user in 1..=3 {
-        super::thread_store::insert_test_thread(&conn, user, 42, 17);
-        super::thread_resource_sync::advance(&conn, user, 42, 10, 0, "35").unwrap();
-    }
-    conn.execute_batch(
-        "UPDATE cache_meta SET value_json='3' WHERE key='schemaVersion';
-         ALTER TABLE threads ADD COLUMN message_head INTEGER CHECK(message_head >= 0);
-         UPDATE threads SET message_head=CASE user_id WHEN 1 THEN 20 WHEN 2 THEN 5 END, deleted_hwm=9;
-         INSERT INTO messages VALUES(1,42,4,100,'{}');",
-    ).unwrap();
-    super::validate_cache_schema(&conn).unwrap();
-    super::validate_cache_schema(&conn).unwrap();
-    for (user, expected) in [(1, 20), (2, 10), (3, 10)] {
-        let row: (i64, i64, String, i64) = conn.query_row(
-            "SELECT message_end_seq,tombstone_end_seq,group_meta_feed_end_id,deleted_hwm
-             FROM threads JOIN thread_resource_sync USING(user_id,thread_id) WHERE user_id=?1",
-            [user], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    for version in [2, 3] {
+        conn.execute(
+            "UPDATE cache_meta SET value_json=?1 WHERE key='schemaVersion'",
+            [version.to_string()],
         ).unwrap();
-        assert_eq!(row, (expected, 17, "35".into(), 9));
+        let changes = conn.total_changes();
+        assert!(super::validate_cache_schema(&conn).unwrap_err().contains("version mismatch"));
+        assert_eq!(conn.total_changes(), changes);
     }
-    assert_eq!(conn.query_row("SELECT seq FROM messages", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
 }
 
 #[test]
@@ -839,7 +827,7 @@ fn cache_rebuild_discards_unknown_objects_and_restores_foreign_keys() {
     );
     assert!(conn
         .execute_batch(
-            "INSERT INTO thread_previews VALUES(1,42,1,'now','peer',0,1,'LIVE','orphan');"
+            "INSERT INTO thread_previews VALUES(1,42,'LIST',1,'now','peer',0,1,'LIVE','orphan');"
         )
         .is_err());
 }
@@ -930,7 +918,7 @@ fn native_group_meta_preserves_member_addresses_and_commits_cursor() {
         "profileAccount":"!mirror","profileRev":0,
         "alias":null,"messageEndSeq":0,        "joinRequestEndFeedId":0,"joinRequestReadFeedId":-1,
         "groupInviteEndFeedId":0,"lastReadSeq":0,"announcementReadFeedId":0,
-        "unreadCount":0,"previews":[],
+        "unreadCount":0,"previews":[],"notificationPreviews":[],
     });
     let tx = conn.transaction().unwrap();
     let mirror: super::attention::ThreadFeedSnapshot =

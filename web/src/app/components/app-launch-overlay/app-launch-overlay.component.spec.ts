@@ -1,13 +1,11 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { MatDialog } from '@angular/material/dialog';
 import { TranslocoTestingModule } from '@jsverse/transloco';
 import { page } from 'vitest/browser';
-import { firstValueFrom } from 'rxjs';
 import { AppLaunchOverlayComponent } from './app-launch-overlay.component';
-import { DatabaseInitDialogComponent } from '../database-init-dialog/database-init-dialog.component';
+import en from '../../i18n/en.json';
 import { SessionStartupService } from '../../services/session-startup.service';
 
-/** Chromium uses production styles and CDK portals: no mocked geometry or z-index. */
+/** Chromium uses production styles: no mocked geometry or z-index. */
 describe('launch overlay browser presentation', () => {
   let fixture: ComponentFixture<AppLaunchOverlayComponent>;
   let originalTheme: string | null;
@@ -31,14 +29,7 @@ describe('launch overlay browser presentation', () => {
                 restoringIn: 'Retrying in {{s}}s',
                 retry: 'Retry now',
               },
-              auth: {
-                databaseInit: {
-                  title: 'Database recovery',
-                  permission: 'Storage is unavailable',
-                  exit: 'Exit',
-                  rebuild: 'Rebuild',
-                },
-              },
+              auth: { databaseInit: en.auth.databaseInit },
             },
           },
           translocoConfig: { availableLangs: ['en'], defaultLang: 'en' },
@@ -53,7 +44,6 @@ describe('launch overlay browser presentation', () => {
   });
 
   afterEach(() => {
-    TestBed.inject(MatDialog).closeAll();
     fixture.destroy();
     if (originalTheme === null)
       document.documentElement.removeAttribute('data-theme');
@@ -75,37 +65,60 @@ describe('launch overlay browser presentation', () => {
     expect(hit === target || target.contains(hit)).toBe(true);
   }
 
-  it('keeps the real database recovery dialog clickable above the opaque launch gate', async () => {
+  it('offers cache recovery inline and replaces both choices with progress', async () => {
     const startup = TestBed.inject(SessionStartupService);
-    const restore = startup.run(async () => {
-      expect(await startup.decideDatabase('permission')).toBe('rebuild');
-    });
-    const ref = TestBed.inject(MatDialog).open(DatabaseInitDialogComponent, {
-      data: startup.databaseFailure(),
-      disableClose: true,
-      enterAnimationDuration: 0,
-      exitAnimationDuration: 0,
-    });
-    const closed = firstValueFrom(ref.afterClosed());
-    await fixture.whenStable();
-    const rebuild = document.querySelector<HTMLElement>(
-      'app-database-init-dialog button[mat-flat-button]',
-    )!;
-    expectHitTarget(rebuild);
-    expect(
-      document.elementFromPoint(2, 2)?.closest('.cdk-overlay-backdrop'),
-    ).not.toBeNull();
-    expect(
-      getComputedStyle(element('.launch-overlay')).backgroundColor,
-    ).not.toBe('rgba(0, 0, 0, 0)');
-    expect(startup.restoring()).toBe(true);
-    expect(startup.launchMode()).toBe('pending');
-    await page.getByRole('button', { name: 'Rebuild', exact: true }).click();
-    startup.answerDatabase(await closed);
-    await restore;
-    // Choosing recovery is not permission to expose the business interface.
-    expect(startup.launchMode()).toBe('pending');
-    expect(element('.launch-overlay')).not.toBeNull();
+    const choice = startup.decideDatabase('permission', 'cache');
+    fixture.detectChanges();
+    const copy = en.auth.databaseInit;
+    const content = element('.launch-recovery__content');
+    const logo = element('.launch-brand-stage__logo').getBoundingClientRect();
+    expect(logo.height).toBe(96);
+    expect(logo.width).toBe(96);
+    expect(content.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      logo.bottom,
+    );
+    expect(content.textContent).toContain(copy.permission);
+    expect(content.textContent).toContain(copy.cache.impact);
+    expect(element('.launch-overlay__footer')).toBeNull();
+    expectHitTarget(element('.launch-recovery__confirm'));
+    await page.getByRole('button', { name: copy.cache.action }).click();
+    await expect(choice).resolves.toBe('rebuild');
+    fixture.detectChanges();
+    expect(element('button')).toBeNull();
+    expect(content.textContent).toContain(copy.cache.progress);
+    startup.finishDatabaseRecovery();
+    fixture.detectChanges();
+    expect(element('.launch-overlay__footer')).not.toBeNull();
+  });
+
+  it('warns about a full reset and lets users exit after a failed attempt', async () => {
+    const startup = TestBed.inject(SessionStartupService);
+    const copy = en.auth.databaseInit;
+    const choice = startup.decideDatabase('version', 'frontend');
+    fixture.detectChanges();
+    const content = element('.launch-recovery__content');
+    expect(content.textContent).toContain(copy.version);
+    expect(content.textContent).toContain(copy.frontend.impact);
+    const overlay = element('.launch-overlay');
+    overlay.style.width = '280px';
+    overlay.style.height = '240px';
+    const surface = element('.launch-recovery');
+    expect(surface.scrollWidth).toBe(surface.clientWidth);
+    expect(surface.scrollHeight).toBeGreaterThan(surface.clientHeight);
+    surface.scrollTop = surface.scrollHeight;
+    expectHitTarget(element('.launch-recovery__confirm'));
+    await page.getByRole('button', { name: copy.frontend.action }).click();
+    await expect(choice).resolves.toBe('rebuild');
+    fixture.detectChanges();
+    expect(content.textContent).toContain(copy.frontend.progress);
+    const retry = startup.decideDatabase('busy', 'frontend', true);
+    fixture.detectChanges();
+    expect(content.textContent).toContain(copy.frontend.failed);
+    expect(content.textContent).toContain(copy.busy);
+    expect(content.textContent).toContain(copy.retry);
+    await page.getByRole('button', { name: copy.exit }).click();
+    await expect(retry).resolves.toBe('exit');
+    expect(startup.databaseRecovery()).toBeNull();
   });
 
   it('uses the actual dark-theme background, text, border and retry surface tokens', async () => {
@@ -119,7 +132,7 @@ describe('launch overlay browser presentation', () => {
     expect(button.backgroundColor).toBe('rgb(32, 38, 44)');
     expect(button.borderTopColor).toBe('rgb(52, 58, 64)');
     expect(button.lineHeight).toBe('20px');
-    expect(element('button').offsetHeight).toBe(36);
+    expect(element('button').offsetHeight).toBe(40);
     fixture.componentRef.setInput('mode', 'skeleton');
     fixture.detectChanges();
     expect(getComputedStyle(element('.sk-bar')).backgroundColor).toBe(
@@ -166,6 +179,14 @@ describe('launch overlay browser presentation', () => {
     expect(element('.launch-overlay')).not.toBeNull();
     fixture.componentRef.setInput('mode', 'ready');
     fixture.detectChanges();
-    expect(element('.launch-overlay')).toBeNull();
+    expect(
+      element('.launch-overlay').classList.contains(
+        'launch-overlay--dismissing',
+      ),
+    ).toBe(true);
+    expect(getComputedStyle(element('.launch-overlay')).pointerEvents).toBe(
+      'none',
+    );
+    await vi.waitFor(() => expect(element('.launch-overlay')).toBeNull());
   });
 });

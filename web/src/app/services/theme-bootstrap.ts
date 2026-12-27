@@ -42,5 +42,4 @@ export function prepareSystemTheme(
   } catch (error) {
     if (!(error instanceof UnsupportedCapabilityError)) throw error;
   }
-  document.documentElement.removeAttribute('data-theme-pending');
 }

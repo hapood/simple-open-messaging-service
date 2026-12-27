@@ -1,4 +1,4 @@
-import { Injectable, OnDestroy, signal } from '@angular/core';
+import { computed, Injectable, OnDestroy, signal } from '@angular/core';
 import type { DatabaseInitFailureKind } from './session/database-init-failure';
 
 export type LaunchMode = 'pending' | 'skeleton' | 'brand-intro' | 'ready';
@@ -15,7 +15,17 @@ export class SessionStartupService implements OnDestroy {
   readonly restoring = signal(false);
   readonly failed = signal(false);
   readonly retryIn = signal<number | null>(null);
-  readonly databaseFailure = signal<DatabaseInitFailureKind | null>(null);
+  private readonly recovery = signal<{
+    kind: DatabaseInitFailureKind;
+    scope: 'cache' | 'frontend';
+    retry: boolean;
+    rebuilding: boolean;
+  } | null>(null);
+  readonly databaseRecovery = this.recovery.asReadonly();
+  readonly databaseFailure = computed(() => {
+    const state = this.recovery();
+    return state && !state.rebuilding ? state.kind : null;
+  });
   readonly launchMode = signal<LaunchMode>('pending');
   readonly stage = signal<StartupStage>('preparing');
   private databaseChoice?: (choice: 'rebuild' | 'exit') => void;
@@ -25,6 +35,7 @@ export class SessionStartupService implements OnDestroy {
 
   ngOnDestroy(): void {
     this.destroyed = true;
+    this.finishDatabaseRecovery();
     this.releaseRetry?.();
   }
 
@@ -40,6 +51,7 @@ export class SessionStartupService implements OnDestroy {
   fail(): void {
     if (this.destroyed) return;
     this.releaseRetry?.();
+    this.finishDatabaseRecovery();
     this.failed.set(true);
     this.stage.set('failed');
     this.launchMode.set('pending');
@@ -50,9 +62,15 @@ export class SessionStartupService implements OnDestroy {
     this.retryAction?.();
   }
 
-  /** Pause restoration until the logo screen's Material dialog returns a choice. */
-  decideDatabase(kind: DatabaseInitFailureKind): Promise<'rebuild' | 'exit'> {
-    this.databaseFailure.set(kind);
+  /** Pause restoration until the user explicitly chooses on the launch surface. */
+  decideDatabase(
+    kind: DatabaseInitFailureKind,
+    scope: 'cache' | 'frontend',
+    retry = false,
+  ): Promise<'rebuild' | 'exit'> {
+    if (this.destroyed) return Promise.resolve('exit');
+    this.finishDatabaseRecovery();
+    this.recovery.set({ kind, scope, retry, rebuilding: false });
     return new Promise((resolve) => {
       this.databaseChoice = resolve;
     });
@@ -60,9 +78,19 @@ export class SessionStartupService implements OnDestroy {
 
   answerDatabase(choice: 'rebuild' | 'exit'): void {
     const answer = this.databaseChoice;
+    const state = this.recovery();
+    if (!answer || !state) return;
     this.databaseChoice = undefined;
-    this.databaseFailure.set(null);
-    answer?.(choice);
+    this.recovery.set(
+      choice === 'rebuild' ? { ...state, rebuilding: true } : null,
+    );
+    answer(choice);
+  }
+
+  finishDatabaseRecovery(): void {
+    this.databaseChoice?.('exit');
+    this.databaseChoice = undefined;
+    this.recovery.set(null);
   }
 
   /** Attach only a backoff wake-up; never interrupt an in-flight handshake. */

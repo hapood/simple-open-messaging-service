@@ -103,16 +103,6 @@ pub(super) fn read_threads(conn: &Connection, user_id: i64) -> Result<Vec<Value>
         let mut item = super::thread_store::read(conn, user_id, id)?
             .ok_or("thread structure missing while reading list")?;
         super::thread_store::apply_selected_profile(conn, user_id, id, &mut item)?;
-        let object = item.as_object_mut().ok_or("invalid thread structure")?;
-        for private_field in [
-            "tombstoneEndSeq",
-            "serverLastReadSeq",
-            "serverUnreadCount",
-            "lastMentionSeq",
-            "localReadSeq",
-        ] {
-            object.remove(private_field);
-        }
         Ok(item)
     })
     .collect()

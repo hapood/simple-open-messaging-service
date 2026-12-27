@@ -38,6 +38,35 @@ class LaunchOverlayViewTest {
     }
 
     @Test
+    fun slowNoticeAndRetryStayCenteredBelowLogoEvenInShortWindows() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val overlay = LaunchOverlayView(context, dark = false)
+            val density = context.resources.displayMetrics.density
+            val width = (360 * density).roundToInt()
+            overlay.showSlowRecovery {}
+            for (heightDp in listOf(800, 160)) {
+                val height = (heightDp * density).roundToInt()
+                overlay.measure(
+                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+                )
+                overlay.layout(0, 0, width, height)
+                assertTrue(overlay.status.top > overlay.logo.bottom)
+                assertTrue(overlay.retry.top > overlay.status.bottom)
+                for (child in listOf(overlay.logo, overlay.status, overlay.retry)) {
+                    assertEquals((width - child.width) / 2, child.left)
+                }
+                if (heightDp == 800) {
+                    assertEquals((height - overlay.logo.height) / 2, overlay.logo.top)
+                } else {
+                    assertTrue(overlay.canScrollVertically(1))
+                }
+            }
+        }
+    }
+
+    @Test
     fun logoStaysCenteredAtNinetySixDp() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             val context = InstrumentationRegistry.getInstrumentation().targetContext

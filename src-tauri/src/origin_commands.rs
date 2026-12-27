@@ -116,12 +116,9 @@ pub(crate) async fn login_session_for_token(
                 .account
                 .ok_or_else(|| "native session account is required".to_string())
         })?;
-        let owner = crate::native_db::login_connection(&id)?;
-        owner
-            .with_initialization_database(|conn| {
-                crate::native_db::account_state::prepare_session_account(conn, &account)
-            })
-            .map_err(|e| format!("SESSION_DATABASE_ERROR: {e}"))?;
+        // Restore the journal identity without touching an unvalidated cache.
+        // Activation prepares the account transactionally after validation or repair.
+        crate::native_db::login_connection(&id)?;
         guard.register_login(&id.to_string())?;
         Ok(Some(crate::login_session_store::SessionSnapshot {
             session_uuid: id,

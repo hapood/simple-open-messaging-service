@@ -229,6 +229,7 @@ describe('ClientStorage native SQLite routing', () => {
       conversationState: 'ACTIVE',
       lastReadSeq: null,
       unreadCount: 0,
+      lastMessageStatus: null,
       lastMessagePreview: null,
       lastMessageSenderAccount: null,
       lastMessageSenderNamespaceId: null,

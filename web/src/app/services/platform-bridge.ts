@@ -19,10 +19,7 @@ import type { PlatformMediaCache } from './media-cache/media-cache';
 import type { HistoryIntervalPlatform } from './history-interval';
 import { bootstrapPlatform } from './platform/platform.factory';
 
-export type LaunchThemeMode = 'system' | 'light' | 'dark';
-export type LaunchUpdate =
-  | { kind: 'theme'; mode: LaunchThemeMode }
-  | { kind: 'ready' };
+export type LaunchUpdate = { kind: 'ready' };
 
 /** Renderer observations, not commands to create or close a native startup cover. */
 export interface PlatformLaunch {

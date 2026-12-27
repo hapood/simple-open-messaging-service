@@ -1,3 +1,4 @@
+import { classifyDatabaseInitFailure } from './database-init-failure';
 import {
   DatabaseRestorationError,
   restoringDatabase,
@@ -26,11 +27,14 @@ export interface TransitionSignals {
   abort(): void;
 }
 
+type RecoverCache = (error: unknown, repair: () => Promise<void>) => Promise<void>;
+
 /** Each operation has one owner. resetState must not close resources or invalidate again. */
 export interface BrowserSessionResources {
   close(): Promise<void>;
   initialize(session: SessionCacheDescriptor, account: SessionAccount, signal: AbortSignal): Promise<void>;
   restore(session: SessionCacheDescriptor, account: SessionAccount, signal: AbortSignal): Promise<void>;
+  recreate(session: SessionCacheDescriptor): Promise<void>;
   delete(): Promise<void>;
   prepareFreshCache(): Promise<void>;
   resetState(): void;
@@ -140,12 +144,13 @@ export class BrowserSessionOwner {
     hasCredential: boolean,
     recover?: () => Promise<void>,
     complete?: (restored: boolean) => void,
+    recoverCache?: RecoverCache,
   ): Promise<boolean> {
     this.assertAppAdmission();
     const signal = this.beginTransition();
     return this.serializeTransition(async () => {
       try {
-        const restored = await this.restoreOwned(hasCredential, signal);
+        const restored = await this.restoreOwned(hasCredential, signal, recoverCache);
         this.check(signal);
         complete?.(restored);
         return restored;
@@ -174,6 +179,7 @@ export class BrowserSessionOwner {
   private async restoreOwned(
     hasCredential: boolean,
     signal: AbortSignal,
+    recoverCache?: RecoverCache,
   ): Promise<boolean> {
     this.check(signal);
     const saved = await restoringDatabase(() => this.sessionStore.initialize());
@@ -199,7 +205,30 @@ export class BrowserSessionOwner {
         throw new SessionSupersededError();
       }
       this.check(signal);
-      await this.resources.restore(descriptor, current.account!, signal);
+      const restoreCache = () => this.resources.restore(descriptor, current.account!, signal);
+      try {
+        await restoreCache();
+      } catch (error) {
+        this.check(signal);
+        if (!recoverCache || isSessionSupersededError(error) || !classifyDatabaseInitFailure(error))
+          throw error;
+        let repaired = false;
+        await recoverCache(error, async () => {
+          this.check(signal);
+          await this.resources.close();
+          this.check(signal);
+          const latest = await this.sessionStore.read();
+          this.check(signal);
+          if (latest.lifecycleState !== 'active' || latest.session?.id !== descriptor.id)
+            throw new SessionSupersededError();
+          await this.resources.recreate(descriptor);
+          this.check(signal);
+          await restoreCache();
+          this.check(signal);
+          repaired = true;
+        });
+        if (!repaired) throw new SessionSupersededError();
+      }
       this.check(signal);
       const restored = await this.sessionStore.read();
       this.check(signal);

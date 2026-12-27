@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-use super::{Stage, ThemeMode, Update};
+use super::{Stage, Update};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Presentation {
@@ -16,7 +16,6 @@ pub(super) struct Presentation {
 
 struct State {
     presentation: Presentation,
-    system_dark: bool,
     closed: bool,
 }
 
@@ -36,7 +35,6 @@ impl AppInitialization {
                     dark: system_dark,
                     ready: false,
                 },
-                system_dark,
                 closed: false,
             }),
             pending: lifetime.child_token(),
@@ -65,13 +63,6 @@ impl AppInitialization {
             return None;
         }
         match update {
-            Update::Theme { mode } => {
-                state.presentation.dark = match mode {
-                    ThemeMode::Dark => true,
-                    ThemeMode::Light => false,
-                    ThemeMode::System => state.system_dark,
-                };
-            }
             Update::Stage { stage } if state.presentation.stage != Stage::Failed => {
                 state.presentation.stage = stage;
             }
@@ -129,19 +120,6 @@ mod tests {
         assert!(!presentation.ready);
         assert!(!initialization.pending().is_cancelled());
         assert!(initialization.apply(Update::Ready).unwrap().ready);
-    }
-
-    #[test]
-    fn failed_surface_can_change_theme_without_resuming_work() {
-        let initialization = AppInitialization::new(false);
-        initialization.apply(Update::Failed).unwrap();
-        let dark = initialization.apply(Update::Theme { mode: ThemeMode::Dark }).unwrap();
-        assert!(dark.dark);
-        assert_eq!(dark.stage, Stage::Failed);
-        assert!(!dark.ready);
-        let system = initialization.apply(Update::Theme { mode: ThemeMode::System }).unwrap();
-        assert!(!system.dark);
-        assert!(initialization.pending().is_cancelled());
     }
 
     #[test]

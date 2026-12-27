@@ -25,19 +25,10 @@ pub(crate) enum Stage {
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum ThemeMode {
-    System,
-    Light,
-    Dark,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Update {
     Stage { stage: Stage },
-    Theme { mode: ThemeMode },
     Ready,
     Failed,
 }
@@ -104,15 +95,9 @@ fn dispatch(window: tauri::Window, initialization: Arc<AppInitialization>, updat
             log::error!("launch presentation failed: {error}");
         }
         #[cfg(target_os = "android")]
-        {
-            let mode = if presentation.dark { ThemeMode::Dark } else { ThemeMode::Light };
-            if let Err(error) = android::set_theme(mode) {
-                log::error!("launch theme presentation failed: {error}");
-            }
-            if presentation.ready {
-                if let Err(error) = android::finish() {
-                    log::error!("launch completion presentation failed: {error}");
-                }
+        if presentation.ready {
+            if let Err(error) = android::finish() {
+                log::error!("launch completion presentation failed: {error}");
             }
         }
         #[cfg(mobile)]

@@ -28,7 +28,6 @@ CREATE TABLE threads (
   muted INTEGER NOT NULL DEFAULT 0,
   pinned INTEGER NOT NULL DEFAULT 0,
   pinned_at INTEGER,
-  last_read_seq INTEGER,
   role TEXT CHECK(role IN ('OWNER','ADMIN','MEMBER')),
   PRIMARY KEY(user_id,thread_id),
   CHECK(join_request_read_feed_id >= -1 AND
@@ -43,6 +42,7 @@ pub(super) const PREVIEW_SCHEMA: &str = r#"
 CREATE TABLE thread_previews (
   user_id INTEGER NOT NULL,
   thread_id INTEGER NOT NULL,
+  purpose TEXT NOT NULL CHECK(purpose IN ('LIST', 'NOTIFICATION')),
   seq INTEGER NOT NULL,
   created_at TEXT NOT NULL,
   sender_account TEXT NOT NULL,
@@ -50,7 +50,7 @@ CREATE TABLE thread_previews (
   sender_profile_rev INTEGER NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('LIVE', 'USER_RETRACTION', 'MODERATION_REMOVAL')),
   presentation TEXT,
-  PRIMARY KEY (user_id, thread_id),
+  PRIMARY KEY (user_id, thread_id, purpose),
   FOREIGN KEY (user_id, thread_id) REFERENCES threads(user_id, thread_id)
     ON DELETE CASCADE
 );
@@ -88,11 +88,33 @@ pub(super) fn validate_schema(conn: &Connection) -> Result<(), String> {
         "muted",
         "pinned",
         "pinned_at",
-        "last_read_seq",
         "role",
     ];
     if columns.iter().map(String::as_str).collect::<Vec<_>>() != expected {
         return Err("incompatible thread layout".into());
+    }
+    // A purpose column alone does not guarantee that both rows can coexist.
+    let preview_columns = conn
+        .prepare("SELECT name, pk FROM pragma_table_info('thread_previews') ORDER BY cid")
+        .map_err(|e| format!("inspect thread preview layout: {e}"))?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)?)))
+        .map_err(|e| format!("read thread preview layout: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("decode thread preview layout: {e}"))?;
+    let expected = [
+        ("user_id", 1),
+        ("thread_id", 2),
+        ("purpose", 3),
+        ("seq", 0),
+        ("created_at", 0),
+        ("sender_account", 0),
+        ("sender_namespace_id", 0),
+        ("sender_profile_rev", 0),
+        ("status", 0),
+        ("presentation", 0),
+    ];
+    if preview_columns.iter().map(|(name, pk)| (name.as_str(), *pk)).ne(expected) {
+        return Err("incompatible thread preview layout".into());
     }
     Ok(())
 }
@@ -191,7 +213,7 @@ pub(super) fn read(
            meta.announcement_created_at AS group_announcement_created_at,
            meta.announcement_origin_created_at AS group_announcement_origin_created_at,
            meta.recovery_through AS group_meta_recovery_through,
-           preview.seq AS preview_seq,
+           preview.seq AS preview_seq, preview.status AS preview_status,
            preview.created_at AS preview_created_at,muted,pinned,pinned_at,
            CASE preview.status
              WHEN 'LIVE' THEN preview.presentation
@@ -199,19 +221,19 @@ pub(super) fn read(
            preview.sender_profile_rev AS last_message_sender_profile_rev,
            preview.sender_account AS last_message_sender_account,
            preview.sender_namespace_id AS last_message_sender_namespace_id,
-           server_unread_count AS unread_count,last_read_seq,role,
+           server_unread_count AS unread_count,local_read_seq,role,
            thread_feed_id,thread_order_id,conversation_state,blocked,alias,thread_profile_rev,
-           targets.message_end_seq,targets.tombstone_end_seq,
+           targets.message_end_seq,
            CASE WHEN kind='GROUP' THEN targets.group_meta_feed_end_id ELSE NULL END AS group_meta_feed_end_id,
            join_request_end_feed_id,join_request_read_feed_id,group_invite_end_feed_id,
-           server_last_read_seq,announcement_read_feed_id,server_unread_count,
-           local_read_seq,self_mention_namespace_id
+           announcement_read_feed_id,self_mention_namespace_id
          FROM threads JOIN thread_resource_sync targets
            ON targets.user_id=threads.user_id AND targets.thread_id=threads.thread_id
          LEFT JOIN group_meta meta
            ON meta.user_id=threads.user_id AND meta.thread_id=threads.thread_id
          LEFT JOIN thread_previews preview
            ON preview.user_id=threads.user_id AND preview.thread_id=threads.thread_id
+            AND preview.purpose='LIST'
          WHERE threads.user_id=?1 AND threads.thread_id=?2",
         params![user_id, thread_id], |row| {
             let kind: String = row.get("kind")?;
@@ -226,12 +248,13 @@ pub(super) fn read(
                 "muted": row.get::<_, bool>("muted")?, "pinned": row.get::<_, bool>("pinned")?,
                 "pinnedAt": row.get::<_, Option<i64>>("pinned_at")?,
                 "lastMessageSeq": row.get::<_, Option<i64>>("preview_seq")?,
+                "lastMessageStatus": row.get::<_, Option<String>>("preview_status")?,
                 "lastMessagePreview": row.get::<_, Option<String>>("last_message_preview")?.map(|value| serde_json::from_str::<Value>(&value).map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error)))).transpose()?,
                 "lastMessageSenderProfileRev": row.get::<_, Option<i64>>("last_message_sender_profile_rev")?,
                 "lastMessageSenderAccount": row.get::<_, Option<String>>("last_message_sender_account")?,
                 "lastMessageSenderNamespaceId": row.get::<_, Option<i64>>("last_message_sender_namespace_id")?,
                 "unreadCount": row.get::<_, i64>("unread_count")?,
-                "lastReadSeq": row.get::<_, Option<i64>>("last_read_seq")?,
+                "lastReadSeq": row.get::<_, i64>("local_read_seq")?,
                 "role": row.get::<_, Option<String>>("role")?,
                 "threadFeedId": row.get::<_, i64>("thread_feed_id")?,
                 "threadOrderId": row.get::<_, i64>("thread_order_id")?,
@@ -240,15 +263,11 @@ pub(super) fn read(
                 "alias": row.get::<_, Option<String>>("alias")?,
                 "profileRev": row.get::<_, i64>("thread_profile_rev")?,
                 "messageEndSeq": row.get::<_, i64>("message_end_seq")?,
-                "tombstoneEndSeq": row.get::<_, i64>("tombstone_end_seq")?,
                 "groupMetaFeedEndId": row.get::<_, Option<String>>("group_meta_feed_end_id")?,
                 "joinRequestEndFeedId": row.get::<_, i64>("join_request_end_feed_id")?,
                 "joinRequestReadFeedId": row.get::<_, i64>("join_request_read_feed_id")?,
                 "groupInviteEndFeedId": row.get::<_, i64>("group_invite_end_feed_id")?,
-                "serverLastReadSeq": row.get::<_, i64>("server_last_read_seq")?,
                 "announcementReadFeedId": row.get::<_, i64>("announcement_read_feed_id")?,
-                "serverUnreadCount": row.get::<_, i64>("server_unread_count")?,
-                "localReadSeq": row.get::<_, i64>("local_read_seq")?,
                 "selfMentionNamespaceId": row.get::<_, Option<i64>>("self_mention_namespace_id")?,
             });
             if kind == "GROUP" {
@@ -316,7 +335,7 @@ pub(crate) fn insert_test_thread(
         "muted": false, "pinned": false, "pinnedAt": null,
         "joinRequestEndFeedId": 0, "joinRequestReadFeedId": -1,
         "groupInviteEndFeedId": 0, "lastReadSeq": 0,
-        "announcementReadFeedId": 0, "unreadCount": 0, "previews": [],
+        "announcementReadFeedId": 0, "unreadCount": 0, "previews": [], "notificationPreviews": [],
     }))
     .unwrap();
     insert(conn, user_id, &snapshot, 0).unwrap();
@@ -328,6 +347,21 @@ pub(crate) fn insert_test_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_schema_requires_both_purposes_in_the_key() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(PREVIEW_SCHEMA).unwrap();
+        validate_schema(&conn).unwrap();
+        conn.execute_batch("DROP TABLE thread_previews").unwrap();
+        conn.execute_batch(&PREVIEW_SCHEMA.replace(
+            "PRIMARY KEY (user_id, thread_id, purpose)",
+            "PRIMARY KEY (user_id, thread_id)",
+        ))
+        .unwrap();
+        assert!(validate_schema(&conn).is_err());
+    }
 
     #[test]
     fn stores_presentation_in_columns_without_an_old_avatar_revision() {
@@ -349,11 +383,12 @@ mod tests {
             "threadId": 7, "type": "GROUP", "publisherNamespaceId": 0,
             "profileAccount": "!room", "profileRev": 3, "role": null,
             "selfMentionNamespaceId": 12,
-            "threadFeedId":1,"conversationState":"ACTIVE","blocked":false,"alias":null,
+            "threadFeedId":1,"threadOrderId":1,"conversationState":"ACTIVE","blocked":false,"alias":null,
+            "muted":false,"pinned":false,"pinnedAt":null,
             "messageEndSeq":4,"joinRequestEndFeedId":0,
             "joinRequestReadFeedId":0,"groupInviteEndFeedId":0,
             "lastReadSeq":0,"announcementReadFeedId":0,
-            "unreadCount":2,"previews":[]
+            "unreadCount":2,"previews":[],"notificationPreviews":[]
         });
         let snapshot: super::super::attention::ThreadFeedSnapshot =
             serde_json::from_value(input.clone()).unwrap();
@@ -392,10 +427,11 @@ mod tests {
         assert_eq!(restored["meta"]["memberCount"], 2);
         assert_eq!(restored["messageEndSeq"], 4);
         // List counts are exactly the server feed facts.
-        assert_eq!(restored["serverUnreadCount"], 2);
         assert_eq!(restored["unreadCount"], 2);
-        assert!(restored["lastReadSeq"].is_null());
-        assert_eq!(restored["localReadSeq"], 0);
+        assert_eq!(restored["lastReadSeq"], 0);
+        for field in ["serverUnreadCount", "serverLastReadSeq", "localReadSeq", "tombstoneEndSeq"] {
+            assert!(restored.get(field).is_none());
+        }
         assert_eq!(restored.get("lastMessageSeq"), Some(&Value::Null));
         assert!(restored.get("mentionUnread").is_none());
         assert_eq!(restored["meta"]["announcementFeedId"], Value::Null);

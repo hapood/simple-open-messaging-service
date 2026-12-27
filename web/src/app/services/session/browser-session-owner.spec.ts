@@ -24,6 +24,7 @@ function setup(storage = new MemoryStorage()) {
         _signal: AbortSignal,
       ) => {},
     ),
+    recreate: vi.fn(async () => {}),
     delete: vi.fn(async () => {}),
     prepareFreshCache: vi.fn(async () => {}),
     resetState: vi.fn(),
@@ -158,6 +159,33 @@ describe('browser app-state owner', () => {
     expect(await restoring).toBeInstanceOf(SessionSupersededError);
     await signingIn;
     expect(restarted.owner.currentSession?.id).not.toBe(previous.id);
+  });
+
+  it('rechecks durable ownership before deleting a cache after consent', async () => {
+    const original = setup();
+    const session = await login(original.owner);
+    const { owner, resources, publish } = setup(original.storage);
+    resources.restore.mockRejectedValueOnce(new Error('storage busy'));
+    const pending = owner.restore(true, undefined, undefined, async (_, repair) => {
+      await original.sessionStore.beginCleaning(session.id);
+      await repair();
+    });
+    await expect(pending).rejects.toBeInstanceOf(SessionSupersededError);
+    expect(resources.recreate).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('does not delete after the transition is aborted during consent', async () => {
+    const original = setup();
+    await login(original.owner);
+    const { owner, resources, signals } = setup(original.storage);
+    resources.restore.mockRejectedValueOnce(new Error('storage busy'));
+    const pending = owner.restore(true, undefined, undefined, async (_, repair) => {
+      signals.abort();
+      await repair();
+    });
+    await expect(pending).rejects.toBeInstanceOf(SessionSupersededError);
+    expect(resources.recreate).not.toHaveBeenCalled();
   });
 
   it('serializes failed-restore recovery deletion before fresh login admission', async () => {

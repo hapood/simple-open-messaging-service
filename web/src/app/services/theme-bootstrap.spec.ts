@@ -9,7 +9,6 @@ describe('system-theme first paint', () => {
 
   beforeEach(() => {
     get = vi.spyOn(PreferenceStorage.prototype, 'get');
-    document.documentElement.setAttribute('data-theme-pending', '');
     setSystemBarTheme = vi.fn<(dark: boolean) => void>();
     meta = document.createElement('meta');
     meta.name = 'theme-color';
@@ -18,7 +17,6 @@ describe('system-theme first paint', () => {
 
   afterEach(() => {
     meta.remove();
-    document.documentElement.removeAttribute('data-theme-pending');
     vi.restoreAllMocks();
   });
 
@@ -37,9 +35,6 @@ describe('system-theme first paint', () => {
       expect(document.documentElement.getAttribute('data-theme')).toBe(theme);
       expect(meta.getAttribute('content')).toBe(color);
       expect(setSystemBarTheme).toHaveBeenCalledExactlyOnceWith(dark);
-      expect(document.documentElement.hasAttribute('data-theme-pending')).toBe(
-        false,
-      );
     },
   );
 });

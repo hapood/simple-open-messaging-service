@@ -40,24 +40,24 @@ static NSColor *SomsColor(unsigned rgb) {
     bubble.lineWidth = 1.5;
     [bubble stroke];
     NSBezierPath *mark = [NSBezierPath bezierPath];
-    [mark moveToPoint:NSMakePoint(34, 68)];
-    [mark lineToPoint:NSMakePoint(34, 40)];
-    [mark lineToPoint:NSMakePoint(54, 57)];
-    [mark lineToPoint:NSMakePoint(74, 40)];
-    [mark lineToPoint:NSMakePoint(74, 68)];
+    [mark moveToPoint:NSMakePoint(35, 66)];
+    [mark lineToPoint:NSMakePoint(35, 38)];
+    [mark lineToPoint:NSMakePoint(55, 55)];
+    [mark lineToPoint:NSMakePoint(75, 38)];
+    [mark lineToPoint:NSMakePoint(75, 66)];
     mark.lineWidth = 8;
     mark.lineCapStyle = NSLineCapStyleRound;
     mark.lineJoinStyle = NSLineJoinStyleRound;
     [SomsColor(0x19212a) setStroke];
     [mark stroke];
     [SomsColor(0x19212a) setFill];
-    for (int x = 34; x <= 74; x += 40) {
-        for (int y = 40; y <= 68; y += 28) {
+    for (int x = 35; x <= 75; x += 40) {
+        for (int y = 38; y <= 66; y += 28) {
             [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x - 6.5, y - 6.5, 13, 13)] fill];
         }
     }
     [SomsColor(0xf04b3a) setFill];
-    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(47, 50, 14, 14)] fill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(48, 48, 14, 14)] fill];
     [NSGraphicsContext restoreGraphicsState];
 }
 @end
@@ -89,7 +89,7 @@ static NSColor *SomsColor(unsigned rgb) {
     self.title = [NSTextField labelWithString:@"SOMS.im"];
     self.title.font = [NSFont boldSystemFontOfSize:28];
     self.title.alignment = NSTextAlignmentCenter;
-    self.tagline = [NSTextField wrappingLabelWithString:self.chinese ? @"开放聊天，简单即时。" : @"Open chat. Simple and instant."];
+    self.tagline = [NSTextField wrappingLabelWithString:self.chinese ? @"开放聊天，简单即时" : @"Open chat. Simple and instant."];
     self.tagline.font = [NSFont systemFontOfSize:12];
     self.tagline.alignment = NSTextAlignmentCenter;
     self.status = [NSTextField labelWithString:@""];
@@ -122,8 +122,8 @@ static NSColor *SomsColor(unsigned rgb) {
     self.tagline.textColor = SomsColor(dark ? 0xa9adb1 : 0x5b5349);
     self.status.textColor = dark ? SomsColor(0xa9adb1) : [SomsColor(0x19212a) colorWithAlphaComponent:0.67];
     NSArray<NSString *> *labels = self.chinese
-        ? @[@"准备中", @"恢复会话", @"请求远端配置", @"整理界面", @"启动时间较长，仍在准备…", @"启动失败，请关闭窗口后重新打开应用。"]
-        : @[@"Preparing", @"Restoring session", @"Requesting remote configuration", @"Preparing interface", @"Startup is taking longer. Still preparing…", @"Startup failed. Close the window and reopen the app."];
+        ? @[@"正在启动…", @"正在恢复会话…", @"正在连接服务器…", @"即将就绪…", @"启动耗时较长，仍在准备…", @"启动遇到问题，请关闭窗口后重新打开应用。"]
+        : @[@"Starting…", @"Restoring session…", @"Connecting to server…", @"Almost ready…", @"Taking longer than usual. Still starting…", @"Couldn't finish starting up. Close the window and reopen the app."];
     self.status.stringValue = labels[MAX(0, MIN(stage, 5))];
 }
 - (void)viewWillMoveToWindow:(NSWindow *)newWindow {

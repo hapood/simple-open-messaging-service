@@ -9,12 +9,13 @@ import {
 import { PreferenceStore } from './preference-store.service';
 import { UnsupportedCapabilityError } from './platform/unsupported-capability-error';
 import { injectPlatform } from './platform-bridge';
-import { setLaunchTheme, setSystemBarTheme } from './native-launch';
+import { setSystemBarTheme } from './native-launch';
 
 import {
   EffectiveTheme,
   initialThemeMode,
   META_THEME_COLOR,
+  normalizeThemeMode,
   resolveTheme,
   ThemeMode,
 } from './theme-bootstrap';
@@ -35,8 +36,9 @@ const THEME_CYCLE: readonly ThemeMode[] = ['system', 'light', 'dark'];
  * may override via {@link cycleMode}, and the choice persists device-level via
  * {@link PreferenceStore}.
  *
- * The first screen always follows the operating system. This service starts in system
- * mode and applies a stored preference only after application startup.
+ * The first screen always follows the operating system so native and web splash
+ * surfaces match seamlessly. Stored preferences are restored asynchronously
+ * from the database during application initialization.
  *
  * `providedIn: 'root'`; eagerly instantiated by injecting it into `AppComponent`
  * so the effect + media-query listener are guaranteed live for the session.
@@ -61,6 +63,8 @@ export class ThemeService implements OnDestroy {
     return resolveTheme(this.mode(), this.systemDark());
   });
 
+  private writeRevision = 0;
+
   constructor() {
     this.mq?.addEventListener('change', this.onSystemChange);
 
@@ -70,13 +74,14 @@ export class ThemeService implements OnDestroy {
       document.documentElement.setAttribute('data-theme', t);
       const meta = document.querySelector('meta[name="theme-color"]');
       meta?.setAttribute('content', META_THEME_COLOR[t]);
-      void setLaunchTheme(this.platform.launch, this.mode());
       try {
         setSystemBarTheme(this.platform.shell, t === 'dark');
       } catch (error) {
         if (!(error instanceof UnsupportedCapabilityError)) throw error;
       }
     });
+
+    void this.restore();
   }
 
   ngOnDestroy(): void {
@@ -96,8 +101,22 @@ export class ThemeService implements OnDestroy {
   }
 
   setMode(m: ThemeMode): void {
+    this.writeRevision++;
     this.mode.set(m);
     void this.preferences.set(THEME_KEY, m).catch(() => {});
+  }
+
+  private async restore(): Promise<void> {
+    const revision = this.writeRevision;
+    try {
+      const stored = await this.preferences.get<unknown>(THEME_KEY);
+      if (revision !== this.writeRevision) return;
+      if (stored !== undefined && stored !== null) {
+        this.mode.set(normalizeThemeMode(stored));
+      }
+    } catch {
+      // Keep the system theme if preference storage is unavailable.
+    }
   }
 
   private readonly onSystemChange = (e: MediaQueryListEvent): void => {

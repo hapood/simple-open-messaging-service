@@ -206,16 +206,17 @@ function android<T extends object>(name: string, read: () => T | undefined): T {
   });
 }
 
-const nativeLaunch: PlatformLaunch = {
-  async report(update) {
-    // Native associates the calling WebView with its initialization lifetime.
-    await tauriInvoke('launch_update', { update });
-  },
-};
-const browserLaunch: PlatformLaunch = {
-  // Browser has no native startup cover to observe these renderer facts.
-  async report(_update) {},
-};
+function createLaunch(native: boolean): PlatformLaunch {
+  return {
+    async report(update) {
+      // Remove the HTML cover before native requests a visual-state snapshot.
+      if (update.kind === 'ready') document.querySelector('.app-splash')?.remove();
+      if (native) await tauriInvoke('launch_update', { update });
+    },
+  };
+}
+const nativeLaunch = createLaunch(true);
+const browserLaunch = createLaunch(false);
 
 const nativeOrigin = new NativeOrigin();
 const browserOrigin = new BrowserOrigin();

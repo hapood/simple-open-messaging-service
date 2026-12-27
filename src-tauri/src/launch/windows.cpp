@@ -49,7 +49,8 @@ void draw(HDC dc, RECT bounds, Overlay &o) {
     if (width <= 0 || height <= 0) return;
     Graphics g(dc);
     g.Clear(color(o.dark ? 0x11161b : 0xf3f3f1));
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetSmoothingMode(SmoothingModeHighQuality);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
     const float dpi = GetDpiForWindow(o.window) / 96.0f;
     g.ScaleTransform(dpi, dpi);
     const float w = width / dpi, h = height / dpi;
@@ -68,10 +69,10 @@ void draw(HDC dc, RECT bounds, Overlay &o) {
     Pen border(color(0xbbaf9f), 1.5f), mark(color(0x19212a), 8);
     g.FillPath(&paper, &bubble); g.DrawPath(&border, &bubble);
     mark.SetStartCap(LineCapRound); mark.SetEndCap(LineCapRound); mark.SetLineJoin(LineJoinRound);
-    Point points[] = {{34,68},{34,40},{54,57},{74,40},{74,68}};
+    Point points[] = {{35,66},{35,38},{55,55},{75,38},{75,66}};
     g.DrawLines(&mark, points, 5);
-    for (int x : {34,74}) for (int y : {40,68}) g.FillEllipse(&ink, x-6.5f,y-6.5f,13.0f,13.0f);
-    g.FillEllipse(&red,47,50,14,14);
+    for (int x : {35,75}) for (int y : {38,66}) g.FillEllipse(&ink, x-6.5f,y-6.5f,13.0f,13.0f);
+    g.FillEllipse(&red,48,48,14,14);
     g.Restore(saved);
 }
 void paint(HDC dc, const RECT &bounds, const RECT &damage, Overlay &o) {

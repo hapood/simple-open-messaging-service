@@ -2,12 +2,12 @@
     <string name="app_name">"SOMS.im"</string>
     <string name="main_activity_title">"SOMS.im"</string>
     <string name="splash_tagline">Open chat. Simple and instant.</string>
-    <string name="splash_preparing">Preparing</string>
-    <string name="splash_recovery_slow">Recovery is taking longer than expected.</string>
-    <string name="splash_retry">Retry interface</string>
-    <string name="splash_restoring_session">Restoring session</string>
-    <string name="splash_loading_config">Requesting remote configuration</string>
-    <string name="splash_preparing_interface">Preparing interface</string>
+    <string name="splash_preparing">Starting…</string>
+    <string name="splash_recovery_slow">Taking longer than usual to start.</string>
+    <string name="splash_retry">Retry</string>
+    <string name="splash_restoring_session">Restoring session…</string>
+    <string name="splash_loading_config">Connecting to server…</string>
+    <string name="splash_preparing_interface">Almost ready…</string>
     <!-- Foreground-service persistent notification (FGS-required, IMPORTANCE_LOW). -->
     <string name="notif_fgs_running">"Running in background"</string>
     <!-- Call notification channels (immutable once created → the install-time locale's name sticks). -->

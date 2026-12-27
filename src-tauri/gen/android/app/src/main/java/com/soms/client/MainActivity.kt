@@ -80,7 +80,6 @@ import java.io.InterruptedIOException
  */
 class MainActivity : TauriActivity() {
     private var launchOverlay: LaunchOverlayView? = null
-    private var launchThemeDark: Boolean? = null
     private var launchHandoffReady = false
     private var launchDismissPending = false
     private var launchSystemExitReceived = false
@@ -418,12 +417,8 @@ class MainActivity : TauriActivity() {
     private fun installLaunchOverlay() {
         activeLaunchActivity = java.lang.ref.WeakReference(this)
         val decor = window.decorView as? ViewGroup ?: return
-        val dark = when (SomsSecureStore.getLaunchThemeMode(this)) {
-            "dark" -> true
-            "light" -> false
-            else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
-                Configuration.UI_MODE_NIGHT_YES
-        }
+        val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+            Configuration.UI_MODE_NIGHT_YES
         val overlay = LaunchOverlayView(this, dark)
         decor.addView(overlay, ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -434,7 +429,6 @@ class MainActivity : TauriActivity() {
             overlay.showRecovery()
             launchHandoffReady = true
         }
-        launchThemeDark = dark
         val controller = WindowInsetsControllerCompat(window, decor)
         controller.isAppearanceLightStatusBars = !dark
         controller.isAppearanceLightNavigationBars = !dark
@@ -463,18 +457,6 @@ class MainActivity : TauriActivity() {
             if (launchOverlay !== overlay) return@postOnAnimation
             if (launchDismissPending) dismissLaunchOverlay()
         }
-    }
-
-    private fun applyLaunchTheme(dark: Boolean) {
-        val overlay = launchOverlay ?: return
-        if (launchThemeDark == dark) return
-        // Recolor in place: replacing the view would reset captured geometry.
-        overlay.applyPalette(dark)
-        launchThemeDark = dark
-        window.setBackgroundDrawable(overlay.background.constantState?.newDrawable())
-        val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.isAppearanceLightStatusBars = !dark
-        controller.isAppearanceLightNavigationBars = !dark
     }
 
     private fun applySystemBarTheme(dark: Boolean) {
@@ -2322,23 +2304,6 @@ class MainActivity : TauriActivity() {
     companion object {
         @Volatile
         private var activeLaunchActivity: java.lang.ref.WeakReference<MainActivity>? = null
-
-        @Keep
-        @JvmStatic
-        fun applyLaunchThemeFromRust(mode: String) {
-            val a = activeLaunchActivity?.get() ?: return
-            SomsSecureStore.setLaunchThemeMode(a, mode)
-            a.runOnUiThread {
-                if (a.isDestroyed) return@runOnUiThread
-                val dark = when (mode) {
-                    "dark" -> true
-                    "light" -> false
-                    else -> a.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
-                        Configuration.UI_MODE_NIGHT_YES
-                }
-                a.applyLaunchTheme(dark)
-            }
-        }
 
         @Keep
         @JvmStatic

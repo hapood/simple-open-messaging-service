@@ -1424,7 +1424,16 @@ pub(crate) struct ThreadFeedSnapshot {
     pub(super) last_read_seq: i32,
     pub(super) announcement_read_feed_id: i32,
     pub(super) unread_count: i32,
+    /// Conversation list, including the viewer's messages.
     pub(super) previews: Vec<ThreadPreview>,
+    /// Peer-only window selected by the feed, never inferred from the list.
+    pub(super) notification_previews: Vec<ThreadPreview>,
+}
+
+impl ThreadFeedSnapshot {
+    pub(super) fn latest_notification(&self) -> Option<&ThreadPreview> {
+        self.notification_previews.iter().max_by_key(|p| p.seq)
+    }
 }
 
 fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -1500,7 +1509,7 @@ impl UnreadState {
 
 fn validate_snapshot(state: &ThreadFeedSnapshot) -> Result<(), String> {
     UnreadState::decode(state.unread_count)?;
-    for preview in &state.previews {
+    for preview in state.previews.iter().chain(&state.notification_previews) {
         if preview.status == ThreadPreviewStatus::Live {
             let value = preview.presentation.as_ref().ok_or("live preview missing presentation")?;
             let kind = value.get("kind").and_then(Value::as_str).ok_or("invalid preview kind")?;
@@ -1598,6 +1607,7 @@ pub(super) fn read_state(
                         announcement_read_feed_id: row.get("announcement_read_feed_id")?,
                         unread_count: row.get("server_unread_count")?,
                         previews: Vec::new(),
+                        notification_previews: Vec::new(),
                     }),
                     local_read_seq: Some(row.get("local_read_seq")?),
                 })
@@ -1614,12 +1624,24 @@ pub(super) fn read_state(
             local_read_seq: None,
         });
     };
+    let server = state.server.as_mut().unwrap();
+    server.previews = read_preview(conn, user_id, thread_id, "LIST")?;
+    server.notification_previews = read_preview(conn, user_id, thread_id, "NOTIFICATION")?;
+    Ok(state)
+}
+
+fn read_preview(
+    conn: &Connection,
+    user_id: i64,
+    thread_id: i32,
+    purpose: &str,
+) -> Result<Vec<ThreadPreview>, String> {
     let preview = conn
         .query_row(
             "SELECT seq, created_at, sender_account, sender_namespace_id,
                 sender_profile_rev, status, presentation
-         FROM thread_previews WHERE user_id=?1 AND thread_id=?2",
-            params![user_id, thread_id],
+         FROM thread_previews WHERE user_id=?1 AND thread_id=?2 AND purpose=?3",
+            params![user_id, thread_id, purpose],
             |row| {
                 Ok((
                     row.get(0)?,
@@ -1637,7 +1659,7 @@ pub(super) fn read_state(
     if let Some((seq, created_at, account, namespace_id, profile_rev, status, presentation)) = preview {
         let status = serde_json::from_value(serde_json::Value::String(status))
             .map_err(|e| format!("decode thread preview status: {e}"))?;
-        state.server.as_mut().unwrap().previews.push(ThreadPreview {
+        return Ok(vec![ThreadPreview {
             seq,
             created_at,
             sender: ThreadPreviewSender {
@@ -1647,9 +1669,9 @@ pub(super) fn read_state(
             },
             status,
             presentation: presentation.map(parse_json).transpose()?,
-        });
+        }]);
     }
-    Ok(state)
+    Ok(Vec::new())
 }
 
 pub(super) fn write_state(
@@ -1706,7 +1728,17 @@ pub(super) fn write_state(
     if affected != 1 {
         return Err("thread snapshot has no matching structural identity".into());
     }
-    let latest = server.previews.iter().max_by_key(|preview| preview.seq);
+    write_preview(conn, user_id, state.thread_id, "LIST", server.previews.iter().max_by_key(|p| p.seq))?;
+    write_preview(conn, user_id, state.thread_id, "NOTIFICATION", server.latest_notification())
+}
+
+fn write_preview(
+    conn: &Connection,
+    user_id: i64,
+    thread_id: i32,
+    purpose: &str,
+    latest: Option<&ThreadPreview>,
+) -> Result<(), String> {
     if let Some(preview) = latest {
         let status = match preview.status {
             ThreadPreviewStatus::Live => "LIVE",
@@ -1716,9 +1748,9 @@ pub(super) fn write_state(
         conn.execute(
             "INSERT INTO thread_previews (
                user_id, thread_id, seq, created_at, sender_account,
-               sender_namespace_id, sender_profile_rev, status, presentation
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
-             ON CONFLICT(user_id,thread_id) DO UPDATE SET
+               sender_namespace_id, sender_profile_rev, status, presentation, purpose
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             ON CONFLICT(user_id,thread_id,purpose) DO UPDATE SET
                (seq, created_at, sender_account,
                 sender_namespace_id, sender_profile_rev, status, presentation) =
                (excluded.seq, excluded.created_at, excluded.sender_account,
@@ -1726,21 +1758,22 @@ pub(super) fn write_state(
                 excluded.sender_profile_rev, excluded.status, excluded.presentation)",
             params![
                 user_id,
-                state.thread_id,
+                thread_id,
                 preview.seq,
                 preview.created_at,
                 preview.sender.account,
                 preview.sender.namespace_id,
                 preview.sender.profile_rev,
                 status,
-                preview.presentation.as_ref().map(Value::to_string)
+                preview.presentation.as_ref().map(Value::to_string),
+                purpose,
             ],
         )
         .map_err(|e| format!("write thread preview: {e}"))?;
     } else {
         conn.execute(
-            "DELETE FROM thread_previews WHERE user_id=?1 AND thread_id=?2",
-            params![user_id, state.thread_id],
+            "DELETE FROM thread_previews WHERE user_id=?1 AND thread_id=?2 AND purpose=?3",
+            params![user_id, thread_id, purpose],
         )
         .map_err(|e| format!("clear thread preview: {e}"))?;
     }
@@ -1771,24 +1804,31 @@ fn merge_states(
             .as_ref()
             .is_none_or(|old| snapshot.thread_feed_id > old.thread_feed_id)
         {
-            if state.local_read_seq.is_none() {
-                state.local_read_seq = Some(snapshot.last_read_seq);
-            }
+            // Only an accepted feed snapshot can advance the local viewport from another device.
+            state.local_read_seq = Some(match state.local_read_seq {
+                Some(local) => local.max(snapshot.last_read_seq),
+                None => snapshot.last_read_seq,
+            });
             // Live first observations may alert. Reconstruction separately restricts
             // delivery to observed card instances and forces silent presentation.
-            let notification_silent = snapshot.unread_count == -1 || state.server.as_ref().is_some_and(|old| {
-                old.unread_count == -1
-                    || snapshot.previews.iter().map(|p| p.seq).max() <= old.previews.iter().map(|p| p.seq).max()
-            });
-            let initial_preview = snapshot.unread_count > 0 && snapshot.previews.iter()
-                .max_by_key(|preview| preview.seq)
-                .is_some_and(|preview| preview.status == ThreadPreviewStatus::Live
-                    && preview.seq > snapshot.last_read_seq);
+            let latest = snapshot.latest_notification();
+            let initial_preview = snapshot.unread_count > 0
+                && latest.is_some_and(|preview| {
+                    preview.status == ThreadPreviewStatus::Live
+                        && preview.seq > state.local_read_seq.unwrap_or(snapshot.last_read_seq)
+                });
+            // A deletion is a silent replacement even if the live version was
+            // compacted away before this client observed its sequence.
+            let notification_silent = !initial_preview
+                || state.server.as_ref().is_some_and(|old| {
+                    old.unread_count == -1
+                        || latest.map(|p| p.seq) <= old.latest_notification().map(|p| p.seq)
+                });
             let notification_changed = state.server.as_ref().map_or(initial_preview, |old| {
                 // Blocking removes an existing card. Unblocking alone must not replay
                 // historical messages; another message/read change can refresh normally.
                 (!old.blocked && snapshot.blocked)
-                    || old.previews.iter().max_by_key(|p| p.seq) != snapshot.previews.iter().max_by_key(|p| p.seq)
+                    || old.latest_notification() != latest
                     || (old.unread_count == -1 && snapshot.unread_count >= 0)
                     || (old.unread_count != 0 && snapshot.unread_count == 0)
             });
@@ -1852,6 +1892,7 @@ pub(crate) struct ThreadAttentionProjection {
     last_read_seq: i32,
     unread_count: i32,
     last_message_seq: Option<i32>,
+    last_message_status: Option<ThreadPreviewStatus>,
     last_message_preview: Option<Value>,
     last_message_at: Option<i64>,
     last_message_sender_account: Option<String>,
@@ -1872,7 +1913,7 @@ fn project_thread_attention(
     let local_read_seq = state
         .local_read_seq
         .ok_or("attention read position missing")?;
-    let effective_read_seq = server.message_end_seq.min(server.last_read_seq.max(local_read_seq));
+    let effective_read_seq = server.last_read_seq.max(local_read_seq);
     let preview = server.previews.iter().max_by_key(|preview| preview.seq);
     Ok(ThreadAttentionProjection {
         thread_id: state.thread_id,
@@ -1880,19 +1921,11 @@ fn project_thread_attention(
         unread_count: server.unread_count,
         last_message_sender_profile_rev: preview.map(|preview| preview.sender.profile_rev),
         last_message_seq: preview.map(|preview| preview.seq),
+        last_message_status: preview.map(|preview| preview.status.clone()),
         last_message_preview: preview.filter(|p| p.status == ThreadPreviewStatus::Live).and_then(|p| p.presentation.clone()),
-        last_message_at: server
-            .previews
-            .iter().max_by_key(|preview| preview.seq)
-            .and_then(|preview| preview_timestamp_millis(&preview.created_at)),
-        last_message_sender_account: server
-            .previews
-            .iter().max_by_key(|preview| preview.seq)
-            .map(|preview| preview.sender.account.clone()),
-        last_message_sender_namespace_id: server
-            .previews
-            .iter().max_by_key(|preview| preview.seq)
-            .map(|preview| preview.sender.namespace_id),
+        last_message_at: preview.and_then(|p| preview_timestamp_millis(&p.created_at)),
+        last_message_sender_account: preview.map(|p| p.sender.account.clone()),
+        last_message_sender_namespace_id: preview.map(|p| p.sender.namespace_id),
     })
 }
 
@@ -1905,18 +1938,12 @@ fn project_attention(
     if thread_id <= 0 {
         return Err("invalid local attention projection".into());
     }
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| format!("begin attention projection: {e}"))?;
+    let tx = conn.transaction().map_err(|e| format!("begin attention projection: {e}"))?;
     let state = read_state(&tx, user_id, thread_id)?;
     if state.server.is_none() {
         return Err("cannot project attention before its feed snapshot".into());
     }
     let projection = project_thread_attention(&state)?;
-    tx.execute(
-        "UPDATE threads SET last_read_seq=?3 WHERE user_id=?1 AND thread_id=?2",
-        params![user_id, thread_id, projection.last_read_seq],
-    ).map_err(|e| format!("write read projection: {e}"))?;
     tx.commit()
         .map_err(|e| format!("commit attention projection: {e}"))?;
     Ok(projection)
@@ -2059,6 +2086,7 @@ mod tests {
             assert_eq!(restored["messageEndSeq"], 300);
             for item in [&projected, &restored] {
                 assert_eq!(item["lastMessageSeq"], 4);
+                assert_eq!(item["lastMessageStatus"], serde_json::to_value(&next.previews[0].status).unwrap());
                 assert_eq!(item["lastMessagePreview"], if expected == "message" { serde_json::json!({"kind":"text","text":"message"}) } else { Value::Null });
             }
         }
@@ -2072,6 +2100,7 @@ mod tests {
             .unwrap();
         for item in [&projected, &restored] {
             assert_eq!(item.get("lastMessageSeq"), Some(&serde_json::Value::Null));
+            assert_eq!(item.get("lastMessageStatus"), Some(&Value::Null));
             assert_eq!(item.get("lastMessagePreview"), Some(&serde_json::Value::Null));
         }
     }
@@ -2081,7 +2110,7 @@ mod tests {
         let mut conn = db();
         let mut value = snapshot(1, 0);
         value.unread_count = 3;
-        value.previews = vec![preview(10)];
+        value.notification_previews = vec![preview(10)];
         let merged = merge_states(&mut conn, 1, vec![value], None).unwrap();
         assert!(merged[0].notification_changed);
         assert!(!merged[0].notification_silent);
@@ -2089,6 +2118,41 @@ mod tests {
         let mut empty = db();
         let value = snapshot(1, 0);
         assert!(!merge_states(&mut empty, 1, vec![value], None).unwrap()[0].notification_changed);
+    }
+
+    #[test]
+    fn list_changes_do_not_alert_and_windows_clear_independently() {
+        let mut conn = db();
+        let mut feed = snapshot(1, 0);
+        let mut own = preview(12);
+        own.sender.account = "self".into();
+        feed.previews = vec![own];
+        let first = merge_states(&mut conn, 1, vec![feed.clone()], None).unwrap();
+        assert!(!first[0].notification_changed);
+
+        feed.thread_feed_id = 2;
+        feed.notification_previews = vec![preview(9)];
+        let peer = merge_states(&mut conn, 1, vec![feed.clone()], None).unwrap();
+        assert!(peer[0].notification_changed && !peer[0].notification_silent);
+
+        feed.thread_feed_id = 3;
+        feed.previews.clear();
+        let cleared = merge_states(&mut conn, 1, vec![feed.clone()], None).unwrap();
+        assert!(!cleared[0].notification_changed && cleared[0].notification_silent);
+        let saved = read_state(&conn, 1, 7).unwrap().server.unwrap();
+        assert!(saved.previews.is_empty());
+        assert_eq!(saved.notification_previews, vec![preview(9)]);
+        let item = super::super::thread_store::read(&conn, 1, 7).unwrap().unwrap();
+        assert!(item["lastMessageStatus"].is_null());
+
+        feed.thread_feed_id = 4;
+        feed.previews = vec![preview(13)];
+        feed.notification_previews.clear();
+        let cleared = merge_states(&mut conn, 1, vec![feed], None).unwrap();
+        assert!(cleared[0].notification_changed && cleared[0].notification_silent);
+        let saved = read_state(&conn, 1, 7).unwrap().server.unwrap();
+        assert_eq!(saved.previews, vec![preview(13)]);
+        assert!(saved.notification_previews.is_empty());
     }
 
     #[test]
@@ -2130,6 +2194,43 @@ mod tests {
     }
 
     #[test]
+    fn only_deleting_the_selected_peer_preview_refreshes_the_card_silently() {
+        let mut conn = db();
+        let mut feed = snapshot(1, 3);
+        feed.previews = vec![preview(12)];
+        feed.notification_previews = vec![preview(9)];
+        merge_states(&mut conn, 1, vec![feed.clone()], Some(1)).unwrap();
+
+        feed.thread_feed_id = 2;
+        feed.last_read_seq = 1;
+        feed.previews[0].status = ThreadPreviewStatus::UserRetraction;
+        feed.previews[0].presentation = None;
+        let list = merge_states(&mut conn, 1, vec![feed.clone()], Some(2)).unwrap();
+        assert!(!list[0].notification_changed);
+        assert_eq!(list[0].local_read_seq, Some(3));
+
+        feed.thread_feed_id = 3;
+        feed.unread_count -= 1;
+        super::super::thread_resource_sync::advance(&conn, 1, 7, 0, 2, "0").unwrap();
+        let unrelated = merge_states(&mut conn, 1, vec![feed.clone()], Some(3)).unwrap();
+        assert!(!unrelated[0].notification_changed);
+
+        feed.thread_feed_id = 4;
+        feed.notification_previews[0].status = ThreadPreviewStatus::ModerationRemoval;
+        feed.notification_previews[0].presentation = None;
+        let peer = merge_states(&mut conn, 1, vec![feed.clone()], Some(4)).unwrap();
+        assert!(peer[0].notification_changed && peer[0].notification_silent);
+        let saved = read_state(&conn, 1, 7).unwrap().server.unwrap();
+        assert_eq!(saved.notification_previews, feed.notification_previews);
+        assert_eq!(saved.previews, feed.previews);
+
+        feed.thread_feed_id = 5;
+        feed.unread_count = 0;
+        let cleared = merge_states(&mut conn, 1, vec![feed], Some(5)).unwrap();
+        assert!(cleared[0].notification_changed && cleared[0].notification_silent);
+    }
+
+    #[test]
     fn notification_previews_are_returned_but_only_latest_is_persisted() {
         let mut conn = db();
         let mut snapshot = snapshot(1, 0);
@@ -2138,16 +2239,18 @@ mod tests {
         tomb.presentation = None;
         super::super::thread_resource_sync::advance(&conn, 1, 7, 0, 2, "0").unwrap();
         snapshot.last_read_seq = 5;
-        snapshot.previews = vec![preview(4), tomb.clone(), preview(6)];
+        snapshot.previews = vec![preview(12), preview(11)];
+        snapshot.notification_previews = vec![preview(4), tomb.clone(), preview(6)];
         let merged = merge_states(&mut conn, 1, vec![snapshot], Some(1)).unwrap();
-        assert_eq!(merged[0].server.as_ref().unwrap().previews.len(), 3);
-        assert_eq!(
-            read_state(&conn, 1, 7).unwrap().server.unwrap().previews,
-            vec![tomb]
-        );
+        let bridge = serde_json::to_value(&merged[0]).unwrap();
+        assert_eq!(bridge["previews"].as_array().unwrap().len(), 2);
+        assert_eq!(bridge["notificationPreviews"].as_array().unwrap().len(), 3);
+        let saved = read_state(&conn, 1, 7).unwrap().server.unwrap();
+        assert_eq!(saved.previews, vec![preview(12)]);
+        assert_eq!(saved.notification_previews, vec![tomb]);
         let persisted: (i32, String, Option<String>) = conn
             .query_row(
-                "SELECT seq, status, presentation FROM thread_previews WHERE user_id=1 AND thread_id=7",
+                "SELECT seq, status, presentation FROM thread_previews WHERE user_id=1 AND thread_id=7 AND purpose='NOTIFICATION'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -2189,6 +2292,28 @@ mod tests {
     }
 
     #[test]
+    fn notification_write_failure_rolls_back_list_and_cursor() {
+        let mut conn = db();
+        let mut feed = snapshot(1, 0);
+        feed.previews = vec![preview(10)];
+        feed.notification_previews = vec![preview(8)];
+        merge_states(&mut conn, 1, vec![feed.clone()], Some(1)).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER reject_peer BEFORE UPDATE ON thread_previews
+             WHEN NEW.purpose='NOTIFICATION' BEGIN SELECT RAISE(ABORT, 'reject peer'); END;",
+        ).unwrap();
+        feed.thread_feed_id = 2;
+        feed.previews = vec![preview(12)];
+        feed.notification_previews = vec![preview(11)];
+        assert!(merge_states(&mut conn, 1, vec![feed], Some(2)).unwrap_err().contains("reject peer"));
+        let saved = read_state(&conn, 1, 7).unwrap().server.unwrap();
+        assert_eq!(saved.thread_feed_id, 1);
+        assert_eq!(saved.previews, vec![preview(10)]);
+        assert_eq!(saved.notification_previews, vec![preview(8)]);
+        assert_eq!(read_cursor(&conn, 1).unwrap(), 1);
+    }
+
+    #[test]
     fn changed_identity_rolls_back_the_whole_feed_page_and_cursor() {
         let mut conn = db();
         merge_states(&mut conn, 1, vec![snapshot(1, 0)], Some(1)).unwrap();
@@ -2218,18 +2343,20 @@ mod tests {
 
     #[test]
     fn full_snapshots_reject_missing_previews_and_null_senders_on_decode() {
-        let mut value = serde_json::to_value(snapshot(1, 0)).unwrap();
-        value.as_object_mut().unwrap().remove("previews");
-        assert!(serde_json::from_value::<ThreadFeedSnapshot>(value.clone()).is_err());
-        value["previews"] = serde_json::json!([{
-            "seq": 1, "createdAt": "2026-01-01T00:00:00Z",
-            "sender": null, "status": "LIVE"
-        }]);
-        assert!(serde_json::from_value::<ThreadFeedSnapshot>(value).is_err());
+        for field in ["previews", "notificationPreviews"] {
+            let mut value = serde_json::to_value(snapshot(1, 0)).unwrap();
+            value.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<ThreadFeedSnapshot>(value.clone()).is_err());
+            value[field] = serde_json::json!([{
+                "seq": 1, "createdAt": "2026-01-01T00:00:00Z",
+                "sender": null, "status": "LIVE"
+            }]);
+            assert!(serde_json::from_value::<ThreadFeedSnapshot>(value).is_err());
+        }
     }
 
     #[test]
-    fn all_native_requests_use_three_previews() {
+    fn native_feed_requests_one_preview_per_window() {
         let body: serde_json::Value = serde_json::from_slice(&feed_request(3, 8).unwrap()).unwrap();
         assert_eq!(
             body,
@@ -2377,6 +2504,10 @@ mod tests {
             subject_account: "peer".into(),
             thread_id: 7,
             thread_feed_id: feed,
+            thread_order_id: feed,
+            muted: false,
+            pinned: false,
+            pinned_at: None,
             alias: None,
             message_end_seq: 200,
             author: Some(ThreadAuthor {
@@ -2391,6 +2522,7 @@ mod tests {
             announcement_read_feed_id: 0,
             unread_count: 8,
             previews: vec![],
+            notification_previews: vec![],
         }
     }
     #[test]
@@ -2651,26 +2783,29 @@ mod tests {
         // Mirrors the server response built by ThreadFeedService (backend) and the shared
         // ThreadFeedSnapshot type: flat publisher/profile coordinates, no nested profile
         // object, sender carries profileNamespaceId. This guards against wire drift.
+        let item = serde_json::json!({
+            "threadId": 10, "threadFeedId": 1, "threadOrderId": 1, "type": "P2P",
+            "muted": false, "pinned": false, "pinnedAt": null,
+            "publisherNamespaceId": 0, "conversationState": "ACTIVE",
+            "selfMentionNamespaceId": null,
+            "blocked": false, "role": null, "profileAccount": "bob",
+            "profileRev": 3, "alias": "Pal",
+            "messageEndSeq": 7,
+            "author": { "account": "bob", "namespaceId": 0 },
+            "joinRequestEndFeedId": 0, "joinRequestReadFeedId": -1,
+            "groupInviteEndFeedId": 0, "lastReadSeq": 0,
+            "announcementReadFeedId": 0, "unreadCount": 2, "notificationPreviews": [],
+            "previews": serde_json::json!([{
+                        "seq": 7, "createdAt": "2026-10-15T00:00:00.000Z",
+                        "sender": {"account": "bob", "profileNamespaceId": 0, "profileRev": 3},
+                        "status": "LIVE", "presentation": {"kind":"text","text":"hello"},
+            }]),
+        });
         let body = serde_json::json!({
             "code": 0,
             "data": {
                 "threadFeedEndId": 4, "through": 4, "scannedThrough": 4, "hasMore": false,
-                "items": [{
-                    "threadId": 10, "threadFeedId": 1, "type": "P2P",
-                    "publisherNamespaceId": 0, "conversationState": "ACTIVE",
-                    "selfMentionNamespaceId": null,
-                    "blocked": false, "role": null, "profileAccount": "bob",
-                    "profileRev": 3, "alias": "Pal",
-                    "messageEndSeq": 7,
-                    "author": { "account": "bob", "namespaceId": 0 },
-                    "joinRequestEndFeedId": 0, "joinRequestReadFeedId": -1,
-                    "groupInviteEndFeedId": 0, "lastReadSeq": 0,
-                    "announcementReadFeedId": 0, "unreadCount": 2, "previews": [{
-                        "seq": 7, "createdAt": "2026-10-15T00:00:00.000Z",
-                        "sender": {"account": "bob", "profileNamespaceId": 0, "profileRev": 3},
-                        "status": "LIVE", "presentation": {"kind":"text","text":"hello"},
-                    }],
-                }],
+                "items": [item],
             },
         });
         let page = serde_json::from_value::<ThreadFeedResponse>(body)
@@ -2855,6 +2990,25 @@ mod tests {
     }
 
     #[test]
+    fn conversation_restores_read_cursor_without_a_projection_write() {
+        let mut conn = db();
+        let mut first = snapshot(1, 40);
+        first.message_end_seq = 41;
+        first.unread_count = 0;
+        merge_states(&mut conn, 1, vec![first], None).unwrap();
+        let read = |conn: &Connection| super::super::thread_store::read(conn, 1, 7).unwrap().unwrap();
+        let item = read(&conn);
+        assert_eq!(item["lastReadSeq"], 40);
+        assert_eq!(item["unreadCount"], 0);
+        advance_read(&mut conn, 1, 7, 42).unwrap();
+        assert_eq!(read(&conn)["lastReadSeq"], 42);
+        let state = read_state(&conn, 1, 7).unwrap();
+        assert_eq!(project_thread_attention(&state).unwrap().last_read_seq, 42);
+        merge_states(&mut conn, 1, vec![snapshot(2, 45)], None).unwrap();
+        assert_eq!(read(&conn)["lastReadSeq"], 45);
+    }
+
+    #[test]
     fn snapshot_merge_preserves_local_position_and_orders_by_feed() {
         let mut conn = db();
         merge_states(&mut conn, 1, vec![snapshot(1, 0)], None).unwrap();
@@ -2863,7 +3017,8 @@ mod tests {
             merge_states(&mut conn, 1, vec![snapshot(feed, seq)], None).unwrap();
         }
         let state = read_state(&conn, 1, 7).unwrap();
-        assert_eq!(state.local_read_seq, Some(105));
+        assert_eq!(state.local_read_seq, Some(110));
+        assert_eq!(project_thread_attention(&state).unwrap().last_read_seq, 110);
         assert_eq!(
             state.server,
             Some(ThreadFeedSnapshot { author: None, ..snapshot(3, 95) })

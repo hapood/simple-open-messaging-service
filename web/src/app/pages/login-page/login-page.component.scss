@@ -10,22 +10,21 @@
 // desktop, where the full brand panel is visible (showing both would be redundant).
 @include auth-compact-brand;
 
-// Splash-continuous loading view (brand + Material indeterminate spinner), shown while /config is in
-// flight. Bridges the index.html app-splash and the settled form so the window never paints a blank or
-// partial frame. The flex `gap` owns the brand↔spinner spacing here, so neutralize .form-brand's own
-// margin (it's tuned for the settled layout, not this stacked pair). Integer-px gap per the CSS rule.
+// Calm in-page loading view shown while /config is retried or resolving. Cold-start branding
+// is owned by <app-launch-overlay>; integer-px vertical metrics per the CSS rule.
 .auth-loading {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 24px;
+  gap: 16px;
 
-  // Keep the Angular-owned continuation of the splash calm and neutral. Red is
-  // reserved for actual failures, not normal startup progress.
   --mat-progress-spinner-active-indicator-color: var(--app-text-muted);
 
-  .form-brand {
-    margin-bottom: 0;
+  &__label {
+    margin: 0;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--app-text-muted);
   }
 }
 
