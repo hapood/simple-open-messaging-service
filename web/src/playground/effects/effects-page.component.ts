@@ -287,7 +287,7 @@ import { TransferSceneComponent } from '../transfer-scene.component';
               time="10:24"
               [unreadCount]="unread()"
               [active]="active()"
-              [hasDraft]="draft()"
+              [draftText]="draft() ? 'A draft message.' : ''"
               [joinRequests]="requests()"
               [messageCount]="sending()"
               [failedCount]="failed()"

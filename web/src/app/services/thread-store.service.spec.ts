@@ -42,6 +42,7 @@ function attentionProjection(unreadCount: number): ThreadAttentionProjection {
     lastReadSeq: 0,
     unreadCount,
     lastMessageSeq: unreadCount + 1,
+    lastMessageStatus: 'LIVE',
     lastMessagePreview: { kind: 'text' as const, text: String(unreadCount) },
     lastMessageAt: 1,
     lastMessageSenderAccount: 'peer',
@@ -536,18 +537,21 @@ describe('ThreadRepository public projections', () => {
     pending.resolve({
       ...attentionProjection(0),
       lastMessageSeq: 4,
-      lastMessagePreview: { kind: 'text' as const, text: '[Message retracted]' },
+      lastMessageStatus: 'USER_RETRACTION',
+      lastMessagePreview: null,
     });
     await vi.waitFor(() =>
       expect(repo.items()[0]).toMatchObject({
         messageEndSeq: 20,
         lastMessageSeq: 4,
-        lastMessagePreview: { kind: 'text' as const, text: '[Message retracted]' },
+        lastMessageStatus: 'USER_RETRACTION',
+        lastMessagePreview: null,
       }),
     );
     webdb.projectThreadAttention.mockResolvedValueOnce({
       ...attentionProjection(0),
       lastMessageSeq: null,
+      lastMessageStatus: null,
       lastMessagePreview: null,
       lastMessageAt: null,
       lastMessageSenderAccount: null,
@@ -558,6 +562,7 @@ describe('ThreadRepository public projections', () => {
       expect(repo.items()[0]).toMatchObject({
         messageEndSeq: 20,
         lastMessageSeq: null,
+        lastMessageStatus: null,
         lastMessagePreview: null,
       }),
     );

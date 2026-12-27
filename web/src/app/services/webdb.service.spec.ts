@@ -137,6 +137,7 @@ describe('ClientStorage', () => {
         unreadCount: 8,
         announcementReadFeedId: 0,
         previews: [],
+        notificationPreviews: [],
       };
       await webdb.mergeThreadStates([snapshot]);
       expect(await webdb.getThreadStates()).toEqual([
@@ -168,6 +169,7 @@ describe('ClientStorage', () => {
           lastReadSeq: 0,
           unreadCount: 0,
           previews: [],
+          notificationPreviews: [],
           announcementReadFeedId: 0,
         },
       ]);
@@ -206,6 +208,7 @@ describe('ClientStorage', () => {
         announcementReadFeedId: 0,
         unreadCount: 2,
         previews: [],
+        notificationPreviews: [],
       };
       await webdb.mergeThreadStates(
         [{ ...snapshot, threadFeedId: 8, lastReadSeq: 100 }],
@@ -249,6 +252,7 @@ describe('ClientStorage', () => {
         unreadCount: 8,
         announcementReadFeedId: 0,
         previews: [],
+        notificationPreviews: [],
       };
       await webdb.mergeThreadStates([snapshot], 1);
       const newer = { ...snapshot, threadFeedId: 2, lastReadSeq: 101 };
@@ -307,6 +311,7 @@ describe('ClientStorage', () => {
         unreadCount: 8,
         announcementReadFeedId: 0,
         previews: [],
+        notificationPreviews: [],
       };
       await expect(
         webdb.mergeThreadStates(
@@ -1500,6 +1505,7 @@ describe('ClientStorage', () => {
         announcementReadFeedId: 0,
         unreadCount: 5,
         previews: [],
+        notificationPreviews: [],
       };
       const completed = vi.spyOn(
         TestBed.inject(ConversationFeedCompletions),

@@ -10,7 +10,7 @@ import {
 } from './thread-notification';
 
 describe('thread notification presentation', () => {
-  it('refreshes on blocking but on unblocking', () => {
+  it('refreshes on both blocking and unblocking', () => {
     const previous = {
       ...update().state,
       blocked: false,
@@ -55,6 +55,15 @@ describe('thread notification presentation', () => {
         lastReadSeq: 1,
         unreadCount: 103,
         previews: [
+          {
+            seq: 10,
+            createdAt: '2026-09-09T00:00:00Z',
+            sender: { account: 'self', profileNamespaceId: 0, profileRev: 1 },
+            status: 'LIVE',
+            presentation: { kind: 'text', text: 'My reply' },
+          },
+        ],
+        notificationPreviews: [
           {
             seq: 6,
             createdAt: '2026-09-09T00:00:00Z',
@@ -118,12 +127,12 @@ describe('thread notification presentation', () => {
     ).toMatchObject({
       count: 101,
       body: '101 unread',
-      data: { target: { kind: 'thread', threadId: 7 }, seq: 8, latestSeq: 10 },
+      data: { target: { kind: 'thread', threadId: 7 }, latestSeq: 10 },
     });
   });
   it('distinguishes retraction and hides message content in private mode', () => {
     const value = update();
-    value.state.previews!.pop();
+    value.state.notificationPreviews.pop();
     expect(threadNotificationDescriptor(value, 'message', copy).body).toBe(
       '101 unread',
     );
@@ -131,10 +140,17 @@ describe('thread notification presentation', () => {
       'New message',
     );
   });
-  it('uses only the maximum selected preview', () => {
+  it('never falls back to a list preview for a notification', () => {
+    const value = update();
+    value.state.notificationPreviews = [];
+    expect(threadNotificationDescriptor(value, 'message', copy).body).toBe(
+      '101 unread',
+    );
+  });
+  it('uses only the maximum selected notification preview', () => {
     const value = update();
     value.item.lastReadSeq = 0;
-    value.state.previews = [6, 7, 8].map((seq) => ({
+    value.state.notificationPreviews = [6, 7, 8].map((seq) => ({
       seq,
       createdAt: '2026-09-09T00:00:00Z',
       sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
@@ -150,7 +166,7 @@ describe('thread notification presentation', () => {
     expect(threadNotificationDescriptor(value, 'message', copy)).toMatchObject({
       count: 0,
       body: '101 unread',
-      data: { seq: 8, latestSeq: 10 },
+      data: { latestSeq: 10 },
     });
   });
   it('represents syncing explicitly and retains zero as the removal command', () => {
@@ -165,8 +181,8 @@ describe('thread notification presentation', () => {
   });
   it('localizes structured media without interpreting literal marker text', () => {
     const value = update();
-    const base = value.state.previews![1];
-    value.state.previews = [
+    const base = value.state.notificationPreviews[1];
+    value.state.notificationPreviews = [
       {
         ...base,
         status: 'LIVE',
@@ -180,7 +196,7 @@ describe('thread notification presentation', () => {
         threadNotificationCopy('zh'),
       ).body,
     ).toBe('[Photo]');
-    value.state.previews[0].presentation = { kind: 'photo' };
+    value.state.notificationPreviews[0].presentation = { kind: 'photo' };
     expect(
       threadNotificationDescriptor(
         value,

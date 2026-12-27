@@ -198,70 +198,27 @@ describe('durable browser deletion state', () => {
     ).toBeUndefined();
   });
 
-  it.each([
-    [3, 'openForUser'], [3, 'openExistingForUser'],
-    [4, 'openForUser'], [4, 'openExistingForUser'],
-  ] as const)(
-    'upgrades v%s in place via %s and removes legacy message ceilings',
-    async (version, open) => {
-      const current = await storage.db();
-      const name = current.name;
-      const account = await storage.readAccountState();
-      const stores = [...current.objectStoreNames].filter(
-        (key) => version === 4 || key !== 'quoteEvidence',
-      );
-      await storage.close();
-      await deleteDB(name);
-      const legacy = await openDB(name, version, {
-        upgrade(db) {
-          for (const key of stores) {
-            if (key === 'messages') {
-              const messages = db.createObjectStore(key, { keyPath: ['threadId', 'seq'] });
-              if (version === 4) messages.createIndex('byLocalOrigin', [
-                'threadId', 'seq', 'publisherNamespaceId', 'originSeq',
-              ]);
-              messages.createIndex('byOrigin', [
-                'threadId',
-                'publisherNamespaceId',
-                'originSeq',
-              ]);
-            } else if (key === 'messageRanges') {
-              db.createObjectStore(key, {
-                keyPath: ['threadId', 'left'],
-              }).createIndex('byThreadRight', ['threadId', 'right']);
-            } else if (key === 'threads' || key === 'threadResourceSync') {
-              db.createObjectStore(key, { keyPath: 'threadId' });
-            } else db.createObjectStore(key);
-          }
-        },
-      });
-      for (const [threadId, messageHead] of [[42, 1], [43, 50], [44, null]]) {
-        await legacy.put('threads', { threadId, messageHead, deletedHwm: 7 });
-        await legacy.put('threadResourceSync', { threadId, messageEndSeq: 38, tombstoneEndSeq: 5, groupMetaFeedEndId: '9' });
-      }
-      await legacy.put('messages', body);
-      await legacy.put(
-        'accountState',
-        { ...account, stateFeedTarget: 17 },
-        'account',
-      );
-      legacy.close();
-      await storage[open](userId);
-      expect((await storage.readAccountState()).stateFeedTarget).toBe(17);
-      const upgraded = await storage.db();
-      for (const [threadId, messageEndSeq] of [[42, 38], [43, 50], [44, 38]]) {
-        expect(await upgraded.get('threads', threadId)).toEqual({ threadId, deletedHwm: 7 });
-        expect(await upgraded.get('threadResourceSync', threadId)).toEqual({
-          threadId, messageEndSeq, tombstoneEndSeq: 5, groupMetaFeedEndId: '9',
-        });
-        expect(await storage.getMessageEndSeq(threadId)).toBe(messageEndSeq);
-      }
-      expect(await storage.readQuoteTarget(42, remote)).toEqual({
-        kind: 'message',
-        message: body,
-      });
-    },
-  );
+  it.each([3, 4])('rejects v%s on restore and rebuilds on fresh open', async (version) => {
+    const name = (await storage.db()).name;
+    await storage.close();
+    await deleteDB(name);
+    const legacy = await openDB(name, version, {
+      upgrade(db) {
+        db.createObjectStore('obsolete');
+      },
+    });
+    legacy.close();
+    await expect(storage.openExistingForUser(userId)).rejects.toMatchObject({
+      name: 'LocalCacheVersionMismatchError',
+    });
+    const untouched = await openDB(name);
+    expect(untouched.version).toBe(version);
+    untouched.close();
+    await storage.openForUser(userId);
+    const current = await storage.db();
+    expect([...current.objectStoreNames]).not.toContain('obsolete');
+    expect(await current.getAll('threadResourceSync')).toEqual([]);
+  });
 
   it('explicitly recreates an obsolete cache without migrating bodies, deletion facts, or progress', async () => {
     const name = (await storage.db()).name;

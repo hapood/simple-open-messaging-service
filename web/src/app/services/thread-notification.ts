@@ -1,7 +1,7 @@
 import type { ConversationItem } from './model';
 import {
   decodeUnreadCount,
-  selectedThreadPreview,
+  selectedNotificationPreview,
   type ThreadFeedSnapshot,
 } from '../../../../shared/thread-attention';
 import type { MessagePreviewKind } from '../../../../shared/message-preview';
@@ -28,7 +28,7 @@ export interface ThreadNotificationUpdate {
   item: ConversationItem;
   state: Pick<
     ThreadFeedSnapshot,
-    'threadFeedId' | 'previews' | 'lastReadSeq' | 'alias'
+    'threadFeedId' | 'notificationPreviews' | 'lastReadSeq' | 'alias'
   > &
     Partial<ThreadFeedSnapshot>;
   senderName?: string;
@@ -51,7 +51,7 @@ export function threadNotificationDescriptor(
   displayDomain: string | null = null,
 ): NotificationDescriptor {
   const unread = decodeUnreadCount(item.unreadCount);
-  const preview = selectedThreadPreview(state);
+  const preview = selectedNotificationPreview(state);
   const valid = preview?.status === 'LIVE' ? preview.presentation : undefined;
   let text =
     unread.kind === 'syncing'

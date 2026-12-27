@@ -1,7 +1,26 @@
 import { TestBed } from '@angular/core/testing';
 import { TextFaceComponent } from './text-face.component';
 import { TranslocoTestingModule } from '@jsverse/transloco';
-import { SendingTaskIndicatorComponent } from '../message-header/sending-task-indicator.component';
+import { Component, input } from '@angular/core';
+import { OutboxIndicatorComponent } from '../message-header/outbox-indicator.component';
+
+@Component({
+  imports: [TextFaceComponent, OutboxIndicatorComponent],
+  styles: ':host { display: block; }',
+  template: `
+    <app-text-face [text]="text()" [identity]="identity()"
+      [alternateActive]="messageCount() + failedCount() > 0">
+      <app-outbox-indicator [interactive]="interactive()"
+        [messageCount]="messageCount()" [failedCount]="failedCount()" />
+    </app-text-face>`,
+})
+class OutboxFaceHost {
+  readonly text = input('');
+  readonly identity = input('');
+  readonly interactive = input(true);
+  readonly messageCount = input(0);
+  readonly failedCount = input(0);
+}
 
 const frame = () =>
   new Promise<void>((resolve) =>
@@ -116,6 +135,34 @@ describe('TextFaceComponent', () => {
     },
   );
 
+  it('freezes styled sender and draft snapshots independently of literal body text', async () => {
+    const fixture = TestBed.createComponent(TextFaceComponent);
+    const host: HTMLElement = fixture.nativeElement;
+    const show = (sender: string, draft: string, text: string) => {
+      fixture.componentRef.setInput('sender', sender);
+      fixture.componentRef.setInput('draft', draft);
+      fixture.componentRef.setInput('text', text);
+      fixture.detectChanges();
+    };
+    show('Me: ', '[Draft] ', '<img>');
+    show('Ada: ', '', '[Draft] sent');
+    host.getAnimations({ subtree: true }).forEach((a) => a.pause());
+    show('', '', 'Latest');
+    const [old, next] = host.querySelectorAll('.text');
+    expect(old.querySelector('.sender')?.textContent).toBe('Me: ');
+    expect(old.querySelector('.draft')?.textContent).toBe('[Draft] ');
+    expect(old.textContent).toBe('Me: [Draft] <img>');
+    expect(old.querySelector('img')).toBeNull();
+    expect(next.querySelector('.sender')?.textContent).toBe('Ada: ');
+    expect(next.querySelector('.draft')).toBeNull();
+    expect(next.textContent).toBe('Ada: [Draft] sent');
+    host.getAnimations({ subtree: true }).forEach((a) => a.finish());
+    await frame();
+    expect(old.textContent).toBe('Latest');
+    expect(old.querySelector('.sender, .draft')).toBeNull();
+    expect(host.offsetHeight).toBe(20);
+  });
+
   it('exits an initially active alternate forward after an identity reset', async () => {
     const fixture = TestBed.createComponent(TextFaceComponent);
     const host: HTMLElement = fixture.nativeElement;
@@ -191,7 +238,7 @@ describe('TextFaceComponent', () => {
           }),
         ],
       });
-      const fixture = TestBed.createComponent(SendingTaskIndicatorComponent);
+      const fixture = TestBed.createComponent(OutboxFaceHost);
       const host: HTMLElement = fixture.nativeElement;
       host.style.width = '64px';
       host.style.setProperty(
@@ -200,7 +247,7 @@ describe('TextFaceComponent', () => {
       );
       fixture.componentRef.setInput('interactive', interactive);
       fixture.componentRef.setInput(
-        'bio',
+        'text',
         'A very long preview that must not widen the page',
       );
       fixture.detectChanges();
@@ -273,7 +320,7 @@ describe('TextFaceComponent', () => {
         }),
       ],
     });
-    const fixture = TestBed.createComponent(SendingTaskIndicatorComponent);
+    const fixture = TestBed.createComponent(OutboxFaceHost);
     fixture.nativeElement.style.width = '160px';
     fixture.detectChanges();
     const faces: HTMLElement =

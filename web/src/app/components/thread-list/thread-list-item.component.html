@@ -9,7 +9,7 @@
   [class.blocked]="item.blocked"
   [class.pinned]="item.pinned"
   [attr.aria-current]="active() ? 'true' : null"
-  [attr.aria-label]="label()"
+  [attr.aria-label]="rowLabel()"
   (click)="select.emit()"
   (keydown)="navigate.emit($event)"
 >
@@ -116,12 +116,14 @@
               --task-text-align: left;
             "
             [identity]="item.threadId"
-            [text]="senderPreview()"
-            [alternateActive]="messageCount() > 0 || uploadCount() > 0 || failedCount() > 0"
+            [text]="previewBody()"
+            [sender]="senderPrefix()"
+            [draft]="draftPrefix()"
+            [alternateActive]="outboxActive()"
           >
             <app-outbox-indicator
               [interactive]="false"
-              [active]="messageCount() > 0 || uploadCount() > 0 || failedCount() > 0"
+              [active]="outboxActive()"
               [messageCount]="messageCount()"
               [uploadCount]="uploadCount()"
               [failedCount]="failedCount()"

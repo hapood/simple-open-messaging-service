@@ -13,7 +13,7 @@ import {
   projectThreadAttention,
   threadNotificationChanged,
   threadNotificationAlerts,
-  selectedThreadPreview,
+  selectedNotificationPreview,
 } from '../../../../shared/thread-attention';
 import {
   threadNotificationDescriptor,
@@ -85,9 +85,7 @@ async function projectNotificationDelta(
       deliveredSnapshot &&
       snapshot.threadFeedId === deliveredSnapshot.threadFeedId &&
       threadNotificationChanged(previous.get(state.threadId), snapshot)
-      ? // The database deliberately retains only the latest preview. This round's
-        // notification may use all delivered previews while retaining current read state.
-        [{ ...state, previews: item.previews }]
+      ? [state]
       : [];
   });
   const requests = delivered.flatMap((item) => {
@@ -128,7 +126,7 @@ async function projectNotificationDelta(
     const state = current.get(threadId)!;
     descriptor.silent ||=
       !threadNotificationAlerts(previous.get(threadId), state, 'live') ||
-      (selectedThreadPreview(state)?.seq ?? 0) <= state.localReadSeq;
+      (selectedNotificationPreview(state)?.seq ?? 0) <= state.localReadSeq;
   }
   return [...messages, ...requestDescriptors];
 }
@@ -190,7 +188,7 @@ async function projectNotificationThreads(
         profileNamespaceId: item.publisherNamespaceId,
       },
     ]);
-    const preview = selectedThreadPreview(snapshot);
+    const preview = selectedNotificationPreview(snapshot);
     let senderName: string | undefined;
     if (item.type === 'GROUP' && preview?.status === 'LIVE') {
       const sender = preview.sender;

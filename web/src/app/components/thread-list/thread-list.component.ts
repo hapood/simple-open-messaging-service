@@ -366,6 +366,7 @@ export class ThreadListComponent implements OnInit {
       t.unreadCount,
       t.lastMessagePreview,
       (key, params) => this.transloco.translate(key, params),
+      t.lastMessageStatus,
     );
   }
 
@@ -375,8 +376,12 @@ export class ThreadListComponent implements OnInit {
     return formatListTime(ms, this.transloco);
   };
 
+  draftText(t: ConversationItem): string {
+    return this.composerDrafts.get(t.threadId)?.plainText.trim() ?? '';
+  }
+
   hasDraft(t: ConversationItem): boolean {
-    return this.composerDrafts.get(t.threadId) !== undefined;
+    return !!this.draftText(t);
   }
 
   hasUnreadJoinRequests(t: ConversationItem): boolean {
@@ -402,9 +407,7 @@ export class ThreadListComponent implements OnInit {
     const parts = [
       this.displayName(t),
       domain,
-      t.blocked
-        ? this.transloco.translate('threadList.blocked')
-        : this.previewText(t),
+      t.blocked ? this.transloco.translate('threadList.blocked') : null,
       this.fmtTime(t.lastMessageAt),
     ];
     const unread = this.presentedUnread(t);
@@ -417,8 +420,6 @@ export class ThreadListComponent implements OnInit {
     }
     if (this.hasUnreadJoinRequests(t))
       parts.push(this.transloco.translate('group.joinRequests'));
-    if (this.hasDraft(t))
-      parts.push(this.transloco.translate('threadList.draft'));
     if (t.muted && !t.blocked)
       parts.push(this.transloco.translate('threadList.muted'));
     if (t.pinned) parts.push(this.transloco.translate('threadList.pinned'));

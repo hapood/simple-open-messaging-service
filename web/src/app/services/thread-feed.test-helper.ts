@@ -51,6 +51,7 @@ export function threadFeedSnapshot(
     lastReadSeq: 0,
     unreadCount: 0,
     previews: [],
+    notificationPreviews: [],
     ...fields,
   };
 }

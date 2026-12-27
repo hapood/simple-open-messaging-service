@@ -23,7 +23,7 @@ const group = () =>
   });
 
 function row(): LocalThreadState {
-  const { previews: _, ...state } = threadFeedSnapshot(7, {
+  const state = threadFeedSnapshot(7, {
     type: 'GROUP',
     publisherNamespaceId: 4,
     profileAccount: '!room',
@@ -36,12 +36,17 @@ describe('separate thread and group meta records', () => {
   it('initializes only local columns alongside the supplied feed facts', () => {
     // The message ceiling is a resource target with its own record; it is not
     // a thread-row column.
-    const { previews: _previews, ...state } = threadFeedSnapshot(7, {
+    const state = threadFeedSnapshot(7, {
       profileAccount: 'peer',
       publisherNamespaceId: 0,
       profileRev: 1,
     });
-    const { messageEndSeq: _messageEndSeq, ...rowFacts } = state;
+    const {
+      messageEndSeq: _messageEndSeq,
+      previews: _previews,
+      notificationPreviews: _notificationPreviews,
+      ...rowFacts
+    } = state;
     expect(createLocalThreadState({ ...state, localReadSeq: 0 })).toEqual({
       ...rowFacts,
       localReadSeq: 0,
@@ -118,6 +123,7 @@ describe('separate thread and group meta records', () => {
       expect(restored).toMatchObject({
         messageEndSeq: 20,
         lastMessageSeq: 4,
+        lastMessageStatus: status,
         lastMessagePreview:
           status === 'LIVE' && text !== null ? { kind: 'text', text } : null,
         lastMessageAt: Date.parse('2026-01-02T03:04:05Z'),
@@ -141,6 +147,7 @@ describe('separate thread and group meta records', () => {
       }),
     ).toMatchObject({
       lastMessageSeq: null,
+      lastMessageStatus: null,
       lastMessagePreview: null,
       lastMessageAt: null,
       lastMessageSenderAccount: null,

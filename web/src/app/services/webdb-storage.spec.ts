@@ -167,7 +167,7 @@ describe('shared background storage', () => {
     }
   });
 
-  it('persists only the newest preview as typed columns without changing tomb/read heads', async () => {
+  it('persists the newest preview from each stream without changing tomb/read heads', async () => {
     await storage.openForUser(userId);
     const preview = (seq: number, status: 'LIVE' | 'USER_RETRACTION') => ({
       seq,
@@ -178,7 +178,9 @@ describe('shared background storage', () => {
         profileRev: 3,
       },
       status,
-      text: status === 'LIVE' ? `message ${seq}` : undefined,
+      presentation: status === 'LIVE'
+        ? { kind: 'text' as const, text: `message ${seq}` }
+        : undefined,
     });
     const first = threadFeedSnapshot(7, {
       profileAccount: 'peer',
@@ -193,6 +195,7 @@ describe('shared background storage', () => {
         preview(7, 'LIVE'),
         preview(8, 'LIVE'),
       ],
+      notificationPreviews: [preview(8, 'LIVE'), preview(7, 'LIVE')],
     });
     await storage.applyStateFeedPage(
       [
@@ -215,23 +218,36 @@ describe('shared background storage', () => {
     expect(await db.get('threads', 7)).not.toHaveProperty('threadProfileRev');
     expect(await db.get('threads', 7)).not.toHaveProperty('profile');
     expect(await db.get('threads', 7)).not.toHaveProperty('previews');
-    expect(await db.getAll('threadPreviews')).toEqual([
+    expect(await db.get('threads', 7)).not.toHaveProperty('notificationPreviews');
+    expect(await db.getAll('threadPreviews')).toMatchObject([
       {
         threadId: 7,
-        seq: 9,
-        createdAt: '2026-01-01T00:00:00.000Z',
-        senderAccount: 'peer',
-        senderProfileNamespaceId: 0,
-        senderProfileRev: 3,
-        status: 'USER_RETRACTION',
-        presentation: null,
+        listPreview: {
+          seq: 9,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          senderAccount: 'peer',
+          senderProfileNamespaceId: 0,
+          senderProfileRev: 3,
+          status: 'USER_RETRACTION',
+          presentation: null,
+        },
+        notificationPreview: {
+          seq: 8,
+          status: 'LIVE',
+          presentation: { kind: 'text', text: 'message 8' },
+        },
       },
     ]);
+    expect((await storage.getThreads())[0]).toMatchObject({
+      lastMessageStatus: 'USER_RETRACTION',
+      lastMessagePreview: null,
+    });
     await storage.advanceThreadRead(7, 8);
     expect((await storage.getThreadStates())[0]).toMatchObject({
       localReadSeq: 8,
       lastReadSeq: 5,
       previews: [{ seq: 9, status: 'USER_RETRACTION' }],
+      notificationPreviews: [{ seq: 8, status: 'LIVE' }],
     });
     expect(await db.get('threadResourceSync', 7)).toMatchObject({
       tombstoneEndSeq: 2,
@@ -241,11 +257,21 @@ describe('shared background storage', () => {
       [{ ...first, threadFeedId: 2, previews: [] }],
       2,
     );
+    expect((await storage.getThreadStates())[0]).toMatchObject({
+      previews: [],
+      notificationPreviews: [{ seq: 8 }],
+    });
+    expect((await storage.getThreads())[0].lastMessageStatus).toBeNull();
+    await storage.mergeThreadStates(
+      [{ ...first, threadFeedId: 3, previews: [], notificationPreviews: [] }],
+      3,
+    );
     expect(await db.getAll('threadPreviews')).toEqual([]);
     expect((await storage.getThreadStates())[0]).toMatchObject({
       localReadSeq: 8,
       lastReadSeq: 5,
       previews: [],
+      notificationPreviews: [],
     });
     expect(await db.get('threadResourceSync', 7)).toMatchObject({
       tombstoneEndSeq: 2,
@@ -273,6 +299,7 @@ describe('shared background storage', () => {
     await storage.mergeThreadStates([state], 1);
     const expected = {
       lastMessageSeq: 1,
+      lastMessageStatus: 'LIVE',
       lastMessagePreview: {
         kind: 'text' as const,
         text: 'Independent preview',
@@ -343,9 +370,12 @@ describe('shared background storage', () => {
       publisherNamespaceId: 0,
       profileRev: 0,
     });
-    await expect(
-      storage.mergeThreadStates([{ ...snapshot, previews: undefined }], 1),
-    ).rejects.toThrow(TypeError);
+    for (const field of ['previews', 'notificationPreviews'] as const) {
+      const malformed = { ...snapshot, [field]: undefined };
+      await expect(storage.mergeThreadStates([malformed], 1)).rejects.toThrow(
+        /previews/,
+      );
+    }
     expect(await (await storage.db()).get('threads', 7)).toBeUndefined();
     expect((await storage.readAccountState()).threadFeedCursor).toBeNull();
     await expect(

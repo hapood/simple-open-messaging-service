@@ -24,6 +24,17 @@
   white-space: nowrap;
   text-align: var(--task-text-align, center);
 }
+.sender,
+.draft {
+  line-height: 20px;
+  font-weight: var(--app-font-weight-semibold);
+}
+.sender {
+  color: var(--app-brand);
+}
+.draft {
+  color: var(--app-danger);
+}
 .alternate {
   display: flex;
   justify-content: var(--task-alignment, center);

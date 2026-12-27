@@ -12,7 +12,9 @@ import {
   provideTranslocoTranspiler,
   TranslocoService,
 } from '@jsverse/transloco';
-import { of } from 'rxjs';
+import { EMPTY, of } from 'rxjs';
+import { ChatboxActivationService } from '../../services/chatbox-activation.service';
+import { LanguageService } from '../../services/language.service';
 import type { Mock } from 'vitest';
 import { CspSafeIcuTranspiler } from '../../i18n/csp-safe-icu.transpiler';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
@@ -30,13 +32,13 @@ import { ProfileNamespaceRepository } from '../../services/profile-namespace-sto
 import { ProfileRepository } from '../../services/profile-store.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { SessionStateService } from '../../services/session-state.service';
-import { ConversationLoadStatus } from '../../services/thread-store.service';
-import { UnreadPresentation } from '../../services/unread-presentation.service';
+import { ConversationLoadStatus } from '../../services/conversation-load-status';
+import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
 import { UserService } from '../../services/user.service';
 import { ClientStorage } from '../../services/client-storage';
 import { BrowserClientStorage } from '../../services/browser-client-storage';
 import { AppIconType, IconComponent } from '../icon/icon.component';
-import { SendingTaskIndicatorComponent } from '../message-header/sending-task-indicator.component';
+import { OutboxIndicatorComponent } from '../message-header/outbox-indicator.component';
 import { UnreadCountComponent } from '../unread-count/unread-count.component';
 import { ThreadListItemComponent } from './thread-list-item.component';
 import { ThreadListComponent } from './thread-list.component';
@@ -65,7 +67,9 @@ describe('ThreadListComponent', () => {
   const focused = signal(true);
   const activeThreadId = signal<number | undefined>(undefined);
 
+  const sendingId = signal(0);
   beforeEach(() => {
+    sendingId.set(0);
     activeThreadId.set(undefined);
     focused.set(true);
     popupSpy = vi.fn().mockName('popupDlg');
@@ -81,6 +85,9 @@ describe('ThreadListComponent', () => {
           useValue: { resolve: vi.fn(() => of({ name: 'Sender profile' })) },
         },
         { provide: ForegroundPresentation, useValue: { focused } },
+        { provide: SendingTaskPresentation, useValue: {
+          forThread: (id: number) => ({ messageCount: sendingId() === id ? 1 : 0, uploadCount: 0, failedCount: 0, unavailable: false }),
+        } },
         {
           provide: ProfileNamespaceRepository,
           useValue: {
@@ -108,13 +115,14 @@ describe('ThreadListComponent', () => {
             items,
             status,
             error: signal(''),
-            activeThreadId,
+            operationEvents$: EMPTY,
             load: loadSpy,
           },
         },
+        { provide: ChatboxActivationService, useValue: { activeThreadId } },
         {
           provide: SessionStateService,
-          useValue: { account: () => undefined },
+          useValue: { account: () => ({ userId: 1, account: 'myself', namespaceId: 0 }) },
         },
         {
           provide: UserService,
@@ -127,12 +135,13 @@ describe('ThreadListComponent', () => {
           useFactory: () =>
             new BrowserClientStorage(
               () => null,
-              new SessionLifecycleService(),
+              TestBed.inject(SessionLifecycleService),
             ) as ClientStorage,
         },
         { provide: DialogService, useValue: { popupDlg: popupSpy } },
       ],
     });
+    TestBed.inject(LanguageService).setLang('en');
     fixture = TestBed.createComponent(ThreadListComponent);
     comp = fixture.componentInstance;
     const host: HTMLElement = fixture.nativeElement;
@@ -627,11 +636,8 @@ describe('ThreadListComponent', () => {
     status.set(ConversationLoadStatus.READY);
     fixture.detectChanges();
     await settleViewport();
-    const presentation = TestBed.inject(UnreadPresentation);
-    const owner = {};
     focused.set(true);
     activeThreadId.set(1);
-    presentation.report(owner, 1, true, true);
     fixture.detectChanges();
     const host: HTMLElement = fixture.nativeElement;
     expect(
@@ -648,7 +654,6 @@ describe('ThreadListComponent', () => {
     expect(
       host.querySelector('.thread-item')?.classList.contains('unread'),
     ).toBe(true);
-    presentation.clear(owner);
     focused.set(true);
   });
 
@@ -691,6 +696,33 @@ describe('ThreadListComponent', () => {
     items.set([{ ...thread, unreadCount: 4, messageEndSeq: 4 }]);
     fixture.detectChanges();
     expect(badge.getAnimations()).toHaveLength(0);
+  });
+
+  it('matches own P2P and remote group previews by publisher-relative identity', async () => {
+    const own = {
+      lastMessageSenderAccount: 'myself',
+      lastMessageSenderNamespaceId: 0,
+      lastMessageStatus: 'LIVE' as const,
+      lastMessagePreview: { kind: 'text' as const, text: 'Hello' },
+    };
+    const group = createGroupConversation({
+      threadId: 2, account: 'team', publisherNamespaceId: 7, profileRev: 0,
+    });
+    items.set([
+      { ...p2p(1, 11), ...own },
+      { ...group, ...own, selfMentionNamespaceId: 9, lastMessageSenderNamespaceId: 9 },
+      { ...group, ...own, threadId: 3, selfMentionNamespaceId: 9 },
+      { ...p2p(4, 12), ...own, lastMessageSenderAccount: 'u12' },
+    ]);
+    status.set(ConversationLoadStatus.READY);
+    fixture.detectChanges();
+    await settleViewport();
+    const rows = fixture.debugElement.queryAll(By.directive(ThreadListItemComponent));
+    const previews = () => rows.map(row => row.componentInstance.senderPreview());
+    expect(previews()).toEqual(['Me: Hello', 'Me: Hello', 'myself@remote.example: Hello', 'Hello']);
+    TestBed.inject(LanguageService).setLang('zh-CN');
+    fixture.detectChanges();
+    expect(previews()).toEqual(['我：Hello', '我：Hello', 'myself@remote.example：Hello', 'Hello']);
   });
 
   it('uses the exact group sender revision without conversation aliases and suppresses the prefix while syncing', async () => {
@@ -793,8 +825,14 @@ describe('ThreadListComponent', () => {
       expect(comp.previewText(thread)).toBe(
         tr.translate('chat.preview.fileGroupCount', { count: 3 }),
       );
+      thread.lastMessagePreview = null;
+      thread.lastMessageStatus = 'USER_RETRACTION';
+      expect(comp.previewText(thread)).toBe(tr.translate('chat.messageRetracted'));
+      thread.lastMessageStatus = 'MODERATION_REMOVAL';
+      expect(comp.previewText(thread)).toBe(tr.translate('chat.messageRemovedByAdmin'));
       thread.unreadCount = -1;
       expect(comp.previewText(thread)).toBe(tr.translate('threadList.syncing'));
+      thread.lastMessageStatus = null;
       thread.unreadCount = 0;
       thread.lastMessagePreview = null;
       expect(comp.previewText(thread)).toBe('');
@@ -853,18 +891,17 @@ describe('ThreadListComponent', () => {
         TestBed.inject(TranslocoService).translate('threadList.draft');
       expect(draft.title).toBe(label);
       expect(row.getAttribute('aria-label')).toContain(label);
-      expect(row.getAttribute('aria-label')).not.toContain(
-        'Private unfinished text',
-      );
-      expect(row.textContent).not.toContain('Private unfinished text');
+      const expected = 'Me: [Draft] Private unfinished text';
+      expect(row.getAttribute('aria-label')).toContain(expected);
+      const face = row.querySelector('.thread-msg-text .text[aria-hidden="false"]')!;
+      expect(face.querySelector('.sender')?.textContent).toBe('Me: ');
+      expect(face.querySelector('.draft')?.textContent).toBe('[Draft] ');
+      expect(face.textContent).toBe(expected);
       expect(comp.previewText(thread)).toBe(preview);
       expect(row.querySelector('.thread-time')?.textContent).toBe(
         comp.fmtTime(thread.lastMessageAt),
       );
-      expect(
-        row.querySelector('.thread-msg-text .text[aria-hidden="false"]')
-          ?.textContent,
-      ).toBe(preview);
+      expect(face.parentElement?.offsetHeight).toBe(20);
       const icon = draft.querySelector('svg')!;
       expect(icon.getBoundingClientRect().width).toBe(14);
       expect(icon.getBoundingClientRect().height).toBe(14);
@@ -884,9 +921,10 @@ describe('ThreadListComponent', () => {
       expect(row.querySelector('.thread-time')?.textContent).toBe(
         comp.fmtTime(thread.lastMessageAt),
       );
-      await vi.waitFor(() =>
-        expect(row.querySelector('.thread-status-icon--draft')).toBeNull(),
-      );
+      await vi.waitFor(() => {
+        expect(row.querySelector('.thread-status-icon--draft')).toBeNull();
+        expect(row.querySelector('.thread-msg-text .text[aria-hidden="false"]')?.textContent).toBe(preview);
+      });
     },
   );
 
@@ -1063,25 +1101,24 @@ describe('ThreadListComponent', () => {
     expect(rows[1].querySelector('.group-avatar-badge')).toBeNull();
   });
 
-  it('suppresses list outbox presentation for the active row', async () => {
+  it('shows outbox activity only for the sending thread regardless of selection', async () => {
+    sendingId.set(1);
     items.set([p2p(1, 11), p2p(2, 12)]);
     status.set(ConversationLoadStatus.READY);
     activeThreadId.set(1);
     fixture.detectChanges();
     await settleViewport();
     const indicators = fixture.debugElement.queryAll(
-      By.directive(SendingTaskIndicatorComponent),
+      By.directive(OutboxIndicatorComponent),
     );
-    const first: SendingTaskIndicatorComponent =
-      indicators[0].componentInstance;
-    const second: SendingTaskIndicatorComponent =
-      indicators[1].componentInstance;
-    expect(first.suppressed()).toBe(true);
-    expect(second.suppressed()).toBe(false);
+    const active = () => indicators.map(i => i.componentInstance.active());
+    expect(active()).toEqual([true, false]);
     activeThreadId.set(2);
     fixture.detectChanges();
-    expect(first.suppressed()).toBe(false);
-    expect(second.suppressed()).toBe(true);
+    expect(active()).toEqual([true, false]);
+    sendingId.set(2);
+    fixture.detectChanges();
+    expect(active()).toEqual([false, true]);
   });
 
   it('renders muted icon in second row preview for unblocked muted conversation', async () => {
@@ -1133,7 +1170,8 @@ describe('ThreadListComponent', () => {
     expect(row.getAttribute('aria-label')).not.toContain('Mentioned you');
   });
 
-  it('fits requests and draft icons in a narrow row without replacing the preview', async () => {
+  it('fits requests and draft icons above a localized draft in a narrow row', async () => {
+    TestBed.inject(LanguageService).setLang('zh-CN');
     const host: HTMLElement = fixture.nativeElement;
     host.style.width = '320px';
     const group = createGroupConversation({
@@ -1193,7 +1231,7 @@ describe('ThreadListComponent', () => {
     expect(
       row.querySelector('.thread-msg-text .text[aria-hidden="false"]')
         ?.textContent,
-    ).toBe('Canonical message preview');
+    ).toBe('我：[草稿] Unfinished draft');
   });
 
   it('shows unread group join requests as a secondary member-add badge', async () => {

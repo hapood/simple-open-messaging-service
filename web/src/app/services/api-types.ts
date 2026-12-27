@@ -4526,7 +4526,8 @@ export interface components {
             profileAccount: string;
             profileRev: number;
             alias: string | null;
-            previews?: components["schemas"]["ThreadFeedPreviewDto"][];
+            previews: components["schemas"]["ThreadFeedPreviewDto"][];
+            notificationPreviews: components["schemas"]["ThreadFeedPreviewDto"][];
             /** @example 12 */
             threadFeedId: number;
             /**

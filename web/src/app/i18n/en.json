@@ -221,26 +221,44 @@
     "qrRetry": "Retry",
     "trustThisDevice": "Trust this device",
     "trustThisDeviceHint": "Stay signed in on this device until you sign out.",
+    "logoutConfirm": {
+      "title": "Log out?",
+      "message": "You'll return to the sign-in screen and need to sign in again on this device."
+    },
     "logoutDecision": {
-      "title": "Session revocation not confirmed",
-      "timeout": "The server did not confirm revocation within 10 seconds. Retry, or sign out only on this device? The server session may remain valid.",
-      "failed": "The server did not confirm session revocation. Retry, or sign out only on this device? The server session may remain valid.",
-      "retry": "Retry revocation",
+      "interrupted": "Sign-out incomplete",
+      "incomplete": "Sign-out was interrupted. Retry to finish signing out.",
+      "title": "Couldn't confirm sign-out with server",
+      "timeout": "The server didn't respond in time, so your server session may still be active. Retry, or sign out on this device only?",
+      "failed": "Couldn't reach the server to end this session. Retry, or sign out on this device only?",
+      "retry": "Retry",
       "localOnly": "Sign out on this device"
     },
     "databaseInit": {
-      "title": "Local database could not be initialized",
-      "permission": "Error type: permission denied",
-      "busy": "Error type: storage busy",
-      "structural": "Error type: structural damage",
-      "rebuild": "Rebuild",
+      "permission": "The app can’t access local storage.",
+      "busy": "Local storage is in use.",
+      "structural": "The local database is damaged.",
+      "version": "The local database version is incompatible.",
+      "cache": {
+        "title": "Rebuild the session cache?",
+        "impact": "Rebuilding deletes unsynced messages and downloads on this device. You’ll stay signed in.",
+        "action": "Rebuild cache",
+        "progress": "Rebuilding the session cache…",
+        "failed": "Couldn’t rebuild the session cache"
+      },
+      "frontend": {
+        "title": "Reset the app on this device?",
+        "impact": "A full reset deletes unsynced messages, downloads, saved login information and settings on this device. You’ll need to sign in again.",
+        "action": "Reset app",
+        "progress": "Resetting the app…",
+        "failed": "Couldn’t reset the app"
+      },
+      "retry": "Try again",
       "exit": "Exit app"
     },
     "notice": {
       "trustPersistFailed": "This device's secure storage couldn't be reached, so the trusted sign-in wasn't saved. You've been signed out — please sign in again (if it keeps happening, leave \"Trust this device\" unchecked).",
-      "logoutClearFailed": "You've been signed out, but this device's secure storage was locked, so it may briefly appear signed in until the next check. You can revoke the session from Settings → Devices.",
       "pushUnsubscribeFailed": "Push subscription cancellation failed. You may still receive notifications; disable this site's notifications in browser settings if needed.",
-      "logoutCacheClearFailed": "Local cache deletion failed. You have not been signed out; please try again.",
       "localCacheUnavailable": "Local cache could not be initialized. Your sign-in state was kept.",
       "keepPersistFailed": "This device's secure storage couldn't be reached, so your sign-in wasn't saved — you'll be signed out when the app closes. Sign in again after restarting."
     },
@@ -820,6 +838,9 @@
   },
   "threadList": {
     "draft": "Draft",
+    "selfPrefix": "Me: ",
+    "senderSeparator": ": ",
+    "draftPrefix": "[Draft] ",
     "couldNotLoad": "Couldn't load chats",
     "retry": "Retry",
     "noMatchTitle": "No matching chats",
@@ -928,14 +949,14 @@
   },
   "connection": {
     "restoring": "Restoring session…",
-    "restoringIn": "Restoring session — retrying in {{s}}s…",
+    "restoringIn": "Connection delayed · Retrying in {{s}}s…",
     "connecting": "Connecting…",
     "reconnecting": "Connection lost — reconnecting…",
     "reconnectingIn": "Connection lost — reconnecting in {{s}}s…",
     "recovered": "Back online",
     "disconnected": "No network — waiting to reconnect",
     "offline": "Offline — signed out",
-    "retry": "Click to retry now"
+    "retry": "Retry now"
   },
   "update": {
     "banner": "A new version is available.",
@@ -1094,7 +1115,7 @@
     "diagnosticsDoneHint": "Report #{{id}} received. Thank you.",
     "diagnosticsFailedHint": "Could not send now — saved locally, will retry on next launch.",
     "about": "About",
-    "aboutTagline": "Simple, secure, open chat",
+    "aboutTagline": "Open chat. Simple and instant.",
     "version": "Version",
     "versionDetails": "Version details",
     "disableDebugLogs": "Close debug logs",
@@ -1176,12 +1197,12 @@
     "secondIgnore": "Save primary only"
   },
   "splash": {
-    "tagline": "Simple, open messaging.",
-    "preparing": "Preparing…",
+    "tagline": "Open chat. Simple and instant.",
+    "preparing": "Starting…",
     "session": "Restoring session…",
-    "config": "Loading configuration…",
-    "interface": "Preparing interface…",
-    "failed": "Startup initialization failed. Please retry.",
-    "retry": "Retry"
+    "config": "Connecting to server…",
+    "interface": "Almost ready…",
+    "failed": "Couldn't finish starting up. Please reload.",
+    "retry": "Reload"
   }
 }

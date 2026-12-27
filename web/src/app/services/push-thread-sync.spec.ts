@@ -2,10 +2,9 @@ import { threadNotificationCopy } from './thread-notification-copy';
 import { BrowserClientStorage } from './browser-client-storage';
 import { prepareTestSessionCache } from './session/session-cache.test-helper';
 import type { SessionCacheDescriptor } from './session/session-identity';
-import { SessionLifecycleService } from './session-lifecycle.service';
 import { syncThreadFeed } from './thread-feed-sync';
 import {
-  projectNotificationReconstruction,
+  projectNotificationTarget,
   syncPushThreads,
 } from './push-thread-sync';
 import type { Message } from './model';
@@ -13,17 +12,18 @@ import {
   attentionSnapshot,
   type ThreadFeedSnapshot,
 } from '../../../../shared/thread-attention';
-import { threadStructure } from './thread-feed.test-helper';
+import { threadFeedSnapshot } from './thread-feed.test-helper';
 
 describe('Push thread-feed synchronization', () => {
   let storage: BrowserClientStorage;
   let session: SessionCacheDescriptor;
+  const committed = () => {};
   const userId = 9307;
   const copy = threadNotificationCopy('en');
   const preferences = { get: async <T>(): Promise<T | undefined> => undefined };
   function snapshot(feed = 1): ThreadFeedSnapshot {
     return {
-      ...threadStructure(7, {
+      ...threadFeedSnapshot(7, {
         profileAccount: 'peer',
         publisherNamespaceId: 0,
         profileRev: 0,
@@ -40,7 +40,13 @@ describe('Push thread-feed synchronization', () => {
       announcementReadFeedId: 0,
       lastReadSeq: 0,
       unreadCount: 7,
-      previews: [5, 6, 7].map((seq) => ({
+      previews: [{
+        seq: 7,
+        createdAt: '2026-09-09T00:00:00Z',
+        sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
+        status: 'MODERATION_REMOVAL',
+      }],
+      notificationPreviews: [5, 6, 7].map((seq) => ({
         seq,
         createdAt: '2026-09-09T00:00:00Z',
         sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
@@ -69,7 +75,7 @@ describe('Push thread-feed synchronization', () => {
     },
   });
   beforeEach(async () => {
-    storage = new BrowserClientStorage(() => null, new SessionLifecycleService());
+    storage = new BrowserClientStorage();
     session = await prepareTestSessionCache();
     storage.bindSessionCache(session);
     await storage.openForUser(String(userId));
@@ -95,6 +101,7 @@ describe('Push thread-feed synchronization', () => {
       async () => page(),
       preferences,
       copy,
+      committed,
     );
     expect(result.cursor).toBe(1);
     expect(result.notifications).toEqual([]);
@@ -109,6 +116,7 @@ describe('Push thread-feed synchronization', () => {
       request,
       preferences,
       copy,
+      committed,
     );
     expect(result.error).toBeUndefined();
     expect(request).toHaveBeenCalledWith({
@@ -122,22 +130,20 @@ describe('Push thread-feed synchronization', () => {
       count: 7,
       body: '7 unread',
     });
-    expect(
-      attentionSnapshot((await storage.getThreadStates())[0])?.previews?.map(
-        (p) => p.seq,
-      ),
-    ).toEqual([7]);
-    const reconstruction = await projectNotificationReconstruction(
+    const stored = attentionSnapshot((await storage.getThreadStates())[0]);
+    expect(stored?.previews.map((p) => p.seq)).toEqual([7]);
+    expect(stored?.notificationPreviews.map((p) => p.seq)).toEqual([7]);
+    const reconstruction = await projectNotificationTarget(
       storage,
       userId,
+      { kind: 'thread', threadId: 7 },
       preferences,
       copy,
-      await storage.getThreadStates(),
     );
-    expect(reconstruction[0]).toMatchObject({ count: 7, body: '7 unread' });
+    expect(reconstruction).toMatchObject({ count: 7, body: '7 unread' });
     request.mockClear();
     expect(
-      await syncPushThreads(storage, userId, 1, request, preferences, copy),
+      await syncPushThreads(storage, userId, 1, request, preferences, copy, committed),
     ).toMatchObject({ consumed: false, notifications: [] });
     expect(request).not.toHaveBeenCalled();
   });
@@ -150,16 +156,17 @@ describe('Push thread-feed synchronization', () => {
       async () => page(),
       preferences,
       copy,
+      committed,
     );
     await storage.close();
-    storage = new BrowserClientStorage(() => null, new SessionLifecycleService());
+    storage = new BrowserClientStorage();
     storage.bindSessionCache(session);
     await storage.openExistingForUser(String(userId));
     const next = {
       ...snapshot(2),
       messageEndSeq: 8,
       unreadCount: 8,
-      previews: [
+      notificationPreviews: [
         {
           seq: 8,
           createdAt: '2026-09-09T00:00:00Z',
@@ -177,6 +184,7 @@ describe('Push thread-feed synchronization', () => {
       request,
       preferences,
       copy,
+      committed,
     );
     expect(request).toHaveBeenCalledWith({
       after: 1,
@@ -188,10 +196,113 @@ describe('Push thread-feed synchronization', () => {
     expect(result.notifications[0].body).toBe('next');
     const repeated = vi.fn();
     expect(
-      (await syncPushThreads(storage, userId, 2, repeated, preferences, copy))
+      (await syncPushThreads(storage, userId, 2, repeated, preferences, copy, committed))
         .notifications,
     ).toEqual([]);
     expect(repeated).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer self reply out of live and restored notifications', async () => {
+    const peer = {
+      seq: 7,
+      createdAt: '2026-09-09T00:00:00Z',
+      sender: { account: 'peer', profileNamespaceId: 0, profileRev: 1 },
+      status: 'LIVE' as const,
+      presentation: { kind: 'text' as const, text: 'From peer' },
+    };
+    const reply = {
+      ...peer,
+      seq: 8,
+      sender: { ...peer.sender, account: 'me' },
+      presentation: { kind: 'text' as const, text: 'Self reply' },
+    };
+    const feed = {
+      ...snapshot(),
+      messageEndSeq: 8,
+      author: { account: 'me', namespaceId: 0 },
+      previews: [reply],
+      notificationPreviews: [peer],
+    };
+    const sync = (state: ThreadFeedSnapshot) => syncPushThreads(
+      storage, userId, state.threadFeedId, async () => page(state),
+      preferences, copy, committed,
+    );
+    expect((await sync(feed)).notifications).toMatchObject([
+      { body: 'From peer', silent: false },
+    ]);
+    expect((await storage.getThreads())[0]).toMatchObject({
+      lastMessageSeq: 8,
+      lastMessageStatus: 'LIVE',
+      lastMessagePreview: reply.presentation,
+    });
+    const next = await sync({
+      ...feed,
+      threadFeedId: 2,
+      messageEndSeq: 9,
+      previews: [{ ...reply, seq: 9 }],
+    });
+    expect(next.notifications).toEqual([]);
+    expect(await projectNotificationTarget(
+      storage, userId, { kind: 'thread', threadId: 7 }, preferences, copy,
+    )).toMatchObject({ body: 'From peer', silent: true });
+  });
+
+  it('silently replaces only a deleted peer preview at the same sequence', async () => {
+    const peer = snapshot().notificationPreviews[0];
+    const reply = {
+      ...peer,
+      seq: 7,
+      sender: { ...peer.sender, account: 'me' },
+      presentation: { kind: 'text' as const, text: 'My reply' },
+    };
+    const feed: ThreadFeedSnapshot = {
+      ...snapshot(),
+      author: { account: 'me', namespaceId: 0 },
+      previews: [reply],
+      notificationPreviews: [peer],
+      unreadCount: 2,
+    };
+    const sync = async (state: ThreadFeedSnapshot) => {
+      const result = await syncPushThreads(
+        storage, userId, state.threadFeedId, async () => page(state),
+        preferences, copy, committed,
+      );
+      expect(result.cursor).toBe(state.threadFeedId);
+      return result.notifications;
+    };
+    const restore = () => projectNotificationTarget(
+      storage, userId, { kind: 'thread', threadId: 7 }, preferences, copy,
+    );
+    expect(await sync(feed)).toMatchObject([{ body: '5', silent: false }]);
+    const original = await restore();
+    // An unrelated tomb advances the feed without changing either selection.
+    expect(await sync({ ...feed, threadFeedId: 2 })).toEqual([]);
+    expect(await restore()).toEqual(original);
+    const selfDeleted: ThreadFeedSnapshot = {
+      ...feed,
+      threadFeedId: 3,
+      previews: [{ ...reply, status: 'USER_RETRACTION', presentation: undefined }],
+    };
+    expect(await sync(selfDeleted)).toEqual([]);
+    expect(await restore()).toEqual(original);
+    expect((await storage.getThreads())[0].lastMessageStatus).toBe('USER_RETRACTION');
+    const peerDeleted: ThreadFeedSnapshot = {
+      ...selfDeleted,
+      threadFeedId: 4,
+      notificationPreviews: [
+        { ...peer, status: 'MODERATION_REMOVAL', presentation: undefined },
+      ],
+    };
+    expect(await sync(peerDeleted)).toMatchObject([
+      { body: '2 unread', count: 2, silent: true },
+    ]);
+    expect(await restore()).toMatchObject({ body: '2 unread', silent: true });
+    expect((await storage.getThreadStates())[0]).toMatchObject({
+      previews: [{ seq: 7, status: 'USER_RETRACTION' }],
+      notificationPreviews: [{ seq: 5, status: 'MODERATION_REMOVAL' }],
+    });
+    expect(await sync({ ...peerDeleted, threadFeedId: 5, unreadCount: 0 }))
+      .toMatchObject([{ count: 0, silent: true }]);
   });
 
   it('uses the delivered alias for offline notifications and does not notify for alias-only changes', async () => {
@@ -205,6 +316,7 @@ describe('Push thread-feed synchronization', () => {
       request,
       preferences,
       copy,
+      committed,
     );
     expect(first.notifications[0].title).toBe('Offline label');
     request.mockResolvedValue(page({ ...snapshot(2), alias: null }));
@@ -215,6 +327,7 @@ describe('Push thread-feed synchronization', () => {
       request,
       preferences,
       copy,
+      committed,
     );
     expect(cleared.cursor).toBe(2);
     expect(cleared.notifications).toEqual([]);
@@ -276,6 +389,7 @@ describe('Push thread-feed synchronization', () => {
       async () => page(snapshot(2)),
       preferences,
       copy,
+      committed,
     );
     expect(result.error).toBeUndefined();
     expect(result.states).toHaveLength(1);
@@ -295,6 +409,7 @@ describe('Push thread-feed synchronization', () => {
       async () => page(),
       preferences,
       copy,
+      committed,
     );
     const syncing = await syncPushThreads(
       storage,
@@ -303,6 +418,7 @@ describe('Push thread-feed synchronization', () => {
       async () => page({ ...snapshot(2), unreadCount: -1 }),
       preferences,
       copy,
+      committed,
     );
     expect(syncing.notifications).toEqual([]);
     const complete = await syncPushThreads(
@@ -312,11 +428,11 @@ describe('Push thread-feed synchronization', () => {
       async () => page(snapshot(3)),
       preferences,
       copy,
+      committed,
     );
     expect(complete.notifications[0]).toMatchObject({
       count: 7,
       silent: true,
-      updateExistingOnly: true,
     });
     const intermediate = await syncPushThreads(
       storage,
@@ -325,6 +441,7 @@ describe('Push thread-feed synchronization', () => {
       async () => page({ ...snapshot(4), unreadCount: 8 }),
       preferences,
       copy,
+      committed,
     );
     expect(intermediate.notifications).toEqual([]);
     const zero = await syncPushThreads(
@@ -334,6 +451,7 @@ describe('Push thread-feed synchronization', () => {
       async () => page({ ...snapshot(5), unreadCount: 0 }),
       preferences,
       copy,
+      committed,
     );
     expect(zero.notifications[0]).toMatchObject({ count: 0, silent: true });
   });
@@ -341,7 +459,7 @@ describe('Push thread-feed synchronization', () => {
   it('alerts a new incoming thread but silently reconstructs the same bootstrap state', async () => {
     const incoming = {
       ...snapshot(1),
-      previews: [
+      notificationPreviews: [
         {
           seq: 7,
           createdAt: '2026-09-09T00:00:00Z',
@@ -358,23 +476,22 @@ describe('Push thread-feed synchronization', () => {
       async () => page(incoming),
       preferences,
       copy,
+      committed,
     );
     expect(live.notifications[0]).toMatchObject({
       body: 'New conversation',
       silent: false,
-      updateExistingOnly: false,
     });
-    const restored = await projectNotificationReconstruction(
+    const restored = await projectNotificationTarget(
       storage,
       userId,
+      { kind: 'thread', threadId: 7 },
       preferences,
       copy,
-      await storage.getThreadStates(),
     );
-    expect(restored[0]).toMatchObject({
+    expect(restored).toMatchObject({
       body: 'New conversation',
       silent: true,
-      updateExistingOnly: true,
     });
   });
 
@@ -383,7 +500,7 @@ describe('Push thread-feed synchronization', () => {
       ...snapshot(2),
       messageEndSeq: 8,
       unreadCount: 8,
-      previews: [
+      notificationPreviews: [
         {
           seq: 8,
           createdAt: '2026-09-09T00:00:00Z',
@@ -400,10 +517,10 @@ describe('Push thread-feed synchronization', () => {
       async () => page({ ...snapshot(1), unreadCount: -1 }),
       preferences,
       copy,
+      committed,
     );
     expect(bootstrap.notifications[0]).toMatchObject({
       silent: true,
-      updateExistingOnly: true,
     });
     const completion = await syncPushThreads(
       storage,
@@ -412,20 +529,20 @@ describe('Push thread-feed synchronization', () => {
       async () => page(tail),
       preferences,
       copy,
+      committed,
     );
     expect(completion.notifications[0]).toMatchObject({
       body: 'Recovered',
       count: 8,
       silent: true,
-      updateExistingOnly: true,
     });
   });
 
   it('does not notify when ordinary synchronization already consumed the target', async () => {
-    await syncThreadFeed(storage, 1, async () => page());
+    await syncThreadFeed(storage, 1, async () => page(), committed);
     const request = vi.fn();
     expect(
-      await syncPushThreads(storage, userId, 1, request, preferences, copy),
+      await syncPushThreads(storage, userId, 1, request, preferences, copy, committed),
     ).toMatchObject({ consumed: false, notifications: [] });
     expect(request).not.toHaveBeenCalled();
   });
@@ -452,6 +569,7 @@ describe('Push thread-feed synchronization', () => {
         async () => page(invalid),
         preferences,
         copy,
+        committed,
       );
       expect(result).toMatchObject({
         error,
@@ -470,6 +588,7 @@ describe('Push thread-feed synchronization', () => {
         async () => page(),
         preferences,
         copy,
+        committed,
       );
       expect(recovered.error).toBeUndefined();
       expect(recovered.cursor).toBe(1);
@@ -489,6 +608,7 @@ describe('Push thread-feed synchronization', () => {
       request,
       preferences,
       copy,
+      committed,
     );
     expect(result).toMatchObject({
       cursor: 1,

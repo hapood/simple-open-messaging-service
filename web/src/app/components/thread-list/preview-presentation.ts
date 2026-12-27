@@ -1,5 +1,7 @@
 import type { MessagePreviewPresentation } from '../../../../../shared/message-preview';
 
+import type { ConversationItem } from '../../services/model';
+
 type Translate = (key: string, params?: Record<string, unknown>) => string;
 const keys = {
   photo: 'chat.preview.photo',
@@ -22,8 +24,12 @@ export function previewPresentation(
   count: number,
   preview: MessagePreviewPresentation | null | undefined,
   translate: Translate,
+  status: ConversationItem['lastMessageStatus'],
 ): string {
   if (count === -1) return translate('threadList.syncing');
+  if (status === 'USER_RETRACTION') return translate('chat.messageRetracted');
+  if (status === 'MODERATION_REMOVAL')
+    return translate('chat.messageRemovedByAdmin');
   if (!preview)
     return count > 0 ? translate('threadList.unreadCount', { count }) : '';
   if (preview.kind === 'text') return preview.text ?? '';

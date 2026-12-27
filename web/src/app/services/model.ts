@@ -196,6 +196,7 @@ type ConversationItemBase = {
   // Preview fields are joined from one independent preview record.
   /** Coordinate of the displayed preview; absent only on unprojected items. Never a message head. */
   lastMessageSeq?: number | null;
+  lastMessageStatus: 'LIVE' | 'USER_RETRACTION' | 'MODERATION_REMOVAL' | null;
   lastMessagePreview?: MessagePreviewPresentation | null;
   lastMessageSenderAccount?: string | null;
   lastMessageSenderNamespaceId?: number | null;
@@ -272,6 +273,7 @@ export function createP2PConversation(
     lastReadSeq: null,
     unreadCount: 0,
     lastMessageSeq: null,
+    lastMessageStatus: null,
     lastMessagePreview: null,
     lastMessageSenderAccount: null,
     lastMessageSenderNamespaceId: null,
@@ -322,6 +324,7 @@ export function createGroupConversation(
     lastReadSeq: null,
     unreadCount: 0,
     lastMessageSeq: null,
+    lastMessageStatus: null,
     lastMessagePreview: null,
     lastMessageSenderAccount: null,
     lastMessageSenderNamespaceId: null,

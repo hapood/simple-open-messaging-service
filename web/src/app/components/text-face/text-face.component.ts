@@ -6,6 +6,7 @@ import {
   ElementRef,
   inject,
   input,
+  Renderer2,
   untracked,
   viewChild,
 } from '@angular/core';
@@ -15,7 +16,9 @@ import {
   InterruptibleMotion,
 } from '../../lib/motion-utils';
 
-type Face = { kind: 'text'; text: string } | { kind: 'alternate' };
+type Face =
+  | { kind: 'text'; text: string; sender: string; draft: string }
+  | { kind: 'alternate' };
 
 /**
  * Input-only flip transition between plain text and projected alternate content.
@@ -34,7 +37,10 @@ type Face = { kind: 'text'; text: string } | { kind: 'alternate' };
   styleUrl: './text-face.component.scss',
 })
 export class TextFaceComponent {
+  private readonly renderer = inject(Renderer2);
   readonly text = input('');
+  readonly sender = input('');
+  readonly draft = input('');
   readonly alternateActive = input(false);
   readonly identity = input<string | number>('');
   private readonly first = viewChild.required<ElementRef<HTMLElement>>('first');
@@ -45,7 +51,7 @@ export class TextFaceComponent {
   private readonly outgoing = new InterruptibleMotion();
   private readonly incoming = new InterruptibleMotion();
   private current?: Face;
-  private latest: Face = { kind: 'text', text: '' };
+  private latest: Face = { kind: 'text', text: '', sender: '', draft: '' };
   private entity?: string | number;
   private currentTextSlot = 0;
   private busy = false;
@@ -54,12 +60,14 @@ export class TextFaceComponent {
   constructor() {
     afterRenderEffect(() => {
       const text = this.text();
+      const sender = this.sender();
+      const draft = this.draft();
       const alternate = this.alternateActive();
       const identity = this.identity();
       untracked(() => {
         this.latest = alternate
           ? { kind: 'alternate' }
-          : { kind: 'text', text };
+          : { kind: 'text', text, sender, draft };
         const reset = !this.current || identity !== this.entity;
         this.entity = identity;
         if (reset) this.reset();
@@ -76,7 +84,8 @@ export class TextFaceComponent {
 
   private same(a: Face | undefined, b: Face): boolean {
     if (!a || a.kind !== b.kind) return false;
-    return a.kind === 'alternate' || (b.kind === 'text' && a.text === b.text);
+    return a.kind === 'alternate' || (b.kind === 'text' &&
+      a.text === b.text && a.sender === b.sender && a.draft === b.draft);
   }
 
   private element(face: Face, slot = this.currentTextSlot): HTMLElement {
@@ -85,7 +94,17 @@ export class TextFaceComponent {
   }
 
   private paint(element: HTMLElement, face: Face, active: boolean): void {
-    if (face.kind === 'text') element.textContent = face.text;
+    if (face.kind === 'text') {
+      element.replaceChildren();
+      for (const role of ['sender', 'draft'] as const) {
+        if (!face[role]) continue;
+        const prefix: HTMLElement = this.renderer.createElement('span');
+        prefix.className = role;
+        prefix.textContent = face[role];
+        element.append(prefix);
+      }
+      element.append(face.text);
+    }
     element.style.opacity = active ? '1' : '0';
     element.style.transform = 'none';
     element.style.pointerEvents = active ? 'auto' : 'none';
@@ -104,6 +123,8 @@ export class TextFaceComponent {
       this.second().nativeElement,
       this.alternate().nativeElement,
     ]) {
+      if (el !== active && el !== this.alternate().nativeElement)
+        el.replaceChildren();
       this.paint(el, el === active ? this.latest : { kind: 'alternate' }, el === active);
     }
   }

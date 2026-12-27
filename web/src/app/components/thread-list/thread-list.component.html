@@ -68,7 +68,7 @@
               [name]="displayName(thread)"
               [preview]="previewText(thread)"
               [time]="fmtTime(thread.lastMessageAt)"
-              [hasDraft]="hasDraft(thread)"
+              [draftText]="draftText(thread)"
               [label]="accessibleLabel(thread, resolvedDomain)"
               [joinRequests]="hasUnreadJoinRequests(thread)"
               [messageCount]="tasks.messageCount"

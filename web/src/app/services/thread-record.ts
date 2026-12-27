@@ -101,6 +101,7 @@ export interface ThreadPreviewView {
 export function projectThreadPreview(preview: ThreadPreviewView | undefined) {
   return {
     lastMessageSeq: preview?.seq ?? null,
+    lastMessageStatus: preview?.status ?? null,
     lastMessagePreview:
       preview?.status === 'LIVE' ? preview.presentation : null,
     lastMessageAt: preview ? Date.parse(preview.createdAt) : null,

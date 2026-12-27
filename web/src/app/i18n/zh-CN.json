@@ -196,7 +196,7 @@
     "loginSub": "欢迎回来，请登录以继续",
     "registerTitle": "创建你的账号",
     "registerSub": "只需几秒即可加入 SOMS",
-    "brandTagline": "开放聊天，简单即时。",
+    "brandTagline": "开放聊天，简单即时",
     "account": "账户名",
     "password": "密码",
     "passwordAgain": "再次输入密码",
@@ -221,26 +221,44 @@
     "qrRetry": "重试",
     "trustThisDevice": "信任此设备",
     "trustThisDeviceHint": "在此设备上保持登录，直到你主动退出。",
+    "logoutConfirm": {
+      "title": "退出登录？",
+      "message": "退出后将返回登录页，下次使用此设备时需要重新登录。"
+    },
     "logoutDecision": {
-      "title": "尚未确认会话吊销",
-      "timeout": "服务器未在 10 秒内确认吊销。要重试，还是仅退出本机？服务端会话可能仍然有效。",
-      "failed": "服务器未确认会话吊销。要重试，还是仅退出本机？服务端会话可能仍然有效。",
-      "retry": "重试吊销",
-      "localOnly": "仅退出本机"
+      "interrupted": "退出登录未完成",
+      "incomplete": "退出流程被中断，请重试以完成退出。",
+      "title": "未能确认服务器退出状态",
+      "timeout": "连接服务器超时，无法确认服务端登录状态是否已注销。你可以重试，或仅在此设备退出登录。",
+      "failed": "暂时无法通知服务器注销本次登录。你可以重试，或仅在此设备退出登录。",
+      "retry": "重试",
+      "localOnly": "仅退出此设备"
     },
     "databaseInit": {
-      "title": "本地数据库无法初始化",
-      "permission": "错误类型：权限拒绝",
-      "busy": "错误类型：存储占用",
-      "structural": "错误类型：结构损坏",
-      "rebuild": "重建",
+      "permission": "应用没有访问本地存储的权限。",
+      "busy": "本地存储正被占用。",
+      "structural": "本地数据库已损坏。",
+      "version": "本地数据库版本不兼容。",
+      "cache": {
+        "title": "重建会话缓存？",
+        "impact": "重建会删除此设备上未同步的消息和已下载的文件，但会保留登录状态。",
+        "action": "重建缓存",
+        "progress": "正在重建会话缓存…",
+        "failed": "会话缓存重建失败"
+      },
+      "frontend": {
+        "title": "重置此设备上的应用？",
+        "impact": "完全重置会删除此设备上未同步的消息、已下载的文件、登录信息和设置。你需要重新登录。",
+        "action": "重置应用",
+        "progress": "正在重置应用…",
+        "failed": "应用重置失败"
+      },
+      "retry": "重试",
       "exit": "退出应用"
     },
     "notice": {
       "trustPersistFailed": "无法访问此设备的安全存储，可信登录未能保存。已为你退出登录，请重新登录（若反复出现，请取消勾选“信任此设备”）。",
-      "logoutClearFailed": "你已退出登录，但此设备的安全存储被锁定，下次检查前可能短暂显示为已登录（会自动纠正）。可在“设置 → 设备”中撤销该会话。",
       "pushUnsubscribeFailed": "取消推送订阅失败，仍可能收到通知；如有需要，请在浏览器设置中关闭本站通知。",
-      "logoutCacheClearFailed": "本地缓存删除失败，尚未退出登录，请重试。",
       "localCacheUnavailable": "本地缓存暂时无法初始化，登录状态已保留。",
       "keepPersistFailed": "无法访问此设备的安全存储，本次登录未被保存——应用关闭后将自动登出，重启后需重新登录。"
     },
@@ -820,6 +838,9 @@
   },
   "threadList": {
     "draft": "草稿",
+    "selfPrefix": "我：",
+    "senderSeparator": "：",
+    "draftPrefix": "[草稿] ",
     "couldNotLoad": "无法加载聊天",
     "retry": "重试",
     "noMatchTitle": "没有匹配的聊天",
@@ -928,14 +949,14 @@
   },
   "connection": {
     "restoring": "正在恢复会话…",
-    "restoringIn": "正在恢复会话——{{s}}秒后重试…",
+    "restoringIn": "连接受阻，{{s}} 秒后自动重试…",
     "connecting": "连接中…",
     "reconnecting": "连接中断——正在重新连接…",
     "reconnectingIn": "连接中断——{{s}}秒后重连…",
     "recovered": "已恢复连接",
     "disconnected": "无网络连接——等待网络恢复",
     "offline": "离线——已退出登录",
-    "retry": "点击立即重试"
+    "retry": "立即重试"
   },
   "update": {
     "banner": "发现新版本。",
@@ -1094,7 +1115,7 @@
     "diagnosticsDoneHint": "已收到上报 #{{id}}，感谢。",
     "diagnosticsFailedHint": "暂时无法发送——已保存在本地，将在下次启动时重试。",
     "about": "关于",
-    "aboutTagline": "简单、安全的开放聊天",
+    "aboutTagline": "开放聊天，简单即时",
     "version": "版本",
     "versionDetails": "版本详情",
     "disableDebugLogs": "关闭调试日志",
@@ -1176,12 +1197,12 @@
     "secondIgnore": "仅保存主地址"
   },
   "splash": {
-    "tagline": "简洁、开放的即时通讯。",
-    "preparing": "正在准备…",
+    "tagline": "开放聊天，简单即时",
+    "preparing": "正在启动…",
     "session": "正在恢复会话…",
-    "config": "正在加载配置…",
-    "interface": "正在准备界面…",
-    "failed": "启动初始化失败，请重试。",
-    "retry": "重试"
+    "config": "正在连接服务器…",
+    "interface": "即将就绪…",
+    "failed": "启动遇到问题，请重新加载",
+    "retry": "重新加载"
   }
 }

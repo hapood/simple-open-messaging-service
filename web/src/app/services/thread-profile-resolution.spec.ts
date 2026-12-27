@@ -1,6 +1,5 @@
 import { BrowserClientStorage } from './browser-client-storage';
 import { prepareTestSessionCache } from './session/session-cache.test-helper';
-import { SessionLifecycleService } from './session-lifecycle.service';
 import {
   createGroupConversation,
   createP2PConversation,
@@ -12,7 +11,7 @@ describe('resolved thread profile identity', () => {
   const userId = '919201';
   let storage: BrowserClientStorage;
   beforeEach(async () => {
-    storage = new BrowserClientStorage(() => null, new SessionLifecycleService());
+    storage = new BrowserClientStorage();
     storage.bindSessionCache(await prepareTestSessionCache());
     await storage.openForUser(userId);
   });

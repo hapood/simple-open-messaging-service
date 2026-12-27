@@ -19,7 +19,9 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ConversationService } from '../../services/conversation.service';
 import type { ConversationOperationKey } from '../../services/conversation/operation-state';
-import { TranslocoPipe } from '@jsverse/transloco';
+import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
+import { LanguageService } from '../../services/language.service';
+import { SessionStateService } from '../../services/session-state.service';
 import { ConversationItem } from '../../services/model';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import {
@@ -67,18 +69,36 @@ export class ThreadListItemComponent implements OnChanges {
   private readonly injector = inject(Injector);
   private readonly senderName = signal('');
   private readonly senderDomain = signal<string | null>(null);
-  readonly senderRef = computed(() => {
+  private readonly session = inject(SessionStateService);
+  private readonly language = inject(LanguageService);
+  private readonly transloco = inject(TranslocoService);
+  private readonly senderKind = computed(() => {
     const t = this.thread();
+    if (this.hasDraft()) return 'self';
     if (
-      t.type !== 'GROUP' ||
       t.unreadCount === -1 ||
-      !t.lastMessagePreview ||
-      t.lastMessagePreview.kind === 'system' ||
+      !this.preview() ||
+      (!t.lastMessagePreview && t.lastMessageStatus !== 'USER_RETRACTION' &&
+        t.lastMessageStatus !== 'MODERATION_REMOVAL') ||
+      t.lastMessagePreview?.kind === 'system' ||
       !t.lastMessageSenderAccount ||
       t.lastMessageSenderAccount === '$system' ||
       t.lastMessageSenderNamespaceId == null
-    )
-      return undefined;
+    ) return undefined;
+    // Profile namespace IDs belong to the publisher's space. Remote groups
+    // assign our home server their own ID; zero there is the origin itself.
+    const viewer = this.session.account();
+    const home = t.type === 'GROUP' && t.publisherNamespaceId !== 0
+      ? t.selfMentionNamespaceId
+      : viewer?.namespaceId;
+    if (viewer?.account === t.lastMessageSenderAccount && home === t.lastMessageSenderNamespaceId)
+      return 'self';
+    return t.type === 'GROUP' ? 'peer' : undefined;
+  });
+  readonly senderRef = computed(() => {
+    const t = this.thread();
+    if (this.senderKind() !== 'peer' || !t.lastMessageSenderAccount ||
+        t.lastMessageSenderNamespaceId == null) return undefined;
     return {
       account: t.lastMessageSenderAccount,
       publisherNamespaceId: t.publisherNamespaceId,
@@ -88,28 +108,47 @@ export class ThreadListItemComponent implements OnChanges {
       groupAccount: t.account,
     };
   });
-  // TODO: Preview includes both self and peer messages; notification/unread facts
-  // remain peer-only. Use a dedicated authoritative preview coordinate, not the
-  // notification head. Own messages show a localized [Me] prefix even in P2P.
-  // A non-empty saved draft overrides message preview with localized [Draft] + text;
-  // clearing it restores the latest message preview through the same flip owner.
-  // Draft/Me prefixes need semantic styled spans with distinct theme colors, not
-  // HTML concatenation or user-text parsing. Extend flip faces to retain old/new
-  // structured preview snapshots; preserve escaping, accessibility and integer height.
-  // Define draft-versus-send face priority explicitly before wiring both states.
-  readonly senderPreview = computed(() => {
+  // Outbox activity owns the alternate face. Its exit reveals the latest
+  // saved draft, otherwise the current message, through the same flip owner.
+  readonly outboxActive = computed(() =>
+    this.messageCount() > 0 || this.uploadCount() > 0 || this.failedCount() > 0,
+  );
+  readonly draftText = input('');
+  readonly hasDraft = computed(() => !!this.draftText());
+  readonly previewBody = computed(() => this.draftText() || this.preview());
+  readonly draftPrefix = computed(() => {
+    this.language.lang();
+    return this.hasDraft() ? this.transloco.translate('threadList.draftPrefix') : '';
+  });
+  readonly senderPrefix = computed(() => {
+    this.language.lang();
+    if (this.senderKind() === 'self')
+      return this.transloco.translate('threadList.selfPrefix');
     const ref = this.senderRef();
-    const fallback = ref
-      ? `${ref.account}${this.senderDomain() ? '@' + this.senderDomain() : ''}`
-      : '';
-    return ref && this.preview()
-      ? `${this.senderName() || fallback}: ${this.preview()}`
-      : this.preview();
+    if (!ref) return '';
+    const domain = this.senderDomain();
+    const name = this.senderName().trim() || `${ref.account}${domain ? '@' + domain : ''}`;
+    return name + this.transloco.translate('threadList.senderSeparator');
+  });
+  readonly senderPreview = computed(() =>
+    this.senderPrefix() + this.draftPrefix() + this.previewBody(),
+  );
+  readonly rowLabel = computed(() => {
+    this.language.lang();
+    if (this.thread().blocked) return this.label();
+    const preview = this.outboxActive()
+      ? this.transloco.translate(this.unavailable() || (!this.messageCount() && !this.uploadCount())
+          ? 'transfer.statusFailed' : 'transfer.statusSending')
+      : this.senderPreview();
+    // The metadata label already announces syncing and unread fallbacks.
+    if (!this.outboxActive() && !this.hasDraft() &&
+        (this.unreadCount() === -1 || (!this.thread().lastMessagePreview && !this.thread().lastMessageStatus)))
+      return this.label();
+    return [this.label(), preview].filter(Boolean).join(', ');
   });
   readonly time = input('');
   readonly label = input('');
   readonly joinRequests = input(false);
-  readonly hasDraft = input(false);
   readonly messageCount = input(0);
   readonly uploadCount = input(0);
   readonly failedCount = input(0);

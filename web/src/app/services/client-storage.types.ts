@@ -128,6 +128,7 @@ export interface ThreadAttentionProjection {
   unreadCount: number;
   /** Coordinate of this exact displayed preview, not the resource head. */
   lastMessageSeq: number | null;
+  lastMessageStatus: 'LIVE' | 'USER_RETRACTION' | 'MODERATION_REMOVAL' | null;
   lastMessagePreview: MessagePreviewPresentation | null;
   lastMessageAt: number | null;
   lastMessageSenderAccount: string | null;

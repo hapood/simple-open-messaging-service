@@ -3,12 +3,10 @@ import {
   friendRequestNotification,
   groupRequestNotification,
 } from './request-notification';
-import {
-  threadNotificationChanged,
-  type ThreadFeedSnapshot,
-} from '../../../../shared/thread-attention';
+import { threadNotificationChanged } from '../../../../shared/thread-attention';
 import type { AccountState } from '../../../../shared/account-state';
-import { notificationTarget } from './notification-routing';
+import { parseNotificationTarget } from '../../../../shared/notification-target';
+import { threadFeedSnapshot } from './thread-feed.test-helper';
 
 const settings = { enabled: true, sound: true, private: false, language: 'en' };
 
@@ -38,15 +36,17 @@ describe('request notification projection', () => {
   });
 
   it('honors manager authorization, private copy, sound, and does not re-alert messages', () => {
-    const state = {
-      threadId: 7,
+    const state = threadFeedSnapshot(7, {
+      publisherNamespaceId: 1,
+      profileAccount: '!group',
+      profileRev: 1,
       type: 'GROUP',
       role: 'ADMIN',
       conversationState: 'ACTIVE',
       blocked: false,
       joinRequestEndFeedId: 100,
       joinRequestReadFeedId: 2,
-    } as ThreadFeedSnapshot;
+    });
     expect(
       groupRequestNotification(state, 'Secret group', settings).count,
     ).toBe(1);
@@ -76,17 +76,11 @@ describe('request notification projection', () => {
 
   it('rejects explicit malformed targets and never accepts a flattened thread ID', () => {
     expect(
-      notificationTarget({
-        target: { kind: 'group-join-requests', threadId: 0 },
-      }),
+      parseNotificationTarget({ kind: 'group-join-requests', threadId: 0 }),
     ).toBeNull();
-    expect(
-      notificationTarget({ threadId: 7 } as unknown as {
-        target?: unknown;
-      }),
-    ).toBeNull();
-    expect(notificationTarget({ target: { kind: 'friend-requests' } })).toEqual(
-      { kind: 'friend-requests' },
-    );
+    expect(parseNotificationTarget({ threadId: 7 })).toBeNull();
+    expect(parseNotificationTarget({ kind: 'friend-requests' })).toEqual({
+      kind: 'friend-requests',
+    });
   });
 });

@@ -27,7 +27,6 @@ import {
   LocalCacheVersionMismatchError,
   ThreadAttentionProjection,
 } from './client-storage.types';
-import type { MessagePreviewPresentation } from '../../../../shared/message-preview';
 import { BusinessCode } from './biz-code';
 import type { CommittedThreadFeed } from './committed-feed-contract';
 import type {
@@ -52,6 +51,7 @@ import {
   projectThreadPreview,
   createLocalThreadState,
   threadAttentionFields,
+  type ThreadPreviewView,
   type StoredGroupMeta,
   type LocalThreadState,
 } from './thread-record';
@@ -111,6 +111,9 @@ import {
   attentionSnapshot,
   projectThreadAttention,
   type LocalThreadAttention,
+  selectedThreadPreview,
+  selectedNotificationPreview,
+  type ThreadPreview,
   type ThreadFeedSnapshot,
 } from '../../../../shared/thread-attention';
 import {
@@ -187,23 +190,14 @@ function readMessageEndSeq(value: unknown): number | undefined {
   throw new Error('message end sequence must be a non-negative integer');
 }
 /** Thread preview projection stored alongside account and message state. */
-type ThreadPreview = NonNullable<ThreadFeedSnapshot['previews']>[number];
 type LocalThreadStatePreview = {
   threadId: number;
-  seq: number;
-  createdAt: string;
-  senderAccount: string;
-  senderProfileNamespaceId: number;
-  senderProfileRev: number;
-  status: ThreadPreview['status'];
-  presentation: MessagePreviewPresentation | null;
+  listPreview: ThreadPreviewView | null;
+  notificationPreview: ThreadPreviewView | null;
 };
-function storeThreadPreview(
-  threadId: number,
-  preview: ThreadPreview,
-): LocalThreadStatePreview {
+function storePreview(preview: ThreadPreview | undefined): ThreadPreviewView | null {
+  if (!preview) return null;
   return {
-    threadId,
     seq: preview.seq,
     createdAt: preview.createdAt,
     senderAccount: preview.sender.account,
@@ -213,7 +207,7 @@ function storeThreadPreview(
     presentation: preview.presentation ?? null,
   };
 }
-function restoreThreadPreview(row: LocalThreadStatePreview): ThreadPreview {
+function restorePreview(row: ThreadPreviewView): ThreadPreview {
   return {
     seq: row.seq,
     createdAt: row.createdAt,
@@ -275,7 +269,10 @@ function withStoredPreview(
     unreadCount,
     localReadSeq,
     profileAccount,
-    previews: row ? [restoreThreadPreview(row)] : [],
+    previews: row?.listPreview ? [restorePreview(row.listPreview)] : [],
+    notificationPreviews: row?.notificationPreview
+      ? [restorePreview(row.notificationPreview)]
+      : [],
   };
 }
 export interface BrowserClientSchema extends DBSchema {
@@ -923,7 +920,6 @@ export class BrowserClientStorage
         throw unreadableCache(name, error);
       throw new LocalCacheUnavailableError(`unreadable local cache: ${name}`);
     }
-    if (db.version === 3 || db.version === 4) db = await this.upgradeCache(db);
     this.observeCacheDeletion(db);
     if (db.version !== IDB_FORMAT_VERSION) {
       db.close();
@@ -939,47 +935,6 @@ export class BrowserClientStorage
     db.close();
     throw invalidCache(name);
   }
-  /** Version 3 already has all message and account data. Never rebuild on upgrade failure. */
-  private async upgradeCache(db: IDBPDatabase<BrowserClientSchema>) {
-    db.close();
-    return openDB<BrowserClientSchema>(db.name, IDB_FORMAT_VERSION, {
-      upgrade(next, oldVersion, _version, tx) {
-        if (oldVersion !== 3 && oldVersion !== 4) {
-          // The cache disappeared or was replaced between opens.
-          void tx.done.catch(() => undefined);
-          tx.abort();
-          return;
-        }
-        if (oldVersion === 3) {
-          next.createObjectStore('quoteEvidence');
-          tx.objectStore('messages').createIndex('byLocalOrigin', [
-            'threadId', 'seq', 'publisherNamespaceId', 'originSeq',
-          ]);
-        }
-        // Fold legacy history hints into the feed target once, atomically.
-        const targets = tx.objectStore('threadResourceSync');
-        const migrate = async () => {
-          let cursor = await tx.objectStore('threads').openCursor();
-          while (cursor) {
-            const row = cursor.value;
-            if ('messageHead' in row) {
-              const { messageHead, ...thread } = row;
-              const id = thread.threadId;
-              if (messageHead != null) {
-                await targets.put(advanceThreadResourceTargets(
-                  await targets.get(id), id, { messageEndSeq: readMessageEndSeq(messageHead) },
-                ));
-              }
-              await cursor.update(thread);
-            }
-            cursor = await cursor.continue();
-          }
-        };
-        void tx.done.catch(() => undefined);
-        void migrate().catch(() => tx.abort());
-      },
-    });
-  }
   private async openValidatedOrRecreate(
     name: string,
   ): Promise<IDBPDatabase<BrowserClientSchema>> {
@@ -990,8 +945,6 @@ export class BrowserClientStorage
     } catch {
       // Unreadable caches follow the same one-shot rebuild as obsolete formats.
     }
-    if (existing?.version === 3 || existing?.version === 4)
-      existing = await this.upgradeCache(existing);
     const valid =
       existing?.version === IDB_FORMAT_VERSION &&
       (await this.isCurrentSchema(existing));
@@ -1456,7 +1409,7 @@ export class BrowserClientStorage
           return restoreThread(
             row,
             { profile },
-            await tx.objectStore('threadPreviews').get(row.threadId),
+            (await tx.objectStore('threadPreviews').get(row.threadId))?.listPreview ?? undefined,
             row.type === 'GROUP'
               ? await tx.objectStore('groupMeta').get(row.threadId)
               : undefined,
@@ -1527,17 +1480,14 @@ export class BrowserClientStorage
         const snapshot = attentionSnapshot(
           mergeThreadAttention(undefined, state),
         )!;
-        // Computing the single durable preview before opening IDB keeps malformed
-        // pages from committing a partial structural row.
-        const latest = snapshot.previews!.reduce<ThreadPreview | undefined>(
-          (value, preview) =>
-            !value || preview.seq > value.seq ? preview : value,
-          undefined,
-        );
+        // Select independently before opening IDB so a malformed preview in
+        // either stream cannot commit a partial page.
+        const listPreview = storePreview(selectedThreadPreview(snapshot));
+        const notificationPreview = storePreview(selectedNotificationPreview(snapshot));
         return {
           snapshot,
-          latest: latest
-            ? storeThreadPreview(snapshot.threadId, latest)
+          latest: listPreview || notificationPreview
+            ? { threadId: snapshot.threadId, listPreview, notificationPreview }
             : undefined,
         };
       });
@@ -1773,7 +1723,7 @@ export class BrowserClientStorage
         return restoreThread(
           thread,
           { profile },
-          await tx.objectStore('threadPreviews').get(thread.threadId),
+          (await tx.objectStore('threadPreviews').get(thread.threadId))?.listPreview ?? undefined,
           thread.type === 'GROUP'
             ? await tx.objectStore('groupMeta').get(thread.threadId)
             : undefined,
@@ -1827,7 +1777,7 @@ export class BrowserClientStorage
       threadId,
       lastReadSeq: projection.lastReadSeq,
       unreadCount: projection.unreadCount,
-      ...projectThreadPreview(preview),
+      ...projectThreadPreview(preview?.listPreview ?? undefined),
     };
     return result;
   }
