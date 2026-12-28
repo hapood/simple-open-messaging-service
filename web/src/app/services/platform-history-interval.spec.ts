@@ -75,11 +75,7 @@ describe('unified history interval platform', () => {
     }
     vi.stubGlobal('EventSource', FakeEventSource);
     const abort = new AbortController();
-    const events = TestBed.inject(PLATFORM).historyInterval.observe(
-      bounds,
-      abort.signal,
-      42,
-    );
+    const events = TestBed.inject(PLATFORM).historyInterval.observe(bounds, abort.signal);
     expect(open).not.toHaveBeenCalled();
     events.subscribe();
     expect(open).toHaveBeenCalledExactlyOnceWith(
@@ -101,7 +97,7 @@ describe('unified history interval platform', () => {
       window.__TAURI__ = nativeTauriFixture({ core: { Channel, invoke } });
       const abort = new AbortController();
       TestBed.inject(PLATFORM)
-        .historyInterval.observe(bounds, abort.signal, 42)
+        .historyInterval.observe(bounds, abort.signal)
         .subscribe();
       expect(invoke).toHaveBeenCalledExactlyOnceWith(
         'native_message_history_interval_observe',
@@ -142,7 +138,6 @@ describe('unified history interval platform', () => {
     const events = TestBed.inject(PLATFORM).historyInterval.observeOrigin(
       target,
       abort.signal,
-      42,
     );
     expect(open).not.toHaveBeenCalled();
     events.subscribe(next);
@@ -178,7 +173,7 @@ describe('unified history interval platform', () => {
       const target = { threadId: 7, namespaceId: 0, originSeq: 79 };
       const next = vi.fn();
       const subscription = TestBed.inject(PLATFORM)
-        .historyInterval.observeOrigin(target, new AbortController().signal, 42)
+        .historyInterval.observeOrigin(target, new AbortController().signal)
         .subscribe(next);
       expect(invoke).toHaveBeenCalledExactlyOnceWith(
         'native_message_quote_origin_observe',
@@ -237,7 +232,7 @@ describe('unified history interval platform', () => {
     window.__TAURI__ = bridge;
     const error = vi.fn();
     TestBed.inject(PLATFORM)
-      .historyInterval.observe(bounds, new AbortController().signal, 42)
+      .historyInterval.observe(bounds, new AbortController().signal)
       .subscribe({ error });
     await vi.waitFor(() => expect(error).toHaveBeenCalledOnce());
     expect(error.mock.calls[0][0]).toMatchObject({
@@ -275,7 +270,6 @@ describe('unified history interval platform', () => {
       expect(assertCurrent).toHaveBeenCalledExactlyOnceWith(scope);
       const call = observe.mock.calls[0];
       expect(call[0]).toBe(bounds);
-      expect(call[2]).toBe(42);
       expect(call[1].aborted).toBe(false);
       (cancel === 'binding' ? binding : session).abort();
       expect(call[1].aborted).toBe(true);

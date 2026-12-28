@@ -12,29 +12,27 @@ use super::{contacts, profile_avatars};
 /// thread alias → selected immutable profile name → account; the result is non-empty.
 #[cfg(target_os = "android")]
 pub(crate) fn read_call_peer(
-    user_id: i64,
     thread_id: i64,
     account: &str,
     namespace_id: i64,
 ) -> Result<Option<Value>, String> {
-    if user_id <= 0 || thread_id <= 0 {
+    if thread_id <= 0 {
         return Ok(None);
     }
     // The JNI thread borrows the admitted login's own connection; it never opens a file.
     let work = capture_database_work()?;
     super::with_owned_database(&work, |conn| {
-        read_call_peer_from_connection(conn, user_id, thread_id, account, namespace_id)
+        read_call_peer_from_connection(conn, thread_id, account, namespace_id)
     })
 }
 
 pub(crate) fn read_call_peer_from_connection(
     conn: &rusqlite::Connection,
-    user_id: i64,
     thread_id: i64,
     account: &str,
     namespace_id: i64,
 ) -> Result<Option<Value>, String> {
-    let Some(thread) = super::thread_store::read(conn, user_id, thread_id)? else {
+    let Some(thread) = super::thread_store::read(conn, thread_id)? else {
         return Ok(None);
     };
     if thread["type"] != "P2P" {
@@ -59,16 +57,16 @@ pub(crate) fn read_call_peer_from_connection(
     let profile_rev: i64 = conn
         .query_row(
             "SELECT thread_profile_rev FROM threads
-         WHERE user_id=?1 AND thread_id=?2 AND kind='P2P'
-           AND subject_account=?3 AND authority_namespace_id=?4",
-            params![user_id, thread_id, account, namespace_id],
+         WHERE thread_id=?1 AND kind='P2P'
+           AND subject_account=?2 AND authority_namespace_id=?3",
+            params![thread_id, account, namespace_id],
             |row| row.get(0),
         )
         .optional()
         .map_err(|e| format!("read call peer revision: {e}"))?
         .ok_or("call peer thread state missing")?;
     let profile = if profile_rev > 0 {
-        contacts::read_profile(&conn, user_id, namespace_id, 0, account, profile_rev)?
+        contacts::read_profile(&conn, namespace_id, 0, account, profile_rev)?
     } else {
         None
     };
@@ -85,7 +83,7 @@ pub(crate) fn read_call_peer_from_connection(
     let avatar = profile
         .as_ref()
         .and_then(|value| value["avatarDigest"].as_str())
-        .map(|digest| profile_avatars::read(user_id, digest))
+        .map(|digest| profile_avatars::read(digest))
         .transpose()?
         .flatten()
         .and_then(|bytes| {
@@ -130,7 +128,6 @@ mod tests {
             .unwrap();
         super::super::thread_store::insert(
             &conn,
-            41,
             &serde_json::from_value::<super::super::attention::ThreadFeedSnapshot>(json!({
                 "type":"P2P","threadId":7,"publisherNamespaceId":1,"profileAccount":"bob",
                 "selfMentionNamespaceId":null,"role":null,
@@ -144,27 +141,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            read_call_peer_from_connection(&conn, 41, 7, "bob", 1)
+            read_call_peer_from_connection(&conn, 7, "bob", 1)
                 .unwrap()
                 .unwrap()["name"],
             "bob"
         );
         assert_eq!(
-            read_call_peer_from_connection(&conn, 41, 7, "", -1)
+            read_call_peer_from_connection(&conn, 7, "", -1)
                 .unwrap()
                 .unwrap()["name"],
             "bob",
         );
-        assert!(read_call_peer_from_connection(&conn, 41, 7, "alice", -1)
+        assert!(read_call_peer_from_connection(&conn, 7, "alice", -1)
             .unwrap()
             .is_none());
-        assert!(read_call_peer_from_connection(&conn, 42, 7, "", -1)
+        assert!(read_call_peer_from_connection(&conn, 7, "", -1)
             .unwrap()
             .is_none());
-        assert!(read_call_peer_from_connection(&conn, 41, 7, "bob", 2)
+        assert!(read_call_peer_from_connection(&conn, 7, "bob", 2)
             .unwrap()
             .is_none());
-        assert!(read_call_peer_from_connection(&conn, 42, 7, "bob", 1)
+        assert!(read_call_peer_from_connection(&conn, 7, "bob", 1)
             .unwrap()
             .is_none());
     }
@@ -195,10 +192,10 @@ mod tests {
             "unreadCount":0,"previews":[],"notificationPreviews":[]
         }))
         .unwrap();
-        super::super::thread_store::insert(&conn, 41, &thread, 0).unwrap();
+        super::super::thread_store::insert(&conn, &thread, 0).unwrap();
         // No selected profile and no alias: renderer-supplied names are not a source of truth.
         assert_eq!(
-            read_call_peer_from_connection(&conn, 41, 7, "", -1)
+            read_call_peer_from_connection(&conn, 7, "", -1)
                 .unwrap()
                 .unwrap()["name"],
             "bob"
@@ -210,7 +207,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            read_call_peer_from_connection(&conn, 41, 7, "", -1)
+            read_call_peer_from_connection(&conn, 7, "", -1)
                 .unwrap()
                 .unwrap()["name"],
             "Best Friend"
@@ -226,15 +223,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            read_call_peer_from_connection(&conn, 41, 7, "bob", 1)
+            read_call_peer_from_connection(&conn, 7, "bob", 1)
                 .unwrap()
                 .unwrap()["name"],
             "Selected Bob"
         );
-        let mut presentation = super::super::thread_store::read(&conn, 41, 7)
+        let mut presentation = super::super::thread_store::read(&conn, 7)
             .unwrap()
             .unwrap();
-        super::super::thread_store::apply_selected_profile(&conn, 41, 7, &mut presentation)
+        super::super::thread_store::apply_selected_profile(&conn, 7, &mut presentation)
             .unwrap();
         assert_eq!(presentation["profile"]["name"], "Selected Bob");
         assert_eq!(presentation["profile"]["bio"], "Selected bio");
@@ -244,7 +241,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            read_call_peer_from_connection(&conn, 41, 7, "bob", 1)
+            read_call_peer_from_connection(&conn, 7, "bob", 1)
                 .unwrap()
                 .unwrap()["name"],
             "bob"

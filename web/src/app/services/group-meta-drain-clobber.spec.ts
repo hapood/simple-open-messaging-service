@@ -26,14 +26,14 @@ describe('group-meta drain vs renderer local patches', () => {
 
   afterEach(async () => {
     try {
-      await webdb.closeAndDelete('1');
+      await webdb.closeAndDelete();
     } catch {
       /* already closed */
     }
   });
 
   it('preserves committed Meta progress when a stale renderer changes mute', async () => {
-    await webdb.openForUser('1');
+    await webdb.openForUser();
 
     // 1) Server truth arrives: creator's thread-feed snapshot with a meta target.
     await webdb.mergeThreadStates([

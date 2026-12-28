@@ -21,7 +21,6 @@ pub(crate) type RequestBaseline = HashMap<NotificationTarget, RequestAttention>;
 /// unread requests are not new arrivals; imported OS cards are rebuilt separately.
 pub(crate) async fn capture_baseline(
     work: crate::login_connection::DatabaseWork,
-    user: i64,
 ) -> Result<(), String> {
     if work
         .owner()
@@ -33,7 +32,7 @@ pub(crate) async fn capture_baseline(
         return Ok(());
     }
     super::super::spawn_owned_database(Ok(work.clone()), move |conn| {
-        let current = read(conn, user)?;
+        let current = read(conn)?;
         let mut baseline = work
             .owner()
             .notification_requests
@@ -53,9 +52,9 @@ pub(crate) async fn capture_baseline(
     .map_err(|e| e.to_string())?
 }
 
-pub(crate) fn read(conn: &Connection, user: i64) -> Result<Vec<RequestAttention>, String> {
+pub(crate) fn read(conn: &Connection) -> Result<Vec<RequestAttention>, String> {
     let mut result = Vec::new();
-    let personal = conn.query_row("SELECT intent_request_end_id,intent_request_read_id,intent_request_optimistic_read_id FROM account_state WHERE user_id=?1", [user], |r| Ok((r.get::<_,Option<i64>>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<i64>>(2)?))).optional().map_err(|e| e.to_string())?;
+    let personal = conn.query_row("SELECT intent_request_end_id,intent_request_read_id,intent_request_optimistic_read_id FROM account_state", [], |r| Ok((r.get::<_,Option<i64>>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<i64>>(2)?))).optional().map_err(|e| e.to_string())?;
     if let Some((Some(end), Some(read), optimistic)) = personal {
         result.push(RequestAttention {
             target: NotificationTarget::FriendRequests {},
@@ -66,9 +65,9 @@ pub(crate) fn read(conn: &Connection, user: i64) -> Result<Vec<RequestAttention>
             muted: false,
         });
     }
-    let mut statement = conn.prepare("SELECT thread_id,join_request_end_feed_id,join_request_read_feed_id,role,conversation_state,blocked,muted FROM threads WHERE user_id=?1 AND kind='GROUP'").map_err(|e| e.to_string())?;
+    let mut statement = conn.prepare("SELECT thread_id,join_request_end_feed_id,join_request_read_feed_id,role,conversation_state,blocked,muted FROM threads WHERE kind='GROUP'").map_err(|e| e.to_string())?;
     let rows = statement
-        .query_map([user], |r| {
+        .query_map([], |r| {
             Ok((
                 r.get::<_, i32>(0)?,
                 r.get::<_, i64>(1)?,
@@ -83,10 +82,9 @@ pub(crate) fn read(conn: &Connection, user: i64) -> Result<Vec<RequestAttention>
     for row in rows {
         let (thread_id, end, read, role, state, blocked, muted) = row.map_err(|e| e.to_string())?;
         let mut thread =
-            super::super::thread_store::read(conn, user, i64::from(thread_id))?.unwrap_or_default();
+            super::super::thread_store::read(conn, i64::from(thread_id))?.unwrap_or_default();
         super::super::thread_store::apply_selected_profile(
             conn,
-            user,
             i64::from(thread_id),
             &mut thread,
         )?;
@@ -225,7 +223,7 @@ mod tests {
             .unwrap()
             .commit("token".into())
             .unwrap();
-        capture_baseline(owner.capture_database_work().unwrap(), 1)
+        capture_baseline(owner.capture_database_work().unwrap())
             .await
             .unwrap();
         let previous = owner.notification_requests.lock().unwrap().clone().unwrap();
@@ -361,8 +359,8 @@ mod tests {
             "messageEndSeq":0,"profileRev":0,            "joinRequestEndFeedId":5,"joinRequestReadFeedId":0,"groupInviteEndFeedId":0,"lastReadSeq":0,
             "announcementReadFeedId":0,"unreadCount":0,"previews":[],"notificationPreviews":[]
         })).unwrap();
-        super::super::super::thread_store::insert(&conn, 1, &snapshot, 0).unwrap();
-        let values = read(&conn, 1).unwrap();
+        super::super::super::thread_store::insert(&conn, &snapshot, 0).unwrap();
+        let values = read(&conn).unwrap();
         assert_eq!(values.len(), 1);
         assert_eq!(values[0].title, "Group alias");
         assert!(values[0].eligible);
@@ -372,7 +370,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            command(&read(&conn, 1).unwrap()[0], &prefs(), "en", false),
+            command(&read(&conn).unwrap()[0], &prefs(), "en", false),
             NotificationCommand::Remove { .. }
         ));
         conn.execute(
@@ -380,19 +378,19 @@ mod tests {
             [],
         )
         .unwrap();
-        assert!(!read(&conn, 1).unwrap()[0].eligible);
+        assert!(!read(&conn).unwrap()[0].eligible);
     }
     #[test]
     fn projection_uses_account_scope_and_optimistic_read_without_subtracting_ids() {
         let conn = Connection::open_in_memory().unwrap();
         super::super::super::create_cache_schema(&conn).unwrap();
         conn.execute("INSERT INTO account_state(user_id,intent_request_end_id,intent_request_read_id,intent_request_optimistic_read_id) VALUES(1,9223372036854775800,1,9223372036854775800)",[]).unwrap();
-        let current = read(&conn, 1).unwrap();
+        let current = read(&conn).unwrap();
         assert_eq!(current.len(), 1);
         assert!(matches!(
             command(&current[0], &prefs(), "en", true),
             NotificationCommand::Remove { .. }
         ));
-        assert!(read(&conn, 2).unwrap().is_empty());
+        assert!(read(&conn).unwrap().is_empty());
     }
 }

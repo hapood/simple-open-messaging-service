@@ -1,4 +1,6 @@
 import { DestroyRef, Injectable, Injector, inject } from '@angular/core';
+import { ChatboxActivationService } from '../chatbox-activation.service';
+import { ForegroundPresentation } from '../foreground-presentation.service';
 import { ThreadNavigationIntentService } from '../thread-navigation-intent.service';
 import { Observable, defer, firstValueFrom, of, switchMap, timeout } from 'rxjs';
 import { SessionLifecycleService } from '../session-lifecycle.service';
@@ -19,8 +21,21 @@ export class BrowserHomeNotifications implements HomeNotifications {
     const replies = new Set<() => void>();
     const receive = (event: MessageEvent) => {
       const message = parseSwNotifMessage(event.data);
-      const scope = this.sessions.capture();
       if (!message) return;
+      const scope = this.sessions.capture();
+      if (message.type === SOMS_NOTIF_MSG.FOCUSED_THREAD) {
+        const reply = event.ports[0];
+        if (!reply) return;
+        try {
+          if (message.loginSessionId !== scope.sessionId || !this.sessions.isCurrent(scope)) return;
+          const focused = this.injector.get(ForegroundPresentation).focused();
+          const threadId = focused ? this.injector.get(ChatboxActivationService).activeThreadId() : null;
+          reply.postMessage({ loginSessionId: scope.sessionId, threadId: threadId ?? null });
+        } finally {
+          reply.close();
+        }
+        return;
+      }
       if (message.type === SOMS_NOTIF_MSG.OPEN) {
         const reply = event.ports[0];
         if (!reply) return;

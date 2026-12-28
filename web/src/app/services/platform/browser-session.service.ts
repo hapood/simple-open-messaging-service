@@ -3,6 +3,7 @@ import { BrowserSessionOwner } from '../session/browser-session-owner';
 import { SessionStore } from '../session/session-store';
 import { deleteBrowserSessionCache } from '../session/browser-session-cache';
 import { ClientStorage } from '../client-storage';
+import { BrowserClientStorage } from '../browser-client-storage';
 import { UserService } from '../user.service';
 import { SessionLifecycleService } from '../session-lifecycle.service';
 import { SessionStateService } from '../session-state.service';
@@ -13,7 +14,7 @@ import { PLATFORM, type PlatformBridge } from '../platform-bridge';
 @Injectable({ providedIn: 'root' })
 export class BrowserSessionService extends BrowserSessionOwner {
   constructor(
-    database: ClientStorage,
+    @Inject(ClientStorage) database: BrowserClientStorage,
     user: UserService,
     lifecycle: SessionLifecycleService,
     state: SessionStateService,
@@ -23,17 +24,17 @@ export class BrowserSessionService extends BrowserSessionOwner {
       new SessionStore(),
       {
         close: () => database.close(),
-        initialize: async (session, account, signal) => {
+        initialize: async (session, _account, signal) => {
           await platform.clearSessionNotifications();
           signal.throwIfAborted();
           database.bindSessionCache(session);
           await database.initializeSessionCache();
           signal.throwIfAborted();
-          await user.restoreWebdb(signal, account);
+          await user.restoreWebdb(signal, session.id);
         },
-        restore: async (session, account, signal) => {
+        restore: async (session, _account, signal) => {
           database.bindSessionCache(session);
-          await user.restoreWebdb(signal, account);
+          await user.restoreWebdb(signal, session.id);
         },
         recreate: async (session) => {
           database.bindSessionCache(session);

@@ -85,26 +85,24 @@ mod macos {
     pub(crate) async fn refresh(
         app: tauri::AppHandle,
         session_uuid: String,
-        user_id: i64,
     ) -> Result<(), String> {
         let expected = crate::login_session_store::LoginSessionId::try_from(session_uuid)?;
         let work = crate::native_db::capture_database_work()?;
         if work.owner().id() != &expected {
             return Err("native badge login superseded".into());
         }
-        refresh_owned(app, work, user_id).await
+        refresh_owned(app, work).await
     }
 
     pub(crate) async fn refresh_owned(
         app: tauri::AppHandle,
         work: crate::login_connection::DatabaseWork,
-        user_id: i64,
     ) -> Result<(), String> {
         work.assert_current().map_err(|e| e.to_string())?;
         let revision = REVISION.advance();
         let query_work = work.clone();
         let count = crate::native_db::spawn_owned_database(Ok(query_work), move |conn| {
-            unread_total(conn, user_id)
+            unread_total(conn)
         })
         .await
         .map_err(|error| format!("join Dock unread projection: {error}"))??;

@@ -36,8 +36,8 @@ fn seed_group_thread(conn: &mut Connection, user_id: i64, meta_end: &str) {
         "announcementReadFeedId": 0, "unreadCount": 0, "previews": [], "notificationPreviews": [],
     }))
     .unwrap();
-    super::super::client_state::ensure_thread_identity(&tx, user_id, &snapshot).unwrap();
-    super::super::thread_resource_sync::advance(&tx, user_id, THREAD_ID, 0, 0, meta_end).unwrap();
+    super::super::client_state::ensure_thread_identity(&tx, &snapshot).unwrap();
+    super::super::thread_resource_sync::advance(&tx, THREAD_ID, 0, 0, meta_end).unwrap();
     tx.commit().unwrap();
 }
 
@@ -80,7 +80,6 @@ fn fixture(proxy: &ServerSessionState, group: bool) -> FeedIntent {
         .commit("drain-token".into())
         .unwrap();
     FeedIntent::from_parts(
-        42,
         owner.capture_database_work().unwrap(),
         LoginRequest::capture(proxy, owner.clone()).unwrap(),
     )
@@ -154,8 +153,8 @@ fn seed_p2p_thread(conn: &mut Connection, user_id: i64, tombstone_end: i64) {
         "announcementReadFeedId": 0, "unreadCount": 0, "previews": [], "notificationPreviews": [],
     }))
     .unwrap();
-    super::super::client_state::ensure_thread_identity(&tx, user_id, &snapshot).unwrap();
-    super::super::thread_resource_sync::advance(&tx, user_id, THREAD_ID, 0, tombstone_end, "0").unwrap();
+    super::super::client_state::ensure_thread_identity(&tx, &snapshot).unwrap();
+    super::super::thread_resource_sync::advance(&tx, THREAD_ID, 0, tombstone_end, "0").unwrap();
     tx.commit().unwrap();
 }
 
@@ -303,7 +302,7 @@ async fn a_queued_group_meta_page_commit_rejects_end_or_repair() {
         let gate = super::super::lifetime::CACHE_LIFETIME.invalidate().unwrap();
         let mut pending =
             Box::pin(intent.db(move |conn| {
-                super::super::client_state::apply_group_meta_page(conn, 42, update)
+                super::super::client_state::apply_group_meta_page(conn, update)
             }));
         assert!(pending.as_mut().now_or_never().is_none());
         if repair {
@@ -367,7 +366,6 @@ async fn a_queued_tombstone_page_commit_rejects_end_or_repair() {
         let gate = super::super::lifetime::CACHE_LIFETIME.invalidate().unwrap();
         let mut pending = Box::pin(super::super::messages::apply_deleted_messages(
             intent.work.clone(),
-            42,
             THREAD_ID,
             tombstones,
             5,
@@ -470,7 +468,7 @@ async fn tombstone_cutoff_exhaustion_keeps_last_applied_cursor_and_rereads_maxim
         .owner()
         .with_database(|conn| {
             assert_eq!(
-                super::super::messages::read_deleted_hwm(conn, 42, 52)?,
+                super::super::messages::read_deleted_hwm(conn, 52)?,
                 Some(1)
             );
             Ok(())

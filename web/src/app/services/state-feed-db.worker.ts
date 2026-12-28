@@ -41,7 +41,7 @@ const URLS = {
 storage.profileWake$.subscribe((wake) =>
   postMessage({ type: 'profile-wake', wake }),
 );
-let openedUserId: string | null = null;
+let opened = false;
 // A worker is assigned once. It can never be rebound to a successor session.
 let workerLogin: LoginConnection | undefined;
 let storageLifecycle = Promise.resolve();
@@ -50,9 +50,8 @@ const idleWaiters: Array<() => void> = [];
 
 const resourceScheduler = new ThreadResourceScheduler({
   runTombPage: async (threadId) => {
-    const userId = openedUserId;
-    if (!userId) return { status: 'DONE' };
-    return withUserStorage(userId, async () => {
+    if (!opened) return { status: 'DONE' };
+    return withUserStorage(async () => {
       const heads = await storage.getThreadResourceHeads();
       const target =
         heads.find((item) => item.threadId === threadId)?.tombstoneEndSeq ??
@@ -85,9 +84,8 @@ const resourceScheduler = new ThreadResourceScheduler({
     });
   },
   runMetaPage: async (threadId) => {
-    const userId = openedUserId;
-    if (!userId) return { status: 'DONE' };
-    return withUserStorage(userId, async () => {
+    if (!opened) return { status: 'DONE' };
+    return withUserStorage(async () => {
       const result = await syncGroupMetaPage(
         storage,
         requestGroupMeta,
@@ -96,7 +94,6 @@ const resourceScheduler = new ThreadResourceScheduler({
       if (result.changed) {
         postMessage({
           type: 'group-meta-committed',
-          userId: Number(userId),
           threadIds: [threadId],
           patches: result.patch ? [result.patch] : [],
         });
@@ -105,9 +102,8 @@ const resourceScheduler = new ThreadResourceScheduler({
     });
   },
   readTombProgress: async (threadId) => {
-    const userId = openedUserId;
-    if (!userId) return null;
-    return withUserStorage(userId, async () => {
+    if (!opened) return null;
+    return withUserStorage(async () => {
       const heads = await storage.getThreadResourceHeads();
       const target =
         heads.find((item) => item.threadId === threadId)?.tombstoneEndSeq ??
@@ -151,18 +147,16 @@ function notifyStorageIdle(): void {
   for (const resolve of waiters) resolve();
 }
 
-async function acquireUserStorage(userId: string): Promise<StorageRelease> {
+async function acquireUserStorage(): Promise<StorageRelease> {
   const login = workerLogin;
   if (!login) throw new Error('database worker login is not initialized');
-  login.assertAccount(userId);
+  login.assertCurrent(login.capture());
   const acquire = storageLifecycle.then(async () => {
-    login.assertAccount(userId);
-    if (openedUserId !== userId) {
+    if (!opened) {
       await waitForStorageIdle();
-      if (openedUserId !== null) await storage.close();
-      if (workerLogin?.id) await storage.openExistingForUser(userId);
-      else await storage.openForUser(userId);
-      openedUserId = userId;
+      if (workerLogin?.id) await storage.openExistingForUser();
+      else await storage.openForUser();
+      opened = true;
     }
     activeStorageUsers += 1;
     let released = false;
@@ -180,11 +174,8 @@ async function acquireUserStorage(userId: string): Promise<StorageRelease> {
   return acquire;
 }
 
-async function withUserStorage<T>(
-  userId: string,
-  run: () => Promise<T>,
-): Promise<T> {
-  const release = await acquireUserStorage(userId);
+async function withUserStorage<T>(run: () => Promise<T>): Promise<T> {
+  const release = await acquireUserStorage();
   try {
     return await run();
   } finally {
@@ -322,19 +313,16 @@ export type Request = { cacheDescriptor?: SessionCacheDescriptor | null } & (
   | {
       id: number;
       type: 'schedule-pending-resources';
-      userId: string;
     }
   | {
       id: number;
       type: 'resolve-profile';
-      userId: string;
       demand: ProfileDemand;
       evidence?: null;
     }
   | {
       id: number;
       type: 'tombstone-cutoff-grown';
-      userId: string;
       threadId: number | null;
     }
 );
@@ -354,8 +342,7 @@ addEventListener('message', ({ data }: MessageEvent<Request>) => {
         if (descriptor) storage.bindSessionCache(descriptor);
         workerLogin = new LoginConnection(id);
       }
-      workerLogin.bindAccount(data.userId);
-      const release = await acquireUserStorage(data.userId);
+      const release = await acquireUserStorage();
       try {
         if (data.type === 'schedule-pending-resources') {
           await schedulePendingThreadResources();

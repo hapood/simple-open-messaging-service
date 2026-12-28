@@ -1,5 +1,6 @@
 //! One in-flight notification click. No queue, persistence, retry, or click identity.
 use crate::native_db::notifications::opening::NotificationClickIntent;
+#[cfg(any(desktop, test))]
 use crate::native_db::notifications::NotificationTarget;
 use tauri::Manager;
 use std::sync::{Mutex, OnceLock};

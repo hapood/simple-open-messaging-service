@@ -11,7 +11,7 @@ import { createSessionCacheDescriptor } from './session/session-identity';
 
 class NativeHarness extends NativeClientStorage {
   admit(): void {
-    this.currentUserId = '42';
+    this.bindSessionCache(createSessionCacheDescriptor());
     this.activateBinding();
   }
 }
@@ -60,11 +60,11 @@ describe('peer client storage architecture', () => {
     const port: ClientStorage = storage;
     expect(storage).not.toBeInstanceOf(BrowserClientStorage);
     storage.bindSessionCache(createSessionCacheDescriptor());
-    await port.openForUser('42');
+    await port.openForUser();
     await port.close();
-    await port.openExistingForUser('42');
-    await port.recreateForUser('42');
-    await port.closeAndDelete('42');
+    await port.openExistingForUser();
+    await port.recreateForUser();
+    await port.closeAndDelete();
     expect(open).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
     expect(invoke).toHaveBeenLastCalledWith('native_db_clear_user', {
@@ -97,7 +97,7 @@ describe('peer client storage architecture', () => {
         }),
     );
     const storage = native();
-    const opening = storage.openExistingForUser('42');
+    const opening = storage.openExistingForUser();
     invalidated.next();
     complete?.();
     await expect(opening).rejects.toBeInstanceOf(AccountCacheEndedError);
@@ -118,7 +118,7 @@ describe('peer client storage architecture', () => {
     const storage = native();
     const sessionId = crypto.randomUUID();
     invoke.mockResolvedValueOnce(sessionId);
-    await storage.openExistingForUser('42');
+    await storage.openExistingForUser();
     const ranges = [
       { threadId: 1, left: 1, right: 5, state: 'SERVER_PENDING' },
     ];
@@ -154,7 +154,7 @@ describe('peer client storage architecture', () => {
   it('cancels even before registration and rejects a retired read after same-user reopen', async () => {
     const storage = native();
     invoke.mockResolvedValue(crypto.randomUUID());
-    await storage.openExistingForUser('42');
+    await storage.openExistingForUser();
     const controller = new AbortController();
     invoke.mockImplementationOnce(async (_cmd, { registered }) => {
       controller.abort();
@@ -181,7 +181,7 @@ describe('peer client storage architecture', () => {
     );
     const read = storage.getMessageEndSeq(1);
     await storage.close();
-    await storage.openExistingForUser('42');
+    await storage.openExistingForUser();
     complete?.();
     await expect(read).rejects.toBeInstanceOf(AccountCacheEndedError);
     await storage.close();

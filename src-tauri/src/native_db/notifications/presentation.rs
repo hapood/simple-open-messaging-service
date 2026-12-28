@@ -2,7 +2,7 @@
 #[cfg(test)]
 use crate::native_db::notifications::NotificationTarget;
 use crate::login_connection::DatabaseWork;
-use super::{NotificationBatch, content::{NotificationCommand, PresentationFacts, command_with_facts, localized_copy}};
+use super::{NotificationBatch, content::{NotificationCommand, command, localized_copy}};
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,7 +42,6 @@ pub(crate) fn package(
 pub(crate) async fn prepare_batch(
     work: DatabaseWork,
     batch: &NotificationBatch,
-    facts: PresentationFacts,
     allow_alert: bool,
     live: &[super::NotificationTarget],
 ) -> Result<PresentationBatch, String> {
@@ -53,7 +52,7 @@ pub(crate) async fn prepare_batch(
     work.assert_current().map_err(|e| e.to_string())?;
     let copy = localized_copy(&language);
     let mut commands: Vec<_> = batch.threads.iter()
-        .map(|thread| command_with_facts(thread, &preferences, facts, copy))
+        .map(|thread| command(thread, &preferences, copy))
         .collect();
     let current = &batch.requests;
     let previous = work.owner().notification_requests.lock().map_err(|_| "request notification state poisoned")?.clone().unwrap_or_default();

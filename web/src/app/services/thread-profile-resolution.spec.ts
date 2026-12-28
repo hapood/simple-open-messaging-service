@@ -13,9 +13,9 @@ describe('resolved thread profile identity', () => {
   beforeEach(async () => {
     storage = new BrowserClientStorage();
     storage.bindSessionCache(await prepareTestSessionCache());
-    await storage.openForUser(userId);
+    await storage.openForUser();
   });
-  afterEach(async () => storage.closeAndDelete(userId));
+  afterEach(async () => storage.closeAndDelete());
 
   function group(namespaceId = 0, profileRev = 1, threadId = 91) {
     return createGroupConversation({

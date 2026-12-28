@@ -23,7 +23,6 @@ import type { LocalThreadAttention } from '../../../../shared/thread-attention';
 import type { NotificationDescriptor } from './notification-descriptor.model';
 
 export interface PushThreadResult extends ThreadFeedSyncResult {
-  userId: number;
   consumed: boolean;
   cursor: number;
   notifications: NotificationDescriptor[];
@@ -32,7 +31,6 @@ export interface PushThreadResult extends ThreadFeedSyncResult {
 /** Background projection shares the normal feed drain, storage and server-owned unread projection. */
 export async function syncPushThreads(
   storage: BrowserClientStorage,
-  userId: number,
   target: number,
   request: Parameters<typeof syncThreadFeed>[2],
   preferences: Pick<PreferenceStorage, 'get'>,
@@ -48,14 +46,12 @@ export async function syncPushThreads(
   const result = await syncThreadFeed(storage, target, request, onCommitted);
   const notifications: NotificationDescriptor[] = [];
   if (!result.states.length)
-    return { ...result, consumed: false, userId, notifications };
+    return { ...result, consumed: false, notifications };
   return {
     ...result,
-    userId,
     consumed: true,
     notifications: await projectNotificationDelta(
       storage,
-      userId,
       preferences,
       copy,
       result.states,
@@ -67,7 +63,6 @@ export async function syncPushThreads(
 /** Delta selection is explicit and never falls back to a complete reconstruction. */
 async function projectNotificationDelta(
   storage: BrowserClientStorage,
-  userId: number,
   preferences: Pick<PreferenceStorage, 'get'>,
   copy: Parameters<typeof threadNotificationDescriptor>[2],
   delivered: readonly LocalThreadAttention[],
@@ -116,7 +111,6 @@ async function projectNotificationDelta(
   });
   const messages = await projectNotificationThreads(
     storage,
-    userId,
     preferences,
     copy,
     selected,
@@ -134,7 +128,6 @@ async function projectNotificationDelta(
 /** Project the current local target for a silent upsert or removal. */
 export async function projectNotificationTarget(
   storage: BrowserClientStorage,
-  userId: number,
   target: import('../../../../shared/notification-target').NotificationTarget,
   preferences: Pick<PreferenceStorage, 'get'>,
   copy: Parameters<typeof threadNotificationDescriptor>[2],
@@ -149,7 +142,7 @@ export async function projectNotificationTarget(
     const state = (await storage.getThreadStates()).find(row => row.threadId === target.threadId);
     if (!state) return null;
     if (target.kind === 'thread') {
-      [descriptor] = await projectNotificationThreads(storage, userId, preferences, copy, [state]);
+      [descriptor] = await projectNotificationThreads(storage, preferences, copy, [state]);
     } else {
       const row = (await storage.getThreads()).find(row => row.threadId === target.threadId);
       if (!row) return null;
@@ -163,7 +156,6 @@ export async function projectNotificationTarget(
 /** Shared content projection; selection belongs to the explicit callers above. */
 async function projectNotificationThreads(
   storage: BrowserClientStorage,
-  userId: number,
   preferences: Pick<PreferenceStorage, 'get'>,
   copy: Parameters<typeof threadNotificationDescriptor>[2],
   states: readonly LocalThreadAttention[],

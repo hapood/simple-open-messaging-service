@@ -15,7 +15,6 @@ internal object RustMentionBridge {
     external fun open(callbacks: Callbacks): Long
     external fun query(
         lease: Long,
-        userId: Long,
         threadId: Long,
         contextId: String,
         requestId: Long,

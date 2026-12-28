@@ -9,16 +9,8 @@ export interface OriginTarget {
 
 export interface HistoryIntervalPlatform {
   /** First matching notification confirms registration; subsequent ones signal changes. */
-  observeOrigin(
-    target: OriginTarget,
-    signal: AbortSignal,
-    userId: number,
-  ): Observable<void>;
-  observe(
-    bounds: GapInterval,
-    signal: AbortSignal,
-    userId: number,
-  ): Observable<void>;
+  observeOrigin(target: OriginTarget, signal: AbortSignal): Observable<void>;
+  observe(bounds: GapInterval, signal: AbortSignal): Observable<void>;
 }
 
 export const browserHistoryInterval: HistoryIntervalPlatform = {

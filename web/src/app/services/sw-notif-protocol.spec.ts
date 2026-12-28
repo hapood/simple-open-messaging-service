@@ -1,6 +1,12 @@
 import { parseSwNotifMessage, SOMS_NOTIF_MSG } from './sw-notif-protocol';
 
 describe('Push worker message boundaries', () => {
+  it('only accepts session-bound focus queries', () => {
+    const type = SOMS_NOTIF_MSG.FOCUSED_THREAD;
+    expect(parseSwNotifMessage({ type })).toBeNull();
+    expect(parseSwNotifMessage({ type, loginSessionId: '' })).toBeNull();
+    expect(parseSwNotifMessage({ type, loginSessionId: 'session' })).toEqual({ type, loginSessionId: 'session' });
+  });
   it('requires the complete committed coordinate', () => {
     const message = { type: SOMS_NOTIF_MSG.THREAD_COMMITTED, loginSessionId: 'session', userId: 1, feedId: 0 };
     expect(parseSwNotifMessage(message)).toEqual(message);

@@ -5,8 +5,6 @@ internal interface NativeRealtimeRuntime {
     fun start(): Long
     fun stop(instance: Long)
     fun network(instance: Long, online: Boolean)
-    fun retry(instance: Long): Long
-    fun reconnect(instance: Long): Long
 }
 
 /** A service instance cannot issue commands after destruction or target a successor's runtime lease.
@@ -38,19 +36,6 @@ internal class NativeRealtimeAdapter(private val runtime: NativeRealtimeRuntime)
 
     private fun lease(): Long = synchronized(lock) { if (destroyed) 0L else instance }
     fun network(online: Boolean) { lease().takeIf { it > 0 }?.let { runtime.network(it, online) } }
-    fun retry() = command { runtime.retry(it) }
-    fun reconnect() = command { runtime.reconnect(it) }
-
-    private fun command(call: (Long) -> Long) {
-        val previous = lease().takeIf { it > 0 } ?: return
-        val next = call(previous)
-        if (next <= 0) return // Rust rejected a stale command, not a new resource to bind.
-        val discard = synchronized(lock) {
-            if (destroyed || instance != previous) true else { instance = next; false }
-        }
-        if (discard && next != previous) runtime.stop(next)
-    }
-
     fun destroy() {
         val lease = synchronized(lock) {
             if (destroyed) return

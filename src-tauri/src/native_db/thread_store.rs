@@ -5,7 +5,6 @@ use serde_json::Value;
 
 pub(super) const SCHEMA: &str = r#"
 CREATE TABLE threads (
-  user_id INTEGER NOT NULL,
   thread_id INTEGER NOT NULL CHECK(thread_id > 0),
   kind TEXT NOT NULL CHECK(kind IN ('P2P', 'GROUP')),
   authority_namespace_id INTEGER NOT NULL CHECK(authority_namespace_id >= 0),
@@ -29,18 +28,17 @@ CREATE TABLE threads (
   pinned INTEGER NOT NULL DEFAULT 0,
   pinned_at INTEGER,
   role TEXT CHECK(role IN ('OWNER','ADMIN','MEMBER')),
-  PRIMARY KEY(user_id,thread_id),
+  PRIMARY KEY(thread_id),
   CHECK(join_request_read_feed_id >= -1 AND
         join_request_read_feed_id <= join_request_end_feed_id),
   CHECK((kind='GROUP' AND subject_account LIKE '!%')
      OR kind='P2P')
 );
-CREATE UNIQUE INDEX threads_by_feed ON threads(user_id, thread_feed_id);
+CREATE UNIQUE INDEX threads_by_feed ON threads(thread_feed_id);
 "#;
 
 pub(super) const PREVIEW_SCHEMA: &str = r#"
 CREATE TABLE thread_previews (
-  user_id INTEGER NOT NULL,
   thread_id INTEGER NOT NULL,
   purpose TEXT NOT NULL CHECK(purpose IN ('LIST', 'NOTIFICATION')),
   seq INTEGER NOT NULL,
@@ -50,8 +48,8 @@ CREATE TABLE thread_previews (
   sender_profile_rev INTEGER NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('LIVE', 'USER_RETRACTION', 'MODERATION_REMOVAL')),
   presentation TEXT,
-  PRIMARY KEY (user_id, thread_id, purpose),
-  FOREIGN KEY (user_id, thread_id) REFERENCES threads(user_id, thread_id)
+  PRIMARY KEY(thread_id, purpose),
+  FOREIGN KEY (thread_id) REFERENCES threads(thread_id)
     ON DELETE CASCADE
 );
 "#;
@@ -65,7 +63,6 @@ pub(super) fn validate_schema(conn: &Connection) -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("decode thread layout: {e}"))?;
     let expected = [
-        "user_id",
         "thread_id",
         "kind",
         "authority_namespace_id",
@@ -102,9 +99,8 @@ pub(super) fn validate_schema(conn: &Connection) -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("decode thread preview layout: {e}"))?;
     let expected = [
-        ("user_id", 1),
-        ("thread_id", 2),
-        ("purpose", 3),
+        ("thread_id", 1),
+        ("purpose", 2),
         ("seq", 0),
         ("created_at", 0),
         ("sender_account", 0),
@@ -126,7 +122,6 @@ pub(super) fn validate_schema(conn: &Connection) -> Result<(), String> {
 /// Deletion progress starts at zero; resource targets may already exist.
 pub(super) fn insert(
     conn: &Connection,
-    user_id: i64,
     snapshot: &super::attention::ThreadFeedSnapshot,
     local_read_seq: i32,
 ) -> Result<(), String> {
@@ -149,22 +144,21 @@ pub(super) fn insert(
         return Err("invalid thread identity".into());
     }
     super::thread_resource_sync::advance(
-        conn, user_id, i64::from(snapshot.thread_id), i64::from(snapshot.message_end_seq), 0, "0",
+        conn, i64::from(snapshot.thread_id), i64::from(snapshot.message_end_seq), 0, "0",
     )?;
     // Every persisted value has its own typed SQLite column; the sender's
     // profile content is deliberately not stored here.
     conn.execute(
-        "INSERT INTO threads(user_id,thread_id,kind,authority_namespace_id,
+        "INSERT INTO threads(thread_id,kind,authority_namespace_id,
           subject_account,
           thread_feed_id,conversation_state,blocked,alias,thread_profile_rev,
           join_request_end_feed_id,join_request_read_feed_id,group_invite_end_feed_id,
           server_last_read_seq,announcement_read_feed_id,server_unread_count,
           local_read_seq,
           role,self_mention_namespace_id,deleted_hwm,thread_order_id,muted,pinned,pinned_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,
-           ?17,?18,?19,0,?20,?21,?22,?23)",
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,
+           ?16,?17,?18,0,?19,?20,?21,?22)",
         params![
-            user_id,
             snapshot.thread_id,
             snapshot.kind,
             snapshot.authority_namespace_id,
@@ -192,8 +186,8 @@ pub(super) fn insert(
     .map_err(|e| format!("write typed thread: {e}"))?;
     if snapshot.kind == "GROUP" {
         conn.execute(
-            "INSERT INTO group_meta(user_id,thread_id) VALUES(?1,?2)",
-            params![user_id, snapshot.thread_id],
+            "INSERT INTO group_meta(thread_id) VALUES(?1)",
+            params![snapshot.thread_id],
         )
         .map_err(|e| format!("initialize group meta: {e}"))?;
     }
@@ -202,7 +196,6 @@ pub(super) fn insert(
 
 pub(super) fn read(
     conn: &Connection,
-    user_id: i64,
     thread_id: i64,
 ) -> Result<Option<Value>, String> {
     conn.query_row(
@@ -228,14 +221,14 @@ pub(super) fn read(
            join_request_end_feed_id,join_request_read_feed_id,group_invite_end_feed_id,
            announcement_read_feed_id,self_mention_namespace_id
          FROM threads JOIN thread_resource_sync targets
-           ON targets.user_id=threads.user_id AND targets.thread_id=threads.thread_id
+           ON targets.thread_id=threads.thread_id
          LEFT JOIN group_meta meta
-           ON meta.user_id=threads.user_id AND meta.thread_id=threads.thread_id
+           ON meta.thread_id=threads.thread_id
          LEFT JOIN thread_previews preview
-           ON preview.user_id=threads.user_id AND preview.thread_id=threads.thread_id
+           ON preview.thread_id=threads.thread_id
             AND preview.purpose='LIST'
-         WHERE threads.user_id=?1 AND threads.thread_id=?2",
-        params![user_id, thread_id], |row| {
+         WHERE threads.thread_id=?1",
+        params![thread_id], |row| {
             let kind: String = row.get("kind")?;
             let account: String = row.get("subject_account")?;
             let mut item = serde_json::json!({
@@ -291,20 +284,18 @@ pub(super) fn read(
 /// `thread_profile_rev` stored on the same row.
 pub(super) fn apply_selected_profile(
     conn: &Connection,
-    user_id: i64,
     thread_id: i64,
     item: &mut Value,
 ) -> Result<(), String> {
     let selected: Option<(String, String, Option<String>)> = conn
         .query_row(
             "SELECT profile.name,profile.bio,profile.avatar_digest FROM threads state
-         JOIN profiles profile ON profile.user_id=state.user_id
-           AND profile.account=state.subject_account
+         JOIN profiles profile ON profile.account=state.subject_account
            AND profile.publisher_namespace_id=state.authority_namespace_id
            AND profile.profile_namespace_id=0
            AND profile.profile_rev=state.thread_profile_rev
-         WHERE state.user_id=?1 AND state.thread_id=?2 AND state.thread_profile_rev>0",
-            params![user_id, thread_id],
+         WHERE state.thread_id=?1 AND state.thread_profile_rev>0",
+            params![thread_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
@@ -323,7 +314,6 @@ pub(super) fn apply_selected_profile(
 #[cfg(test)]
 pub(crate) fn insert_test_thread(
     conn: &Connection,
-    user_id: i64,
     thread_id: i64,
     tombstone_end: i64,
 ) {
@@ -338,9 +328,9 @@ pub(crate) fn insert_test_thread(
         "announcementReadFeedId": 0, "unreadCount": 0, "previews": [], "notificationPreviews": [],
     }))
     .unwrap();
-    insert(conn, user_id, &snapshot, 0).unwrap();
+    insert(conn, &snapshot, 0).unwrap();
     if tombstone_end > 0 {
-        super::thread_resource_sync::advance(conn, user_id, thread_id, 0, tombstone_end, "0").unwrap();
+        super::thread_resource_sync::advance(conn, thread_id, 0, tombstone_end, "0").unwrap();
     }
 }
 
@@ -356,8 +346,8 @@ mod tests {
         validate_schema(&conn).unwrap();
         conn.execute_batch("DROP TABLE thread_previews").unwrap();
         conn.execute_batch(&PREVIEW_SCHEMA.replace(
-            "PRIMARY KEY (user_id, thread_id, purpose)",
-            "PRIMARY KEY (user_id, thread_id)",
+            "PRIMARY KEY(thread_id, purpose)",
+            "PRIMARY KEY(thread_id)",
         ))
         .unwrap();
         assert!(validate_schema(&conn).is_err());
@@ -392,10 +382,10 @@ mod tests {
         });
         let snapshot: super::super::attention::ThreadFeedSnapshot =
             serde_json::from_value(input.clone()).unwrap();
-        insert(&conn, 1, &snapshot, 0).unwrap();
-        super::super::thread_resource_sync::advance(&conn, 1, 7, 0, 0, "3").unwrap();
+        insert(&conn, &snapshot, 0).unwrap();
+        super::super::thread_resource_sync::advance(&conn, 7, 0, 0, "3").unwrap();
         assert_eq!(
-            read(&conn, 1, 7).unwrap().unwrap()["meta"]["memberCount"],
+            read(&conn, 7).unwrap().unwrap()["meta"]["memberCount"],
             0
         );
         let mut meta = super::super::group_meta_store::GroupMetaState {
@@ -407,8 +397,8 @@ mod tests {
             announcement_origin_created_at: None,
             recovery_through: None,
         };
-        super::super::group_meta_store::commit(&conn, 1, 7, &meta).unwrap();
-        let restored = read(&conn, 1, 7).unwrap().unwrap();
+        super::super::group_meta_store::commit(&conn, 7, &meta).unwrap();
+        let restored = read(&conn, 7).unwrap().unwrap();
         assert_eq!(
             restored["profile"],
             serde_json::json!({"name":"!room","bio":"","avatarDigest":null})
@@ -486,25 +476,25 @@ mod tests {
         peer.thread_id = 8;
         peer.kind = "P2P".into();
         peer.subject_account = "peer".into();
-        insert(&conn, 1, &peer, 0).unwrap();
-        let peer = read(&conn, 1, 8).unwrap().unwrap();
+        insert(&conn, &peer, 0).unwrap();
+        let peer = read(&conn, 8).unwrap().unwrap();
         assert!(peer.get("meta").is_none());
         for obsolete in ["createdAt", "updatedAt", "isDeleted"] {
             assert!(peer["profile"].get(obsolete).is_none());
         }
 
-        assert!(insert(&conn, 1, &snapshot, 0).is_err());
-        let cleared = read(&conn, 1, 7).unwrap().unwrap();
+        assert!(insert(&conn, &snapshot, 0).is_err());
+        let cleared = read(&conn, 7).unwrap().unwrap();
         assert!(cleared["meta"]["announcementFeedId"].is_null());
         assert!(cleared["meta"]["recoveryAnnouncementFeedId"].is_null());
         meta.announcement_feed_id = Some("4".into());
         meta.announcement_created_at = Some(1_000);
         meta.announcement_origin_created_at = Some(500);
         meta.recovery_through = Some("5".into());
-        super::super::group_meta_store::commit(&conn, 1, 7, &meta).unwrap();
+        super::super::group_meta_store::commit(&conn, 7, &meta).unwrap();
         // Reinitialization is rejected rather than overwriting committed facts.
-        assert!(insert(&conn, 1, &snapshot, 0).is_err());
-        let restored = read(&conn, 1, 7).unwrap().unwrap();
+        assert!(insert(&conn, &snapshot, 0).is_err());
+        let restored = read(&conn, 7).unwrap().unwrap();
         assert_eq!(restored["meta"]["memberCount"], 2);
         assert_eq!(restored["meta"]["groupMetaFeedId"], "3");
         assert_eq!(restored["meta"]["announcementFeedId"], "4");
@@ -515,6 +505,6 @@ mod tests {
         assert!(restored["meta"].get("recoveryAnnouncementFeedId").is_none());
         meta.announcement_feed_id = None;
         meta.announcement_text = Some("Missing feed id".into());
-        assert!(super::super::group_meta_store::commit(&conn, 1, 7, &meta).is_err());
+        assert!(super::super::group_meta_store::commit(&conn, 7, &meta).is_err());
     }
 }

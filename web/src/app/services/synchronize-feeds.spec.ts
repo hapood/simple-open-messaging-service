@@ -22,7 +22,7 @@ it('commits foreground thread pages without reading notification snapshots', asy
     });
     await sessions.bindIdentity(cache.id, { userId, serverSessionId: 72 });
     storage.bindSessionCache(cache);
-    await storage.openForUser(String(userId));
+    await storage.openForUser();
     const snapshots = vi.spyOn(
       BrowserClientStorage.prototype,
       'getThreadStates',
@@ -55,7 +55,7 @@ it('commits foreground thread pages without reading notification snapshots', asy
     expect((await storage.readAccountState()).threadFeedCursor).toBe(1);
   } finally {
     vi.restoreAllMocks();
-    await storage.closeAndDelete(String(userId));
+    await storage.closeAndDelete();
     await resetTestAppState();
   }
 });

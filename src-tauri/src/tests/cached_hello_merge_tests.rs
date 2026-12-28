@@ -15,14 +15,14 @@ fn thread_feed_wakes_wait_for_identity_and_keep_the_highest_target() {
             "HELLO",
             &serde_json::json!({"userId": 1, "threadFeedEndId": 3})
         ),
-        Some((1, 8))
+        Some(8)
     );
     assert_eq!(
         head.accept(
             "THREAD_FEED_UPDATED",
             &serde_json::json!({"threadFeedEndId": 5})
         ),
-        Some((1, 8))
+        Some(8)
     );
     assert_eq!(
         head.accept(
@@ -49,11 +49,11 @@ fn state_feed_wakes_wait_for_identity_and_keep_the_highest_target() {
             "HELLO",
             &serde_json::json!({"userId": 1, "stateFeedEndId": 3})
         ),
-        Some((1, 8))
+        Some(8)
     );
     assert_eq!(
         head.accept("STATE_FEED_UPDATED", &serde_json::json!({"feedId": 5})),
-        Some((1, 8))
+        Some(8)
     );
     assert_eq!(
         head.accept("STATE_FEED_UPDATED", &serde_json::json!({"feedId": -1})),

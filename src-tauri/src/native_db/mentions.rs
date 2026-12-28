@@ -105,14 +105,13 @@ impl Owner {
     pub(crate) fn query(
         self: &Arc<Self>,
         proxy: &ServerSessionState,
-        user_id: i64,
         thread_id: i64,
         context: String,
         request: i64,
         query: String,
         all_label: String,
     ) -> Result<(), String> {
-        let intent = match FeedIntent::capture(proxy, user_id) {
+        let intent = match FeedIntent::capture(proxy) {
             Ok(intent) => intent,
             Err(error) => {
                 self.cancel();
@@ -166,13 +165,12 @@ impl Owner {
         all_label: String,
     ) -> Result<(), String> {
         let mut intent = intent;
-        let user_id = intent.user_id;
         let role: Option<String> = intent
             .db(move |conn| {
                 conn.query_row(
                     "SELECT role FROM threads
-                     WHERE user_id=?1 AND thread_id=?2 AND kind='GROUP'",
-                    params![user_id, thread_id],
+                     WHERE thread_id=?1 AND kind='GROUP'",
+                    params![thread_id],
                     |row| row.get(0),
                 )
                 .map_err(|e| format!("read mention thread: {e}"))
@@ -202,7 +200,7 @@ impl Owner {
                     let publisher = member.publisher_namespace_id;
                     let rev = member.profile_rev;
                     let profile =
-                        contacts::read_profile(conn, user_id, publisher, namespace, &account, rev)?;
+                        contacts::read_profile(conn, publisher, namespace, &account, rev)?;
                     let name = profile
                         .as_ref()
                         .and_then(|value| value["name"].as_str())
@@ -261,14 +259,13 @@ impl Owner {
         items: &[Value],
     ) -> Result<(), String> {
         let mut items = items.to_vec();
-        let user_id = intent.user_id;
         let login_session_id = intent.work.owner().id().to_string();
         let (metadata, avatars) = super::spawn_owned_work(intent.work.clone(), move || {
             let mut avatars = profile_avatars::AvatarBatch::default();
             for item in &mut items {
                 let digest = item.as_object_mut().unwrap().remove("avatarDigest");
                 if let Some(digest) = digest.as_ref().and_then(Value::as_str) {
-                    match avatars.index(user_id, digest) {
+                    match avatars.index(digest) {
                         Ok(Some(index)) => item["avatarIndex"] = json!(index),
                         Ok(None) => {}
                         Err(error) => log::warn!("native mention avatar: {error}"),

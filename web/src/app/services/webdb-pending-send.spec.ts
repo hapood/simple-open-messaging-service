@@ -16,7 +16,7 @@ import { createSessionCacheDescriptor } from './session/session-identity';
 
 class BrowserSendHarness extends BrowserClientStorage {
   admit(): void {
-    this.currentUserId = '42';
+    this.bindSessionCache(createSessionCacheDescriptor());
     this.activateBinding();
   }
   retire(): void {
@@ -26,7 +26,7 @@ class BrowserSendHarness extends BrowserClientStorage {
 
 class NativeSendHarness extends NativeClientStorage {
   admit(): void {
-    this.currentUserId = '42';
+    this.bindSessionCache(createSessionCacheDescriptor());
     this.activateBinding();
   }
   retire(): void {

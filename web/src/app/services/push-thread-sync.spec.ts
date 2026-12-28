@@ -78,7 +78,7 @@ describe('Push thread-feed synchronization', () => {
     storage = new BrowserClientStorage();
     session = await prepareTestSessionCache();
     storage.bindSessionCache(session);
-    await storage.openForUser(String(userId));
+    await storage.openForUser();
     await storage.writeSelfProfile({
       id: userId,
       account: 'me',
@@ -89,14 +89,13 @@ describe('Push thread-feed synchronization', () => {
     });
   });
   afterEach(async () => {
-    await storage.closeAndDelete(String(userId));
+    await storage.closeAndDelete();
   });
 
   it('does not invent a counterpart when the local conversation was removed', async () => {
     vi.spyOn(storage, 'getThreads').mockResolvedValue([]);
     const result = await syncPushThreads(
       storage,
-      userId,
       1,
       async () => page(),
       preferences,
@@ -111,7 +110,6 @@ describe('Push thread-feed synchronization', () => {
     const request = vi.fn().mockResolvedValue(page());
     const result = await syncPushThreads(
       storage,
-      userId,
       1,
       request,
       preferences,
@@ -135,7 +133,6 @@ describe('Push thread-feed synchronization', () => {
     expect(stored?.notificationPreviews.map((p) => p.seq)).toEqual([7]);
     const reconstruction = await projectNotificationTarget(
       storage,
-      userId,
       { kind: 'thread', threadId: 7 },
       preferences,
       copy,
@@ -143,7 +140,9 @@ describe('Push thread-feed synchronization', () => {
     expect(reconstruction).toMatchObject({ count: 7, body: '7 unread' });
     request.mockClear();
     expect(
-      await syncPushThreads(storage, userId, 1, request, preferences, copy, committed),
+      await syncPushThreads(
+      storage,
+      1, request, preferences, copy, committed),
     ).toMatchObject({ consumed: false, notifications: [] });
     expect(request).not.toHaveBeenCalled();
   });
@@ -151,7 +150,6 @@ describe('Push thread-feed synchronization', () => {
   it('continues after a service-worker push when the page worker starts', async () => {
     await syncPushThreads(
       storage,
-      userId,
       1,
       async () => page(),
       preferences,
@@ -161,7 +159,7 @@ describe('Push thread-feed synchronization', () => {
     await storage.close();
     storage = new BrowserClientStorage();
     storage.bindSessionCache(session);
-    await storage.openExistingForUser(String(userId));
+    await storage.openExistingForUser();
     const next = {
       ...snapshot(2),
       messageEndSeq: 8,
@@ -179,7 +177,6 @@ describe('Push thread-feed synchronization', () => {
     const request = vi.fn().mockResolvedValue(page(next));
     const result = await syncPushThreads(
       storage,
-      userId,
       2,
       request,
       preferences,
@@ -196,7 +193,9 @@ describe('Push thread-feed synchronization', () => {
     expect(result.notifications[0].body).toBe('next');
     const repeated = vi.fn();
     expect(
-      (await syncPushThreads(storage, userId, 2, repeated, preferences, copy, committed))
+      (await syncPushThreads(
+      storage,
+      2, repeated, preferences, copy, committed))
         .notifications,
     ).toEqual([]);
     expect(repeated).not.toHaveBeenCalled();
@@ -224,7 +223,8 @@ describe('Push thread-feed synchronization', () => {
       notificationPreviews: [peer],
     };
     const sync = (state: ThreadFeedSnapshot) => syncPushThreads(
-      storage, userId, state.threadFeedId, async () => page(state),
+      storage,
+      state.threadFeedId, async () => page(state),
       preferences, copy, committed,
     );
     expect((await sync(feed)).notifications).toMatchObject([
@@ -243,7 +243,8 @@ describe('Push thread-feed synchronization', () => {
     });
     expect(next.notifications).toEqual([]);
     expect(await projectNotificationTarget(
-      storage, userId, { kind: 'thread', threadId: 7 }, preferences, copy,
+      storage,
+      { kind: 'thread', threadId: 7 }, preferences, copy,
     )).toMatchObject({ body: 'From peer', silent: true });
   });
 
@@ -264,14 +265,16 @@ describe('Push thread-feed synchronization', () => {
     };
     const sync = async (state: ThreadFeedSnapshot) => {
       const result = await syncPushThreads(
-        storage, userId, state.threadFeedId, async () => page(state),
+      storage,
+      state.threadFeedId, async () => page(state),
         preferences, copy, committed,
       );
       expect(result.cursor).toBe(state.threadFeedId);
       return result.notifications;
     };
     const restore = () => projectNotificationTarget(
-      storage, userId, { kind: 'thread', threadId: 7 }, preferences, copy,
+      storage,
+      { kind: 'thread', threadId: 7 }, preferences, copy,
     );
     expect(await sync(feed)).toMatchObject([{ body: '5', silent: false }]);
     const original = await restore();
@@ -311,7 +314,6 @@ describe('Push thread-feed synchronization', () => {
       .mockResolvedValue(page({ ...snapshot(), alias: 'Offline label' }));
     const first = await syncPushThreads(
       storage,
-      userId,
       1,
       request,
       preferences,
@@ -322,7 +324,6 @@ describe('Push thread-feed synchronization', () => {
     request.mockResolvedValue(page({ ...snapshot(2), alias: null }));
     const cleared = await syncPushThreads(
       storage,
-      userId,
       2,
       request,
       preferences,
@@ -384,7 +385,6 @@ describe('Push thread-feed synchronization', () => {
     await storage.advanceThreadRead(7, 2);
     const result = await syncPushThreads(
       storage,
-      userId,
       2,
       async () => page(snapshot(2)),
       preferences,
@@ -404,7 +404,6 @@ describe('Push thread-feed synchronization', () => {
   it('silently reconciles completeness and clears zero without notifying each count change', async () => {
     await syncPushThreads(
       storage,
-      userId,
       1,
       async () => page(),
       preferences,
@@ -413,7 +412,6 @@ describe('Push thread-feed synchronization', () => {
     );
     const syncing = await syncPushThreads(
       storage,
-      userId,
       2,
       async () => page({ ...snapshot(2), unreadCount: -1 }),
       preferences,
@@ -423,7 +421,6 @@ describe('Push thread-feed synchronization', () => {
     expect(syncing.notifications).toEqual([]);
     const complete = await syncPushThreads(
       storage,
-      userId,
       3,
       async () => page(snapshot(3)),
       preferences,
@@ -436,7 +433,6 @@ describe('Push thread-feed synchronization', () => {
     });
     const intermediate = await syncPushThreads(
       storage,
-      userId,
       4,
       async () => page({ ...snapshot(4), unreadCount: 8 }),
       preferences,
@@ -446,7 +442,6 @@ describe('Push thread-feed synchronization', () => {
     expect(intermediate.notifications).toEqual([]);
     const zero = await syncPushThreads(
       storage,
-      userId,
       5,
       async () => page({ ...snapshot(5), unreadCount: 0 }),
       preferences,
@@ -471,7 +466,6 @@ describe('Push thread-feed synchronization', () => {
     };
     const live = await syncPushThreads(
       storage,
-      userId,
       1,
       async () => page(incoming),
       preferences,
@@ -484,7 +478,6 @@ describe('Push thread-feed synchronization', () => {
     });
     const restored = await projectNotificationTarget(
       storage,
-      userId,
       { kind: 'thread', threadId: 7 },
       preferences,
       copy,
@@ -512,7 +505,6 @@ describe('Push thread-feed synchronization', () => {
     };
     const bootstrap = await syncPushThreads(
       storage,
-      userId,
       1,
       async () => page({ ...snapshot(1), unreadCount: -1 }),
       preferences,
@@ -524,7 +516,6 @@ describe('Push thread-feed synchronization', () => {
     });
     const completion = await syncPushThreads(
       storage,
-      userId,
       2,
       async () => page(tail),
       preferences,
@@ -542,7 +533,9 @@ describe('Push thread-feed synchronization', () => {
     await syncThreadFeed(storage, 1, async () => page(), committed);
     const request = vi.fn();
     expect(
-      await syncPushThreads(storage, userId, 1, request, preferences, copy, committed),
+      await syncPushThreads(
+      storage,
+      1, request, preferences, copy, committed),
     ).toMatchObject({ consumed: false, notifications: [] });
     expect(request).not.toHaveBeenCalled();
   });
@@ -563,9 +556,8 @@ describe('Push thread-feed synchronization', () => {
     async ({ messageEndSeq, author, error }) => {
       const invalid = { ...snapshot(), messageEndSeq, author };
       const result = await syncPushThreads(
-        storage,
-        userId,
-        1,
+      storage,
+      1,
         async () => page(invalid),
         preferences,
         copy,
@@ -582,9 +574,8 @@ describe('Push thread-feed synchronization', () => {
       expect(await storage.getThreadStates()).toEqual([]);
 
       const recovered = await syncPushThreads(
-        storage,
-        userId,
-        1,
+      storage,
+      1,
         async () => page(),
         preferences,
         copy,
@@ -603,7 +594,6 @@ describe('Push thread-feed synchronization', () => {
       .mockRejectedValueOnce(new Error('offline'));
     const result = await syncPushThreads(
       storage,
-      userId,
       2,
       request,
       preferences,

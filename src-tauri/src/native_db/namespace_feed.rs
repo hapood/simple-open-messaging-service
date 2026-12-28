@@ -57,12 +57,12 @@ fn validate(page: &Page, after: i64) -> Result<(), String> {
     Ok(())
 }
 
-fn cursor(conn: &rusqlite::Connection, user_id: i64) -> Result<i64, String> {
+fn cursor(conn: &rusqlite::Connection) -> Result<i64, String> {
     let cursor = conn
         .query_row(
             "SELECT COALESCE(profile_namespace_change_end_id,0)
-         FROM account_state WHERE user_id=?1",
-            [user_id],
+         FROM account_state",
+            [],
             |row| row.get::<_, i64>(0),
         )
         .optional()
@@ -80,14 +80,13 @@ fn cursor(conn: &rusqlite::Connection, user_id: i64) -> Result<i64, String> {
 /// undemanded pairs through the same flights.
 pub(crate) fn synchronize(
     proxy: &ServerSessionState,
-    user_id: i64,
 ) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
     // Capture before returning a future: callers may schedule/poll it after
     // the login changes.
-    let intent = (|| {
-        if user_id <= 0 {
-            return Err("invalid user id".to_string());
-        }
+    let intent = (|| -> Result<
+        (crate::login_connection::DatabaseWork, crate::login_request::LoginRequest),
+        String,
+    > {
         let (work, request) = match crate::realtime::WORK_RUN.try_with(|run| run.login_request()) {
             Ok(intent) => intent?,
             Err(_) => {
@@ -101,19 +100,15 @@ pub(crate) fn synchronize(
     })();
     async move {
         let (work, request) = intent?;
-        synchronize_owned(work, request, user_id).await
+        synchronize_owned(work, request).await
     }
 }
 
 async fn synchronize_owned(
     work: crate::login_connection::DatabaseWork,
     mut request: LoginRequest,
-    user_id: i64,
 ) -> Result<(), String> {
-    if user_id <= 0 {
-        return Err("invalid user id".into());
-    }
-    work.assert_current().map_err(|e| e.to_string())?;
+        work.assert_current().map_err(|e| e.to_string())?;
     request.assert_owner(work.owner())?;
     let cancellation = work.cancellation();
     let _lane = tokio::select! { biased;
@@ -124,7 +119,7 @@ async fn synchronize_owned(
         lane = NAMESPACE_FEED_SYNC.lock() => lane,
     };
     work.assert_current().map_err(|e| e.to_string())?;
-    let mut after = spawn_owned_database(Ok(work.clone()), move |conn| cursor(conn, user_id))
+    let mut after = spawn_owned_database(Ok(work.clone()), move |conn| cursor(conn))
         .await
         .map_err(|e| format!("join profile-namespace cursor read: {e}"))??;
     let mut reset_attempted = false;
@@ -166,13 +161,13 @@ async fn synchronize_owned(
         validate(&page, after)?;
         let scanned = page.scanned_through;
         let touched = spawn_owned_database(Ok(work.clone()), move |conn| {
-            apply_changes_with_checkpoint(conn, user_id, &page.items, Some(scanned))
+            apply_changes_with_checkpoint(conn, &page.items, Some(scanned))
         })
         .await
         .map_err(|e| format!("join profile-namespace change commit: {e}"))??;
         if !touched.is_empty() {
-            super::namespace_subscriptions::wake(user_id, &touched);
-            let intent = FeedIntent::from_parts(user_id, work.clone(), request.clone())?;
+            super::namespace_subscriptions::wake(&touched);
+            let intent = FeedIntent::from_parts(work.clone(), request.clone())?;
             for pair in touched {
                 spawn_warm(intent.clone(), pair);
             }

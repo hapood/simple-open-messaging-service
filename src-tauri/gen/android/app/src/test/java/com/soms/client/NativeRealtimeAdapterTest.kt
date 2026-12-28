@@ -22,20 +22,16 @@ class NativeRealtimeAdapterTest {
         private fun record(command: String, lease: Long) = synchronized(commands) { commands.add(command to lease); Unit }
         override fun stop(instance: Long) { record("stop", instance); active.compareAndSet(instance, 0) }
         override fun network(instance: Long, online: Boolean) { if (active.get() == instance) record("net:$online", instance) }
-        override fun retry(instance: Long): Long { if (active.get() != instance) return 0; record("retry", instance); return instance }
-        override fun reconnect(instance: Long): Long { if (active.get() != instance) return 0; record("reconnect", instance); return instance }
     }
 
-    @Test fun forwardsSystemFactsAndUserRequestsToOneRustLease() {
+    @Test fun forwardsSystemFactsToOneRustLease() {
         val runtime = Runtime()
         val adapter = NativeRealtimeAdapter(runtime)
         adapter.start()
         adapter.start()
         adapter.network(false)
         adapter.network(true)
-        adapter.retry()
-        adapter.reconnect()
-        assertEquals(listOf("start", "net:false", "net:true", "retry", "reconnect"), runtime.commands.map { it.first })
+        assertEquals(listOf("start", "net:false", "net:true"), runtime.commands.map { it.first })
         assertTrue(runtime.commands.all { it.second == 1L })
         adapter.destroy()
     }
@@ -47,8 +43,6 @@ class NativeRealtimeAdapterTest {
         adapter.destroy()
         adapter.network(true)
         adapter.network(false)
-        adapter.retry()
-        adapter.reconnect()
         adapter.start()
         adapter.destroy()
         assertEquals(listOf("start" to 1L, "stop" to 1L), runtime.commands)
@@ -59,8 +53,6 @@ class NativeRealtimeAdapterTest {
         val runtime = Runtime()
         val adapter = NativeRealtimeAdapter(runtime)
         adapter.network(true)
-        adapter.retry()
-        adapter.reconnect()
         assertTrue(runtime.commands.isEmpty())
         adapter.destroy()
         adapter.start()
@@ -87,9 +79,9 @@ class NativeRealtimeAdapterTest {
         current.start()
         old.network(true)
         old.destroy()
-        current.retry()
+        current.network(true)
         assertEquals(2L, runtime.active.get())
-        assertEquals("retry" to 2L, runtime.commands.last())
+        assertEquals("net:true" to 2L, runtime.commands.last())
         current.destroy()
     }
 

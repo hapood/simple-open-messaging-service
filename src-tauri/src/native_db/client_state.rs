@@ -91,33 +91,32 @@ pub(crate) fn chrono_millis() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-pub(super) fn read_threads(conn: &Connection, user_id: i64) -> Result<Vec<Value>, String> {
+pub(super) fn read_threads(conn: &Connection) -> Result<Vec<Value>, String> {
     let mut stmt = conn
-        .prepare("SELECT thread_id FROM threads WHERE user_id=?1 ORDER BY thread_id")
+        .prepare("SELECT thread_id FROM threads ORDER BY thread_id")
         .map_err(|e| format!("prepare thread read: {e}"))?;
     let rows = stmt
-        .query_map([user_id], |row| row.get::<_, i64>(0))
+        .query_map([], |row| row.get::<_, i64>(0))
         .map_err(|e| format!("query threads: {e}"))?;
     rows.map(|row| {
         let id = row.map_err(|e| format!("read thread: {e}"))?;
-        let mut item = super::thread_store::read(conn, user_id, id)?
+        let mut item = super::thread_store::read(conn, id)?
             .ok_or("thread structure missing while reading list")?;
-        super::thread_store::apply_selected_profile(conn, user_id, id, &mut item)?;
+        super::thread_store::apply_selected_profile(conn, id, &mut item)?;
         Ok(item)
     })
     .collect()
 }
 
 #[tauri::command]
-pub(crate) async fn native_db_threads(user_id: i64) -> Result<Vec<Value>, String> {
-    super::spawn_login_database(move |conn| read_threads(conn, user_id))
+pub(crate) async fn native_db_threads() -> Result<Vec<Value>, String> {
+    super::spawn_login_database(move |conn| read_threads(conn))
         .await
         .map_err(|e| format!("join thread read: {e}"))?
 }
 
 pub(super) fn begin_group_meta_recovery(
     conn: &mut Connection,
-    user_id: i64,
     thread_id: i64,
     through: &str,
 ) -> Result<(), String> {
@@ -130,9 +129,9 @@ pub(super) fn begin_group_meta_recovery(
     let changed = tx
         .execute(
             "UPDATE group_meta SET member_count=0, feed_id='0',
-      recovery_through=?3
-      WHERE user_id=?1 AND thread_id=?2",
-            params![user_id, thread_id, through],
+      recovery_through=?1
+      WHERE thread_id=?2",
+            params![thread_id, through],
         )
         .map_err(|e| e.to_string())?;
     if changed != 1 {
@@ -143,12 +142,11 @@ pub(super) fn begin_group_meta_recovery(
 
 pub(super) fn apply_state_feed_page(
     conn: &mut Connection,
-    user_id: i64,
     items: Vec<ClientStateFeedItem>,
     feed_id: i64,
     group_meta: Vec<ClientGroupMetaApply>,
 ) -> Result<Vec<GroupMetaCommitPatch>, String> {
-    apply_state_feed_page_with_resume(conn, user_id, items, feed_id, group_meta, None, None)
+    apply_state_feed_page_with_resume(conn, items, feed_id, group_meta, None, None)
 }
 
 /// Persist the full-snapshot boundary with the page and cursor. None leaves the
@@ -156,7 +154,6 @@ pub(super) fn apply_state_feed_page(
 /// determines whether full recovery is still required.
 pub(super) fn apply_state_feed_page_with_resume(
     conn: &mut Connection,
-    user_id: i64,
     items: Vec<ClientStateFeedItem>,
     feed_id: i64,
     group_meta: Vec<ClientGroupMetaApply>,
@@ -171,7 +168,7 @@ pub(super) fn apply_state_feed_page_with_resume(
         if update.namespace_id < 0 {
             return Err("group-meta publisher namespace must be non-negative".into());
         }
-        let mut meta = super::group_meta_store::read(&tx, user_id, update.thread_id)?;
+        let mut meta = super::group_meta_store::read(&tx, update.thread_id)?;
         for item in update.page.items {
             if item.created_at < 0 {
                 return Err("group-meta item createdAt must be non-negative".into());
@@ -215,7 +212,7 @@ pub(super) fn apply_state_feed_page_with_resume(
             meta.recovery_through = None;
         }
         meta.feed_id = update.page.scanned_through;
-        super::group_meta_store::commit(&tx, user_id, update.thread_id, &meta)?;
+        super::group_meta_store::commit(&tx, update.thread_id, &meta)?;
         patches.push(GroupMetaCommitPatch {
             thread_id: update.thread_id,
             group_meta_feed_id: meta.feed_id,
@@ -238,14 +235,14 @@ pub(super) fn apply_state_feed_page_with_resume(
                     return Err("request read ID exceeds end ID".into());
                 }
                 tx.execute(
-                    "INSERT INTO account_state(user_id,intent_request_end_id,intent_request_read_id)
-                     VALUES(?1,?2,?3) ON CONFLICT(user_id) DO UPDATE SET
+                    "INSERT INTO account_state(singleton,intent_request_end_id,intent_request_read_id)
+                     VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET
                      intent_request_end_id=excluded.intent_request_end_id,
                      intent_request_read_id=excluded.intent_request_read_id,
                      intent_request_optimistic_read_id=CASE
                        WHEN account_state.intent_request_optimistic_read_id <= excluded.intent_request_read_id
                        THEN NULL ELSE account_state.intent_request_optimistic_read_id END",
-                    params![user_id, end, read],
+                    params![end, read],
                 )
                 .map_err(|e| format!("save incoming request head: {e}"))?;
             }
@@ -256,7 +253,7 @@ pub(super) fn apply_state_feed_page_with_resume(
                     return Err("invalid thread tomb head coordinates".into());
                 }
                 super::thread_resource_sync::advance(
-                    &tx, user_id, head.thread_id, 0, head.tombstone_end_seq, "0",
+                    &tx, head.thread_id, 0, head.tombstone_end_seq, "0",
                 )?;
             }
             "THREAD_META_HEAD" => {
@@ -273,7 +270,7 @@ pub(super) fn apply_state_feed_page_with_resume(
                     return Err("invalid groupMetaFeedEndId".into());
                 }
                 super::thread_resource_sync::advance(
-                    &tx, user_id, head.thread_id, 0, 0, &head.group_meta_feed_end_id,
+                    &tx, head.thread_id, 0, 0, &head.group_meta_feed_end_id,
                 )?;
             }
             _ => return Err("unsupported client state feed item type".into()),
@@ -282,26 +279,26 @@ pub(super) fn apply_state_feed_page_with_resume(
     if let Some(target) = target {
         if target < 0 { return Err("invalid state-feed target".into()); }
         tx.execute(
-            "INSERT INTO account_state(user_id,state_feed_target) VALUES(?1,?2)
-             ON CONFLICT(user_id) DO UPDATE SET state_feed_target=MAX(state_feed_target,excluded.state_feed_target)",
-            params![user_id, target],
+            "INSERT INTO account_state(singleton,state_feed_target) VALUES(1,?1)
+             ON CONFLICT(singleton) DO UPDATE SET state_feed_target=MAX(state_feed_target,excluded.state_feed_target)",
+            params![target],
         ).map_err(|e| format!("save state-feed target: {e}"))?;
     }
     match full_through {
         Some(boundary) if boundary >= 0 => {
             tx.execute(
-                "INSERT INTO account_state(user_id,state_feed_full_through) VALUES(?1,?2)
-                 ON CONFLICT(user_id) DO UPDATE SET state_feed_full_through=MAX(COALESCE(account_state.state_feed_full_through,0),excluded.state_feed_full_through)",
-                params![user_id, boundary],
+                "INSERT INTO account_state(singleton,state_feed_full_through) VALUES(1,?1)
+                 ON CONFLICT(singleton) DO UPDATE SET state_feed_full_through=MAX(COALESCE(account_state.state_feed_full_through,0),excluded.state_feed_full_through)",
+                params![boundary],
             ).map_err(|e| format!("save state-feed full boundary: {e}"))?;
         }
         Some(_) => return Err("invalid state-feed full boundary".into()),
         None => {}
     }
     tx.execute(
-        "INSERT INTO account_state(user_id,state_feed_id) VALUES(?1,?2)
-             ON CONFLICT(user_id) DO UPDATE SET state_feed_id=excluded.state_feed_id",
-        params![user_id, feed_id],
+        "INSERT INTO account_state(singleton,state_feed_id) VALUES(1,?1)
+             ON CONFLICT(singleton) DO UPDATE SET state_feed_id=excluded.state_feed_id",
+        params![feed_id],
     )
     .map_err(|e| format!("save thread revision: {e}"))?;
     tx.commit()
@@ -311,19 +308,18 @@ pub(super) fn apply_state_feed_page_with_resume(
 
 pub(super) fn apply_group_meta_page(
     conn: &mut Connection,
-    user_id: i64,
     update: ClientGroupMetaApply,
 ) -> Result<Option<GroupMetaCommitPatch>, String> {
     let feed_id = conn
         .query_row(
-            "SELECT COALESCE(state_feed_id,0) FROM account_state WHERE user_id=?1",
-            [user_id],
+            "SELECT COALESCE(state_feed_id,0) FROM account_state",
+            [],
             |row| row.get::<_, i64>(0),
         )
         .optional()
         .map_err(|e| format!("read state-feed cursor for group meta: {e}"))?
         .unwrap_or(0);
-    let patches = apply_state_feed_page(conn, user_id, Vec::new(), feed_id, vec![update])?;
+    let patches = apply_state_feed_page(conn, Vec::new(), feed_id, vec![update])?;
     Ok(patches.into_iter().next())
 }
 
@@ -336,14 +332,13 @@ pub(super) fn apply_group_meta_page(
 /// threads go through operation-scoped commits.
 pub(super) fn ensure_thread_identity(
     tx: &rusqlite::Transaction<'_>,
-    user_id: i64,
     snapshot: &super::attention::ThreadFeedSnapshot,
 ) -> Result<(), String> {
     let previous: Option<(i64, String, String, i64)> = tx
         .query_row(
             "SELECT thread_feed_id,kind,subject_account,authority_namespace_id
-         FROM threads WHERE user_id=?1 AND thread_id=?2",
-            params![user_id, snapshot.thread_id],
+         FROM threads WHERE thread_id=?1",
+            params![snapshot.thread_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
@@ -362,5 +357,5 @@ pub(super) fn ensure_thread_identity(
         }
         return Ok(());
     }
-    super::thread_store::insert(tx, user_id, snapshot, snapshot.last_read_seq)
+    super::thread_store::insert(tx, snapshot, snapshot.last_read_seq)
 }

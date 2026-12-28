@@ -74,7 +74,7 @@ import { NavigationDepth } from '../../services/navigation-depth.service';
     .panel,.shield { position:absolute; inset:0; min-height:0; min-width:0; }
     .shield.blocking { pointer-events:auto; }
     .panel { display:flex; flex-direction:column; visibility:hidden; background:var(--app-chat-pane-bg); contain:layout paint style; }
-    .panel.moving { will-change:transform; }
+    .panel.moving { will-change:transform; box-shadow:-8px 0 24px rgb(0 0 0 / 14%); }
     .workspace-controls { display:flex; height:40px; flex:0 0 40px; }
     button { height:40px; padding:0 12px; line-height:24px; border:0; background:transparent; color:inherit; }
     .tabs { display:flex; height:40px; flex:0 0 40px; overflow-x:auto; }

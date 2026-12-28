@@ -36,21 +36,19 @@ async fn force_row(
     expired: bool,
 ) {
     let domain = domain.to_owned();
-    let user_id = intent.user_id;
     intent
         .db(move |conn| {
             conn.execute(
                 "INSERT OR REPLACE INTO profile_namespaces(
-                   user_id,publisher_namespace_id,profile_namespace_id,domain,root_public_key,
+                   publisher_namespace_id,profile_namespace_id,domain,root_public_key,
                    update_feed_id,change_seq,expired,status,refreshed_at
-                 ) VALUES(?6,?1,2,?2,'key',?3,?4,?5,'ACTIVE',0)",
+                 ) VALUES(?5,?1,2,?2,'key',?3,?4,'ACTIVE',0)",
                 params![
                     publisher,
                     domain,
                     update_feed_id,
                     change_seq,
-                    expired as i64,
-                    user_id
+                    expired as i64
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -137,7 +135,7 @@ async fn namespace_watch_re_emits_guarded_updates_on_wake() {
 
     // An advanced change coordinate lands.
     force_row(&intent, 7, "after.test", 6, 7, false).await;
-    wake(intent.user_id, &[pair(7)]);
+    wake(&[pair(7)]);
     assert!(
         subscription.changed().await,
         "advanced binding must re-emit"
@@ -151,7 +149,7 @@ async fn namespace_watch_re_emits_guarded_updates_on_wake() {
 
     // A regressed coordinate drops: no emission within a quiet window.
     force_row(&intent, 7, "stale.test", 5, 9, false).await;
-    wake(intent.user_id, &[pair(7)]);
+    wake(&[pair(7)]);
     assert!(
         tokio::time::timeout(Duration::from_millis(150), subscription.changed())
             .await
@@ -161,7 +159,7 @@ async fn namespace_watch_re_emits_guarded_updates_on_wake() {
 
     // Equal coordinates allow a display-field refresh in place.
     force_row(&intent, 7, "equal.test", 6, 7, false).await;
-    wake(intent.user_id, &[pair(7)]);
+    wake(&[pair(7)]);
     assert!(subscription.changed().await, "equal binding must re-emit");
     match subscription.state() {
         NamespaceWatch::Ready { binding } => {
@@ -205,7 +203,7 @@ async fn namespace_pending_round_resolves_after_a_wake() {
         .unwrap();
     // The PENDING round waits for a wake; a lost wake would only expire after
     // the TTL, so this also proves the wake path retries the resolve round.
-    wake(intent.user_id, &[pair(8)]);
+    wake(&[pair(8)]);
     let binding = wait_ready(&mut subscription).await;
     assert_eq!(binding.domain.as_deref(), Some("woken.test"));
     drop(subscription);
@@ -233,13 +231,12 @@ async fn namespace_unrecoverable_answer_writes_a_tomb_and_ends_terminal() {
             break;
         }
     }
-    let user_id = intent.user_id;
     let tomb: Option<i64> = intent
         .db(move |conn| {
             conn.query_row(
                 "SELECT created_at FROM profile_namespace_tombs
-                 WHERE user_id=?1 AND publisher_namespace_id=9 AND profile_namespace_id=2",
-                params![user_id],
+                 WHERE publisher_namespace_id=9 AND profile_namespace_id=2",
+                [],
                 |row| row.get(0),
             )
             .optional()

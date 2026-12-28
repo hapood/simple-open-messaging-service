@@ -2,18 +2,14 @@
 import { threadNotificationCopy } from './thread-notification-copy';
 import { installPushWorker } from '../../push/push-worker';
 import { BrowserClientStorage } from './browser-client-storage';
-import { SessionLifecycleService } from './session-lifecycle.service';
 import { BrowserPreferenceStorage } from './preference-storage';
-import {
-  projectNotificationReconstruction,
-  syncPushThreads,
-} from './push-thread-sync';
+import { projectNotificationTarget, syncPushThreads } from './push-thread-sync';
 import { SOMS_NOTIF_MSG } from './sw-notif-protocol';
 import { ACTIVE_PAGE_LOCK } from './active-page';
 import { SessionStore } from './session/session-store';
 import { resetTestAppState } from './session/session-store.test-helper';
 import { createSessionCacheDescriptor } from './session/session-identity';
-import { threadStructure } from './thread-feed.test-helper';
+import { threadFeedSnapshot } from './thread-feed.test-helper';
 import {
   readNotificationSince,
   resetNotificationSince,
@@ -23,6 +19,7 @@ describe('Push Service Worker entry', () => {
   const userId = 9407;
   const sessionId = 72;
   const preferences = new BrowserPreferenceStorage();
+  let loginSessionId: ReturnType<typeof createSessionCacheDescriptor>['id'];
   let storage: BrowserClientStorage;
   let handlers: Map<string, (event: unknown) => void>;
   let show: ReturnType<typeof vi.fn>;
@@ -36,9 +33,10 @@ describe('Push Service Worker entry', () => {
 
   beforeEach(async () => {
     await resetNotificationSince();
-    storage = new BrowserClientStorage(() => null, new SessionLifecycleService());
+    storage = new BrowserClientStorage();
     await resetTestAppState();
     const cache = createSessionCacheDescriptor();
+    loginSessionId = cache.id;
     const sessionStore = new SessionStore();
     await sessionStore.initialize();
     await sessionStore.configure({ primary: location.origin });
@@ -52,7 +50,7 @@ describe('Push Service Worker entry', () => {
       serverSessionId: sessionId,
     });
     storage.bindSessionCache(cache);
-    await storage.openForUser(String(userId));
+    await storage.openForUser();
     await preferences.set('soms.lastUserId', userId);
     await preferences.set('push-registration:/api/v1', {
       sessionId,
@@ -62,7 +60,7 @@ describe('Push Service Worker entry', () => {
     show = vi.fn().mockResolvedValue(undefined);
     focus = vi.fn().mockResolvedValue(undefined);
     openWindow = vi.fn().mockResolvedValue(undefined);
-    post = vi.fn();
+    post = vi.fn(consume);
     visible = false;
     windowFocused = true;
     fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
@@ -72,7 +70,7 @@ describe('Push Service Worker entry', () => {
           data: {
             items: [
               {
-                ...threadStructure(7, {
+                ...threadFeedSnapshot(7, {
                   publisherNamespaceId: 1,
                   profileAccount: 'peer',
                   profileRev: 1,
@@ -90,7 +88,7 @@ describe('Push Service Worker entry', () => {
                 lastReadSeq: 0,
                 announcementReadFeedId: 0,
                 unreadCount: 1,
-                previews: [
+                notificationPreviews: [
                   {
                     seq: 1,
                     createdAt: '2026-09-09T00:00:00Z',
@@ -149,7 +147,7 @@ describe('Push Service Worker entry', () => {
   });
   afterEach(async () => {
     vi.restoreAllMocks();
-    await storage.closeAndDelete(String(userId));
+    await storage.closeAndDelete();
     await preferences.remove('soms.lastUserId');
     await resetTestAppState();
   });
@@ -164,6 +162,82 @@ describe('Push Service Worker entry', () => {
     await pending;
   }
 
+  function consume(message: { type: string }, ports?: MessagePort[]) {
+    if (message.type === SOMS_NOTIF_MSG.OPEN) ports![0].postMessage('consumed');
+    if (message.type === SOMS_NOTIF_MSG.FOCUSED_THREAD)
+      ports![0].postMessage({ loginSessionId, threadId: null });
+  }
+  const thread = { kind: 'thread', threadId: 7 } as const;
+  const personal = { kind: 'friend-requests' } as const;
+  const group = { kind: 'group-join-requests', threadId: 7 } as const;
+  type Target = Parameters<typeof projectNotificationTarget>[1];
+  function card(
+    target: Target = thread,
+    tag = 'soms-card-7',
+    login: string = loginSessionId,
+  ) {
+    return {
+      tag,
+      data: {
+        target,
+        ...(target.kind === 'thread' && { latestSeq: 8 }),
+        notificationId: tag,
+        loginSessionId: login,
+        sessionId,
+      },
+      close: vi.fn(),
+    };
+  }
+  function sync(
+    feedId = 1,
+    stream: 'thread' | 'state' = 'thread',
+    login: string = loginSessionId,
+  ) {
+    return dispatch('message', {
+      data: {
+        type: SOMS_NOTIF_MSG.SYNC,
+        loginSessionId: login,
+        targets: [{ stream, feedId }],
+      },
+    });
+  }
+  function changed(target: Target, login: string = loginSessionId) {
+    return dispatch('message', {
+      data: {
+        type: SOMS_NOTIF_MSG.TARGET_CHANGED,
+        loginSessionId: login,
+        target,
+      },
+    });
+  }
+  function push(threadFeedEndId = 1) {
+    return dispatch('push', {
+      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId }) },
+    });
+  }
+  async function home(
+    source: object = { id: 'active-page', type: 'window' },
+    login: string = loginSessionId,
+  ) {
+    const port = { postMessage: vi.fn(), close: vi.fn() };
+    await dispatch('message', {
+      data: { type: SOMS_NOTIF_MSG.HOME_INITIALIZE, loginSessionId: login },
+      source,
+      ports: [port],
+    });
+    expect(port.close).toHaveBeenCalledOnce();
+    return port.postMessage;
+  }
+  function expectOpen(
+    destination: typeof post,
+    notification: ReturnType<typeof card>,
+  ) {
+    const { sessionId: _server, ...intent } = notification.data;
+    expect(destination).toHaveBeenCalledWith(
+      { type: SOMS_NOTIF_MSG.OPEN, ...intent },
+      [expect.anything()],
+    );
+  }
   it('drains request-only wakes via GET and independently advances the state checkpoint', async () => {
     await storage.applyStateFeedPage(
       [
@@ -222,7 +296,7 @@ describe('Push Service Worker entry', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('does not deliver historical personal requests from an unobserved baseline', async () => {
+  it('does not checkpoint or deliver a malformed historical request without a feed item type', async () => {
     fetchSpy.mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -243,6 +317,31 @@ describe('Push Service Worker entry', () => {
       data: { json: () => ({ type: 'REQUEST_ATTENTION', stateFeedEndId: 1 }) },
     });
     expect(show).not.toHaveBeenCalled();
+    expect(await readNotificationSince('state')).toBe(0);
+  });
+
+  it('does not replay already read historical requests on a full sync', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      Response.json({
+        code: 0,
+        data: {
+          mode: 'full',
+          items: [
+            {
+              feedId: 1,
+              type: 'REQUEST_HEAD',
+              body: { requestEndId: '99', requestReadId: '99' },
+            },
+          ],
+          scannedThrough: 1,
+          stateFeedEndId: 1,
+          hasMore: false,
+        },
+      }),
+    );
+    await sync(1, 'state');
+    expect(await readNotificationSince('state')).toBe(1);
+    expect(show).not.toHaveBeenCalled();
   });
 
   it('removes a personal card from the durable optimistic-read event', async () => {
@@ -256,28 +355,23 @@ describe('Push Service Worker entry', () => {
       ],
       1,
     );
-    const close = vi.fn();
-    workerScope.registration.getNotifications = vi.fn(async () => [
-      {
-        tag: 'soms-card-personal',
-        data: { target: { kind: 'friend-requests' } },
-        close,
-      } as unknown as Notification,
-    ]);
-    const batches: unknown[] = [];
-    const subscription = storage.browserNotifications$.subscribe((batch) =>
-      batches.push(batch),
-    );
+
+    const existing = card(personal);
+    workerScope.registration.getNotifications = vi
+      .fn()
+      .mockResolvedValue([existing]);
+    const changes = vi.fn();
+    const subscription = storage.notificationTargetChanges$.subscribe(changes);
     await storage.advanceIntentRequestRead('8');
-    expect(batches).toHaveLength(1);
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.PRESENT, ...(batches[0] as object) },
+    expect(changes).toHaveBeenCalledExactlyOnceWith({
+      userId,
+      target: personal,
     });
-    expect(close).toHaveBeenCalledOnce();
+    await changed(changes.mock.calls[0][0].target);
+    expect(existing.close).toHaveBeenCalledOnce();
     expect(show).not.toHaveBeenCalled();
     subscription.unsubscribe();
   });
-
   it('delivers group requests with the chat open and clears the card on a durable local read', async () => {
     const original = await (await fetchSpy('/fixture')).json();
     const state = {
@@ -288,6 +382,7 @@ describe('Push Service Worker entry', () => {
       author: undefined,
       unreadCount: 0,
       previews: [],
+      notificationPreviews: [],
       joinRequestEndFeedId: 1,
       joinRequestReadFeedId: 0,
     };
@@ -304,10 +399,6 @@ describe('Push Service Worker entry', () => {
     });
     show.mockClear();
     visible = true;
-    post.mockImplementation((message, ports) => {
-      if (message.type === SOMS_NOTIF_MSG.ACTIVE_CHAT_REQUEST)
-        ports[0].postMessage({ threadId: 7 });
-    });
     fetchSpy.mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -334,58 +425,36 @@ describe('Push Service Worker entry', () => {
         silent: false,
       }),
     );
-    const close = vi.fn();
-    workerScope.registration.getNotifications = vi.fn(async () => [
-      {
-        tag: 'soms-card-group',
-        data: { target: { kind: 'group-join-requests', threadId: 7 } },
-        close,
-      } as unknown as Notification,
-    ]);
-    const batches: unknown[] = [];
-    const subscription = storage.browserNotifications$.subscribe((batch) =>
-      batches.push(batch),
-    );
-    await storage.patchThread(7, { joinRequestReadFeedId: 2 });
-    expect(batches).toHaveLength(1);
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.PRESENT, ...(batches[0] as object) },
-    });
-    expect(close).toHaveBeenCalledOnce();
-    subscription.unsubscribe();
-  });
 
-  it('removes a deleted group request through its durable reconciliation event without recreating it', async () => {
-    const close = vi.fn();
-    workerScope.registration.getNotifications = vi.fn(async () => [
-      {
-        tag: 'soms-card-deleted',
-        data: { target: { kind: 'group-join-requests', threadId: 7 } },
-        close,
-      } as unknown as Notification,
-    ]);
-    const batches: unknown[] = [];
-    const subscription = storage.browserNotifications$.subscribe((batch) =>
-      batches.push(batch),
+    const existing = card(group);
+    workerScope.registration.getNotifications = vi
+      .fn()
+      .mockResolvedValue([existing]);
+    await storage.mergeThreadStates(
+      [
+        {
+          ...state,
+          threadFeedId: 3,
+          joinRequestEndFeedId: 2,
+          joinRequestReadFeedId: 2,
+        },
+      ],
+      3,
     );
-    await storage.deleteThread(7);
-    expect(batches).toHaveLength(1);
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.PRESENT, ...(batches[0] as object) },
-    });
-    expect(close).toHaveBeenCalledOnce();
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        entries: [],
-        syncComplete: true,
-      },
-    });
+    await changed(group);
+    expect(existing.close).toHaveBeenCalledOnce();
+    expect(show).toHaveBeenCalledOnce();
+  });
+  it('removes a missing group without recreating it on an empty sync', async () => {
+    const existing = card(group);
+    workerScope.registration.getNotifications = vi
+      .fn()
+      .mockResolvedValue([existing]);
+    await changed(group);
+    expect(existing.close).toHaveBeenCalledOnce();
+    await sync(0);
     expect(show).not.toHaveBeenCalled();
-    subscription.unsubscribe();
   });
-
   it('lets a completed state stream remove a card while thread reconstruction is pending', async () => {
     await storage.applyStateFeedPage(
       [
@@ -397,102 +466,78 @@ describe('Push Service Worker entry', () => {
       ],
       1,
     );
-    const close = vi.fn();
-    workerScope.registration.getNotifications = vi.fn(
-      async () =>
-        [
-          {
-            tag: 'soms-card-personal',
-            data: { target: { kind: 'friend-requests' } },
-            close,
-          },
-          {
-            tag: 'soms-card-chat',
-            data: { target: { kind: 'thread', threadId: 7 } },
-            close: vi.fn(),
-          },
-        ] as unknown as Notification[],
-    );
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        stream: 'state',
-        syncComplete: true,
-        entries: [],
-      },
-    });
+
+    const request = card(personal, 'soms-card-personal');
+    const chat = card();
+    workerScope.registration.getNotifications = vi
+      .fn()
+      .mockResolvedValue([request, chat]);
+    await changed(personal);
     expect(show).toHaveBeenCalledOnce();
-    await storage.applyStateFeedPage(
-      [
-        {
-          feedId: 2,
-          type: 'REQUEST_HEAD',
-          body: { requestEndId: '8', requestReadId: '8' },
-        },
-      ],
-      2,
-    );
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        stream: 'state',
-        syncComplete: true,
-        entries: [
-          {
-            feedId: 2,
-            descriptor: {
-              kind: 'friend-requests',
-              title: 'Requests',
-              body: 'Requests',
-              count: 0,
-              lang: 'en',
-              icon: null,
-              data: { target: { kind: 'friend-requests' } },
+    expect(show.mock.lastCall?.[1]).toMatchObject({
+      silent: true,
+      tag: request.tag,
+    });
+    fetchSpy.mockResolvedValueOnce(
+      Response.json({
+        code: 0,
+        data: {
+          mode: 'delta',
+          items: [
+            {
+              feedId: 2,
+              type: 'REQUEST_HEAD',
+              body: { requestEndId: '8', requestReadId: '8' },
             },
-          },
-        ],
-      },
-    });
-    expect(close).toHaveBeenCalledOnce();
-    expect(show).toHaveBeenCalledOnce();
-  });
-
-  it('routes request taps to warm targets and the cold request URL', async () => {
-    const target = { kind: 'group-join-requests', threadId: 7 };
-    await dispatch('notificationclick', {
-      notification: { data: { target, sessionId }, close: vi.fn() },
-    });
-    expect(post).toHaveBeenCalledWith({
-      type: SOMS_NOTIF_MSG.OPEN,
-      target,
-      sessionId,
-    });
-    workerScope.clients.matchAll = vi.fn().mockResolvedValue([]);
-    await dispatch('notificationclick', {
-      notification: {
-        data: { target: { kind: 'friend-requests' }, sessionId },
-        close: vi.fn(),
-      },
-    });
-    expect(openWindow).toHaveBeenCalledWith(
-      '/?notificationSessionId=72&notificationTarget=friend-requests',
+          ],
+          scannedThrough: 2,
+          stateFeedEndId: 2,
+          hasMore: false,
+        },
+      }),
     );
+    await sync(2, 'state');
+    expect(request.close).toHaveBeenCalledOnce();
+    expect(chat.close).not.toHaveBeenCalled();
+    expect(show).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledWith({
+      type: SOMS_NOTIF_MSG.STATE_COMMITTED,
+      loginSessionId,
+      userId,
+      feedId: 2,
+    });
   });
-
+  it('delivers warm request taps and waits for Home on cold request taps', async () => {
+    const warm = card(group);
+    await dispatch('notificationclick', { notification: warm });
+    expectOpen(post, warm);
+    expect(warm.close).toHaveBeenCalledOnce();
+    workerScope.clients.matchAll = vi.fn().mockResolvedValue([]);
+    const cold = card(personal, 'soms-card-personal');
+    const destination = vi.fn(consume);
+    openWindow.mockImplementation(async () => {
+      await home({ type: 'window', postMessage: destination, focus });
+      return { id: 'new-page' };
+    });
+    await dispatch('notificationclick', { notification: cold });
+    expect(openWindow).toHaveBeenCalledWith('/');
+    expectOpen(destination, cold);
+    expect(cold.close).toHaveBeenCalledOnce();
+  });
   it('uses the login store rather than last-user and subscription identity copies', async () => {
     await preferences.set('soms.lastUserId', 123456);
     await preferences.remove('push-registration:/api/v1');
     await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: '1' }) },
+      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
     });
     expect(show).toHaveBeenCalledWith(
       'peer@test',
       expect.objectContaining({
         data: expect.objectContaining({
           target: { kind: 'thread', threadId: 7 },
-          seq: 1,
+          latestSeq: 1,
+          loginSessionId,
+          notificationId: expect.stringMatching(/^soms-card-/),
           sessionId,
         }),
       }),
@@ -504,7 +549,7 @@ describe('Push Service Worker entry', () => {
     const saved = await sessionStore.read();
     await sessionStore.beginCleaning(saved.session!.id);
     await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: '1' }) },
+      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
     });
     expect(show).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -517,7 +562,7 @@ describe('Push Service Worker entry', () => {
     const cache = saved!.session!;
     await sessionStore.beginCleaning(cache.id);
     await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: '1' }) },
+      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
     });
     await dispatch('push', {
       data: {
@@ -565,18 +610,24 @@ describe('Push Service Worker entry', () => {
     expect(show).not.toHaveBeenCalled();
   });
 
-  it('ignores malformed probe IDs without requesting an arbitrary URL', async () => {
-    await dispatch('push', {
-      data: {
-        json: () => ({ type: 'PUSH_HEALTH_PROBE', probeId: '../other' }),
-      },
+  it.each([undefined, null, 42, '', '../other', 'a'.repeat(36), '12345678-1234-1234-1234-123456789abc?x'])
+    ('ignores malformed probe ID %j before sending an acknowledgment', async (probeId) => {
+      await dispatch('push', {
+        data: { json: () => ({ type: 'PUSH_HEALTH_PROBE', probeId, ts: Date.now() }) },
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(show).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+      expect(await readNotificationSince()).toBe(0);
     });
+  it('ignores malformed push JSON without requesting an arbitrary URL', async () => {
+    await dispatch('push', { data: { json: () => JSON.parse('../other') } });
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(show).not.toHaveBeenCalled();
   });
   it('consumes the unified feed, posts a notification and wakes the page after committing', async () => {
     await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: '1' }) },
+      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
     });
     expect(fetchSpy.mock.calls[0][0]).toBe('/api/v1/thread-feed');
     expect(
@@ -588,238 +639,173 @@ describe('Push Service Worker entry', () => {
         body: 'Hello',
         data: expect.objectContaining({
           target: { kind: 'thread', threadId: 7 },
-          seq: 1,
+          latestSeq: 1,
+          loginSessionId,
+          notificationId: expect.stringMatching(/^soms-card-/),
           sessionId,
         }),
       }),
     );
     expect((await storage.readAccountState()).threadFeedCursor).toBe(1);
     expect(post).toHaveBeenCalledWith({
-      type: SOMS_NOTIF_MSG.COMMITTED,
+      type: SOMS_NOTIF_MSG.THREAD_COMMITTED,
+      loginSessionId,
       userId,
-      cursor: 1,
+      feedId: 1,
+      heads: [
+        {
+          threadId: 7,
+          threadFeedId: 1,
+          seq: 1,
+          author: { account: 'peer', namespaceId: 1 },
+        },
+      ],
     });
     expect(await readNotificationSince()).toBe(1);
   });
   it.each([
-    [7, false],
-    [9, true],
-  ])(
-    'while focused only suppresses the open chat (%i)',
-    async (threadId, shouldShow) => {
-      visible = true;
-      post.mockImplementation(
-        (message: { type: string }, ports?: MessagePort[]) => {
-          if (message.type === SOMS_NOTIF_MSG.ACTIVE_CHAT_REQUEST)
-            ports?.[0].postMessage({ threadId });
-        },
-      );
-      await dispatch('push', {
-        data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: '1' }) },
-      });
-      expect(show).toHaveBeenCalledTimes(shouldShow ? 1 : 0);
-    },
-  );
-  it.each([
+    [true, true],
     [true, false],
     [false, true],
     [false, false],
   ])(
-    'allows the open chat when visible=%s and focused=%s',
-    async (isVisible, isFocused) => {
-      visible = isVisible;
-      windowFocused = isFocused;
-      post.mockImplementation(
-        (message: { type: string }, ports?: MessagePort[]) => {
-          if (message.type === SOMS_NOTIF_MSG.ACTIVE_CHAT_REQUEST)
-            ports?.[0].postMessage({ threadId: 7 });
-        },
-      );
-      await dispatch('push', {
-        data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: '1' }) },
+    'suppresses only the focused chat when visible=%s and focused=%s',
+    async (v, f) => {
+      visible = v;
+      windowFocused = f;
+      post.mockImplementation((message: {type: string}, ports?: MessagePort[]) => {
+        if (message.type === SOMS_NOTIF_MSG.FOCUSED_THREAD)
+          ports![0].postMessage({ loginSessionId, threadId: 7 });
       });
-      expect(show).toHaveBeenCalledOnce();
-      expect(
-        post.mock.calls.some(
-          ([message]) => message.type === SOMS_NOTIF_MSG.ACTIVE_CHAT_REQUEST,
-        ),
-      ).toBe(false);
-    },
-  );
-
-  it('clears the open card in the worker after a presentation observation', async () => {
-    visible = true;
-    windowFocused = true;
-    const close = vi.fn();
-    (
-      workerScope as unknown as {
-        registration: { getNotifications: () => Promise<unknown[]> };
-      }
-    ).registration.getNotifications = vi.fn().mockResolvedValue([
-      {
-        tag: 'soms-card-current',
-        data: { target: { kind: 'thread', threadId: 7 } },
-        close,
-      },
-    ]);
-    post.mockImplementation(
-      (message: { type: string }, ports?: MessagePort[]) => {
-        if (message.type === SOMS_NOTIF_MSG.ACTIVE_CHAT_REQUEST)
-          ports?.[0].postMessage({ threadId: 7 });
-      },
-    );
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.PRESENTATION_CHANGED },
-      ports: [],
-    });
-    expect(close).toHaveBeenCalledOnce();
-    expect(show).not.toHaveBeenCalled();
-  });
-
-  it('renders worker-projected messages in the service worker without a push wake', async () => {
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        entries: [
-          {
-            feedId: 1,
-            descriptor: {
-              tag: 'soms-thread-7',
-              title: 'Peer',
-              body: 'Hello',
-              count: 1,
-              data: { target: { kind: 'thread', threadId: 7 } },
-            },
-          },
-        ],
-      },
-    });
-    expect(show).toHaveBeenCalledWith(
-      'Peer',
-      expect.objectContaining({ body: 'Hello' }),
-    );
-    expect(await readNotificationSince()).toBe(1);
-    expect(fetchSpy).not.toHaveBeenCalled();
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        entries: [
-          {
-            feedId: 1,
-            descriptor: {
-              tag: 'soms-thread-7',
-              title: 'Peer',
-              body: 'Hello',
-              count: 1,
-              data: { target: { kind: 'thread', threadId: 7 } },
-            },
-          },
-        ],
-      },
-    });
-    expect(show).toHaveBeenCalledOnce();
-  });
-  it.each([
-    [7, false],
-    [9, true],
-  ])(
-    'worker presentation skips only the visible chat (%i)',
-    async (threadId, shouldShow) => {
-      visible = true;
-      post.mockImplementation(
-        (message: { type: string }, ports?: MessagePort[]) => {
-          if (message.type === SOMS_NOTIF_MSG.ACTIVE_CHAT_REQUEST)
-            ports?.[0].postMessage({ threadId });
-        },
-      );
-      await dispatch('message', {
-        data: {
-          type: SOMS_NOTIF_MSG.PRESENT,
-          userId,
-          entries: [
-            {
-              feedId: 1,
-              descriptor: {
-                tag: 'soms-thread-7',
-                title: 'Peer',
-                body: 'Hello',
-                count: 1,
-                data: { target: { kind: 'thread', threadId: 7 } },
-              },
-            },
-          ],
-        },
-      });
-      expect(show).toHaveBeenCalledTimes(shouldShow ? 1 : 0);
+      await push();
+      expect(show).toHaveBeenCalledTimes(v && f ? 0 : 1);
+      expect(post).toHaveBeenCalledTimes(v && f ? 2 : 1);
+      expect(post.mock.calls.some(([m]) => m.type === SOMS_NOTIF_MSG.THREAD_COMMITTED)).toBe(true);
       expect(await readNotificationSince()).toBe(1);
     },
   );
-  it('closes only the affected card when the worker reports no unread messages', async () => {
-    const close = vi.fn();
-    const getNotifications = vi.fn().mockResolvedValue([
-      {
-        tag: 'soms-card-existing',
-        data: { target: { kind: 'thread', threadId: 7 } },
-        close,
-      },
-    ]);
-    const scope = {
-      navigator: {
-        language: 'en',
-        locks: {
-          request: async (_name: string, run: () => Promise<void>) => run(),
-          query: async () => ({ held: [], pending: [] }),
-        },
-      },
-      registration: { showNotification: show, getNotifications },
-      clients: { matchAll: async () => [] },
-      addEventListener: (type: string, handler: (event: unknown) => void) =>
-        handlers.set(type, handler),
-    } as unknown as ServiceWorkerGlobalScope;
-    installPushWorker(scope);
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        syncComplete: true,
-        entries: [
-          {
-            feedId: 1,
-            descriptor: {
-              tag: 'soms-thread-7',
-              title: 'Peer',
-              body: '',
-              count: 0,
-              data: { target: { kind: 'thread', threadId: 7 } },
-            },
-          },
-        ],
-      },
+  it('removes only the focused card when a target is reprojected', async () => {
+    await sync();
+    const { active } = installSystemCards([7, 8]);
+    visible = true;
+    post.mockImplementation((message: { type: string }, ports?: MessagePort[]) => {
+      if (message.type === SOMS_NOTIF_MSG.FOCUSED_THREAD)
+        ports![0].postMessage({ loginSessionId, threadId: 7 });
     });
-    expect(close).toHaveBeenCalledOnce();
+    await changed(thread);
+    expect([...active.keys()]).toEqual(['soms-card-8']);
+    expect(await readNotificationSince()).toBe(1);
+  });
+  it('still delivers other threads when a different chat has focus', async () => {
+    visible = true;
+    post.mockImplementation((message: {type: string}, ports?: MessagePort[]) => {
+      if (message.type === SOMS_NOTIF_MSG.FOCUSED_THREAD)
+        ports![0].postMessage({ loginSessionId, threadId: 8 });
+    });
+    await push();
+    expect(show).toHaveBeenCalledOnce();
+  });
+  it('keeps the commit but skips a foreground alert when the page cannot answer', async () => {
+    visible = true;
+    post.mockImplementation(() => {});
+    await push();
+    expect(show).not.toHaveBeenCalled();
+    expect(await readNotificationSince()).toBe(1);
+  });
+  it('silently updates a locally read chat and removes only its card when the server confirms zero unread', async () => {
+    visible = true;
+    await sync();
+    const { active } = installSystemCards([7, 8]);
+    await storage.advanceThreadRead(7, 1);
+    await changed(thread);
+    expect(show.mock.lastCall?.[1]).toMatchObject({
+      tag: 'soms-card-7',
+      silent: true,
+    });
+    expect(active.size).toBe(2);
+    const state = threadFeedSnapshot(7, {
+      publisherNamespaceId: 1,
+      profileAccount: 'peer',
+      profileRev: 1,
+      alias: 'peer@test',
+      messageEndSeq: 1,
+      author: { account: 'peer', namespaceId: 1 },
+    });
+    fetchSpy.mockResolvedValueOnce(
+      Response.json({
+        code: 0,
+        data: {
+          items: [
+            {
+              ...state,
+              threadFeedId: 2,
+              lastReadSeq: 1,
+              unreadCount: 0,
+              notificationPreviews: [],
+            },
+          ],
+          through: 2,
+          scannedThrough: 2,
+          threadFeedEndId: 2,
+          hasMore: false,
+        },
+      }),
+    );
+    await sync(2);
+    expect([...active.keys()]).toEqual(['soms-card-8']);
+    expect(show).toHaveBeenCalledTimes(2);
+  });
+  it('projects a page sync exactly once without a push wake', async () => {
+    await sync();
+    expect(show).toHaveBeenCalledWith(
+      'peer@test',
+      expect.objectContaining({ body: 'Hello' }),
+    );
+    expect(await readNotificationSince()).toBe(1);
+    await sync();
+    expect(show).toHaveBeenCalledOnce();
+    expect(fetchSpy).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenLastCalledWith({
+      type: SOMS_NOTIF_MSG.THREAD_COMMITTED,
+      loginSessionId,
+      userId,
+      feedId: 1,
+    });
+  });
+  it.each([true, false])(
+    'silently reprojects the durable target without fetching when visible=%s',
+    async (v) => {
+      visible = v;
+      await sync();
+      show.mockClear();
+      fetchSpy.mockClear();
+      await changed(thread);
+      expect(show).toHaveBeenCalledExactlyOnceWith(
+        'peer@test',
+        expect.objectContaining({
+          body: 'Hello',
+          silent: true,
+          renotify: false,
+        }),
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(await readNotificationSince()).toBe(1);
+    },
+  );
+  it('removes only the affected missing target', async () => {
+    const { active } = installSystemCards([7, 8]);
+    await changed(thread);
+    expect([...active.keys()]).toEqual(['soms-card-8']);
     expect(show).not.toHaveBeenCalled();
   });
-  it('ignores a worker batch from a different account', async () => {
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId: userId + 1,
-        entries: [
-          {
-            feedId: 1,
-            descriptor: {
-              tag: 'soms-thread-7',
-              title: 'Peer',
-              body: 'Hello',
-              count: 1,
-              data: { target: { kind: 'thread', threadId: 7 } },
-            },
-          },
-        ],
-      },
-    });
+  it('ignores commands from a different login', async () => {
+    const other = createSessionCacheDescriptor().id;
+    const { active } = installSystemCards([7]);
+    await sync(1, 'thread', other);
+    await changed(thread, other);
+    expect(active.size).toBe(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
     expect(show).not.toHaveBeenCalled();
     expect(await readNotificationSince()).toBe(0);
   });
@@ -832,7 +818,9 @@ describe('Push Service Worker entry', () => {
         data: {
           target: { kind: 'thread', threadId },
           sessionId,
-          hasAcceptedAlert: true,
+          loginSessionId,
+          notificationId: tag,
+          latestSeq: 1,
         },
         body: 'Before fetch',
         close: () => {
@@ -865,275 +853,143 @@ describe('Push Service Worker entry', () => {
     return { active, add };
   }
 
-  it('captures before HELLO, pauses only new offline work, and reconstructs after an empty successful online delta', async () => {
-    const { active } = installSystemCards([7, 8]);
-    const reply = vi.fn();
-    workerScope.clients.get = vi.fn().mockResolvedValue({ id: 'active-page' });
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.RESTORE },
-      source: { id: 'active-page' },
-      ports: [{ postMessage: reply }],
-    });
-    expect(reply).toHaveBeenCalledWith({ ok: true });
-    expect(workerScope.registration.getNotifications).toHaveBeenCalledOnce();
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
-    });
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(show).not.toHaveBeenCalled();
-    // HELLO has now started the online database worker; incomplete synchronization
-    // cannot retire candidates. Its complete merge may have no notification delta.
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        entries: [],
-        syncComplete: false,
-      },
-    });
-    expect(active.size).toBe(2);
-    await syncPushThreads(
-      storage,
-      userId,
-      1,
-      async () => (await fetch('/api/v1/thread-feed')).json(),
-      preferences,
-      threadNotificationCopy('en'),
-    );
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        entries: [],
-        syncComplete: true,
-      },
-    });
-    expect([...active.keys()]).toEqual(['soms-card-7']);
-    expect(active.get('soms-card-7')?.body).toContain('Hello');
-    expect(show).toHaveBeenCalledOnce();
-    expect(show.mock.lastCall?.[1]).toMatchObject({
-      tag: 'soms-card-7',
-      silent: true,
-    });
-    expect(workerScope.registration.getNotifications).toHaveBeenCalledOnce();
-    fetchSpy.mockClear();
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
-    });
-    expect(post).toHaveBeenCalledWith(
-      expect.objectContaining({ type: SOMS_NOTIF_MSG.COMMITTED }),
-    );
-    expect(show).toHaveBeenCalledOnce();
-  });
-
-  it('starts a fresh recovery round when push wakes a restarted worker', async () => {
-    const { active } = installSystemCards([7, 8]);
-    workerScope.clients.get = vi.fn().mockResolvedValue({ id: 'active-page' });
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.RESTORE },
-      source: { id: 'active-page' },
-    });
-    // Replace event handlers with a fresh Worker lifetime while keeping the same
-    // registration, OS cards and live document. No second RESTORE is sent by the page.
-    installPushWorker(workerScope);
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
-    });
+  it('cleans only foreign cards on Home initialization without pausing push', async () => {
+    const current = card(),
+      foreign = card(
+        thread,
+        'soms-card-old',
+        createSessionCacheDescriptor().id,
+      ),
+      probe = card(thread, 'soms-push-probe', '');
+    workerScope.registration.getNotifications = vi
+      .fn()
+      .mockResolvedValue([current, foreign, probe]);
+    expect(await home()).toHaveBeenCalledWith({ ok: true });
+    expect(foreign.close).toHaveBeenCalledOnce();
+    expect(current.close).not.toHaveBeenCalled();
+    expect(probe.close).not.toHaveBeenCalled();
+    await push();
     expect(fetchSpy).toHaveBeenCalledOnce();
-    expect(show).toHaveBeenCalledOnce();
     expect(show.mock.lastCall?.[1]).toMatchObject({
-      tag: 'soms-card-7',
-      silent: true,
+      tag: current.tag,
+      body: 'Hello',
     });
-    expect([...active.keys()]).toEqual(['soms-card-7']);
-    expect(workerScope.registration.getNotifications).toHaveBeenCalledTimes(2);
   });
-
-  it('starts fresh reconstruction on an empty online batch after worker restart', async () => {
+  it.each(['push', 'sync'])(
+    'updates only changed OS cards after restart via %s',
+    async (mode) => {
+      const { active } = installSystemCards([7, 8]);
+      await home();
+      installPushWorker(workerScope);
+      await (mode === 'push' ? push() : sync());
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      expect(active.get('soms-card-7')?.body).toContain('Hello');
+      expect(active.get('soms-card-8')?.body).toBe('Before fetch');
+      await sync();
+      expect(show).toHaveBeenCalledOnce();
+      await changed({ kind: 'thread', threadId: 8 });
+      expect([...active.keys()]).toEqual(['soms-card-7']);
+    },
+  );
+  it('keeps committed cards when a subsequent page fails and resumes at the committed cursor', async () => {
     const { active } = installSystemCards([7, 8]);
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.RESTORE },
-      source: { id: 'active-page' },
-    });
-    installPushWorker(workerScope);
-    await syncPushThreads(
-      storage,
-      userId,
-      1,
-      async () => (await fetch('/api/v1/thread-feed')).json(),
-      preferences,
-      threadNotificationCopy('en'),
-    );
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        entries: [],
-        syncComplete: true,
-      },
-    });
-    expect([...active.keys()]).toEqual(['soms-card-7']);
+    const fixture = await (
+      await fetchSpy.getMockImplementation()!('/fixture')
+    ).json();
+    fetchSpy
+      .mockResolvedValueOnce(
+        Response.json({
+          code: 0,
+          data: {
+            ...fixture.data,
+            through: 2,
+            threadFeedEndId: 2,
+            hasMore: true,
+          },
+        }),
+      )
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(
+        Response.json({
+          code: 0,
+          data: {
+            items: [],
+            through: 2,
+            scannedThrough: 2,
+            threadFeedEndId: 2,
+            hasMore: false,
+          },
+        }),
+      );
+    await sync(2);
+    expect(await readNotificationSince()).toBe(1);
     expect(active.get('soms-card-7')?.body).toContain('Hello');
-    expect(workerScope.registration.getNotifications).toHaveBeenCalledTimes(2);
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        entries: [],
-        syncComplete: true,
-      },
+    expect(active.size).toBe(2);
+    await push(2);
+    expect(JSON.parse(fetchSpy.mock.calls[2][1].body)).toMatchObject({
+      after: 1,
+      through: 2,
     });
-    expect(workerScope.registration.getNotifications).toHaveBeenCalledTimes(2);
+    expect((await storage.readAccountState()).threadFeedCursor).toBe(2);
     expect(show).toHaveBeenCalledOnce();
   });
-
-  it('keeps the fresh online recovery round pending after partial sync without recapturing', async () => {
+  it('does not recreate dismissed cards on empty sync after restart', async () => {
     const { active } = installSystemCards([7, 8]);
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.RESTORE },
-      source: { id: 'active-page' },
-    });
-    installPushWorker(workerScope);
-    workerScope.clients.get = vi.fn().mockResolvedValue({ id: 'active-page' });
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        entries: [],
-        syncComplete: false,
-      },
-      source: { id: 'active-page' },
-    });
-    expect(active.size).toBe(2);
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
-    });
-    expect(fetchSpy).not.toHaveBeenCalled();
-    await syncPushThreads(
-      storage,
-      userId,
-      1,
-      async () => (await fetch('/api/v1/thread-feed')).json(),
-      preferences,
-      threadNotificationCopy('en'),
-    );
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        entries: [],
-        syncComplete: true,
-      },
-      source: { id: 'active-page' },
-    });
-    expect([...active.keys()]).toEqual(['soms-card-7']);
-    expect(show.mock.lastCall?.[1]).toMatchObject({
-      tag: 'soms-card-7',
-      silent: true,
-    });
-    expect(workerScope.registration.getNotifications).toHaveBeenCalledTimes(2);
-  });
-
-  it('excludes cards closed while the worker was stopped from the new recovery round', async () => {
-    const { active } = installSystemCards([7, 8]);
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.RESTORE },
-      source: { id: 'active-page' },
-    });
+    await sync();
     active.get('soms-card-7')!.close();
     installPushWorker(workerScope);
-    await syncPushThreads(
-      storage,
-      userId,
-      1,
-      async () => (await fetch('/api/v1/thread-feed')).json(),
-      preferences,
-      threadNotificationCopy('en'),
-    );
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        entries: [],
-        syncComplete: true,
-      },
-    });
-    expect(active.size).toBe(0);
-    expect(show).not.toHaveBeenCalled();
-    expect(workerScope.registration.getNotifications).toHaveBeenCalledTimes(2);
-  });
-
-  it('keeps page candidates across a rejected reconstruction and honors close callbacks on retry', async () => {
-    const { active } = installSystemCards([7]);
-    workerScope.clients.get = vi.fn().mockResolvedValue({ id: 'active-page' });
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.RESTORE },
-      source: { id: 'active-page' },
-    });
-    await syncPushThreads(
-      storage,
-      userId,
-      1,
-      async () => (await fetch('/api/v1/thread-feed')).json(),
-      preferences,
-      threadNotificationCopy('en'),
-    );
-    show.mockRejectedValueOnce(new Error('OS unavailable'));
-    const completed = {
-      type: SOMS_NOTIF_MSG.PRESENT,
-      userId,
-      entries: [],
-      syncComplete: true,
-    };
-    await expect(dispatch('message', { data: completed })).rejects.toThrow(
-      'OS unavailable',
-    );
-    fetchSpy.mockClear();
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 2 }) },
-    });
-    expect(fetchSpy).not.toHaveBeenCalled();
-    const dismissed = active.get('soms-card-7')!;
-    dismissed.close();
-    await dispatch('notificationclose', { notification: dismissed });
     show.mockClear();
-    await dispatch('message', { data: completed });
+    await sync();
+    expect([...active.keys()]).toEqual(['soms-card-8']);
     expect(show).not.toHaveBeenCalled();
-    expect(active.size).toBe(0);
-    expect(workerScope.registration.getNotifications).toHaveBeenCalledOnce();
   });
-
-  it('resets the page recovery pause on explicit session cleanup', async () => {
-    installSystemCards([]);
-    workerScope.clients.get = vi.fn().mockResolvedValue({ id: 'active-page' });
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.RESTORE },
-      source: { id: 'active-page' },
-    });
-    await dispatch('message', { data: { type: SOMS_NOTIF_MSG.RESET } });
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
-    });
-    expect(fetchSpy).toHaveBeenCalledOnce();
-    expect(show).toHaveBeenCalledOnce();
-  });
-
-  it('allows offline recovery when the restoring document has closed', async () => {
+  it('rejects cleanup from an expired Home session', async () => {
     const { active } = installSystemCards([7]);
-    workerScope.clients.get = vi.fn().mockResolvedValue(undefined);
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.RESTORE },
-      source: { id: 'closed-page' },
+    expect(
+      await home(undefined, createSessionCacheDescriptor().id),
+    ).toHaveBeenCalledWith({
+      ok: false,
+      error: expect.stringContaining('session expired'),
     });
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
-    });
-    expect(fetchSpy).toHaveBeenCalledOnce();
-    expect(active.get('soms-card-7')?.body).toContain('Hello');
-    expect(workerScope.registration.getNotifications).toHaveBeenCalledOnce();
+    expect(active.size).toBe(1);
+    expect(workerScope.registration.getNotifications).not.toHaveBeenCalled();
   });
-
-  it('does not wait for an already admitted push when entering page restoration', async () => {
+  it('resets the alert cooldown on explicit session cleanup', async () => {
+    const fixture = await (
+      await fetchSpy.getMockImplementation()!('/fixture')
+    ).json();
+    for (const id of [1, 2, 3]) {
+      const item = { ...fixture.data.items[0], threadFeedId: id, threadId: id };
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({
+          code: 0,
+          data: {
+            items: [item],
+            through: id,
+            scannedThrough: id,
+            threadFeedEndId: id,
+            hasMore: false,
+          },
+        }),
+      );
+      if (id === 3)
+        await dispatch('message', { data: { type: SOMS_NOTIF_MSG.RESET } });
+      await push(id);
+    }
+    expect(show.mock.calls.map(([, options]) => options.silent)).toEqual([
+      false,
+      true,
+      false,
+    ]);
+  });
+  it('allows offline updates with no document', async () => {
+    const { active } = installSystemCards([7]);
+    workerScope.clients.matchAll = vi.fn().mockResolvedValue([]);
+    await push();
+    expect(active.get('soms-card-7')?.body).toContain('Hello');
+    expect(post).not.toHaveBeenCalled();
+  });
+  it('finishes an admitted push before Home cleanup without redisplaying the card', async () => {
     installSystemCards([7]);
     const response = await fetchSpy.getMockImplementation()!(
       '/api/v1/thread-feed',
@@ -1150,59 +1006,43 @@ describe('Push Service Worker entry', () => {
       data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
     });
     await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce());
-    const reply = vi.fn();
-    await dispatch('message', {
-      data: { type: SOMS_NOTIF_MSG.RESTORE },
-      source: { id: 'active-page' },
-      ports: [{ postMessage: reply }],
-    });
-    expect(reply).toHaveBeenCalledWith({ ok: true });
+
+    const initializing = home();
+    expect(show).not.toHaveBeenCalled();
     finish();
     await pushing;
-  });
-
-  it('reconstructs the OS intersection through the real push entry and removes expired candidates', async () => {
-    const { active } = installSystemCards([7, 8]);
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
-    });
-    expect([...active.keys()]).toEqual(['soms-card-7']);
-    expect(active.get('soms-card-7')?.body).toContain('Hello');
+    expect(await initializing).toHaveBeenCalledWith({ ok: true });
     expect(show).toHaveBeenCalledOnce();
+  });
+  it('uses the current OS intersection and removes expired targets explicitly', async () => {
+    const { active } = installSystemCards([7, 8]);
+    await push();
+    await changed({ kind: 'thread', threadId: 8 });
+    await changed(thread);
+    expect([...active.keys()]).toEqual(['soms-card-7']);
     expect(show.mock.lastCall?.[1]).toMatchObject({
       tag: 'soms-card-7',
       silent: true,
       renotify: false,
     });
     show.mockClear();
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
-    });
+    await push();
     expect(show).not.toHaveBeenCalled();
   });
-
-  it('deduplicates before fetching and reconstructs only the retained instance', async () => {
+  it('deduplicates after a successful OS replacement', async () => {
     const { active, add } = installSystemCards([7]);
     add(7, 'duplicate');
-    const response = await fetchSpy.getMockImplementation()!(
-      '/api/v1/thread-feed',
-    );
-    fetchSpy.mockImplementationOnce(async () => {
-      expect([...active.keys()]).toEqual(['soms-card-7']);
-      return response;
-    });
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
-    });
-    expect(show).toHaveBeenCalledOnce();
+    show.mockRejectedValueOnce(new Error('OS unavailable'));
+    await push();
+    expect(active.size).toBe(2);
+    await changed(thread);
     expect(show.mock.lastCall?.[1]).toMatchObject({
       tag: 'soms-card-7',
       silent: true,
     });
     expect([...active.keys()]).toEqual(['soms-card-7']);
   });
-
-  it('does not recreate a candidate clicked during fetch through the ordinary delta path', async () => {
+  it('does not reuse the identity of a card consumed during fetch', async () => {
     const { active } = installSystemCards([7]);
     const response = await fetchSpy.getMockImplementation()!(
       '/api/v1/thread-feed',
@@ -1216,28 +1056,23 @@ describe('Push Service Worker entry', () => {
     await dispatch('push', {
       data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
     });
-    expect(active.size).toBe(0);
-    expect(show).not.toHaveBeenCalled();
-  });
 
-  it('preserves candidates on a failed fetch and rebuilds only after a later successful merge', async () => {
+    expect(active.has('soms-card-7')).toBe(false);
+    expect(active.size).toBe(1);
+    expect(show).toHaveBeenCalledOnce();
+    expect([...active.values()][0].body).toContain('Hello');
+  });
+  it('preserves cards on failed fetch and updates retained identities on retry', async () => {
     const { active } = installSystemCards([7, 8]);
     fetchSpy.mockRejectedValueOnce(new Error('offline'));
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
-    });
+    await push();
     expect([...active.keys()]).toEqual(['soms-card-7', 'soms-card-8']);
     expect(show).not.toHaveBeenCalled();
-    const dismissed = active.get('soms-card-7')!;
-    dismissed.close();
-    await dispatch('notificationclose', { notification: dismissed });
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
-    });
-    expect(active.size).toBe(0);
-    expect(show).not.toHaveBeenCalled();
+    active.get('soms-card-8')!.close();
+    await push();
+    expect([...active.keys()]).toEqual(['soms-card-7']);
+    expect(active.get('soms-card-7')?.body).toContain('Hello');
   });
-
   it('retries failed reconstruction from complete merged state without recapturing new instances', async () => {
     const { active, add } = installSystemCards([7]);
     show.mockRejectedValueOnce(new Error('OS unavailable'));
@@ -1248,9 +1083,7 @@ describe('Push Service Worker entry', () => {
     const later = add(8, 'later');
     show.mockClear();
     fetchSpy.mockClear();
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
-    });
+    await changed(thread);
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(show).toHaveBeenCalledOnce();
     expect(active.get('soms-card-7')?.body).toContain('Hello');
@@ -1262,10 +1095,10 @@ describe('Push Service Worker entry', () => {
     const first = await syncPushThreads(
       storage,
       userId,
-      1,
       async () => (await fetch('/api/v1/thread-feed')).json(),
       preferences,
       copy,
+      vi.fn(),
     );
     expect(first.error).toBeUndefined();
     expect(first.notifications).toHaveLength(1);
@@ -1274,358 +1107,152 @@ describe('Push Service Worker entry', () => {
     });
     const delta = await syncPushThreads(
       storage,
-      userId,
       1,
       noRequest,
       preferences,
       copy,
+      vi.fn(),
     );
     expect(delta.notifications).toEqual([]);
     expect(noRequest).not.toHaveBeenCalled();
     const merged = await storage.getThreadStates();
-    const rebuilt = await projectNotificationReconstruction(
-      storage,
-      userId,
-      preferences,
-      copy,
-      merged,
-    );
-    expect(rebuilt).toEqual(first.notifications.map((descriptor) => ({ ...descriptor, silent: true, updateExistingOnly: true })));
-    expect(
-      await projectNotificationReconstruction(
-        storage,
-        userId,
-        preferences,
-        copy,
-        [],
-      ),
-    ).toEqual([]);
+
+    const project = (target: Target) =>
+      projectNotificationTarget(storage, target, preferences, copy);
+    expect(merged).toHaveLength(1);
+    expect(await project(thread)).toEqual({
+      ...first.notifications[0],
+      silent: true,
+    });
+    expect(await project({ kind: 'thread', threadId: 8 })).toBeNull();
     await preferences.set('notificationEnabled', false);
     try {
-      expect(
-        await projectNotificationReconstruction(
-          storage,
-          userId,
-          preferences,
-          copy,
-          merged,
-        ),
-      ).toEqual([]);
+      expect(await project(thread)).toBeNull();
     } finally {
       await preferences.remove('notificationEnabled');
     }
   });
-
-  it('shows the page-worker result exactly once when it consumed the feed before push', async () => {
-    const pageResult = await syncPushThreads(
-      storage,
-      userId,
-      1,
-      async () => await (await fetch('/api/v1/thread-feed')).json(),
-      preferences,
-      threadNotificationCopy('en'),
-    );
-    expect(pageResult.notifications).toHaveLength(1);
+  it('shows a page-requested sync once when it consumed the feed before push', async () => {
+    await sync();
+    expect(show).toHaveBeenCalledOnce();
     fetchSpy.mockClear();
-    await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: '1' }) },
-    });
+    await push();
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(show).not.toHaveBeenCalled();
-    await dispatch('message', {
-      data: {
-        type: SOMS_NOTIF_MSG.PRESENT,
-        userId,
-        entries: [
-          {
-            feedId: pageResult.states[0].threadFeedId,
-            descriptor: pageResult.notifications[0],
-          },
-        ],
-      },
-    });
     expect(show).toHaveBeenCalledOnce();
     expect(await readNotificationSince()).toBe(1);
   });
   it('does not suppress a page notification when the page already consumed the target', async () => {
     await storage.mergeThreadStates([], 1);
     await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: '1' }) },
+      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
     });
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(show).not.toHaveBeenCalled();
     expect(await readNotificationSince()).toBe(0);
   });
-  it('carries the required notification session to an existing page', async () => {
-    await dispatch('notificationclick', {
-      notification: {
-        data: {
-          target: { kind: 'thread', threadId: 7 },
-          latestSeq: 8,
-          sessionId,
-        },
-        close: vi.fn(),
-      },
-    });
-    expect(post).toHaveBeenCalledWith({
-      type: SOMS_NOTIF_MSG.OPEN,
-      target: { kind: 'thread', threadId: 7 },
-      latestSeq: 8,
-      sessionId,
-    });
-  });
 
-  it('does not navigate a notification belonging to a previous session on the same account', async () => {
+  it('keeps the card until the page confirms consumption', async () => {
+    const notification = card();
+    post.mockImplementationOnce((_message, ports) =>
+      ports[0].postMessage('rejected'),
+    );
+    await dispatch('notificationclick', { notification });
+    expectOpen(post, notification);
+    expect(notification.close).not.toHaveBeenCalled();
+  });
+  it('ignores a previous local login on the same account', async () => {
     await dispatch('notificationclick', {
-      notification: {
-        data: {
-          target: { kind: 'thread', threadId: 7 },
-          latestSeq: 8,
-          sessionId: sessionId + 1,
-        },
-        close: vi.fn(),
-      },
+      notification: card(
+        thread,
+        'soms-card-old',
+        createSessionCacheDescriptor().id,
+      ),
     });
     expect(post).not.toHaveBeenCalled();
     expect(openWindow).not.toHaveBeenCalled();
     expect(focus).not.toHaveBeenCalled();
   });
-
-  it('rejects legacy receipts and receipts without an active login', async () => {
+  it('rejects legacy, mismatched, malformed and logged-out receipts', async () => {
+    const valid = card();
     for (const data of [
       { threadId: 7 },
       { threadId: 7, userId },
       { threadId: 7, sessionId: 0 },
+      { ...valid.data, notificationId: 'wrong' },
       ...[undefined, null, -1, '8', 0.5, 2147483648].map((latestSeq) => ({
-        target: { kind: 'thread', threadId: 7 },
+        ...valid.data,
         latestSeq,
-        sessionId,
       })),
     ]) {
-      await dispatch('notificationclick', {
-        notification: { data, close: vi.fn() },
-      });
+      await dispatch('notificationclick', { notification: { ...valid, data } });
     }
-    const sessionStore = new SessionStore();
-    const saved = await sessionStore.read();
-    await sessionStore.beginCleaning(saved!.session!.id);
-    await dispatch('notificationclick', {
-      notification: {
-        data: {
-          target: { kind: 'thread', threadId: 7 },
-          latestSeq: 8,
-          sessionId,
-        },
-        close: vi.fn(),
-      },
-    });
+    await new SessionStore().beginCleaning(loginSessionId);
+    await dispatch('notificationclick', { notification: valid });
+    expect(valid.close).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
     expect(openWindow).not.toHaveBeenCalled();
   });
-
   it('routes a body tap without an action request', async () => {
-    const close = vi.fn();
-    await dispatch('notificationclick', {
-      notification: {
-        data: {
-          target: { kind: 'thread', threadId: 7 },
-          latestSeq: 8,
-          sessionId,
-        },
-        close,
-      },
-    });
-    expect(post).toHaveBeenCalledWith({
-      type: SOMS_NOTIF_MSG.OPEN,
-      target: { kind: 'thread', threadId: 7 },
-      latestSeq: 8,
-      sessionId,
-    });
-    expect(focus).toHaveBeenCalled();
+    const notification = card();
+    await dispatch('notificationclick', { notification });
+    expectOpen(post, notification);
+    expect(focus).toHaveBeenCalledOnce();
     expect(openWindow).not.toHaveBeenCalled();
-    expect(close).toHaveBeenCalled();
+    expect(notification.close).toHaveBeenCalledOnce();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
-
-  it('reuses an existing page when the active-page lock owner cannot be matched', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const existingPage = {
-      id: 'existing-page',
-      url: 'https://chat.test/',
-      visibilityState: 'hidden',
-      focused: false,
-      postMessage: post,
-      focus,
-    };
-    const scope = {
-      navigator: {
-        language: 'en',
-        locks: {
-          query: async () => ({
-            held: [{ name: ACTIVE_PAGE_LOCK, clientId: 'missing-page' }],
-            pending: [],
-          }),
-        },
-      },
-      registration: {
-        showNotification: show,
-        getNotifications: async () => [],
-      },
-      clients: {
-        matchAll: async () => [existingPage],
-        openWindow,
-      },
-      addEventListener: (type: string, handler: (event: unknown) => void) =>
-        handlers.set(type, handler),
-    } as unknown as ServiceWorkerGlobalScope;
-    handlers.clear();
-    installPushWorker(scope);
-
-    await dispatch('notificationclick', {
-      notification: {
-        data: {
-          target: { kind: 'thread', threadId: 7 },
-          latestSeq: 8,
-          sessionId,
-        },
-        close: vi.fn(),
-      },
+  it('reuses an existing page when the lock owner cannot be matched', async () => {
+    workerScope.navigator.locks.query = vi.fn().mockResolvedValue({
+      held: [{ name: ACTIVE_PAGE_LOCK, clientId: 'missing-page' }],
+      pending: [],
     });
-
-    expect(post).toHaveBeenCalledWith({
-      type: SOMS_NOTIF_MSG.OPEN,
-      target: { kind: 'thread', threadId: 7 },
-      latestSeq: 8,
-      sessionId,
-    });
+    const notification = card();
+    await dispatch('notificationclick', { notification });
+    expectOpen(post, notification);
     expect(focus).toHaveBeenCalled();
     expect(openWindow).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith(
-      '[push] active page client was not matched; reusing an existing page',
-      {
-        activeId: 'missing-page',
-        clients: [
-          {
-            id: 'existing-page',
-            focused: false,
-            visibilityState: 'hidden',
-          },
-        ],
-      },
-    );
   });
-
-  it('ignores the admin page when choosing an existing page', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const adminPost = vi.fn();
-    const adminFocus = vi.fn().mockResolvedValue(undefined);
-    const chatPost = vi.fn();
-    const chatFocus = vi.fn().mockResolvedValue(undefined);
-    const scope = {
-      navigator: { language: 'en' },
-      registration: {
-        showNotification: show,
-        getNotifications: async () => [],
-      },
-      clients: {
-        matchAll: async () => [
-          {
-            id: 'admin-page',
-            url: 'https://chat.test/admin/',
-            visibilityState: 'visible',
-            focused: true,
-            postMessage: adminPost,
-            focus: adminFocus,
-          },
-          {
-            id: 'chat-page',
-            url: 'https://chat.test/',
-            visibilityState: 'hidden',
-            focused: false,
-            postMessage: chatPost,
-            focus: chatFocus,
-          },
-        ],
-        openWindow,
-      },
-      addEventListener: (type: string, handler: (event: unknown) => void) =>
-        handlers.set(type, handler),
-    } as unknown as ServiceWorkerGlobalScope;
-    handlers.clear();
-    installPushWorker(scope);
-
-    await dispatch('notificationclick', {
-      notification: {
-        data: {
-          target: { kind: 'thread', threadId: 7 },
-          latestSeq: 8,
-          sessionId,
-        },
-        close: vi.fn(),
-      },
-    });
-
-    expect(adminPost).not.toHaveBeenCalled();
-    expect(adminFocus).not.toHaveBeenCalled();
-    expect(chatPost).toHaveBeenCalledWith({
-      type: SOMS_NOTIF_MSG.OPEN,
-      target: { kind: 'thread', threadId: 7 },
-      latestSeq: 8,
-      sessionId,
-    });
-    expect(chatFocus).toHaveBeenCalled();
-    expect(openWindow).not.toHaveBeenCalled();
-  });
-
-  it('opens a user page when only the admin page exists', async () => {
-    const adminPost = vi.fn();
-    const adminFocus = vi.fn().mockResolvedValue(undefined);
-    const scope = {
-      navigator: { language: 'en' },
-      registration: {
-        showNotification: show,
-        getNotifications: async () => [],
-      },
-      clients: {
-        matchAll: async () => [
-          {
-            id: 'admin-page',
-            url: 'https://chat.test/admin/',
-            visibilityState: 'visible',
-            focused: true,
-            postMessage: adminPost,
-            focus: adminFocus,
-          },
-        ],
-        openWindow,
-      },
-      addEventListener: (type: string, handler: (event: unknown) => void) =>
-        handlers.set(type, handler),
-    } as unknown as ServiceWorkerGlobalScope;
-    handlers.clear();
-    installPushWorker(scope);
-
-    await dispatch('notificationclick', {
-      notification: {
-        data: {
-          target: { kind: 'thread', threadId: 7 },
-          latestSeq: 8,
-          sessionId,
-        },
-        close: vi.fn(),
-      },
-    });
-
-    expect(openWindow).toHaveBeenCalledWith(
-      '/chat/7?notificationSessionId=' + sessionId + '&latestSeq=8',
-    );
-    expect(adminPost).not.toHaveBeenCalled();
-    expect(adminFocus).not.toHaveBeenCalled();
-  });
-
+  it.each([true, false])(
+    'ignores admin pages with an existing chat page=%s',
+    async (existing) => {
+      const admin = {
+        id: 'admin',
+        url: 'https://chat.test/admin/',
+        focused: true,
+        visibilityState: 'visible',
+        postMessage: vi.fn(consume),
+        focus: vi.fn().mockResolvedValue(undefined),
+      };
+      const chat = {
+        id: 'chat',
+        type: 'window',
+        url: 'https://chat.test/',
+        focused: false,
+        visibilityState: 'hidden',
+        postMessage: post,
+        focus,
+      };
+      workerScope.clients.matchAll = vi
+        .fn()
+        .mockResolvedValue(existing ? [admin, chat] : [admin]);
+      openWindow.mockImplementation(async () => {
+        await home(chat);
+        return chat;
+      });
+      const notification = card();
+      await dispatch('notificationclick', { notification });
+      expect(admin.postMessage).not.toHaveBeenCalled();
+      expect(admin.focus).not.toHaveBeenCalled();
+      if (existing) expect(openWindow).not.toHaveBeenCalled();
+      else expect(openWindow).toHaveBeenCalledWith('/');
+      expectOpen(post, notification);
+      expect(focus).toHaveBeenCalledOnce();
+      expect(notification.close).toHaveBeenCalledOnce();
+    },
+  );
   it('can present a server count without a self profile when no optimistic correction is needed', async () => {
     await dispatch('push', {
-      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: '1' }) },
+      data: { json: () => ({ type: 'NEW_MESSAGE', threadFeedEndId: 1 }) },
     });
     expect(show).toHaveBeenCalled();
     expect((await storage.readAccountState()).threadFeedCursor).toBe(1);

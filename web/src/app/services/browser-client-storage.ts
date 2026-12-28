@@ -122,6 +122,8 @@ import {
 } from '../../../../shared/profile-demand';
 import { TrailingSingleFlight } from '../../../../shared/trailing-single-flight';
 import {
+  type LoginSessionId,
+  SessionSupersededError,
   restoreSessionCacheDescriptor,
   type SessionCacheDescriptor,
 } from './session/session-identity';
@@ -455,7 +457,6 @@ export type StateFeedWorkerFactory = () => Worker | null;
 type StateFeedWorkerEvent =
   | {
       type: 'message-db-committed';
-      userId: number;
       threadId: number;
     }
   | {
@@ -472,23 +473,19 @@ type StateFeedWorkerEvent =
     }
   | {
       type: 'thread-feed-committed';
-      userId: number;
       feedId: number;
     }
   | {
       type: 'thread-attention-projection-committed';
-      userId: number;
       projection: ThreadAttentionProjection;
     }
   | {
       type: 'group-meta-committed';
-      userId: number;
       threadIds: number[];
       patches: GroupMetaCommitPatch[];
     }
   | {
       type: 'state-feed-committed';
-      userId: number;
     };
 /** A request response carrying the pending id. */
 type StateFeedWorkerResponse =
@@ -586,15 +583,14 @@ export class BrowserClientStorage
   private readonly messageCommitTails = new Map<number, Promise<void>>();
   private accountResetPromise: Promise<IDBPDatabase<BrowserClientSchema> | null> | null =
     null;
-  private accountResetUserId: string | null = null;
   private sessionCache: SessionCacheDescriptor | null = null;
   private sendStorage: Promise<BrowserSendOutboxStorage> | null = null;
   private downloadHistoryStorage: Promise<BrowserDownloadHistoryStorage> | null =
     null;
   private browserSendStorage(): Promise<BrowserSendOutboxStorage> {
-    if (this.currentUserId === null) throw new Error('send db: no active user');
+    if (this.admittedSessionId === null) throw new Error('send db: no active user');
     this.sendStorage ??= BrowserSendOutboxStorage.open(
-      `${this.dbName(this.currentUserId)}-pending-sends`,
+      `${this.dbName()}-pending-sends`,
     );
     return this.sendStorage;
   }
@@ -631,10 +627,10 @@ export class BrowserClientStorage
     if (opening) (await opening).close();
   }
   private browserDownloadHistory(): Promise<BrowserDownloadHistoryStorage> {
-    if (this.currentUserId === null)
+    if (this.admittedSessionId === null)
       throw new Error('download history: no active user');
     this.downloadHistoryStorage ??= BrowserDownloadHistoryStorage.open(
-      `${this.dbName(this.currentUserId)}-download-history`,
+      `${this.dbName()}-download-history`,
     );
     return this.downloadHistoryStorage;
   }
@@ -668,14 +664,13 @@ export class BrowserClientStorage
     this.downloadHistoryStorage = null;
     if (opening) (await opening).close();
   }
-  private sessionCacheUserId: string | null = null;
   private cacheBindingOperations = 0;
   /** Bind UUID names only after the owning session has closed its old resources. */
   bindSessionCache(value: SessionCacheDescriptor): void {
     const descriptor = restoreSessionCacheDescriptor(value);
     if (this.sessionCache?.id === descriptor.id) return;
     if (
-      this.currentUserId !== null ||
+      this.admittedSessionId !== null ||
       this.dbPromise ||
       this.accountResetPromise ||
       this.messageResetPromise ||
@@ -684,7 +679,6 @@ export class BrowserClientStorage
       throw new Error('webdb: close session resources before rebinding cache');
     }
     this.sessionCache = descriptor;
-    this.sessionCacheUserId = null;
   }
   /** Initialize UUID-owned tables before HELLO identifies the account. No user handle is published. */
   async initializeSessionCache(): Promise<void> {
@@ -700,7 +694,7 @@ export class BrowserClientStorage
       throw new Error('webdb: session cache initialization unavailable');
     }
     if (
-      this.currentUserId !== null ||
+      this.admittedSessionId !== null ||
       this.accountResetPromise ||
       this.cacheBindingOperations
     ) {
@@ -735,19 +729,9 @@ export class BrowserClientStorage
       this.cacheBindingOperations -= 1;
     }
   }
-  private admitSessionUser(userId: string): void {
-    if (!this.sessionCache) return;
-    if (
-      this.sessionCacheUserId !== null &&
-      this.sessionCacheUserId !== userId
-    ) {
-      throw new Error('webdb: login cache is bound to another user');
-    }
-    this.sessionCacheUserId = userId;
-  }
   /** Cache names come exclusively from the bound login-session descriptor; there is no
    *  fallback naming scheme, so an unbound open fails instead of touching unknown files. */
-  private dbName(_userId: string): string {
+private dbName(): string {
     return this.requireSessionCache().indexedDbName;
   }
   private requireSessionCache(): SessionCacheDescriptor {
@@ -762,34 +746,26 @@ export class BrowserClientStorage
    * Open (or reuse) the per-user database. Safe to call repeatedly; returns the live handle promise
    * (null when IndexedDB is unavailable — prerender / SSR). Driven by the session owner (UserService).
    */
-  async openForUser(
-    userId: string,
-  ): Promise<IDBPDatabase<BrowserClientSchema> | null> {
-    return this.fenceRenderer(() => this.openForUserInternal(userId));
+  async openForUser(): Promise<IDBPDatabase<BrowserClientSchema> | null> {
+    return this.fenceRenderer(() => this.openForUserInternal());
   }
-  private async openForUserInternal(
-    userId: string,
-  ): Promise<IDBPDatabase<BrowserClientSchema> | null> {
+  private async openForUserInternal(): Promise<IDBPDatabase<BrowserClientSchema> | null> {
     this.assertAppDataActive();
-    this.admitSessionUser(userId);
     if (!idbAvailable()) return null;
     if (this.accountResetPromise) await this.accountResetPromise;
     this.assertAppDataActive();
     const binding = this.binding;
-    if (this.currentUserId === userId && this.dbPromise) {
+    if (this.admittedSessionId !== null && this.dbPromise) {
       const db = await this.dbPromise;
       this.assertAppDataActive();
       return db;
     }
-    if (this.currentUserId != null && this.currentUserId !== userId) {
-      await this.closeAndDelete(this.currentUserId);
-    }
     this.assertAppDataActive();
-    this.currentUserId = userId;
-    this.dbPromise = this.openValidatedOrRecreate(this.dbName(userId));
+    this.admittedSessionId = this.requireSessionCache().id;
+    this.dbPromise = this.openValidatedOrRecreate(this.dbName());
     try {
       const db = await this.dbPromise;
-      if (this.isStaleBinding(binding) || this.currentUserId !== userId) {
+      if (this.isStaleBinding(binding) || this.admittedSessionId === null) {
         db.close();
         throw new Error('webdb: stale open discarded');
       }
@@ -804,33 +780,31 @@ export class BrowserClientStorage
     }
   }
   /** Cold-start path: never create or replace a cache; allow additive upgrades. */
-  async openExistingForUser(
-    userId: string,
-  ): Promise<IDBPDatabase<BrowserClientSchema> | null> {
-    return this.fenceRenderer(() => this.openExistingForUserInternal(userId));
+  async openSession(id: LoginSessionId): Promise<void> {
+    if (this.requireSessionCache().id !== id) throw new SessionSupersededError();
+    await this.openExistingForUser();
   }
-  private async openExistingForUserInternal(
-    userId: string,
-  ): Promise<IDBPDatabase<BrowserClientSchema> | null> {
+
+  async openExistingForUser(): Promise<IDBPDatabase<BrowserClientSchema> | null> {
+    return this.fenceRenderer(() => this.openExistingForUserInternal());
+  }
+  private async openExistingForUserInternal(): Promise<IDBPDatabase<BrowserClientSchema> | null> {
     this.assertAppDataActive();
-    this.admitSessionUser(userId);
     if (!idbAvailable()) return null;
     if (this.accountResetPromise) await this.accountResetPromise;
     this.assertAppDataActive();
     const binding = this.binding;
-    if (this.currentUserId === userId && this.dbPromise) {
+    if (this.admittedSessionId !== null && this.dbPromise) {
       const db = await this.dbPromise;
       this.assertAppDataActive();
       return db;
     }
-    if (this.currentUserId != null && this.currentUserId !== userId)
-      await this.close();
     this.assertAppDataActive();
-    this.currentUserId = userId;
-    this.dbPromise = this.openExistingCore(this.dbName(userId));
+    this.admittedSessionId = this.requireSessionCache().id;
+    this.dbPromise = this.openExistingCore(this.dbName());
     try {
       const db = await this.dbPromise;
-      if (this.isStaleBinding(binding) || this.currentUserId !== userId) {
+      if (this.isStaleBinding(binding) || this.admittedSessionId === null) {
         db.close();
         throw new Error('webdb: stale existing-cache open discarded');
       }
@@ -844,40 +818,31 @@ export class BrowserClientStorage
   }
   /** Fresh-login path: explicitly drop the browser account database, then initialize the current
    * schema. Authentication remains valid; only rebuildable local data is replaced. */
-  async recreateForUser(
-    userId: string,
-  ): Promise<IDBPDatabase<BrowserClientSchema> | null> {
-    this.admitSessionUser(userId);
+  async recreateForUser(): Promise<IDBPDatabase<BrowserClientSchema> | null> {
     if (!idbAvailable()) return null;
-    if (this.accountResetPromise) {
-      if (this.accountResetUserId === userId) return this.accountResetPromise;
-      await this.accountResetPromise;
-    }
+    if (this.accountResetPromise) return this.accountResetPromise;
     this.retireBinding();
-    this.accountResetUserId = userId;
     const binding = this.binding;
-    const reset = this.doRecreateForUser(userId, binding);
+    const reset = this.doRecreateForUser(binding);
     this.accountResetPromise = reset;
     try {
       return await reset;
     } finally {
       if (this.accountResetPromise === reset) this.accountResetPromise = null;
-      if (this.accountResetUserId === userId) this.accountResetUserId = null;
     }
   }
   private async doRecreateForUser(
-    userId: string,
     binding: ClientCacheBinding,
   ): Promise<IDBPDatabase<BrowserClientSchema> | null> {
     await this.closeHandles();
-    await deleteDB(`${this.dbName(userId)}-pending-sends`);
-    await deleteDB(this.dbName(userId));
+    await deleteDB(`${this.dbName()}-pending-sends`);
+    await deleteDB(this.dbName());
     if (this.isStaleBinding(binding) || this.rendererEnded) return null;
-    this.currentUserId = userId;
-    const core = this.openValidatedOrRecreate(this.dbName(userId));
+    this.admittedSessionId = this.requireSessionCache().id;
+    const core = this.openValidatedOrRecreate(this.dbName());
     this.dbPromise = core;
     const db = await core;
-    if (this.isStaleBinding(binding) || this.currentUserId !== userId) {
+    if (this.isStaleBinding(binding) || this.admittedSessionId === null) {
       db.close();
       return null;
     }
@@ -1082,18 +1047,17 @@ export class BrowserClientStorage
    *  head nulls `currentUserId` too, so a `db()` call racing in before the new user's effect re-fires
    *  cannot re-open THIS user's database via the stale id (`db()`'s lazy re-open reads `currentUserId`).
    *  The actual handle close + on-disk delete are awaited below. */
-  closeAndDelete(userId: string): Promise<void> {
-    this.admitSessionUser(userId);
+  closeAndDelete(): Promise<void> {
     this.cacheBindingOperations += 1;
-    return this.doCloseAndDelete(userId).finally(() => {
+    return this.doCloseAndDelete().finally(() => {
       this.cacheBindingOperations -= 1;
     });
   }
-  private async doCloseAndDelete(userId: string): Promise<void> {
+  private async doCloseAndDelete(): Promise<void> {
     this.retireBinding();
     const closing = this.dbPromise;
     this.dbPromise = null;
-    this.currentUserId = null;
+    this.admittedSessionId = null;
     this.ready.set(false);
     if (closing) {
       try {
@@ -1114,9 +1078,9 @@ export class BrowserClientStorage
     await this.closeSendStorage();
     await this.closeDownloadHistory();
     if (idbAvailable()) {
-      await deleteDB(`${this.dbName(userId)}-pending-sends`);
-      await deleteDB(`${this.dbName(userId)}-download-history`);
-      await deleteDB(this.dbName(userId));
+      await deleteDB(`${this.dbName()}-pending-sends`);
+      await deleteDB(`${this.dbName()}-download-history`);
+      await deleteDB(this.dbName());
     }
   }
   /** Close the live WebView handle without deleting durable data (normal app/page teardown). */
@@ -1130,7 +1094,7 @@ export class BrowserClientStorage
     this.retireBinding();
     const closing = this.dbPromise;
     this.dbPromise = null;
-    this.currentUserId = null;
+    this.admittedSessionId = null;
     this.ready.set(false);
     await this.closeSendStorage();
     await this.closeDownloadHistory();
@@ -1147,7 +1111,7 @@ export class BrowserClientStorage
     await this.closeDownloadHistory();
     const closing = this.dbPromise;
     this.dbPromise = null;
-    this.currentUserId = null;
+    this.admittedSessionId = null;
     this.ready.set(false);
     if (closing) {
       try {
@@ -1169,8 +1133,8 @@ export class BrowserClientStorage
   /** Handle access for explicit maintenance only; business operations use db(). */
   private async databaseHandle(): Promise<IDBPDatabase<BrowserClientSchema>> {
     if (this.dbPromise) return this.dbPromise;
-    if (this.currentUserId != null && idbAvailable()) {
-      const db = await this.openForUser(this.currentUserId);
+    if (this.admittedSessionId !== null && idbAvailable()) {
+      const db = await this.openForUser();
       if (!db) throw new Error('webdb: unavailable');
       return db;
     }
@@ -1182,7 +1146,7 @@ export class BrowserClientStorage
     lifetime?: AbortSignal,
   ): Promise<T> {
     const previous = this.messageCommitTails.get(threadId) ?? Promise.resolve();
-    const userId = this.currentUserId;
+    const sessionId = this.admittedSessionId;
     const binding = this.requireAdmittedBinding();
     const signal = lifetime
       ? AbortSignal.any([binding.signal, lifetime])
@@ -1192,7 +1156,7 @@ export class BrowserClientStorage
       if (
         signal.aborted ||
         this.isStaleBinding(binding) ||
-        userId !== this.currentUserId
+        sessionId !== this.admittedSessionId
       )
         throw new Error('message cache lifetime expired');
       return operation();
@@ -1200,7 +1164,7 @@ export class BrowserClientStorage
     const commit = () =>
       typeof navigator !== 'undefined' && navigator.locks
         ? navigator.locks.request(
-            `soms-message-commit-${userId}-${threadId}`,
+            `soms-message-commit-${sessionId}-${threadId}`,
             { signal },
             admitted,
           )
@@ -1237,7 +1201,7 @@ export class BrowserClientStorage
    * Rust's `invalidate_database_work` plus the exclusive recreation transaction. */
   async recreateMessageCache(): Promise<void> {
     if (this.messageResetPromise) return this.messageResetPromise;
-    if (this.currentUserId == null)
+    if (this.admittedSessionId == null)
       throw new Error('message db: no active user');
     this.messageResetPromise = this.doRecreateMessageCache();
     try {
@@ -1247,7 +1211,7 @@ export class BrowserClientStorage
     }
   }
   private async doRecreateMessageCache(): Promise<void> {
-    if (this.currentUserId == null)
+    if (this.admittedSessionId == null)
       throw new Error('message db: no active user');
     const tx = (await this.databaseHandle()).transaction(
       ['messages', 'messageRanges', 'quoteEvidence'],
@@ -1431,15 +1395,15 @@ export class BrowserClientStorage
   async withStateFeedLock<T>(run: () => Promise<T>): Promise<T> {
     this.assertAppDataActive();
     const binding = this.requireAdmittedBinding();
-    const userId = this.currentUserId;
+    const sessionId = this.admittedSessionId;
     const guarded = () => {
-      if (this.isStaleBinding(binding) || userId === null)
+      if (this.isStaleBinding(binding) || sessionId === null)
         throw new AccountCacheEndedError();
       return this.runAccountOperation(run);
     };
     return typeof navigator !== 'undefined' && navigator.locks
       ? navigator.locks.request(
-          'soms-state-feed-' + userId,
+          'soms-state-feed-' + sessionId,
           { signal: binding.signal },
           guarded,
         )
@@ -1448,15 +1412,15 @@ export class BrowserClientStorage
   async withThreadFeedLock<T>(run: () => Promise<T>): Promise<T> {
     this.assertAppDataActive();
     const binding = this.requireAdmittedBinding();
-    const userId = this.currentUserId;
+    const sessionId = this.admittedSessionId;
     const guarded = () => {
-      if (this.isStaleBinding(binding) || userId === null)
+      if (this.isStaleBinding(binding) || sessionId === null)
         throw new AccountCacheEndedError();
       return this.runAccountOperation(run);
     };
     if (typeof navigator !== 'undefined' && navigator.locks)
       return navigator.locks.request(
-        'soms-thread-feed-' + userId,
+        'soms-thread-feed-' + sessionId,
         { signal: binding.signal },
         guarded,
       );
@@ -1659,7 +1623,6 @@ export class BrowserClientStorage
       await tx.store.put(state, 'account');
       await tx.done;
       this.notificationTargetChanges.next({
-        userId: Number(this.currentUserId),
         target: { kind: 'friend-requests' },
       });
       return state;
@@ -1849,11 +1812,9 @@ export class BrowserClientStorage
     },
   ): Promise<ProfileResolutionAttempt> {
     const binding = this.requireAdmittedBinding();
-    const userId = this.currentUserId;
-    if (userId === null) throw new AccountCacheEndedError();
+    if (this.admittedSessionId === null) throw new AccountCacheEndedError();
     const result = await this.requestDbWorker<ProfileResolutionAttempt>({
       type: 'resolve-profile',
-      userId,
       demand,
       ...(Object.hasOwn(options, 'evidence')
         ? { evidence: options.evidence }
@@ -1866,19 +1827,17 @@ export class BrowserClientStorage
   /** Resume durable resource heads after the feed executor reports a commit. */
   async schedulePendingResources(): Promise<void> {
     await this.runAccountOperation(async () => {
-      if (this.currentUserId === null) throw new AccountCacheEndedError();
+      if (this.admittedSessionId === null) throw new AccountCacheEndedError();
       await this.requestDbWorker<void>({
         type: 'schedule-pending-resources',
-        userId: this.currentUserId,
       });
     });
   }
   private wakeTombstoneCutoff(threadId: number): void {
     // Only actual message write paths call this; deletion notifications never feed back.
-    if (this.currentUserId !== null)
+    if (this.admittedSessionId !== null)
       void this.requestDbWorker<void>({
         type: 'tombstone-cutoff-grown',
-        userId: this.currentUserId,
         threadId,
       })?.catch(() => undefined);
   }
@@ -1911,8 +1870,7 @@ export class BrowserClientStorage
           return;
         }
         if (data.type === 'message-db-committed') {
-          if (data.userId === Number(this.currentUserId))
-            this.messageDbCommitted.next(data);
+          this.messageDbCommitted.next({ threadId: data.threadId });
           return;
         }
         if (data.type === 'tombstone-committed') {
@@ -1923,22 +1881,18 @@ export class BrowserClientStorage
           return;
         }
         if (data.type === 'thread-feed-committed') {
-          this.deliverThreadFeedCompletion({
-            userId: data.userId,
-            feedId: data.feedId,
-          });
+          this.deliverThreadFeedCompletion({ feedId: data.feedId });
           return;
         }
         if (data.type === 'group-meta-committed') {
           this.groupMetaCommitted.next({
-            userId: data.userId,
             threadIds: data.threadIds,
             patches: data.patches,
           });
           return;
         }
         if (data.type === 'state-feed-committed') {
-          this.stateFeedCommitted.next({ userId: data.userId });
+          this.stateFeedCommitted.next();
           return;
         }
       };
@@ -2364,9 +2318,9 @@ export class BrowserClientStorage
     unrecoverable: ProfileNamespacePairKey[];
   }> {
     const binding = this.binding;
-    const userId = this.currentUserId;
+    const sessionId = this.admittedSessionId;
     const assertCurrentAccount = () => {
-      if (this.isStaleBinding(binding) || userId !== this.currentUserId)
+      if (this.isStaleBinding(binding) || sessionId !== this.admittedSessionId)
         throw new AccountCacheEndedError();
     };
     const pending: ProfileNamespacePairKey[] = [];
@@ -2761,7 +2715,7 @@ export class BrowserClientStorage
     return this.runMessageOperation(async () => {
       if (messages.length === 0 && !evidence) return { messages: [] };
       validateMessageRows(messages);
-      const userId = this.currentUserId;
+      const sessionId = this.admittedSessionId;
       const binding = this.binding;
       const byThread = new Map<number, MessageQueryRow[]>();
       const coordinates = new Set<string>();
@@ -2836,9 +2790,9 @@ export class BrowserClientStorage
         }
       };
       const live = await commit(0);
-      if (!this.isStaleBinding(binding) && userId === this.currentUserId) {
+      if (!this.isStaleBinding(binding) && sessionId === this.admittedSessionId) {
         for (const threadId of threads) {
-          this.messageDbCommitted.next({ userId: Number(userId), threadId });
+          this.messageDbCommitted.next({ threadId });
           this.wakeTombstoneCutoff(threadId);
         }
       }
@@ -2993,7 +2947,7 @@ export class BrowserClientStorage
   private async commitMessagePageInternal(
     input: CommitMessagePageInput,
   ): Promise<CommittedMessagePage> {
-    const userId = this.currentUserId;
+    const sessionId = this.admittedSessionId;
     const binding = this.binding;
     if (input.messages.some((message) => message.threadId !== input.threadId))
       throw new Error('message page contains a message from another thread');
@@ -3068,11 +3022,8 @@ export class BrowserClientStorage
       await tx.done.catch(() => undefined);
       throw error;
     }
-    if (!this.isStaleBinding(binding) && userId === this.currentUserId) {
-      this.messageDbCommitted.next({
-        userId: Number(userId),
-        threadId: input.threadId,
-      });
+    if (!this.isStaleBinding(binding) && sessionId === this.admittedSessionId) {
+      this.messageDbCommitted.next({ threadId: input.threadId });
       this.wakeTombstoneCutoff(input.threadId);
     }
     return { messages: committedMessages, ranges };

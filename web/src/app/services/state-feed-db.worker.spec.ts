@@ -137,7 +137,7 @@ describe('database worker Group Meta completion', () => {
 
   async function schedule(id: number) {
     receive(new MessageEvent<Request>('message', {
-      data: { id, type: 'schedule-pending-resources', userId: '42' },
+      data: { id, type: 'schedule-pending-resources' },
     }));
     await vi.waitFor(() => expect(post).toHaveBeenCalledWith({ id, ok: true }));
   }
@@ -146,12 +146,11 @@ describe('database worker Group Meta completion', () => {
     const completed = vi.fn();
     const storage = new BrowserClientStorage(() => null);
     try {
-      const result = await syncPushThreads(
-        storage, 42, 0, fetch, new BrowserPreferenceStorage(),
+      const result = await syncPushThreads(storage, 0, fetch, new BrowserPreferenceStorage(),
         threadNotificationCopy('en'), completed,
       );
       expect(result).toEqual({
-        states: [], cursor: 0, userId: 42, consumed: false, notifications: [],
+        states: [], cursor: 0, consumed: false, notifications: [],
       });
       expect(completed).toHaveBeenCalledExactlyOnceWith(0);
       expect(fetch).not.toHaveBeenCalled();
@@ -160,12 +159,11 @@ describe('database worker Group Meta completion', () => {
         ...account, threadFeedCursor: 8,
       });
       completed.mockClear();
-      const consumed = await syncPushThreads(
-        storage, 42, 5, fetch, new BrowserPreferenceStorage(),
+      const consumed = await syncPushThreads(storage, 5, fetch, new BrowserPreferenceStorage(),
         threadNotificationCopy('en'), completed,
       );
       expect(consumed).toEqual({
-        states: [], cursor: 8, userId: 42, consumed: false, notifications: [],
+        states: [], cursor: 8, consumed: false, notifications: [],
       });
       expect(completed).toHaveBeenCalledExactlyOnceWith(8);
       expect(fetch).not.toHaveBeenCalled();
@@ -190,7 +188,7 @@ describe('database worker Group Meta completion', () => {
       TestBed.inject(BrowserFeedCompletions);
       const send = (loginSessionId: string) => navigator.serviceWorker.dispatchEvent(
         new MessageEvent<SwNotifMessage>('message', { data: {
-          type: SOMS_NOTIF_MSG.THREAD_COMMITTED, loginSessionId, userId: 42, feedId: 0,
+          type: SOMS_NOTIF_MSG.THREAD_COMMITTED, loginSessionId, feedId: 0,
         } }),
       );
       send('stale-session');
@@ -198,7 +196,7 @@ describe('database worker Group Meta completion', () => {
       expect(deliver).not.toHaveBeenCalled();
       send(cache.id);
       expect(scheduleResources).toHaveBeenCalledOnce();
-      expect(deliver).toHaveBeenCalledExactlyOnceWith({ userId: 42, feedId: 0 });
+      expect(deliver).toHaveBeenCalledExactlyOnceWith({ feedId: 0 });
       scheduleResources.mockClear();
       deliver.mockClear();
       deliver.mockImplementationOnce(() => sessions.abortSessionWork());

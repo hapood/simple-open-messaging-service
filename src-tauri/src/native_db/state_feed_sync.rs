@@ -32,10 +32,10 @@ struct Envelope {
     data: Option<Value>,
 }
 
-fn friend_request_mark(conn: &Connection, user_id: i64) -> Result<Option<(i64, i64)>, String> {
+fn friend_request_mark(conn: &Connection) -> Result<Option<(i64, i64)>, String> {
     match conn.query_row(
-        "SELECT intent_request_end_id,intent_request_read_id,intent_request_optimistic_read_id FROM account_state WHERE user_id=?1",
-        [user_id],
+        "SELECT intent_request_end_id,intent_request_read_id,intent_request_optimistic_read_id FROM account_state",
+        [],
         |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, Option<i64>>(2)?)),
     ).optional().map_err(|error| error.to_string())? {
         Some((Some(end), Some(read), optimistic)) => Ok(Some((end, read.max(optimistic.unwrap_or(0))))),
@@ -44,12 +44,12 @@ fn friend_request_mark(conn: &Connection, user_id: i64) -> Result<Option<(i64, i
     }
 }
 
-fn cursor(conn: &Connection, user_id: i64) -> Result<(i64, Option<i64>, i64), String> {
+fn cursor(conn: &Connection) -> Result<(i64, Option<i64>, i64), String> {
     let (cursor, full_through, target) = conn
         .query_row(
             "SELECT COALESCE(state_feed_id,0),state_feed_full_through,state_feed_target
-         FROM account_state WHERE user_id=?1",
-            [user_id],
+         FROM account_state",
+            [],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, i64>(2)?)),
         )
         .optional()
@@ -61,13 +61,13 @@ fn cursor(conn: &Connection, user_id: i64) -> Result<(i64, Option<i64>, i64), St
     Ok((cursor, full_through, target))
 }
 
-async fn retain_target(work: &crate::login_connection::DatabaseWork, user_id: i64, target: i64) -> Result<(), String> {
+async fn retain_target(work: &crate::login_connection::DatabaseWork, target: i64) -> Result<(), String> {
     if target < 0 { return Err("invalid state-feed target".into()); }
     spawn_owned_database(Ok(work.clone()), move |conn| {
         conn.execute(
-            "INSERT INTO account_state(user_id,state_feed_target) VALUES(?1,?2)
-             ON CONFLICT(user_id) DO UPDATE SET state_feed_target=MAX(state_feed_target,excluded.state_feed_target)",
-            rusqlite::params![user_id, target],
+            "INSERT INTO account_state(singleton,state_feed_target) VALUES(1,?1)
+             ON CONFLICT(singleton) DO UPDATE SET state_feed_target=MAX(state_feed_target,excluded.state_feed_target)",
+            rusqlite::params![target],
         ).map_err(|e| e.to_string())?;
         Ok(())
     }).await.map_err(|e| e.to_string())?
@@ -97,12 +97,11 @@ fn validate(page: &Page, mode: &str, after: i64, through: i64) -> Result<(), Str
 /// each page with its cursor. A concurrent wake observes the new cursor after this lane finishes.
 pub(crate) fn synchronize(
     proxy: &ServerSessionState,
-    user_id: i64,
     boundary: super::attention::FeedBoundary<i64>,
 ) -> impl std::future::Future<Output = Result<i64, String>> + Send + 'static {
     // Capture before returning a future: callers may schedule/poll it after the login changes.
     let intent = (|| {
-        if user_id <= 0 || matches!(boundary, super::attention::FeedBoundary::Through(value) if value < 0) {
+        if matches!(boundary, super::attention::FeedBoundary::Through(value) if value < 0) {
             return Err("invalid state-feed target".to_string());
         }
         let (work, request) = match crate::realtime::WORK_RUN.try_with(|run| run.login_request()) {
@@ -118,7 +117,7 @@ pub(crate) fn synchronize(
     })();
     async move {
         let (work, request) = intent?;
-        synchronize_owned(work, request, user_id, boundary).await
+        synchronize_owned(work, request, boundary).await
     }
 }
 
@@ -126,10 +125,9 @@ pub(crate) fn synchronize(
 pub(crate) async fn synchronize_owned(
     work: crate::login_connection::DatabaseWork,
     mut request: LoginRequest,
-    user_id: i64,
     boundary: super::attention::FeedBoundary<i64>,
 ) -> Result<i64, String> {
-    if user_id <= 0 || matches!(boundary, super::attention::FeedBoundary::Through(value) if value < 0) {
+    if matches!(boundary, super::attention::FeedBoundary::Through(value) if value < 0) {
         return Err("invalid state-feed target".into());
     }
     work.assert_current().map_err(|e| e.to_string())?;
@@ -145,11 +143,12 @@ pub(crate) async fn synchronize_owned(
     };
     work.assert_current().map_err(|e| e.to_string())?;
     let (mut after, persisted_full, persisted_target) =
-        spawn_owned_database(Ok(work.clone()), move |conn| cursor(conn, user_id))
+        spawn_owned_database(Ok(work.clone()), move |conn| cursor(conn))
             .await
             .map_err(|e| format!("join state-feed cursor read: {e}"))??;
     let mut target = match boundary {
         super::attention::FeedBoundary::Through(value) => value,
+        #[cfg(target_os = "android")]
         super::attention::FeedBoundary::Poll => {
     // A headless poll discovers the current boundary without inventing a feed
     // coordinate or treating a cached cursor as evidence that the server is caught up.
@@ -166,7 +165,7 @@ pub(crate) async fn synchronize_owned(
         }
     };
     target = target.max(persisted_target);
-    retain_target(&work, user_id, target).await?;
+    retain_target(&work, target).await?;
     let mut full_through = persisted_full.or_else(|| (after == 0 && target > 0).then_some(target));
     target = target.max(full_through.unwrap_or(0));
     let mut recovery_attempted = false;
@@ -207,13 +206,12 @@ pub(crate) async fn synchronize_owned(
             after = recovery.resume_after;
             full_through = Some(recovery.resume_before - 1);
             target = target.max(recovery.resume_before - 1);
-            retain_target(&work, user_id, target).await?;
+            retain_target(&work, target).await?;
             recovery_attempted = true;
             {
                 spawn_owned_database(Ok(work.clone()), move |conn| {
                     apply_state_feed_page_with_resume(
                         conn,
-                        user_id,
                         Vec::new(),
                         after,
                         Vec::new(),
@@ -240,10 +238,9 @@ pub(crate) async fn synchronize_owned(
         let events = crate::realtime::NativeEvents::for_database_work(None, work.clone());
         let personal_alert = super::spawn_owned_work(work.clone(), move || {
             let alert = super::with_owned_database(&committed_work, |conn| {
-                let previous = if request_head { friend_request_mark(conn, user_id)? } else { None };
+                let previous = if request_head { friend_request_mark(conn)? } else { None };
                 apply_state_feed_page_with_resume(
                     conn,
-                    user_id,
                     page.items,
                     scanned,
                     Vec::new(),
@@ -251,23 +248,23 @@ pub(crate) async fn synchronize_owned(
                     Some(head),
                 )?;
                 if !request_head { return Ok(None); }
-                let current = friend_request_mark(conn, user_id)?;
+                let current = friend_request_mark(conn)?;
                 Ok((previous != current).then(|| current.is_some_and(|(end, _)| end > previous.map(|(end, _)| end).unwrap_or(0))))
             })?;
             // Publish from the commit task, after releasing database locks. Dropping
             // the network awaiter must not hide a page that has already committed.
-            let _ = events.emit("soms-sse-event", serde_json::json!({
+            let _ = events.emit(serde_json::json!({
                 "event": "LOCAL_STATE_FEED_COMMITTED",
                 "status": 0,
                 "message": "local data committed",
-                "data": { "userId": user_id, "feedId": scanned },
+                "data": { "feedId": scanned },
             }));
             Ok::<_, String>(alert)
         })
         .await
         .map_err(|e| format!("state-feed page commit: {e}"))??;
         if let Some(alert) = personal_alert {
-            if let Err(error) = super::notifications::deliver_friend_request(work.clone(), user_id, alert).await {
+            if let Err(error) = super::notifications::deliver_friend_request(work.clone(), alert).await {
                 log::warn!("friend request notification failed: {error}");
             }
         }
@@ -310,12 +307,12 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value_json TEXT,updated_at INTEGER);").unwrap();
         super::super::create_cache_schema(&conn).unwrap();
-        apply_state_feed_page_with_resume(&mut conn, 1, Vec::new(), 1, Vec::new(), Some(3), Some(5))
+        apply_state_feed_page_with_resume(&mut conn, Vec::new(), 1, Vec::new(), Some(3), Some(5))
             .unwrap();
-        assert_eq!(cursor(&conn, 1).unwrap(), (1, Some(3), 5));
-        apply_state_feed_page_with_resume(&mut conn, 1, Vec::new(), 3, Vec::new(), Some(3), Some(3))
+        assert_eq!(cursor(&conn).unwrap(), (1, Some(3), 5));
+        apply_state_feed_page_with_resume(&mut conn, Vec::new(), 3, Vec::new(), Some(3), Some(3))
             .unwrap();
-        assert_eq!(cursor(&conn, 1).unwrap(), (3, Some(3), 5));
+        assert_eq!(cursor(&conn).unwrap(), (3, Some(3), 5));
     }
 
     #[test]

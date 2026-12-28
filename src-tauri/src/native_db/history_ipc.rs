@@ -79,13 +79,12 @@ pub(super) async fn run_until_cancelled<T>(
 #[tauri::command]
 pub(crate) fn native_message_history_interval_observe(
     proxy: tauri::State<'_, ServerSessionState>,
-    user_id: i64,
     thread_id: i64,
     left: i64,
     right: i64,
     events: tauri::ipc::Channel<HistoryIntervalEvent>,
 ) -> Result<String, String> {
-    let mut intent = NativeHistoryIntent::capture(&proxy, user_id, thread_id)?;
+    let mut intent = NativeHistoryIntent::capture(&proxy, thread_id)?;
     let token = intent.isolate_consumer();
     let id = tasks().register_token(token.clone());
     let registration = Registration(id.clone());
@@ -104,13 +103,12 @@ pub(crate) fn native_message_history_interval_observe(
 #[tauri::command]
 pub(crate) fn native_message_quote_origin_observe(
     proxy: tauri::State<'_, ServerSessionState>,
-    user_id: i64,
     thread_id: i64,
     namespace_id: i64,
     origin_seq: i64,
     events: tauri::ipc::Channel<HistoryIntervalEvent>,
 ) -> Result<String, String> {
-    let mut intent = NativeHistoryIntent::capture(&proxy, user_id, thread_id)?;
+    let mut intent = NativeHistoryIntent::capture(&proxy, thread_id)?;
     let token = intent.isolate_consumer();
     let id = tasks().register_token(token.clone());
     let registration = Registration(id.clone());

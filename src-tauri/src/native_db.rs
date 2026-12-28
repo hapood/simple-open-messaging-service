@@ -259,7 +259,7 @@ pub(crate) fn restore_login_credential(
             return Err("native login superseded".into());
         }
         owner.with_initialization_database(|conn| {
-            account_state::prepare_session_account(conn, &account)
+            account_state::prepare_session_account(conn, &id, &account)
         }).map_err(|e| format!("SESSION_DATABASE_ERROR: {e}"))?;
         if owner.credential().ok().as_deref() != Some(token) {
             owner
@@ -353,7 +353,7 @@ pub(crate) fn activate_login_account(
                     let tx = cache
                         .transaction_with_behavior(TransactionBehavior::Immediate)
                         .map_err(|e| format!("begin login account preparation: {e}"))?;
-                    account_state::prepare_session_account(&tx, account)?;
+                    account_state::prepare_session_account(&tx, id, account)?;
                     crate::login_session_store::SessionStore::activate(journal, id, account)?;
                     // These databases cannot commit atomically. Once the journal commits, the
                     // identity is durable even if cache commit or credential publication fails.
@@ -475,7 +475,6 @@ fn validate_cache_layout(conn: &Connection) -> Result<(), String> {
         "thread_previews",
         "profiles",
         "account_state",
-        "notification_global_state",
         "messages",
         "message_ranges",
     ] {
@@ -499,7 +498,7 @@ fn validate_cache_layout(conn: &Connection) -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("decode account state layout: {e}"))?;
     let expected = [
-        "user_id",
+        "singleton",
         "schema_version",
         "self_profile_json",
         "self_identity_json",
@@ -540,12 +539,11 @@ fn validate_cache_layout(conn: &Connection) -> Result<(), String> {
 fn initialize_quote_evidence(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS quote_evidence (
-           user_id INTEGER NOT NULL,
            thread_id INTEGER NOT NULL,
            namespace_id INTEGER NOT NULL,
            seq INTEGER NOT NULL,
            outcome_json TEXT NOT NULL,
-           PRIMARY KEY(user_id, thread_id, namespace_id, seq)
+           PRIMARY KEY(thread_id, namespace_id, seq)
          ) WITHOUT ROWID;",
     )
     .map_err(|e| format!("initialize quote evidence: {e}"))
@@ -556,7 +554,6 @@ fn create_cache_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS profile_namespaces (
-          user_id INTEGER NOT NULL,
           publisher_namespace_id INTEGER NOT NULL,
           profile_namespace_id INTEGER NOT NULL,
           domain TEXT,
@@ -566,25 +563,22 @@ fn create_cache_schema(conn: &Connection) -> Result<(), String> {
           expired INTEGER NOT NULL CHECK(expired IN (0, 1)),
           status TEXT NOT NULL CHECK(status IN ('ACTIVE', 'ARCHIVED')),
           refreshed_at INTEGER NOT NULL,
-          PRIMARY KEY (user_id, publisher_namespace_id, profile_namespace_id)
+          PRIMARY KEY(publisher_namespace_id, profile_namespace_id)
         );
         CREATE TABLE IF NOT EXISTS profile_namespace_tombs (
-          user_id INTEGER NOT NULL,
           publisher_namespace_id INTEGER NOT NULL,
           profile_namespace_id INTEGER NOT NULL,
           created_at INTEGER NOT NULL,
-          PRIMARY KEY (user_id, publisher_namespace_id, profile_namespace_id)
+          PRIMARY KEY(publisher_namespace_id, profile_namespace_id)
         );
         CREATE TABLE IF NOT EXISTS profile_tombs (
-          user_id INTEGER NOT NULL,
           publisher_namespace_id INTEGER NOT NULL,
           profile_namespace_id INTEGER NOT NULL,
           account TEXT NOT NULL,
           created_at INTEGER NOT NULL,
-          PRIMARY KEY (user_id, publisher_namespace_id, profile_namespace_id, account)
+          PRIMARY KEY(publisher_namespace_id, profile_namespace_id, account)
         );
         CREATE TABLE IF NOT EXISTS profiles (
-          user_id INTEGER NOT NULL,
           publisher_namespace_id INTEGER NOT NULL,
           profile_namespace_id INTEGER NOT NULL,
           account TEXT NOT NULL,
@@ -592,12 +586,12 @@ fn create_cache_schema(conn: &Connection) -> Result<(), String> {
           name TEXT NOT NULL,
           avatar_digest TEXT,
           bio TEXT NOT NULL,
-          PRIMARY KEY (user_id, publisher_namespace_id, profile_namespace_id, account, profile_rev)
+          PRIMARY KEY(publisher_namespace_id, profile_namespace_id, account, profile_rev)
         );
         CREATE INDEX IF NOT EXISTS profiles_address_revision
-          ON profiles(user_id, publisher_namespace_id, profile_namespace_id, account, profile_rev);
+          ON profiles(publisher_namespace_id, profile_namespace_id, account, profile_rev);
         CREATE TABLE IF NOT EXISTS account_state (
-          user_id INTEGER PRIMARY KEY,
+          singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
           schema_version INTEGER NOT NULL DEFAULT 1 CHECK(schema_version = 1),
           self_profile_json TEXT CHECK(self_profile_json IS NULL OR
             (json_valid(self_profile_json) AND json_type(self_profile_json) = 'object')),
@@ -616,39 +610,31 @@ fn create_cache_schema(conn: &Connection) -> Result<(), String> {
           CHECK ((intent_request_end_id IS NULL) = (intent_request_read_id IS NULL)),
           CHECK (intent_request_read_id <= intent_request_end_id)
         );
-        CREATE TABLE IF NOT EXISTS notification_global_state (
-          account_id INTEGER PRIMARY KEY,
-          cursor_thread_id INTEGER,
-          cursor_seq INTEGER,
-          updated_at INTEGER NOT NULL
-        );
         CREATE TABLE IF NOT EXISTS messages (
-          user_id INTEGER NOT NULL,
           thread_id INTEGER NOT NULL,
           seq INTEGER NOT NULL,
           created_at INTEGER NOT NULL,
           payload_json TEXT NOT NULL,
-          PRIMARY KEY (user_id, thread_id, seq)
+          PRIMARY KEY(thread_id, seq)
         );
         CREATE INDEX IF NOT EXISTS messages_user_thread_seq
-          ON messages(user_id, thread_id, seq);
+          ON messages(thread_id, seq);
         CREATE INDEX IF NOT EXISTS messages_by_origin
-          ON messages(user_id, thread_id,
+          ON messages(thread_id,
             json_extract(payload_json, '$.publisherNamespaceId'),
             json_extract(payload_json, '$.originSeq'));
         CREATE TABLE IF NOT EXISTS message_ranges (
-          user_id INTEGER NOT NULL,
           thread_id INTEGER NOT NULL,
           left_exclusive INTEGER NOT NULL,
           right_inclusive INTEGER NOT NULL,
           state TEXT NOT NULL CHECK(state IN (
             'LOCAL_COVERED', 'SERVER_PENDING', 'SERVER_UNAVAILABLE'
           )),
-          PRIMARY KEY (user_id, thread_id, left_exclusive),
+          PRIMARY KEY(thread_id, left_exclusive),
           CHECK(left_exclusive >= 0 AND right_inclusive > left_exclusive)
         );
         CREATE INDEX IF NOT EXISTS message_ranges_by_right
-          ON message_ranges(user_id, thread_id, right_inclusive);
+          ON message_ranges(thread_id, right_inclusive);
         ",
     )
     .map_err(|e| format!("initialize native cache: {e}"))?;
@@ -659,6 +645,16 @@ fn create_cache_schema(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("initialize group meta cache: {e}"))?;
     conn.execute_batch(thread_store::PREVIEW_SCHEMA)
         .map_err(|e| format!("initialize typed thread previews: {e}"))?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS media_entries (
+           key TEXT NOT NULL PRIMARY KEY,
+           size INTEGER NOT NULL CHECK(size >= 0),
+           complete INTEGER NOT NULL CHECK(complete IN (0, 1)),
+           last_used_ms INTEGER NOT NULL CHECK(last_used_ms >= 0),
+           content_type TEXT
+         );",
+    )
+    .map_err(|e| format!("initialize media cache entries: {e}"))?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS cache_meta (
            key TEXT NOT NULL PRIMARY KEY,
@@ -873,7 +869,7 @@ pub(crate) async fn native_db_recreate_cache(session_uuid: String) -> Result<(),
             .with_initialization_database(|conn| {
                 recreate_cache_schema(conn)?;
                 validate_cache_schema(conn)?;
-                account_state::prepare_session_account(conn, &account)?;
+                account_state::prepare_session_account(conn, &expected, &account)?;
                 profile_avatars::clear()
             })
             .map_err(|e| e.to_string())
@@ -932,32 +928,30 @@ pub(crate) async fn native_db_recreate_messages() -> Result<(), String> {
              DROP TABLE IF EXISTS message_ranges;
              DROP TABLE IF EXISTS quote_evidence;
              CREATE TABLE messages (
-               user_id INTEGER NOT NULL,
                thread_id INTEGER NOT NULL,
                seq INTEGER NOT NULL,
                created_at INTEGER NOT NULL,
                payload_json TEXT NOT NULL,
-               PRIMARY KEY (user_id, thread_id, seq)
+               PRIMARY KEY(thread_id, seq)
              );
              INSERT INTO messages SELECT * FROM retained_message_tombs;
              DROP TABLE retained_message_tombs;
-             CREATE INDEX messages_user_thread_seq ON messages(user_id, thread_id, seq);
-             CREATE INDEX messages_by_origin ON messages(user_id, thread_id,
+             CREATE INDEX messages_user_thread_seq ON messages(thread_id, seq);
+             CREATE INDEX messages_by_origin ON messages(thread_id,
                json_extract(payload_json, '$.publisherNamespaceId'),
                json_extract(payload_json, '$.originSeq'));
              CREATE TABLE message_ranges (
-               user_id INTEGER NOT NULL,
                thread_id INTEGER NOT NULL,
                left_exclusive INTEGER NOT NULL,
                right_inclusive INTEGER NOT NULL,
                state TEXT NOT NULL CHECK(state IN (
                  'LOCAL_COVERED', 'SERVER_PENDING', 'SERVER_UNAVAILABLE'
                )),
-               PRIMARY KEY (user_id, thread_id, left_exclusive),
+               PRIMARY KEY(thread_id, left_exclusive),
                CHECK(left_exclusive >= 0 AND right_inclusive > left_exclusive)
              );
              CREATE INDEX message_ranges_by_right
-               ON message_ranges(user_id, thread_id, right_inclusive);",
+               ON message_ranges(thread_id, right_inclusive);",
                 )
                 .map_err(|e| format!("recreate message cache: {e}"))?;
                 initialize_quote_evidence(&tx)?;
@@ -973,12 +967,11 @@ pub(crate) async fn native_db_recreate_messages() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) async fn native_db_count_messages(user_id: i64) -> Result<i64, String> {
+pub(crate) async fn native_db_count_messages() -> Result<i64, String> {
     spawn_login_database(move |conn| {
         conn.query_row(
-            "SELECT COUNT(*) FROM messages WHERE user_id = ?1
-             AND COALESCE(json_extract(payload_json, '$.isDeleted'), 0) != 1",
-            [user_id],
+            "SELECT COUNT(*) FROM messages WHERE COALESCE(json_extract(payload_json, '$.isDeleted'), 0) != 1",
+            [],
             |row| row.get(0),
         )
         .map_err(|e| format!("count cached messages: {e}"))
@@ -996,7 +989,7 @@ fn parse_json(value: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub(crate) async fn native_db_clear_user(user_id: i64) -> Result<(), String> {
+pub(crate) async fn native_db_clear_user() -> Result<(), String> {
     let owner = login_connections::LOGIN_CONNECTIONS.capture()?;
     tauri::async_runtime::spawn_blocking(move || {
         let _lifetime = lifetime::CACHE_LIFETIME.invalidate()?;
@@ -1023,15 +1016,12 @@ pub(crate) async fn native_db_clear_user(user_id: i64) -> Result<(), String> {
                     "message_ranges",
                     "quote_evidence",
                 ] {
-                    tx.execute(
-                        &format!("DELETE FROM {table} WHERE user_id = ?1"),
-                        [user_id],
-                    )
-                    .map_err(|e| format!("clear {table}: {e}"))?;
+                    tx.execute(&format!("DELETE FROM {table}"), [])
+                        .map_err(|e| format!("clear {table}: {e}"))?;
                 }
                 tx.commit().map_err(|e| format!("commit user clear: {e}"))?;
                 crate::send_outbox::release_owned_recordings(owned)?;
-                profile_avatars::clear_user(user_id)
+                profile_avatars::clear()
             })
             .map_err(|e| e.to_string())
     })
@@ -1365,7 +1355,7 @@ mod login_cache_tests {
             .unwrap();
         assert!(is_login_session_current(&first));
         tauri::async_runtime::block_on(async {
-            account_state::native_db_initialize_account_state(42)
+            account_state::native_db_initialize_account_state()
                 .await
                 .unwrap();
             let proof = spawn_login_database(|conn| {
@@ -1378,7 +1368,7 @@ mod login_cache_tests {
             .unwrap()
             .unwrap();
             assert_eq!(proof, 17);
-            account_state::native_db_read_account_state(42)
+            account_state::native_db_read_account_state()
                 .await
                 .unwrap();
             login_command_tests::verify_owned_local_commands().await;
@@ -1434,7 +1424,7 @@ mod login_cache_tests {
         assert!(tauri::async_runtime::block_on(native_db_validate_cache()).is_err());
         tauri::async_runtime::block_on(native_db_recreate_cache(first.to_string())).unwrap();
         tauri::async_runtime::block_on(native_db_validate_cache()).unwrap();
-        tauri::async_runtime::block_on(account_state::native_db_read_account_state(42)).unwrap();
+        tauri::async_runtime::block_on(account_state::native_db_read_account_state()).unwrap();
         assert!(stale_work.assert_current().is_err());
         assert!(std::sync::Arc::ptr_eq(
             &first_owner,

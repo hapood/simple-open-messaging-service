@@ -8,31 +8,26 @@ use std::sync::{
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+#[path = "realtime_renderer.rs"]
+pub(crate) mod renderer;
+
 static RUNTIME: std::sync::OnceLock<Supervisor> = std::sync::OnceLock::new();
 pub(crate) fn runtime() -> &'static Supervisor {
     RUNTIME.get_or_init(Supervisor::new)
 }
 
-pub(crate) enum Output {
+pub(crate) enum RendererEvent {
     Event(Value),
     State(String),
     ReconnectIn(u64),
     ForceLogout(Option<String>),
     Reconnect,
-    Origin(String, String),
-    Identity(i32, i64),
-    #[cfg(target_os = "android")]
-    Notifications(crate::native_db::notifications::NotificationBatch),
-    IncomingCall(Value),
 }
-pub(crate) trait Sink: Send + Sync {
-    fn bind_lease(&self, _lease: u64) {}
-    fn publish(&self, output: Output);
-    fn fork(&self) -> Arc<dyn Sink>;
-    fn app(&self) -> Option<&tauri::AppHandle> {
-        None
-    }
-}
+
+#[cfg(target_os = "android")]
+type Host = Arc<crate::android_realtime::Host>;
+#[cfg(not(target_os = "android"))]
+type Host = tauri::AppHandle;
 
 struct RunIdentity {
     work: crate::login_connection::DatabaseWork,
@@ -88,9 +83,11 @@ pub(crate) struct Run {
     pub force: AtomicBool,
     pub state: Mutex<String>,
     pub hello: Arc<Mutex<Option<Value>>>,
+    // A desktop host can receive a 401 before the first WebView attaches.
+    forced_logout: Mutex<Option<RendererEvent>>,
     identity: std::sync::OnceLock<RunIdentity>,
     proxy: ServerSessionState,
-    sink: Arc<dyn Sink>,
+    pub(crate) host: Option<Host>,
 }
 impl Run {
     pub fn owner(&self) -> u64 {
@@ -155,14 +152,29 @@ impl Run {
             .get()
             .map(|identity| identity.work.cancellation())
     }
-    pub fn publish(&self, output: Output) {
-        if self.authenticated() {
-            self.sink.publish(output);
+    pub fn force_logout(&self, reason: Option<String>) {
+        if !self.authenticated() {
+            return;
+        }
+        renderer::publish(self, &RendererEvent::ForceLogout(reason.clone()));
+        #[cfg(target_os = "android")]
+        if let Some(host) = &self.host {
+            host.force_logout(self, reason.as_deref());
         }
     }
-    pub fn app(&self) -> Option<&tauri::AppHandle> {
-        self.sink.app()
+    pub fn reconnect_in(&self, delay: u64) {
+        renderer::publish(self, &RendererEvent::ReconnectIn(delay));
     }
+    pub fn reconnect(&self) {
+        renderer::publish(self, &RendererEvent::Reconnect);
+    }
+    pub fn app(&self) -> Option<&tauri::AppHandle> {
+        #[cfg(not(target_os = "android"))]
+        { self.host.as_ref() }
+        #[cfg(target_os = "android")]
+        { None }
+    }
+    #[cfg(target_os = "android")]
     pub fn publish_origin(&self) {
         let Some(identity) = self.identity.get() else {
             return;
@@ -174,7 +186,9 @@ impl Run {
                 format!("{:?}", route.1).to_lowercase(),
             )
         };
-        self.publish(Output::Origin(origin, mode));
+        if let Some(host) = &self.host {
+            host.origin(self, &origin, &mode);
+        }
     }
     pub async fn pick_origin(&self) -> Option<String> {
         if !self.authenticated() {
@@ -195,29 +209,24 @@ impl Run {
         *identity.selected.lock().unwrap() = (endpoint, mode);
         Some(origin)
     }
-    // Every native host receives the complete envelope, including its Rust-owned login UUID.
-    pub fn emit<T: serde::Serialize>(&self, channel: &str, payload: T) -> Result<(), String> {
-        let mut v = serde_json::to_value(payload).map_err(|e| e.to_string())?;
-        if channel == "soms-sse-event" {
-            let Some(identity) = self.identity.get() else {
-                return Ok(());
-            };
-            v.as_object_mut()
-                .ok_or("native event payload must be an object")?
-                .insert(
-                    "loginSessionId".into(),
-                    serde_json::json!(identity.work.owner().id()),
-                );
-        }
-        let output = match channel {
-            "soms-sse-event" => Output::Event(v),
-            "soms-sse-state" => Output::State(v.as_str().unwrap_or("closed").into()),
-            "soms-sse-reconnect-in" => Output::ReconnectIn(v.as_u64().unwrap_or(0)),
-            "soms-sse-force-logout" => Output::ForceLogout(v["reason"].as_str().map(str::to_owned)),
-            "soms-sse-reconnect" => Output::Reconnect,
-            _ => return Ok(()),
+    fn belongs_to(&self, login: &crate::login_session_store::LoginSessionId) -> bool {
+        self.identity
+            .get()
+            .is_some_and(|i| i.work.owner().id() == login && i.work.assert_current().is_ok())
+    }
+    pub fn emit(&self, payload: impl serde::Serialize) -> Result<(), String> {
+        let Some(identity) = self.identity.get() else {
+            return Ok(());
         };
-        self.publish(output);
+        let mut v = serde_json::to_value(payload).map_err(|e| e.to_string())?;
+        v["loginSessionId"] = serde_json::json!(identity.work.owner().id());
+        #[cfg(target_os = "android")]
+        if let Some(host) = &self.host {
+            if matches!(v["event"].as_str(), Some("CALL_SIGNAL" | "CALL_EVENT")) {
+                host.call_frame(self, &v);
+            }
+        }
+        renderer::publish(self, &RendererEvent::Event(v));
         Ok(())
     }
     pub fn set_state(&self, state: &str) {
@@ -225,11 +234,7 @@ impl Run {
         if !self.transport_active() || (state != "closed" && bound && !self.authenticated()) {
             return;
         }
-        *self.state.lock().unwrap() = state.into();
-        // Startup may precede login. Lifecycle state requires a lease, not authentication.
-        if self.transport_active() {
-            self.sink.publish(Output::State(state.into()));
-        }
+        renderer::publish(self, &RendererEvent::State(state.into()));
     }
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn event_payload(&self, event: &str, message: &str, data: Value) -> Option<Value> {
@@ -244,7 +249,7 @@ impl Run {
         ))
     }
 
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(test)]
     pub fn replay_snapshot(&self) -> Option<Value> {
         let hello = self.event_payload("HELLO", "retained hello", self.replay()?)?;
         if !self.authenticated() {
@@ -278,33 +283,37 @@ impl Supervisor {
         }
     }
     #[cfg(any(desktop, test))]
-    pub fn start(&self, proxy: ServerSessionState, sink: Arc<dyn Sink>) -> u64 {
+    pub fn start(&self, proxy: ServerSessionState, host: Option<Host>) -> u64 {
         let identity = RunIdentity::capture(&proxy).ok();
-        self.start_inner(proxy, sink, false, None, false, identity)
+        self.start_inner(proxy, host, false, None, false, identity)
     }
     #[cfg(target_os = "android")]
-    pub fn replace(&self, proxy: ServerSessionState, sink: Arc<dyn Sink>) -> u64 {
+    pub fn replace(&self, proxy: ServerSessionState, host: Host) -> u64 {
         let identity = RunIdentity::capture(&proxy).ok();
-        self.start_inner(proxy, sink, true, None, false, identity)
+        self.start_inner(proxy, Some(host), true, None, false, identity)
     }
     fn start_inner(
         &self,
         proxy: ServerSessionState,
-        sink: Arc<dyn Sink>,
+        host: Option<Host>,
         replace: bool,
-        expected: Option<u64>,
+        expected: Option<(u64, u64)>,
         offline: bool,
         identity: Option<RunIdentity>,
     ) -> u64 {
         let mut slot = self.run.lock().unwrap();
-        if expected.is_some_and(|lease| !slot.as_ref().is_some_and(|r| r.owner() == lease)) {
-            return 0;
-        }
-        let owner = expected.unwrap_or_else(|| self.next_owner.fetch_add(1, Ordering::AcqRel) + 1);
+        let owner = if let Some((owner, generation)) = expected {
+            if !slot.as_ref().is_some_and(|r| r.owner() == owner && r.lease == generation) {
+                return 0;
+            }
+            owner
+        } else {
+            self.next_owner.fetch_add(1, Ordering::AcqRel) + 1
+        };
         if !replace {
             if let Some(run) = slot.as_ref() {
                 if run.active() {
-                    // A reclaimed desktop renderer gets its own control lease without reopening SSE.
+                    // Host readmission transfers the control lease without reopening SSE.
                     run.owner_lease.store(owner, Ordering::Release);
                     return owner;
                 }
@@ -316,7 +325,6 @@ impl Supervisor {
             old.cancel.cancel();
             old.wake.notify_one();
         }
-        sink.bind_lease(lease);
         let run = Arc::new(Run {
             lease,
             owner_lease: AtomicU64::new(owner),
@@ -328,9 +336,10 @@ impl Supervisor {
             force: AtomicBool::new(false),
             state: Mutex::new("closed".into()),
             hello: Arc::new(Mutex::new(None)),
+            forced_logout: Mutex::new(None),
             identity: std::sync::OnceLock::new(),
             proxy: proxy.clone(),
-            sink,
+            host,
         });
         if let Some(identity) = identity {
             let _ = run.identity.set(identity);
@@ -342,6 +351,7 @@ impl Supervisor {
     pub fn current(&self) -> Option<Arc<Run>> {
         self.run.lock().unwrap().clone()
     }
+    #[cfg(any(target_os = "android", test))]
     pub fn stop(&self, lease: u64) {
         let old = {
             let mut slot = self.run.lock().unwrap();
@@ -357,6 +367,7 @@ impl Supervisor {
             run.wake.notify_one();
         }
     }
+    #[cfg(any(target_os = "android", test))]
     pub fn net(&self, lease: u64, online: bool, force: bool) {
         let slot = self.run.lock().unwrap();
         if let Some(run) = slot.as_ref().filter(|r| r.owner() == lease && r.active()) {
@@ -369,10 +380,17 @@ impl Supervisor {
     }
     /// Only an explicit request may replace a terminal worker. Network observations never reclaim a
     /// server-replaced stream. Return the authoritative lease so the OS adapter can rebind its handle.
+    #[cfg(test)]
     pub fn retry(&self, lease: u64, force: bool) -> u64 {
         let Some(run) = self.current().filter(|r| r.owner() == lease) else {
             return 0;
         };
+        self.retry_run(&run, lease, force)
+    }
+    fn retry_run(&self, run: &Run, lease: u64, force: bool) -> u64 {
+        if run.forced_logout.lock().unwrap().is_some() {
+            return 0;
+        }
         let unbound = run.identity.get().is_none();
         if run.active() && (unbound || run.authenticated()) {
             let slot = self.run.lock().unwrap();
@@ -397,9 +415,9 @@ impl Supervisor {
         let offline = run.offline.load(Ordering::Acquire);
         self.start_inner(
             run.proxy.clone(),
-            run.sink.fork(),
+            run.host.clone(),
             true,
-            Some(lease),
+            Some((lease, run.lease)),
             offline,
             identity,
         )
@@ -421,20 +439,22 @@ impl Supervisor {
         if !run.active() || !same_login {
             self.start_inner(
                 run.proxy.clone(),
-                run.sink.fork(),
+                run.host.clone(),
                 true,
-                Some(run.owner()),
+                Some((run.owner(), run.lease)),
                 run.offline.load(Ordering::Acquire),
                 Some(identity),
             );
         }
     }
 
+    #[cfg(any(target_os = "android", test))]
     pub fn is_current_generation(&self, generation: u64) -> bool {
         self.current().is_some_and(|r| {
             r.lease == generation && self.generation.load(Ordering::Acquire) == generation
         })
     }
+    #[cfg(test)]
     pub fn state(&self) -> String {
         self.current()
             .filter(|r| r.active())
@@ -448,7 +468,6 @@ impl Supervisor {
 mod native_event_owner_tests;
 
 /// Serialize an event owned by an already captured login; adapters must preserve this envelope.
-#[cfg(any(target_os = "android", test))]
 pub(crate) fn login_event_payload(
     login: &crate::login_session_store::LoginSessionId,
     event: &str,
@@ -467,9 +486,6 @@ pub(crate) fn login_event_payload(
 /// Capture at scheduling, rather than looking up the successor at completion.
 #[derive(Clone)]
 pub(crate) struct NativeEvents {
-    run: Option<Arc<Run>>,
-    #[cfg(desktop)]
-    app: Option<tauri::AppHandle>,
     work: Option<crate::login_connection::DatabaseWork>,
 }
 impl NativeEvents {
@@ -488,23 +504,10 @@ impl NativeEvents {
         app: Option<&tauri::AppHandle>,
         work: Option<crate::login_connection::DatabaseWork>,
     ) -> Self {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
         let _ = app;
-        let run = WORK_RUN.try_with(Clone::clone).ok();
-        #[cfg(target_os = "android")]
-        let run = run.or_else(crate::android_realtime::current_run);
-        Self {
-            run,
-            #[cfg(desktop)]
-            app: app.cloned(),
-            work,
-        }
+        Self { work }
     }
-    fn prepare_payload<T: serde::Serialize>(
-        &self,
-        channel: &str,
-        payload: T,
-    ) -> Result<Option<Value>, String> {
+    fn prepare_payload<T: serde::Serialize>(&self, payload: T) -> Result<Option<Value>, String> {
         let Some(work) = &self.work else {
             return Ok(None);
         };
@@ -512,7 +515,7 @@ impl NativeEvents {
             return Ok(None);
         }
         let mut payload = serde_json::to_value(payload).map_err(|e| e.to_string())?;
-        if channel == "soms-sse-event" {
+        {
             payload
                 .as_object_mut()
                 .ok_or("native completion payload must be an object")?
@@ -527,19 +530,8 @@ impl NativeEvents {
         Ok(Some(payload))
     }
 
-    pub fn emit<T: serde::Serialize>(&self, channel: &str, payload: T) -> Result<(), String> {
-        let Some(payload) = self.prepare_payload(channel, payload)? else {
-            return Ok(());
-        };
-        if let Some(run) = &self.run {
-            return run.emit(channel, payload);
-        }
-        #[cfg(desktop)]
-        if let Some(app) = &self.app {
-            use tauri::Emitter;
-            app.emit(channel, payload).map_err(|e| e.to_string())?;
-        }
-        Ok(())
+    pub fn emit(&self, payload: impl serde::Serialize) -> Result<(), String> {
+        renderer::completion(self, payload)
     }
 }
 
@@ -549,79 +541,9 @@ pub(crate) fn spawn(run: Arc<Run>, work: impl std::future::Future<Output = ()> +
     tauri::async_runtime::spawn(WORK_RUN.scope(run, work));
 }
 
-#[cfg(desktop)]
-pub(crate) struct DesktopSink(pub tauri::AppHandle, AtomicU64);
-#[cfg(desktop)]
-impl DesktopSink {
-    pub fn new(app: tauri::AppHandle) -> Self {
-        Self(app, AtomicU64::new(0))
-    }
-}
-#[cfg(desktop)]
-impl Sink for DesktopSink {
-    fn bind_lease(&self, generation: u64) {
-        self.1.store(generation, Ordering::Release);
-    }
-    fn fork(&self) -> Arc<dyn Sink> {
-        Arc::new(Self::new(self.0.clone()))
-    }
-    fn app(&self) -> Option<&tauri::AppHandle> {
-        Some(&self.0)
-    }
-    fn publish(&self, output: Output) {
-        if !runtime().is_current_generation(self.1.load(Ordering::Acquire)) {
-            return;
-        }
-        use tauri::Emitter;
-        match output {
-            Output::Event(v) => {
-                let _ = self.0.emit("soms-sse-event", v);
-            }
-            Output::State(v) => {
-                let _ = self.0.emit("soms-sse-state", v);
-            }
-            Output::ReconnectIn(v) => {
-                let _ = self.0.emit("soms-sse-reconnect-in", v);
-            }
-            Output::ForceLogout(reason) => {
-                let _ = self.0.emit(
-                    "soms-sse-force-logout",
-                    serde_json::json!({"reason": reason}),
-                );
-            }
-            Output::Reconnect => {
-                let _ = self.0.emit("soms-sse-reconnect", ());
-            }
-            // Android consumes these as adapter commands. The desktop renderer uses
-            // the forwarded SSE envelope instead of separate platform callbacks.
-            Output::Origin(_origin, _mode) => {}
-            Output::Identity(_user, _session) => {}
-            Output::IncomingCall(_call) => {}
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    struct Null;
-    impl Sink for Null {
-        fn publish(&self, _: Output) {}
-        fn fork(&self) -> Arc<dyn Sink> {
-            Arc::new(Null)
-        }
-    }
-    struct Recording(Arc<Mutex<Vec<String>>>);
-    impl Sink for Recording {
-        fn publish(&self, output: Output) {
-            if let Output::State(state) = output {
-                self.0.lock().unwrap().push(state);
-            }
-        }
-        fn fork(&self) -> Arc<dyn Sink> {
-            Arc::new(Self(self.0.clone()))
-        }
-    }
 
     fn identity(proxy: &ServerSessionState) -> RunIdentity {
         let id =
@@ -644,13 +566,13 @@ mod tests {
     }
 
     #[test]
-    fn desktop_reattach_transfers_control_without_reopening_the_worker() {
+    fn host_readmission_transfers_control_without_reopening_the_worker() {
         let _filesystem = crate::native_db::FILESYSTEM_TEST_LOCK.lock().unwrap();
         let supervisor = Supervisor::new();
         let proxy = ServerSessionState::new();
-        let first = supervisor.start(proxy.clone(), Arc::new(Null));
+        let first = supervisor.start(proxy.clone(), None);
         let retained = supervisor.current().unwrap();
-        let next = supervisor.start(proxy, Arc::new(Null));
+        let next = supervisor.start(proxy, None);
         assert_ne!(first, next);
         assert_eq!(supervisor.current().unwrap().lease, retained.lease);
         supervisor.stop(first);
@@ -666,20 +588,17 @@ mod tests {
     fn authentication_loss_still_publishes_terminal_closed() {
         let _filesystem = crate::native_db::FILESYSTEM_TEST_LOCK.lock().unwrap();
         let supervisor = Supervisor::new();
-        let states = Arc::new(Mutex::new(Vec::new()));
-        let owner = supervisor.start(
-            ServerSessionState::new(),
-            Arc::new(Recording(states.clone())),
-        );
+        let owner = supervisor.start(ServerSessionState::new(), None);
         let run = supervisor.current().unwrap();
         run.set_state("open");
+        assert_eq!(*run.state.lock().unwrap(), "open");
         let identity = identity(&run.proxy);
         identity.work.owner().end().unwrap();
         assert!(run.identity.set(identity).is_ok());
         assert!(!run.authenticated());
         run.set_state("closed");
         assert_eq!(supervisor.state(), "closed");
-        assert_eq!(*states.lock().unwrap(), vec!["open", "closed"]);
+        assert_eq!(*run.state.lock().unwrap(), "closed");
         run.cancel.cancel();
         supervisor.net(owner, false, false);
         assert!(!run.offline.load(Ordering::Acquire));
@@ -691,7 +610,7 @@ mod tests {
         let _filesystem = crate::native_db::FILESYSTEM_TEST_LOCK.lock().unwrap();
         let supervisor = Supervisor::new();
         let proxy = ServerSessionState::new();
-        let owner = supervisor.start(proxy.clone(), Arc::new(Null));
+        let owner = supervisor.start(proxy.clone(), None);
         let run = supervisor.current().unwrap();
         run.offline.store(true, Ordering::Release);
         assert!(run.identity.set(identity(&proxy)).is_ok());
@@ -717,7 +636,7 @@ mod tests {
         let _filesystem = crate::native_db::FILESYSTEM_TEST_LOCK.lock().unwrap();
         let supervisor = Supervisor::new();
         let proxy = ServerSessionState::new();
-        let lease = supervisor.start(proxy.clone(), Arc::new(Null));
+        let lease = supervisor.start(proxy.clone(), None);
         let run = supervisor.current().unwrap();
         run.offline.store(true, Ordering::Release);
         let binding = identity(&proxy);
@@ -744,7 +663,7 @@ mod tests {
     fn explicit_retry_rebinds_worker_but_preserves_os_owner_and_offline_fact() {
         let _filesystem = crate::native_db::FILESYSTEM_TEST_LOCK.lock().unwrap();
         let supervisor = Supervisor::new();
-        let owner = supervisor.start(ServerSessionState::new(), Arc::new(Null));
+        let owner = supervisor.start(ServerSessionState::new(), None);
         let old = supervisor.current().unwrap();
         supervisor.net(owner, false, false);
         old.cancel.cancel(); // Terminal stream, as after SSE_REPLACED.
@@ -766,7 +685,7 @@ mod tests {
         let _filesystem = crate::native_db::FILESYSTEM_TEST_LOCK.lock().unwrap();
         let supervisor = Supervisor::new();
         let proxy = ServerSessionState::new();
-        let owner = supervisor.start(proxy.clone(), Arc::new(Null));
+        let owner = supervisor.start(proxy.clone(), None);
         let old = supervisor.current().unwrap();
         old.offline.store(true, Ordering::Release);
         assert!(old.identity.set(identity(&proxy)).is_ok());
@@ -786,9 +705,9 @@ mod tests {
     fn stale_retry_cannot_reclaim_a_successor_owner() {
         let _filesystem = crate::native_db::FILESYSTEM_TEST_LOCK.lock().unwrap();
         let supervisor = Supervisor::new();
-        let old = supervisor.start(ServerSessionState::new(), Arc::new(Null));
+        let old = supervisor.start(ServerSessionState::new(), None);
         supervisor.stop(old);
-        let next = supervisor.start(ServerSessionState::new(), Arc::new(Null));
+        let next = supervisor.start(ServerSessionState::new(), None);
         assert_eq!(supervisor.retry(old, true), 0);
         assert_eq!(supervisor.current().unwrap().owner(), next);
         supervisor.stop(next);
@@ -798,12 +717,12 @@ mod tests {
     fn stopped_run_and_stale_commands_cannot_touch_successor() {
         let _filesystem = crate::native_db::FILESYSTEM_TEST_LOCK.lock().unwrap();
         let supervisor = Supervisor::new();
-        let first = supervisor.start(ServerSessionState::new(), Arc::new(Null));
+        let first = supervisor.start(ServerSessionState::new(), None);
         let old = supervisor.current().unwrap();
         supervisor.stop(first);
         assert!(!old.active());
         assert!(old.cancel.is_cancelled());
-        let next = supervisor.start(ServerSessionState::new(), Arc::new(Null));
+        let next = supervisor.start(ServerSessionState::new(), None);
         assert_ne!(first, next);
         supervisor.stop(first);
         supervisor.net(first, false, true);

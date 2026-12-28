@@ -250,7 +250,7 @@ describe('MemberProfileRepository invalidation', () => {
       new SessionLifecycleService(),
     );
     db.bindSessionCache(await prepareTestSessionCache());
-    await db.openForUser('994202');
+    await db.openForUser();
     const notified = vi.fn();
     db.profileWake$.subscribe(notified);
     try {
@@ -270,14 +270,14 @@ describe('MemberProfileRepository invalidation', () => {
       });
       expect(notified).toHaveBeenCalledTimes(1);
     } finally {
-      await db.closeAndDelete('994202');
+      await db.closeAndDelete();
     }
   });
 
   it('announces a committed snapshot only after readers can see it', async () => {
     const db = new BrowserClientStorage(() => null, new SessionLifecycleService());
     db.bindSessionCache(await prepareTestSessionCache());
-    await db.openForUser('994201');
+    await db.openForUser();
     const reads: Promise<unknown>[] = [];
     db.profileWake$.subscribe((wake) => {
       if (wake.event === 'PROFILE_AVAILABLE')
@@ -331,7 +331,7 @@ describe('MemberProfileRepository invalidation', () => {
       ).rejects.toThrow('conflicting cached profile revision');
       expect(reads).toHaveLength(1);
     } finally {
-      await db.closeAndDelete('994201');
+      await db.closeAndDelete();
     }
   });
 });

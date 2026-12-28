@@ -42,10 +42,12 @@ impl AppInitialization {
         })
     }
 
+    #[cfg(any(desktop, test))]
     pub fn pending(&self) -> CancellationToken {
         self.pending.clone()
     }
 
+    #[cfg(desktop)]
     pub fn is_open(&self) -> bool {
         !self.state.lock().expect("launch initialization").closed
     }

@@ -247,7 +247,7 @@ describe('ThreadRepository public projections', () => {
       peer(3, 102),
       peer(4, 103),
     ]);
-    webdb.stateFeedCommitted$.next({ userId: 1 });
+    webdb.stateFeedCommitted$.next();
     await vi.waitFor(() => expect(ids()).toEqual([2, 4, 1, 3]));
     const batchSort = vi.spyOn(Array.prototype, 'sort');
     try {
@@ -506,7 +506,7 @@ describe('ThreadRepository public projections', () => {
     const refresh = deferred<ThreadAttentionProjection>();
     webdb.projectThreadAttention.mockReturnValueOnce(refresh.promise);
     webdb.getThreads.mockResolvedValue([peer()]);
-    webdb.stateFeedCommitted$.next({ userId: 1 });
+    webdb.stateFeedCommitted$.next();
     await vi.waitFor(() =>
       expect(webdb.projectThreadAttention).toHaveBeenCalledTimes(3),
     );

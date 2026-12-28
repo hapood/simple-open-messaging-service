@@ -86,7 +86,7 @@ describe('existing account cache restoration', () => {
   });
 
   async function seed() {
-    await writer.openForUser('42');
+    await writer.openForUser();
     await writer.writeSelfProfile(self);
   }
 
@@ -107,17 +107,16 @@ describe('existing account cache restoration', () => {
       await cache.put('probe', 'private cached data', 'probe');
       cache.close();
     }
-    await expect(storage.openExistingForUser('42')).rejects.toBeInstanceOf(
+    await expect(storage.openExistingForUser()).rejects.toBeInstanceOf(
       LocalCacheCorruptionError,
     );
     await storage.close();
     await storage.recreateSessionCache();
-    expect(storage.numericUserId).toBeNull();
     expect(storage.ready()).toBe(false);
     const names = (await indexedDB.databases()).map((db) => db.name);
     expect(names).toContain(descriptor.indexedDbName);
     for (const name of ancillaryNames) expect(names).not.toContain(name);
-    await storage.openExistingForUser('42');
+    await storage.openExistingForUser();
     expect((await storage.readAccountState()).selfProfile).toBeNull();
     expect((await storage.readAccountState()).selfIdentity).toBeNull();
   });
@@ -147,11 +146,10 @@ describe('existing account cache restoration', () => {
           ? LocalCacheVersionMismatchError
           : LocalCacheCorruptionError;
 
-      const error = await rejection(() => storage.openExistingForUser('42'));
+      const error = await rejection(() => storage.openExistingForUser());
       expect(error).toBeInstanceOf(expectedError);
       // Structural damage is the one failure that may authorize recovery.
       expect(error).toBeInstanceOf(LocalCacheCorruptionError);
-      expect(storage.numericUserId).toBeNull();
       expect(storage.ready()).toBe(false);
       const unchanged = await openDB(descriptor.indexedDbName);
       try {
@@ -174,7 +172,7 @@ describe('existing account cache restoration', () => {
         return original.apply(this, args);
       });
     try {
-      const error = await rejection(() => storage.openExistingForUser('42'));
+      const error = await rejection(() => storage.openExistingForUser());
       expect(error).toMatchObject({
         name: 'LocalCacheCorruptionError',
         message: `invalid local cache: ${descriptor.indexedDbName}`,
@@ -185,7 +183,7 @@ describe('existing account cache restoration', () => {
     } finally {
       get.mockRestore();
     }
-    await storage.openExistingForUser('42');
+    await storage.openExistingForUser();
     expect((await storage.readAccountState()).selfProfile).toEqual(self);
   });
 
@@ -219,7 +217,7 @@ describe('existing account cache restoration', () => {
 
     it('reports an absent cache as unavailable, never as corrupt', async () => {
       await plain(
-        () => storage.openExistingForUser('42'),
+        () => storage.openExistingForUser(),
         `missing local cache: ${descriptor.indexedDbName}`,
       );
       expect(storage.ready()).toBe(false);
@@ -235,13 +233,13 @@ describe('existing account cache restoration', () => {
       });
       try {
         await plain(
-          () => storage.openExistingForUser('42'),
+          () => storage.openExistingForUser(),
           'IndexedDB database enumeration is unavailable',
         );
       } finally {
         Reflect.deleteProperty(indexedDB, 'databases');
       }
-      await storage.openExistingForUser('42');
+      await storage.openExistingForUser();
       expect((await storage.readAccountState()).selfProfile).toEqual(self);
     });
 
@@ -257,7 +255,7 @@ describe('existing account cache restoration', () => {
           return names;
         });
       try {
-        const error = await rejection(() => storage.openExistingForUser('42'));
+        const error = await rejection(() => storage.openExistingForUser());
         expect(error).toMatchObject({
           name: 'LocalCacheUnavailableError',
           message: `unreadable local cache: ${descriptor.indexedDbName}`,
@@ -281,7 +279,7 @@ describe('existing account cache restoration', () => {
       );
       const open = failCacheOpen(backend);
       try {
-        const error = await rejection(() => storage.openExistingForUser('42'));
+        const error = await rejection(() => storage.openExistingForUser());
         expect(error).toMatchObject({
           name: 'LocalCacheCorruptionError',
           message: `unreadable local cache: ${descriptor.indexedDbName}`,
@@ -294,7 +292,7 @@ describe('existing account cache restoration', () => {
         open.mockRestore();
       }
       // Nothing was deleted: the same cache reads again once the backend recovers.
-      await storage.openExistingForUser('42');
+      await storage.openExistingForUser();
       expect((await storage.readAccountState()).selfProfile).toEqual(self);
     });
 
@@ -303,7 +301,7 @@ describe('existing account cache restoration', () => {
       await writer.close();
       const open = failCacheOpen();
       try {
-        const error = await rejection(() => storage.openExistingForUser('42'));
+        const error = await rejection(() => storage.openExistingForUser());
         expect(error).toBeInstanceOf(LocalCacheCorruptionError);
         expect(error).toMatchObject({ cause: { name: 'VersionError' } });
       } finally {
@@ -320,7 +318,7 @@ describe('existing account cache restoration', () => {
         const open = failCacheOpen(refused);
         try {
           const error = await rejection(() =>
-            storage.openExistingForUser('42'),
+            storage.openExistingForUser(),
           );
           expect(error).toMatchObject({
             name: 'LocalCacheUnavailableError',
@@ -331,7 +329,7 @@ describe('existing account cache restoration', () => {
         } finally {
           open.mockRestore();
         }
-        await storage.openExistingForUser('42');
+        await storage.openExistingForUser();
         expect((await storage.readAccountState()).selfProfile).toEqual(self);
       },
     );
@@ -353,7 +351,7 @@ describe('existing account cache restoration', () => {
         });
       try {
         await plain(
-          () => storage.openExistingForUser('42'),
+          () => storage.openExistingForUser(),
           'webdb: stale existing-cache open discarded',
         );
       } finally {
@@ -367,7 +365,7 @@ describe('existing account cache restoration', () => {
       );
 
       // An open handle without a database worker reports the transport, not damage.
-      await storage.openExistingForUser('42');
+      await storage.openExistingForUser();
       await plain(
         () => storage.resolveProfileDemand(demand),
         'database worker unavailable',

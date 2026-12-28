@@ -19,7 +19,7 @@ describe('BrowserClientStorage terminal lifetime', () => {
     lifetime = new AbortController();
     storage.bindAppDataLifetime(lifetime.signal);
     storage.bindSessionCache(await prepareTestSessionCache());
-    await storage.openForUser(userId);
+    await storage.openForUser();
     await storage.mergeThreadStates([
       threadFeedSnapshot(7, {
         publisherNamespaceId: 0,
@@ -31,7 +31,7 @@ describe('BrowserClientStorage terminal lifetime', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await storage.closeAndDelete(userId);
+    await storage.closeAndDelete();
   });
 
   it('closes admission and handles without waiting for renderer continuations', async () => {
@@ -60,8 +60,8 @@ describe('BrowserClientStorage terminal lifetime', () => {
       () => storage.getThreads(),
       () => storage.countCachedMessages(),
       () => storage.db(),
-      () => storage.openForUser(userId),
-      () => storage.openExistingForUser(userId),
+      () => storage.openForUser(),
+      () => storage.openExistingForUser(),
       () => storage.clearPendingSends(),
       () => storage.getProfileAvatarBlob('invalid'),
       () => storage.putCachedMessages([]),
@@ -122,9 +122,9 @@ describe('BrowserClientStorage terminal lifetime', () => {
       await entered.promise;
       if (maintenance === 'close') {
         await storage.close();
-        await storage.openForUser(userId);
+        await storage.openForUser();
       } else {
-        await storage.recreateForUser(userId);
+        await storage.recreateForUser();
       }
       response.resolve(new Response(JSON.stringify({
         code: 0,
@@ -147,7 +147,7 @@ describe('BrowserClientStorage terminal lifetime', () => {
       });
       await expect(method === 'initializeSessionCache'
         ? storage.initializeSessionCache()
-        : storage[method](userId)).rejects.toThrow();
+        : storage[method]()).rejects.toThrow();
       await storage.close();
       expect(storage.ready()).toBe(false);
     },
@@ -156,8 +156,8 @@ describe('BrowserClientStorage terminal lifetime', () => {
   it('allows explicit cleanup without reopening terminal admission', async () => {
     lifetime.abort();
     await storage.recreateMessageCache();
-    await expect(storage.recreateForUser(userId)).resolves.toBeNull();
-    await storage.closeAndDelete(userId);
+    await expect(storage.recreateForUser()).resolves.toBeNull();
+    await storage.closeAndDelete();
     await storage.recreateSessionCache();
     await storage.close();
     expect(storage.ready()).toBe(false);

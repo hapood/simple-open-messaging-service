@@ -79,11 +79,10 @@ fn finish(id: &str, done: &AtomicBool) {
 #[tauri::command]
 pub(crate) async fn native_watch_profile(
     proxy: State<'_, ServerSessionState>,
-    user_id: i64,
     request: Value,
     events: tauri::ipc::Channel<ProfileWatchEvent>,
 ) -> Result<String, String> {
-    let intent = FeedIntent::capture(&proxy, user_id)?;
+    let intent = FeedIntent::capture(&proxy)?;
     let mut subscription = profile_subscriptions::subscribe(intent, request)?;
     let id = uuid::Uuid::new_v4().to_string();
     let done = Arc::new(AtomicBool::new(false));
@@ -117,11 +116,10 @@ pub(crate) async fn native_watch_profile(
 #[tauri::command]
 pub(crate) async fn native_watch_namespace(
     proxy: State<'_, ServerSessionState>,
-    user_id: i64,
     pair: ProfileNamespacePair,
     events: tauri::ipc::Channel<NamespaceWatch>,
 ) -> Result<String, String> {
-    let intent = FeedIntent::capture(&proxy, user_id)?;
+    let intent = FeedIntent::capture(&proxy)?;
     let mut subscription = namespace_subscriptions::watch(intent, pair)?;
     let id = uuid::Uuid::new_v4().to_string();
     let done = Arc::new(AtomicBool::new(false));

@@ -22,16 +22,26 @@ fn native_download_task_ids_are_bounded_and_event_safe() {
 }
 
 #[test]
-fn cache_namespace_changes_with_origin_and_session() {
-    let base = cache_key("https://one.example", Some("token-a"), "/uploads/a.jpg");
-    assert_ne!(
-        base,
-        cache_key("https://two.example", Some("token-a"), "/uploads/a.jpg")
+fn cache_namespace_changes_with_origin_and_ignores_the_session_token() {
+    // Non-addressed paths hash origin+path only: the session token no longer namespaces the
+    // cache, because account-scoped lifecycle (entries table + directory purge on switch)
+    // owns the isolation.
+    let base = cache_key("https://one.example", "/thumbnails/a.webp");
+    assert_ne!(base, cache_key("https://two.example", "/thumbnails/a.webp"));
+    assert_eq!(base, cache_key("https://one.example", "/thumbnails/a.webp"));
+}
+
+#[test]
+fn content_addressed_paths_key_by_their_digest() {
+    let digest = "a1b2c3d4".repeat(8);
+    let path = format!("/uploads/msg-assets/{digest}.jpg");
+    // Same digest served from different origins shares one cache identity.
+    assert_eq!(
+        cache_key("https://one.example", &path),
+        cache_key("https://two.example", &path)
     );
-    assert_ne!(
-        base,
-        cache_key("https://one.example", Some("token-b"), "/uploads/a.jpg")
-    );
+    let other = format!("/uploads/msg-assets/{}.jpg", "c1d2e3f4".repeat(8));
+    assert_ne!(cache_key("https://one.example", &path), cache_key("https://one.example", &other));
 }
 
 #[test]

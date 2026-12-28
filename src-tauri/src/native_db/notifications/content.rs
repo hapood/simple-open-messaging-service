@@ -95,46 +95,36 @@ pub(crate) enum NotificationCommand {
 pub(crate) struct PresentationFacts {
     pub(crate) visible: bool,
     pub(crate) focused: bool,
-    /// The single active selection, not all open panes; None when no conversation is selected.
-    pub(crate) active_thread: Option<i32>,
 }
 
-// TODO: Replace active-thread composition with the focused-thread result supplied
-// by Web, which combines active Chatbox identity with app-focus facts from Rust.
-// Rust publishes app-focus observations and owns session/generation validation,
-// lifecycle invalidation and delivery policy. Reject stale Web updates after app
-// focus loss rather than trusting an old focused-thread result. Platform adapters
-// report facts only. Do not use route selection or viewport pinning as focus.
-pub(crate) fn visible_thread(facts: PresentationFacts) -> Option<i32> {
-    facts.active_thread.filter(|id| facts.visible && facts.focused && *id > 0)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Focus {
+    Unknown,
+    None,
+    Thread(i32),
 }
 
-/// Recheck queued shows against the host facts at execution time. Existing removals
-/// remain removals: a later focus change cannot turn a read/disabled card into a show.
-pub(crate) fn observe_before_delivery(
-    command: NotificationCommand,
-    facts: PresentationFacts,
-) -> NotificationCommand {
-    match command {
-        NotificationCommand::Show(content) if visible_thread(facts).map(NotificationTarget::from) == Some(content.target) => {
-            NotificationCommand::Remove { target: content.target }
+impl NotificationCommand {
+    pub(crate) fn is_message_show(&self) -> bool {
+        matches!(self, Self::Show(content) if matches!(content.target, NotificationTarget::Thread { .. }))
+    }
+
+    /// Unanswered queries must neither publish a message nor erase existing cards.
+    pub(crate) fn with_focus(self, focus: Focus) -> Option<Self> {
+        if self.is_message_show() {
+            match focus {
+                Focus::Unknown => return None,
+                Focus::Thread(id) => {
+                    let target = NotificationTarget::from(id);
+                    if matches!(&self, Self::Show(content) if content.target == target) {
+                        return Some(Self::Remove { target });
+                    }
+                }
+                Focus::None => {}
+            }
         }
-        other => other,
+        Some(self)
     }
-}
-
-/// Decide presentation from the same facts on every native platform. Removing the
-/// active conversation's existing card also prevents stale notifications after reading.
-pub(crate) fn command_with_facts(
-    thread: &NotificationThread,
-    preferences: &super::super::preferences::NotificationPreferences,
-    facts: PresentationFacts,
-    copy: NotificationCopy<'_>,
-) -> NotificationCommand {
-    if visible_thread(facts) == Some(thread.thread_id) {
-        return NotificationCommand::Remove { target: thread.thread_id.into() };
-    }
-    command(thread, preferences, copy)
 }
 
 /// Shared presentation policy. A disabled notification or an empty unread projection
@@ -216,6 +206,23 @@ mod tests {
             unread_count: 3, last_read_seq: 2, muted: false, title: "Group".into(),
             is_group: true, previews: vec![json!({"seq":3,"status":"LIVE",
                 "senderName":"Alice","presentation":{"kind":"text","text":"[Photo]"}})] }
+    }
+    #[test]
+    fn focus_only_filters_message_shows() {
+        let mut message = content(&thread(), false, localized_copy("en"));
+        let show = NotificationCommand::Show(message.clone());
+        let clear = NotificationCommand::Remove { target: message.target };
+        assert_eq!(show.clone().with_focus(Focus::Thread(7)), Some(clear.clone()));
+        assert_eq!(show.clone().with_focus(Focus::Thread(8)), Some(show.clone()));
+        assert_eq!(show.clone().with_focus(Focus::None), Some(show.clone()));
+        assert_eq!(show.with_focus(Focus::Unknown), None);
+        assert_eq!(clear.clone().with_focus(Focus::Unknown), Some(clear));
+        for target in [NotificationTarget::FriendRequests {}, NotificationTarget::GroupJoinRequests { thread_id: 7 }] {
+            message.target = target;
+            let request = NotificationCommand::Show(message.clone());
+            assert_eq!(request.clone().with_focus(Focus::Unknown), Some(request.clone()));
+            assert_eq!(request.clone().with_focus(Focus::Thread(7)), Some(request));
+        }
     }
     #[test]
     fn literal_marker_and_group_sender_are_preserved() {

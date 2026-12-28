@@ -157,19 +157,8 @@ fn resolve_peer(owner: Arc<LoginConnection>, mut data: Value) -> Result<Value, S
         .capture_database_work()
         .map_err(|error| error.to_string())?;
     let peer = crate::native_db::with_owned_database(&work, |connection| {
-        use rusqlite::OptionalExtension;
-        let user_id = connection
-            .query_row("SELECT user_id FROM account_state LIMIT 1", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .optional()
-            .map_err(|error| error.to_string())?;
-        let Some(user_id) = user_id else {
-            return Ok(None);
-        };
         crate::native_db::call_peer::read_call_peer_from_connection(
             connection,
-            user_id,
             data["threadId"].as_i64().unwrap_or(0),
             data["peerAccount"].as_str().unwrap_or(""),
             data["peerNamespaceId"].as_i64().unwrap_or(-1),

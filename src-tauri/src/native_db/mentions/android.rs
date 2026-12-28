@@ -80,7 +80,6 @@ pub extern "system" fn Java_com_soms_client_RustMentionBridge_query(
     mut env: JNIEnv,
     _: JObject,
     lease: jlong,
-    user_id: jlong,
     thread_id: jlong,
     context: JString,
     request: jlong,
@@ -103,7 +102,6 @@ pub extern "system" fn Java_com_soms_client_RustMentionBridge_query(
             .into();
         owner.query(
             crate::android_runtime::proxy_state()?,
-            user_id,
             thread_id,
             context,
             request,

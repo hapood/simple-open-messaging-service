@@ -44,12 +44,11 @@ import type {
 } from './model';
 import type { MessageRange } from './message-range';
 import {
-  restoreSessionCacheDescriptor,
-  type SessionCacheDescriptor,
+  type LoginSessionId,
+  SessionSupersededError,
 } from './session/session-identity';
 import {
   AccountCacheEndedError,
-  type ClientCacheBinding,
   type ProfileSnapshot,
   type ProfileResolutionAttempt,
   type ProfileNamespaceBinding,
@@ -88,7 +87,6 @@ export class NativeClientStorage
   async countCachedMessages(): Promise<number> {
     return this.runMessageOperation(async () => {
       return tauriInvoke<number>('native_db_count_messages', {
-        userId: Number(this.currentUserId),
       });
     });
   }
@@ -98,7 +96,7 @@ export class NativeClientStorage
    * Rust's `invalidate_database_work` plus the exclusive recreation transaction. */
   async recreateMessageCache(): Promise<void> {
     if (this.messageResetPromise) return this.messageResetPromise;
-    if (this.currentUserId == null)
+    if (this.admittedSessionId === null)
       throw new Error('message db: no active user');
     this.messageResetPromise = this.doRecreateMessageCache();
     try {
@@ -109,7 +107,7 @@ export class NativeClientStorage
   }
 
   private async doRecreateMessageCache(): Promise<void> {
-    if (this.currentUserId == null)
+    if (this.admittedSessionId === null)
       throw new Error('message db: no active user');
     await tauriInvoke('native_db_recreate_messages');
     return;
@@ -126,7 +124,7 @@ export class NativeClientStorage
     return this.runAccountOperation(async () => {
       const threads = await tauriInvoke<ConversationItem[]>(
         'native_db_threads',
-        { userId: Number(this.currentUserId) },
+        {},
       );
       return threads.map((thread) => ({
         threadId: thread.threadId,
@@ -139,7 +137,6 @@ export class NativeClientStorage
   async getThreadStates(): Promise<LocalThreadAttention[]> {
     return this.runAccountOperation(async () => {
       return tauriInvoke<LocalThreadAttention[]>('native_db_thread_states', {
-        userId: Number(this.currentUserId),
       });
     });
   }
@@ -162,7 +159,6 @@ export class NativeClientStorage
       throw new Error('invalid conversation feed page request');
     return this.runAccountOperation(async () => {
       return tauriInvoke<ConversationFeedPage>('native_thread_feed_changes', {
-        userId: Number(this.currentUserId),
         after,
         through,
         take,
@@ -185,7 +181,6 @@ export class NativeClientStorage
       return tauriInvoke<LocalThreadAttention>(
         'native_db_advance_thread_read',
         {
-          userId: Number(this.currentUserId),
           threadId,
           seq,
         },
@@ -193,26 +188,10 @@ export class NativeClientStorage
     });
   }
 
-  /** Explicit native initialization; browser initialization belongs to schema creation. */
-  async initializeAccountState(): Promise<void> {
-    return this.runAccountOperation(async () => {
-      const binding = this.binding;
-      const sessionId = await invokeAccountState(
-        'native_db_initialize_account_state',
-        {
-          userId: Number(this.currentUserId),
-        },
-      );
-      if (this.isStaleBinding(binding)) throw new AccountCacheEndedError();
-      this.historySession = { binding, sessionId };
-    });
-  }
-
   /** Read the fixed account record, without generic key access. */
   async readAccountState(): Promise<AccountState> {
     return this.runAccountOperation(async () => {
       return invokeAccountState('native_db_read_account_state', {
-        userId: Number(this.currentUserId),
       });
     });
   }
@@ -221,7 +200,6 @@ export class NativeClientStorage
   async advanceIntentRequestRead(observedEndId: string): Promise<AccountState> {
     return this.runAccountOperation(async () => {
       return invokeAccountState('native_db_advance_intent_request_read', {
-        userId: Number(this.currentUserId),
         observedEndId,
       });
     });
@@ -231,7 +209,6 @@ export class NativeClientStorage
   async writeSelfProfile(profile: AccountSelfProfile): Promise<void> {
     return this.runAccountOperation(async () => {
       await invokeAccountState('native_db_write_self_profile', {
-        userId: Number(this.currentUserId),
         profile,
       });
       return;
@@ -244,7 +221,6 @@ export class NativeClientStorage
 
   private async getThreadsInternal(): Promise<ConversationItem[]> {
     const threads = await tauriInvoke<ConversationItem[]>('native_db_threads', {
-      userId: Number(this.currentUserId),
     });
     return threads;
   }
@@ -275,7 +251,6 @@ export class NativeClientStorage
     return tauriInvoke<ThreadAttentionProjection>(
       'native_db_project_thread_attention',
       {
-        userId: Number(this.currentUserId),
         threadId,
         owner: self,
       },
@@ -304,10 +279,8 @@ export class NativeClientStorage
     },
   ): Promise<ProfileResolutionAttempt> {
     const binding = this.requireAdmittedBinding();
-    const userId = this.currentUserId;
-    if (userId === null) throw new AccountCacheEndedError();
+    if (this.admittedSessionId === null) throw new AccountCacheEndedError();
     const result = await nativeProfileRequest<ProfileResolutionAttempt>(
-      Number(userId),
       Object.hasOwn(options, 'evidence') ? { demand, evidence: null } : demand,
       options.signal
         ? AbortSignal.any([binding.signal, options.signal])
@@ -327,7 +300,6 @@ export class NativeClientStorage
       return tauriInvoke<ProfileNamespaceBinding[]>(
         'native_db_profile_namespace_bindings',
         {
-          userId: Number(this.currentUserId),
           pairs: pairs.map((pair) => [
             pair.publisherNamespaceId,
             pair.profileNamespaceId,
@@ -353,7 +325,6 @@ export class NativeClientStorage
   ): Promise<void> {
     await this.runAccountOperation(async () => {
       await tauriInvoke('native_db_commit_profile_namespace_bindings', {
-        userId: Number(this.currentUserId),
         entries,
         roundEnd,
       });
@@ -370,7 +341,6 @@ export class NativeClientStorage
   ): Promise<void> {
     await this.runAccountOperation(async () => {
       await tauriInvoke('native_db_write_profile_namespace_tomb', {
-        userId: Number(this.currentUserId),
         pair,
       });
       return;
@@ -387,7 +357,6 @@ export class NativeClientStorage
   }): Promise<void> {
     await this.runAccountOperation(async () => {
       await tauriInvoke('native_db_write_profile_tomb', {
-        userId: Number(this.currentUserId),
         key,
       });
       return;
@@ -411,7 +380,6 @@ export class NativeClientStorage
       return tauriInvoke<ProfileNamespacePairKey[]>(
         'native_db_apply_profile_namespace_changes',
         {
-          userId: Number(this.currentUserId),
           items,
           checkpoint: checkpoint ?? null,
         },
@@ -425,7 +393,6 @@ export class NativeClientStorage
     return this.runAccountOperation(async () => {
       return (
         (await tauriInvoke<ProfileSnapshot | null>('native_db_get_profile', {
-          userId: Number(this.currentUserId),
           demand,
         })) ?? undefined
       );
@@ -443,7 +410,6 @@ export class NativeClientStorage
       const bytes = await tauriInvoke<number[] | null>(
         'native_db_get_profile_avatar',
         {
-          userId: Number(this.currentUserId),
           digest,
         },
       );
@@ -505,7 +471,6 @@ export class NativeClientStorage
       throw new Error('invalid system profile correction');
     return this.runMessageOperation(async () => {
       return tauriInvoke<boolean>('native_db_correct_system_message_profile', {
-        userId: Number(this.currentUserId),
         threadId,
         seq,
         account,
@@ -523,7 +488,6 @@ export class NativeClientStorage
   ): Promise<boolean> {
     return this.runMessageOperation(async () => {
       return tauriInvoke<boolean>('native_db_set_message_media_status', {
-        userId: Number(this.currentUserId),
         threadId,
         seq,
         status,
@@ -587,7 +551,6 @@ export class NativeClientStorage
     const owner = self;
     return this.runMessageOperation(async () => {
       return tauriInvoke<number>('native_db_count_unread_message_slots', {
-        userId: Number(this.currentUserId),
         threadId,
         afterSeq,
         throughSeq,
@@ -634,7 +597,6 @@ export class NativeClientStorage
   async getDeletedHwm(threadId: number): Promise<number> {
     return this.runMessageOperation(async () => {
       const hwm = await tauriInvoke<number>('native_db_get_deleted_hwm', {
-        userId: Number(this.currentUserId),
         threadId,
       });
       return hwm;
@@ -665,7 +627,6 @@ export class NativeClientStorage
       )
         throw new Error('deleted-message page contains invalid coordinates');
       await tauriInvoke('native_db_apply_deleted_messages', {
-        userId: Number(this.currentUserId),
         threadId,
         items,
         hwm,
@@ -685,7 +646,6 @@ export class NativeClientStorage
   ): Promise<Message[]> {
     if (threadIds.length === 0) return [];
     return tauriInvoke<Message[]>('native_db_newest_messages', {
-      userId: Number(this.currentUserId),
       threadIds,
     });
   }
@@ -694,7 +654,6 @@ export class NativeClientStorage
     threadId: number,
   ): Promise<void> {
     await tauriInvoke('native_db_delete_messages_by_thread', {
-      userId: Number(this.currentUserId),
       threadId,
     });
     return;
@@ -710,29 +669,21 @@ export class NativeClientStorage
     this.nativeCommits.committed$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((m) => {
-        if (!this.binding.admitted || this.currentUserId === null) return;
+        // Native commit events carry no account coordinate: the admitted binding is
+        // the login gate, mirroring the Rust side's single-account cache.
+        if (!this.binding.admitted || this.admittedSessionId === null) return;
         if (m.event === 'LOCAL_MESSAGE_DB_COMMITTED') {
-          const data = m.data;
-          if (data.userId === this.currentUserIdAsNumber())
-            this.messageDbCommitted.next(data);
+          this.messageDbCommitted.next(m.data);
         } else if (m.event === 'LOCAL_THREAD_FEED_COMMITTED') {
-          const data = m.data;
-          if (data.userId === this.currentUserIdAsNumber())
-            this.deliverThreadFeedCompletion(data);
+          this.deliverThreadFeedCompletion(m.data);
         } else if (m.event === 'LOCAL_STATE_FEED_COMMITTED') {
-          const data = m.data;
-          if (data.userId === this.currentUserIdAsNumber())
-            this.stateFeedCommitted.next({ userId: data.userId });
+          this.stateFeedCommitted.next();
         } else if (m.event === 'LOCAL_GROUP_META_COMMITTED') {
-          const data = m.data;
-          if (data.userId === this.currentUserIdAsNumber())
-            this.groupMetaCommitted.next(data);
+          this.groupMetaCommitted.next(m.data);
         } else if (m.event === 'LOCAL_TOMBSTONE_COMMITTED') {
-          const data = m.data;
-          if (data.userId === this.currentUserIdAsNumber())
-            this.tombstoneCommitted.next({
-              threadId: data.threadId,
-              deletions: data.tombstones,
+          this.tombstoneCommitted.next({
+            threadId: m.data.threadId,
+            deletions: m.data.tombstones,
             });
         }
       });
@@ -741,7 +692,6 @@ export class NativeClientStorage
   async writeComposerDrafts(drafts: AccountComposerDraft[]): Promise<void> {
     return this.runAccountOperation(async () => {
       await invokeAccountState('native_db_write_composer_drafts', {
-        userId: Number(this.currentUserId),
         drafts,
       });
     });
@@ -810,76 +760,45 @@ export class NativeClientStorage
     });
   }
 
-  private currentUserIdAsNumber(): number | undefined {
-    return this.currentUserId === null ? undefined : Number(this.currentUserId);
-  }
   private messageResetPromise: Promise<void> | null = null;
-  private sessionCache: SessionCacheDescriptor | null = null;
-  bindSessionCache(value: SessionCacheDescriptor): void {
-    const descriptor = restoreSessionCacheDescriptor(value);
-    if (this.sessionCache?.id === descriptor.id) return;
-    if (this.currentUserId !== null)
-      throw new Error(
-        'storage: close session resources before rebinding cache',
-      );
-    this.sessionCache = descriptor;
-  }
-  async initializeSessionCache(): Promise<void> {
-    throw new Error('Native session preparation belongs to Rust');
-  }
-  async recreateSessionCache(): Promise<void> {
-    throw new Error('Native session recovery belongs to Rust');
-  }
-  async openForUser(userId: string): Promise<null> {
-    return this.openExistingForUser(userId);
-  }
-  async openExistingForUser(userId: string): Promise<null> {
+  async openSession(id: LoginSessionId): Promise<void> {
     this.assertAppDataActive();
+    if (this.admittedSessionId !== null && this.admittedSessionId !== id)
+      throw new SessionSupersededError();
     this.retireBinding();
-    this.currentUserId = userId;
-    this.activateBinding();
-    const binding = this.binding;
-    await this.initializeAccountState();
+    const pending = this.binding;
+    const owner = await invokeAccountState('native_db_initialize_account_state', {});
     this.assertAppDataActive();
-    if (this.isStaleBinding(binding)) throw new AccountCacheEndedError();
+    if (this.isStaleBinding(pending) || owner !== id)
+      throw new SessionSupersededError();
+    this.admittedSessionId = id;
+    this.activateBinding();
     this.ready.set(true);
-    return null;
   }
-  async recreateForUser(userId: string): Promise<null> {
-    if (this.appDataEnded) {
-      await this.close();
-      return null;
-    }
-    return this.openExistingForUser(userId);
+  protected override onBindingRetired(): void {
+    this.admittedSessionId = null;
   }
   async close(): Promise<void> {
     this.retireBinding();
-    this.currentUserId = null;
   }
-  async closeAndDelete(userId: string): Promise<void> {
+  async closeAndDelete(): Promise<void> {
     await this.close();
-    await tauriInvoke('native_db_clear_user', { userId: Number(userId) });
+    await tauriInvoke('native_db_clear_user');
   }
   async deleteMessagesByThread(threadId: number): Promise<void> {
     return this.runMessageOperation(() =>
       this.deleteMessagesByThreadInternal(threadId),
     );
   }
-  private historySession?: { binding: ClientCacheBinding; sessionId: string };
 
   private async historyInvoke<T>(
     command: string,
     args: Record<string, unknown>,
   ): Promise<T> {
     const binding = this.requireAdmittedBinding();
-    const session = this.historySession;
-    if (session?.binding !== binding || !session.sessionId)
-      throw new AccountCacheEndedError();
-    const result = await tauriInvoke<T>(command, {
-      ...args,
-      sessionId: session.sessionId,
-      userId: Number(this.currentUserId),
-    });
+    const sessionId = this.admittedSessionId;
+    if (!sessionId) throw new AccountCacheEndedError();
+    const result = await tauriInvoke<T>(command, { ...args, sessionId });
     if (this.isStaleBinding(binding)) throw new AccountCacheEndedError();
     return result;
   }

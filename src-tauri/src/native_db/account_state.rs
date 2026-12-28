@@ -74,13 +74,13 @@ fn decode<T: serde::de::DeserializeOwned>(text: String) -> rusqlite::Result<T> {
     })
 }
 
-pub(super) fn read(conn: &Connection, user_id: i64) -> Result<AccountState, String> {
+pub(super) fn read(conn: &Connection) -> Result<AccountState, String> {
     conn.query_row(
         "SELECT schema_version,self_profile_json,self_identity_json,composer_drafts_json,
          thread_feed_cursor,state_feed_id,state_feed_full_through,profile_namespace_change_end_id,
          intent_request_end_id,intent_request_read_id,intent_request_optimistic_read_id,state_feed_target
-         FROM account_state WHERE user_id=?1",
-        [user_id],
+         FROM account_state",
+        [],
         |row| {
             Ok(AccountState {
                 schema_version: row.get(0)?,
@@ -104,25 +104,37 @@ pub(super) fn read(conn: &Connection, user_id: i64) -> Result<AccountState, Stri
 }
 
 /// Prepare the single account row before publishing login admission. Existing account data is
-/// retained, but a cache owned by another account is never silently adopted or overwritten.
+/// retained, but a cache created by a different login session is never silently adopted or
+/// overwritten: the session UUID recorded in cache_meta must match the installing session.
 pub(crate) fn prepare_session_account(
     conn: &Connection,
+    session: &crate::login_session_store::LoginSessionId,
     account: &crate::login_session_store::SessionAccount,
 ) -> Result<(), String> {
     account.validate()?;
-    let other: bool = conn
+    let stored: Option<String> = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM account_state WHERE user_id != ?1)",
-            [account.user_id],
+            "SELECT value_json FROM cache_meta WHERE key='ownerSession'",
+            [],
             |row| row.get(0),
         )
+        .optional()
         .map_err(|e| format!("validate session account storage: {e}"))?;
-    if other {
-        return Err("native session account storage mismatch".into());
+    match stored.as_deref() {
+        Some(owner) if owner == session.to_string() => {}
+        Some(_) => return Err("native session account storage mismatch".into()),
+        None => {
+            conn.execute(
+                "INSERT INTO cache_meta(key,value_json) VALUES('ownerSession',?1)
+                 ON CONFLICT(key) DO NOTHING",
+                [session.to_string()],
+            )
+            .map_err(|e| format!("prepare session account storage: {e}"))?;
+        }
     }
     conn.execute(
-        "INSERT INTO account_state(user_id) VALUES(?1) ON CONFLICT(user_id) DO NOTHING",
-        [account.user_id],
+        "INSERT INTO account_state(singleton) VALUES(1) ON CONFLICT(singleton) DO NOTHING",
+        [],
     )
     .map_err(|e| format!("prepare session account storage: {e}"))?;
     Ok(())
@@ -131,18 +143,13 @@ pub(crate) fn prepare_session_account(
 /** Explicit initialization is separate from strict reads; it creates no observed heads. */
 #[tauri::command]
 pub(crate) async fn native_db_initialize_account_state(
-    user_id: i64,
 ) -> Result<crate::login_session_store::LoginSessionId, String> {
     let work = super::capture_database_work()?;
     let id = work.owner().id().clone();
     super::spawn_owned_database(Ok(work), move |conn| {
-        if user_id <= 0 {
-            return Err("invalid account ID".into());
-        }
         conn.execute(
-            "INSERT INTO account_state(user_id) VALUES(?1)
-            ON CONFLICT(user_id) DO NOTHING",
-            [user_id],
+            "INSERT INTO account_state(singleton) VALUES(1) ON CONFLICT(singleton) DO NOTHING",
+            [],
         )
         .map_err(|error| format!("initialize account state: {error}"))?;
         Ok(id)
@@ -152,27 +159,32 @@ pub(crate) async fn native_db_initialize_account_state(
 }
 
 #[tauri::command]
-pub(crate) async fn native_db_read_account_state(user_id: i64) -> Result<AccountState, String> {
-    super::spawn_login_database(move |conn| read(conn, user_id))
+pub(crate) async fn native_db_read_account_state() -> Result<AccountState, String> {
+    super::spawn_login_database(move |conn| read(conn))
         .await
         .map_err(|error| format!("join account read: {error}"))?
 }
 
 #[tauri::command]
 pub(crate) async fn native_db_write_self_profile(
-    user_id: i64,
     profile: AccountSelfProfile,
 ) -> Result<(), String> {
     super::spawn_login_database(move |conn| {
-        if profile.id != user_id || user_id <= 0 {
+        // Identity comes from the session store (the login authority), never from the cache.
+        let account = super::preferences_connection()?.with_database(|conn| {
+            crate::login_session_store::SessionStore::read(conn)?
+                .account
+                .ok_or_else(|| "native session account is required".to_string())
+        })?;
+        if profile.id != account.user_id {
             return Err("profile account mismatch".into());
         }
         let identity = AccountSelfIdentity {
             account: profile.account.clone(),
         };
         let changed = conn.execute(
-            "UPDATE account_state SET self_profile_json=?2,self_identity_json=?3 WHERE user_id=?1",
-            params![user_id, serde_json::to_string(&profile).map_err(|e| e.to_string())?,
+            "UPDATE account_state SET self_profile_json=?1,self_identity_json=?2",
+            params![serde_json::to_string(&profile).map_err(|e| e.to_string())?,
                 serde_json::to_string(&identity).map_err(|e| e.to_string())?],
         ).map_err(|error| format!("write self profile: {error}"))?;
         if changed != 1 {
@@ -187,7 +199,6 @@ pub(crate) async fn native_db_write_self_profile(
 /** Persist only the local read intent. Network submission and retry belong to the runtime. */
 #[tauri::command]
 pub(crate) async fn native_db_advance_intent_request_read(
-    user_id: i64,
     observed_end_id: String,
 ) -> Result<AccountState, String> {
     let target = request_id_to_sqlite(&observed_end_id)?;
@@ -199,18 +210,18 @@ pub(crate) async fn native_db_advance_intent_request_read(
         let changed = tx
             .execute(
                 "UPDATE account_state SET intent_request_optimistic_read_id=CASE
-             WHEN ?2 <= COALESCE(intent_request_read_id,0) THEN intent_request_optimistic_read_id
-             ELSE MAX(COALESCE(intent_request_optimistic_read_id,0),?2) END WHERE user_id=?1",
-                params![user_id, target],
+             WHEN ?1 <= COALESCE(intent_request_read_id,0) THEN intent_request_optimistic_read_id
+             ELSE MAX(COALESCE(intent_request_optimistic_read_id,0),?1) END",
+                params![target],
             )
             .map_err(|error| format!("persist request read intent: {error}"))?;
         if changed != 1 {
             return Err("missing account state".into());
         }
-        let state = read(&tx, user_id)?;
+        let state = read(&tx)?;
         tx.commit()
             .map_err(|error| format!("commit request read intent: {error}"))?;
-        super::notifications::refresh_requests(work, user_id);
+        super::notifications::refresh_requests(work);
         Ok(state)
     })
     .await
@@ -219,7 +230,6 @@ pub(crate) async fn native_db_advance_intent_request_read(
 
 #[tauri::command]
 pub(crate) async fn native_db_write_composer_drafts(
-    user_id: i64,
     drafts: Vec<AccountComposerDraft>,
 ) -> Result<(), String> {
     super::spawn_login_database(move |conn| {
@@ -231,9 +241,8 @@ pub(crate) async fn native_db_write_composer_drafts(
         }
         let changed = conn
             .execute(
-                "UPDATE account_state SET composer_drafts_json=?2 WHERE user_id=?1",
+                "UPDATE account_state SET composer_drafts_json=?1",
                 params![
-                    user_id,
                     serde_json::to_string(&drafts).map_err(|e| e.to_string())?
                 ],
             )
@@ -261,30 +270,21 @@ mod tests {
     fn admission_prepares_account_without_display_and_preserves_existing_data() {
         let conn = cache();
         let account = crate::login_session_store::SessionAccount::fixture();
-        prepare_session_account(&conn, &account).unwrap();
-        let state = read(&conn, account.user_id).unwrap();
+        let session = crate::login_session_store::LoginSessionId::new();
+        prepare_session_account(&conn, &session, &account).unwrap();
+        let state = read(&conn).unwrap();
         assert!(state.self_profile.is_none());
         assert!(state.self_identity.is_none());
         conn.execute(
-            "UPDATE account_state SET state_feed_id=17 WHERE user_id=?1",
-            [account.user_id],
+            "UPDATE account_state SET state_feed_id=17 WHERE singleton=1",
+            [],
         )
         .unwrap();
-        prepare_session_account(&conn, &account).unwrap();
-        assert_eq!(
-            read(&conn, account.user_id).unwrap().state_feed_id,
-            Some(17)
-        );
-        let other = crate::login_session_store::SessionAccount {
-            user_id: 2,
-            ..account.clone()
-        };
-        assert!(prepare_session_account(&conn, &other).is_err());
-        assert_eq!(
-            read(&conn, account.user_id).unwrap().state_feed_id,
-            Some(17)
-        );
-        assert!(read(&conn, other.user_id).is_err());
+        prepare_session_account(&conn, &session, &account).unwrap();
+        assert_eq!(read(&conn).unwrap().state_feed_id, Some(17));
+        let other_session = crate::login_session_store::LoginSessionId::new();
+        assert!(prepare_session_account(&conn, &other_session, &account).is_err());
+        assert_eq!(read(&conn).unwrap().state_feed_id, Some(17));
     }
 
     #[test]

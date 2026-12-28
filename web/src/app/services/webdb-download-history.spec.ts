@@ -16,14 +16,14 @@ import { createSessionCacheDescriptor } from './session/session-identity';
 
 class BrowserHistoryHarness extends BrowserClientStorage {
   admit(): void {
-    this.currentUserId = '42';
+    this.bindSessionCache(createSessionCacheDescriptor());
     this.activateBinding();
   }
 }
 
 class NativeHistoryHarness extends NativeClientStorage {
   admit(): void {
-    this.currentUserId = '42';
+    this.bindSessionCache(createSessionCacheDescriptor());
     this.activateBinding();
   }
 }

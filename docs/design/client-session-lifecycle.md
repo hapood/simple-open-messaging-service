@@ -24,6 +24,12 @@ within a login use separate cancellation, not another login counter. The unused
 legacy resolution dispatcher has been removed. Native credential storage itself
 still needs Rust owner-scoped admission; renderer checks do not make it atomic.
 
+Only the browser binds an IndexedDB descriptor. Native renderer admission passes the
+activated login UUID directly to storage. The UUID returned by Rust account
+initialization must match before reads are admitted, and retiring the binding
+invalidates pending opens. After cache recreation, admission runs outside the
+repair retry loop so unrelated failures cannot authorize another rebuild.
+
 Restoration failure handling belongs to the existing session owner, not an outer
 catch that resets whichever database happens to be current. A superseded restore
 must neither delete storage nor publish signed-out state for its successor.

@@ -9,8 +9,8 @@ fn database() -> Connection {
 
 fn initialize(conn: &mut Connection, snapshot: i64) -> Option<i64> {
     let tx = conn.transaction().unwrap();
-    crate::native_db::thread_store::insert_test_thread(&tx, 42, 7, snapshot);
-    let result = read_deleted_hwm(&tx, 42, 7).unwrap();
+    crate::native_db::thread_store::insert_test_thread(&tx, 7, snapshot);
+    let result = read_deleted_hwm(&tx, 7).unwrap();
     tx.commit().unwrap();
     result
 }
@@ -34,7 +34,7 @@ fn fresh_creation_uses_server_baseline_and_preserves_progress() {
     for end in [0, 17] {
         let mut conn = database();
         assert_eq!(initialize(&mut conn, end), Some(0));
-        assert_eq!(read_deleted_hwm(&conn, 42, 7).unwrap(), Some(0));
+        assert_eq!(read_deleted_hwm(&conn, 7).unwrap(), Some(0));
     }
 }
 
@@ -42,14 +42,14 @@ fn fresh_creation_uses_server_baseline_and_preserves_progress() {
 async fn message_pages_merge_optional_target_without_regressing_feed_progress() {
     let mut conn = database();
     initialize(&mut conn, 17);
-    crate::native_db::thread_resource_sync::advance(&conn, 42, 7, 6, 0, "0").unwrap();
+    crate::native_db::thread_resource_sync::advance(&conn, 7, 6, 0, "0").unwrap();
     let owner = owner(conn);
     let work = owner.capture_database_work().unwrap();
     for (incoming, expected) in [(Some(3), 6), (Some(8), 8), (None, 8)] {
-        commit_native_message_page(work.clone(), 42, 7, None, vec![], vec![], incoming)
+        commit_native_message_page(work.clone(), 7, None, vec![], vec![], incoming)
             .await
             .unwrap();
-        assert_eq!(read_native_message_end_seq(&work, 42, 7).await.unwrap(), Some(expected));
+        assert_eq!(read_native_message_end_seq(&work, 7).await.unwrap(), Some(expected));
     }
 }
 
@@ -59,7 +59,6 @@ async fn body_writes_do_not_initialize_and_deletion_writes_reject_missing_progre
     for head in [None, Some(3)] {
         let error = commit_native_message_page(
             owner.capture_database_work().unwrap(),
-            42,
             7,
             Some(MessageInterval { left: 0, right: 3 }),
             vec![json!({"threadId":7,"seq":1,"createdAt":1})],
@@ -72,7 +71,6 @@ async fn body_writes_do_not_initialize_and_deletion_writes_reject_missing_progre
     }
     let error = apply_deleted_messages(
         owner.capture_database_work().unwrap(),
-        42,
         7,
         vec![json!({"threadId":7,"deletionSeq":1,"messageSeq":1,"type":"USER_RETRACTION"})],
         1,
@@ -82,7 +80,7 @@ async fn body_writes_do_not_initialize_and_deletion_writes_reject_missing_progre
     assert!(error.contains("thread deletion progress is not initialized"));
     owner
         .with_database(|conn| {
-            assert_eq!(read_deleted_hwm(conn, 42, 7)?, None);
+            assert_eq!(read_deleted_hwm(conn, 7)?, None);
             let count: i64 = conn
                 .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
                 .unwrap();
@@ -103,29 +101,27 @@ async fn body_clear_preserves_cursor_and_stub_without_cancelling_parallel_work()
     owner
         .with_database(|conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
-            crate::native_db::thread_resource_sync::advance(&tx, 42, 7, 50, 0, "0")?;
+            crate::native_db::thread_resource_sync::advance(&tx, 7, 50, 0, "0")?;
             tx.commit().map_err(|e| e.to_string())
         })
         .unwrap();
     let work = owner.capture_database_work().unwrap();
     apply_deleted_messages(
         work.clone(),
-        42,
         7,
         vec![json!({"threadId":7,"deletionSeq":18,"messageSeq":2,"type":"USER_RETRACTION"})],
         18,
     )
     .await
     .unwrap();
-    reset_thread_message_cache(&owner, 42, 7).unwrap();
+    reset_thread_message_cache(&owner, 7).unwrap();
     assert!(!work.cancellation().is_cancelled());
     assert_eq!(
-        read_native_message_end_seq(&work, 42, 7).await.unwrap(),
+        read_native_message_end_seq(&work, 7).await.unwrap(),
         Some(50)
     );
     commit_native_message_page(
         work.clone(),
-        42,
         7,
         Some(MessageInterval { left: 0, right: 3 }),
         vec![
@@ -136,12 +132,12 @@ async fn body_clear_preserves_cursor_and_stub_without_cancelling_parallel_work()
     )
     .await
     .unwrap();
-    apply_deleted_messages(work, 42, 7, vec![], 16)
+    apply_deleted_messages(work, 7, vec![], 16)
         .await
         .unwrap();
     owner
         .with_database(|conn| {
-            assert_eq!(read_deleted_hwm(conn, 42, 7)?, Some(18));
+            assert_eq!(read_deleted_hwm(conn, 7)?, Some(18));
             let raw: String = conn
                 .query_row(
                     "SELECT payload_json FROM messages WHERE user_id=42 AND thread_id=7 AND seq=2",

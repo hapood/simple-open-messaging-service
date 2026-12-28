@@ -539,7 +539,7 @@ export class AuthService {
     const confirmed = parseSessionAccount(snapshot.account);
     this.nativeLoginUuid = context.id;
     onRustActivated?.();
-    await this.userService.restoreWebdb(context.work.signal, confirmed);
+    await this.userService.restoreWebdb(context.work.signal, context.id);
     this.lifecycle.assertCurrent(context.work);
     this.lifecycle.publishIdentity(context.id);
     this.sessionState.admit(confirmed);
@@ -724,17 +724,21 @@ export class AuthService {
       if (!this.sessionState.loggedIn())
         throw new Error('Session owner did not publish an admitted account');
     };
-    try {
-      await admit();
-    } catch (error) {
-      this.lifecycle.assertCurrent(work);
-      if (!classifyDatabaseInitFailure(error)) throw error;
-      await this.recoverDatabase(error, 'cache', async () => {
-        this.lifecycle.assertCurrent(work);
-        await this.platform.nativeSession.recreateCache(id);
-        this.lifecycle.assertCurrent(work);
+    for (;;) {
+      try {
         await admit();
-      });
+        return;
+      } catch (error) {
+        this.lifecycle.assertCurrent(work);
+        if (!classifyDatabaseInitFailure(error)) throw error;
+        await this.recoverDatabase(error, 'cache', async () => {
+          this.lifecycle.assertCurrent(work);
+          await this.platform.nativeSession.recreateCache(id);
+          this.lifecycle.assertCurrent(work);
+        });
+        // Revalidate outside the destructive retry loop: admission can fail for
+        // reasons unrelated to storage, which must never prompt another rebuild.
+      }
     }
   }
 

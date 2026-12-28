@@ -587,9 +587,8 @@ mod windows_platform {
 pub(crate) async fn desktop_badge_refresh(
     app: tauri::AppHandle,
     session_uuid: String,
-    user_id: i64,
 ) -> Result<(), String> {
-    crate::notification_platform::badge_refresh(app, session_uuid, user_id).await
+    crate::notification_platform::badge_refresh(app, session_uuid).await
 }
 
 // Shared permission states stay identical across platforms. Each OS adapter
@@ -693,21 +692,13 @@ mod permission_tests {
 pub(crate) async fn desktop_notification_presentation_changed(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let facts = presentation_facts(&app);
-    let Some(target) = crate::native_db::notifications::content::visible_thread(facts) else {
-        return Ok(());
-    };
-    let work = crate::native_db::capture_database_work()?;
+    let Ok(work) = crate::native_db::capture_database_work() else { return Ok(()) };
     let observed_app = app.clone();
     crate::native_db::notifications::runtime::deliver_batch(
-        crate::native_db::notifications::runtime::BatchInput::Commands {
-            work: work.clone(),
-            commands: vec![crate::native_db::notifications::content::NotificationCommand::Remove { target: target.into() }],
-            avatars: Vec::new(),
-        },
+        crate::native_db::notifications::runtime::BatchInput::FocusChanged(work.clone()),
         false,
         crate::native_db::notifications::runtime::Platform {
-            facts: move || Ok(presentation_facts(&observed_app)),
+            facts: move || presentation_facts(&observed_app),
             execute: move |prepared, _avatars| {
                 Ok(match tauri::async_runtime::block_on(execute_command(app.clone(), work.clone(), prepared)) {
                     Ok(handle) => crate::native_db::notifications::delivery::DeliveryResult::Accepted { handle },
@@ -729,7 +720,7 @@ pub(crate) async fn deliver_commands(
         crate::native_db::notifications::runtime::BatchInput::Commands { work: work.clone(), commands, avatars: Vec::new() },
         allow_alert,
         crate::native_db::notifications::runtime::Platform {
-            facts: move || Ok(presentation_facts(&observed_app)),
+            facts: move || presentation_facts(&observed_app),
             execute: move |prepared, _avatars| {
                 Ok(match tauri::async_runtime::block_on(execute_command(app.clone(), work.clone(), prepared)) {
                     Ok(handle) => crate::native_db::notifications::delivery::DeliveryResult::Accepted { handle },
@@ -751,7 +742,7 @@ pub(crate) async fn deliver_batch(
         crate::native_db::notifications::runtime::BatchInput::Projection(batch),
         true,
         crate::native_db::notifications::runtime::Platform {
-            facts: move || Ok(presentation_facts(&observed_app)),
+            facts: move || presentation_facts(&observed_app),
             execute: move |prepared, _avatars| {
                 // Shared orchestration calls adapters on its blocking execution thread.
                 Ok(match tauri::async_runtime::block_on(execute_command(
@@ -765,25 +756,19 @@ pub(crate) async fn deliver_batch(
     ).await
 }
 
-/// Observe OS window state and reuse the existing native active-thread fact. This
-/// adapter reports facts only; shared Rust policy decides notification suppression.
-pub(crate) fn presentation_facts(
+/// Only the native host observes window state.
+fn presentation_facts(
     app: &tauri::AppHandle,
-) -> crate::native_db::notifications::content::PresentationFacts {
+) -> Result<crate::native_db::notifications::content::PresentationFacts, String> {
     use tauri::Manager;
-    let window = app.get_webview_window("main");
-    crate::native_db::notifications::content::PresentationFacts {
-        visible: window.as_ref().is_some_and(|window| {
-            window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
-        }),
-        focused: window
-            .as_ref()
-            .is_some_and(|window| window.is_focused().unwrap_or(false)),
-        // TODO: Consume the session/revision-validated focusedThread published by
-        // Web after combining Rust app-focus facts with active Chatbox identity.
-        // Until that bridge is wired, do not suppress using unvalidated selection.
-        active_thread: None,
-    }
+    let Some(window) = app.get_webview_window("main") else {
+        return Ok(Default::default());
+    };
+    Ok(crate::native_db::notifications::content::PresentationFacts {
+        visible: window.is_visible().map_err(|e| e.to_string())?
+            && !window.is_minimized().map_err(|e| e.to_string())?,
+        focused: window.is_focused().map_err(|e| e.to_string())?,
+    })
 }
 
 async fn execute_command(

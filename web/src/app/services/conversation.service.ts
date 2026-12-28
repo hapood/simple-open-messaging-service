@@ -175,7 +175,6 @@ export class ConversationService {
     // Subscribe before initialization so commits advance the pending target
     // while the initial database snapshot is being read.
     this.subscriptions.add(this.repository.groupMetaCommitted$.subscribe(data => {
-      if (data.userId !== this.session.account()?.userId) return;
       for (const patch of data.patches) {
         const previous = this.groupMetaPatches.get(patch.threadId);
         if (!previous || BigInt(patch.groupMetaFeedId) >= BigInt(previous.groupMetaFeedId)) {

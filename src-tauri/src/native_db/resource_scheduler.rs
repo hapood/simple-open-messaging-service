@@ -47,7 +47,6 @@ struct SchedulerState {
 struct LoginScheduler {
     work: DatabaseWork,
     request: LoginRequest,
-    user_id: i64,
     events: NativeEvents,
     state: Mutex<SchedulerState>,
 }
@@ -58,16 +57,15 @@ static CURRENT: LazyLock<Mutex<Option<Arc<LoginScheduler>>>> = LazyLock::new(|| 
 fn scheduler_for(
     work: DatabaseWork,
     request: LoginRequest,
-    user_id: i64,
     events: NativeEvents,
 ) -> Option<Arc<LoginScheduler>> {
-    if user_id <= 0 || work.assert_current().is_err() {
+    if work.assert_current().is_err() {
         return None;
     }
     let mut current = CURRENT.lock().expect("resource scheduler owner poisoned");
     if let Some(existing) = current.as_ref() {
         if existing.work.assert_current().is_ok() {
-            if existing.work.owner().id() == work.owner().id() && existing.user_id == user_id {
+            if existing.work.owner().id() == work.owner().id() {
                 return Some(Arc::clone(existing));
             }
             return None;
@@ -76,7 +74,6 @@ fn scheduler_for(
     let scheduler = Arc::new(LoginScheduler {
         work,
         request,
-        user_id,
         events,
         state: Mutex::default(),
     });
@@ -99,17 +96,15 @@ fn scheduler_for(
 pub(crate) fn schedule_pending(
     work: DatabaseWork,
     request: LoginRequest,
-    user_id: i64,
     events: NativeEvents,
 ) {
-    let Some(scheduler) = scheduler_for(work, request, user_id, events) else {
+    let Some(scheduler) = scheduler_for(work, request, events) else {
         return;
     };
     tokio::spawn(async move {
         let work = scheduler.work.clone();
-        let user_id = scheduler.user_id;
         let Ok(Ok(pending)) = super::spawn_owned_database(Ok(work), move |conn| {
-            pending_thread_resource_work(conn, user_id)
+            pending_thread_resource_work(conn)
         })
         .await
         else {
@@ -126,14 +121,13 @@ pub(crate) fn schedule_pending(
 pub(super) fn wake_tomb_cutoff(
     work: DatabaseWork,
     request: LoginRequest,
-    user_id: i64,
     thread_id: i64,
     events: NativeEvents,
 ) {
     if thread_id <= 0 {
         return;
     }
-    if let Some(scheduler) = scheduler_for(work, request, user_id, events) {
+    if let Some(scheduler) = scheduler_for(work, request, events) {
         scheduler.enqueue((thread_id, Lane::Tomb));
     }
 }
@@ -203,9 +197,8 @@ impl LoginScheduler {
         let (thread_id, lane) = task;
         if lane == Lane::Tomb {
             if let Some((target, cutoff)) = stalled {
-                let user_id = self.user_id;
                 let progress = super::spawn_owned_database(Ok(self.work.clone()), move |conn| {
-                    read_tomb_progress(conn, user_id, thread_id)
+                    read_tomb_progress(conn, thread_id)
                 })
                 .await
                 .map_err(|e| e.to_string())??;
@@ -220,7 +213,7 @@ impl LoginScheduler {
             }
         }
         let mut intent =
-            FeedIntent::from_parts(self.user_id, self.work.clone(), self.request.clone())?;
+            FeedIntent::from_parts(self.work.clone(), self.request.clone())?;
         match lane {
             Lane::Tomb => sync_tombstone_page(&mut intent, thread_id, &self.events).await,
             Lane::Meta => Ok(

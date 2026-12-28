@@ -29,12 +29,12 @@ describe('WebConversationCommands authoritative persistence boundary', () => {
       TestBed.inject(SessionLifecycleService),
     );
     storage.bindSessionCache(createSessionCacheDescriptor());
-    await storage.openForUser('1');
+    await storage.openForUser();
   });
 
   afterEach(async () => {
     http.verify();
-    await storage.closeAndDelete('1');
+    await storage.closeAndDelete();
     storage.dispose();
   });
 
@@ -94,7 +94,7 @@ describe('WebConversationCommands authoritative persistence boundary', () => {
       await storage.mergeThreadStates([confirmed], 3);
       await storage.mergeThreadStates([state], 1);
       await storage.close();
-      await storage.openExistingForUser('1');
+      await storage.openExistingForUser();
       const restored = await storage.getThreadStates();
       expect(restored).toHaveLength(2);
       expect(restored).toEqual(

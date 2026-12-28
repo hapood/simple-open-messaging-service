@@ -4,12 +4,13 @@ import { TestBed } from '@angular/core/testing';
 import type { ConversationItem, Message } from './model';
 import type { ProfileSnapshot } from './client-storage.types';
 import { ClientStorage } from './client-storage';
+import { parseLoginSessionId, SessionSupersededError } from './session/session-identity';
 import { provideClientStorage } from './client-storage.provider';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { AppDataLifetime } from './app-data-lifetime.service';
 
 describe('ClientStorage native SQLite routing', () => {
-  const sessionId = crypto.randomUUID();
+  const sessionId = parseLoginSessionId(crypto.randomUUID());
   let service: ClientStorage;
   let calls: Array<{
     cmd: string;
@@ -49,7 +50,7 @@ describe('ClientStorage native SQLite routing', () => {
       providers: [provideZonelessChangeDetection(), provideClientStorage()],
     });
     service = TestBed.inject(ClientStorage);
-    await service.openExistingForUser('42');
+    await service.openSession(sessionId);
   });
 
   afterEach(async () => {
@@ -76,10 +77,10 @@ describe('ClientStorage native SQLite routing', () => {
     await expect(service.getThreads()).rejects.toThrow(
       'account cache binding ended',
     );
-    await expect(service.openExistingForUser('42')).rejects.toThrow(
+    await expect(service.openSession(sessionId)).rejects.toThrow(
       'account cache binding ended',
     );
-    await expect(service.recreateForUser('42')).resolves.toBeNull();
+    expect(service.ready()).toBe(false);
     expect(calls).toEqual([]);
   });
 
@@ -172,7 +173,7 @@ describe('ClientStorage native SQLite routing', () => {
   it('initializes the native account record before opening reads without inventing sync cursors', async () => {
     expect(calls).toContainEqual({
       cmd: 'native_db_initialize_account_state',
-      args: { userId: 42 },
+      args: {},
     });
     responses.set('native_db_read_account_state', accountState());
     await expect(service.readAccountState()).resolves.toEqual(accountState());
@@ -185,25 +186,35 @@ describe('ClientStorage native SQLite routing', () => {
     expect(initialization).toBeLessThan(read);
   });
 
-  it.each(['openExistingForUser', 'recreateForUser'] as const)(
-    're-arms the account lifetime on %s after logout without a renderer reload',
-    async (open) => {
+  it('rejects an account owner different from the activated login', async () => {
+    await service.close();
+    responses.set('native_db_initialize_account_state', crypto.randomUUID());
+    await expect(service.openSession(sessionId)).rejects.toBeInstanceOf(SessionSupersededError);
+    expect(service.ready()).toBe(false);
+    await expect(service.getThreads()).rejects.toThrow('account cache binding ended');
+  });
+
+  it(
+    're-arms the account lifetime after logout without a renderer reload',
+    async () => {
       TestBed.inject(SessionLifecycleService).invalidateSession();
       await service.close();
       responses.set('native_db_threads', []);
       responses.set('native_db_read_account_state', accountState());
-      await service[open]('43');
+      const next = parseLoginSessionId(crypto.randomUUID());
+      responses.set('native_db_initialize_account_state', next);
+      await service.openSession(next);
       await expect(service.getThreads()).resolves.toEqual([]);
       await expect(service.readAccountState()).resolves.toEqual(accountState());
       expect(calls).toContainEqual(
         expect.objectContaining({
           cmd: 'native_db_threads',
-          args: { userId: 43 },
+          args: {},
         }),
       );
       expect(calls).toContainEqual({
         cmd: 'native_db_read_account_state',
-        args: { userId: 43 },
+        args: {},
       });
       // Rust owns resource scheduling; reopening renderer reads must not start a drain.
       expect(
@@ -248,7 +259,7 @@ describe('ClientStorage native SQLite routing', () => {
     expect(calls).toContainEqual(
       expect.objectContaining({
         cmd: 'native_db_threads',
-        args: { userId: 42 },
+        args: {},
       }),
     );
     expect(service).not.toHaveProperty('patchThread');
@@ -285,7 +296,6 @@ describe('ClientStorage native SQLite routing', () => {
       expect.objectContaining({
         cmd: 'native_db_get_profile',
         args: {
-          userId: 42,
           demand: {
             publisherNamespaceId: 0,
             lookup: 'ACCOUNT_PROFILE',
@@ -308,7 +318,7 @@ describe('ClientStorage native SQLite routing', () => {
     expect(calls).toContainEqual(
       expect.objectContaining({
         cmd: 'native_db_get_profile_avatar',
-        args: expect.objectContaining({ userId: 42, digest }),
+        args: expect.objectContaining({ digest }),
       }),
     );
   });
@@ -352,7 +362,7 @@ describe('ClientStorage native SQLite routing', () => {
     expect(calls).toContainEqual(
       expect.objectContaining({
         cmd: 'native_db_put_cached_messages',
-        args: { sessionId, userId: 42, messages: [], evidence },
+        args: { sessionId, messages: [], evidence },
       }),
     );
     responses.set('native_db_read_quote_target', outcome);
@@ -368,7 +378,6 @@ describe('ClientStorage native SQLite routing', () => {
         cmd: 'native_db_query_messages',
         args: {
           sessionId,
-          userId: 42,
           threadId: 9,
           anchor: 10,
           orderBy: 'desc',
@@ -381,7 +390,6 @@ describe('ClientStorage native SQLite routing', () => {
         cmd: 'native_db_put_cached_messages',
         args: {
           sessionId,
-          userId: 42,
           messages: [message],
         },
       }),
@@ -389,19 +397,19 @@ describe('ClientStorage native SQLite routing', () => {
     expect(calls).toContainEqual(
       expect.objectContaining({
         cmd: 'native_db_get_message',
-        args: { sessionId, userId: 42, threadId: 9, seq: 3 },
+        args: { sessionId, threadId: 9, seq: 3 },
       }),
     );
     expect(calls).toContainEqual(
       expect.objectContaining({
         cmd: 'native_db_newest_messages',
-        args: { userId: 42, threadIds: [9] },
+        args: { threadIds: [9] },
       }),
     );
     expect(calls).toContainEqual(
       expect.objectContaining({
         cmd: 'native_db_delete_messages_by_thread',
-        args: { userId: 42, threadId: 9 },
+        args: { threadId: 9 },
       }),
     );
   });
@@ -418,7 +426,7 @@ describe('ClientStorage native SQLite routing', () => {
     expect(await service.countCachedMessages()).toBe(23);
     expect(calls.at(-1)).toEqual({
       cmd: 'native_db_count_messages',
-      args: { userId: 42 },
+      args: {},
     });
   });
 });

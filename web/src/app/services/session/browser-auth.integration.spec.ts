@@ -82,7 +82,7 @@ function client(
     }),
     restoreWebdb: vi.fn<UserService['restoreWebdb']>(async (signal, account) => {
       if (signal.aborted) throw new SessionSupersededError();
-      await database.openExistingForUser(String(account.userId));
+      await database.openExistingForUser();
     }),
   } satisfies Pick<
     UserService,
@@ -392,7 +392,7 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
   it('restores the same UUID and databases after renderer recreation', async () => {
     const original = client();
     const session = await signIn(original);
-    await original.database.openForUser('1');
+    await original.database.openForUser();
     await original.database.close();
     const restored = client(original.preferences);
     await restored.auth.restoreSession();
@@ -431,8 +431,8 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
     const finishRead = deferred<void>();
     const openExisting = app.database.openExistingForUser.bind(app.database);
     vi.spyOn(app.database, 'openExistingForUser').mockImplementationOnce(
-      async (id) => {
-        const cache = await openExisting(id);
+      async () => {
+        const cache = await openExisting();
         entered.resolve();
         await finishRead.promise;
         return cache;

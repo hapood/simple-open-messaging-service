@@ -17,9 +17,8 @@ interface ActiveSlide {
 }
 
 const OPEN_DURATION_MS = 300;
-const CLOSE_DURATION_MS = 200;
-const OPEN_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)';
-const CLOSE_EASING = 'cubic-bezier(0.4, 0, 1, 1)';
+const CLOSE_DURATION_MS = 250;
+const SLIDE_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)';
 
 function slideTransform(progress: number): string {
   return progress === 1
@@ -49,8 +48,7 @@ function sampleProgress(element: HTMLElement, slide: ActiveSlide): number {
     slide.duration <= 0
       ? 1
       : Math.min(1, Math.max(0, currentTime / slide.duration));
-  const eased =
-    slide.to === 1 ? bezier(t, 0.32, 0.72, 0, 1) : bezier(t, 0.4, 0, 1, 1);
+  const eased = bezier(t, 0.32, 0.72, 0, 1);
   return slide.fromProgress + (slide.to - slide.fromProgress) * eased;
 }
 
@@ -149,7 +147,7 @@ export class OverlayMotion {
       [{ transform: startKeyframe }, { transform: endKeyframe }],
       {
         duration,
-        easing: open ? OPEN_EASING : CLOSE_EASING,
+        easing: SLIDE_EASING,
       },
     );
 

@@ -34,6 +34,7 @@ import { ThumbnailProgressComponent } from '../message-cards/media-row/thumbnail
 import { DownloadService } from '../../services/download.service';
 import { ToastService } from '../../services/toast.service';
 import { mediaPreviewUrl } from '../../services/media-url';
+import { mediaEntryKey } from '../../services/media-cache/media-cache';
 import { ImageDownloadService } from '../../services/image-download.service';
 import { formatBytes } from '../message-cards/file-meta.util';
 import {
@@ -218,9 +219,38 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
   private readonly cachedOriginals = signal<ReadonlySet<string>>(new Set());
   private readonly requestedOriginals = signal<ReadonlySet<string>>(new Set());
   private readonly ownedDownloads = new Set<string>();
+  private readonly originalCacheChecks = new Set<number>();
+  private readonly unsubscribeMediaEntries: () => void;
   readonly formatBytes = formatBytes;
 
   constructor() {
+    // Cache entry events arrive from Rust push, so a completed background download can upgrade a
+    // slide immediately without the pager first walking past it (which is all ensureOriginalsCached
+    // covers). On browser hosts the stream is empty and this subscription is inert.
+    this.unsubscribeMediaEntries = this.platform.mediaCache.subscribe((change) => {
+      if (this.destroying) return;
+      if (change.kind === 'cleared') {
+        this.cachedOriginals.set(new Set());
+        return;
+      }
+      const slides = this.slides();
+      for (let i = 0; i < slides.length; i++) {
+        const media = slides[i];
+        if (media.resource.kind !== 'IMAGE') continue;
+        if (mediaEntryKey(media.resource.url) !== change.key) continue;
+        if (change.kind === 'downloaded') {
+          this.applyOriginalCached(i, media);
+        } else {
+          // Evicted bytes leave the ready set; an already-painted slide keeps its rendered src.
+          const key = this.downloads.key(media);
+          this.cachedOriginals.update((current) => {
+            const next = new Set(current);
+            next.delete(key);
+            return next;
+          });
+        }
+      }
+    });
     effect((onCleanup) => {
       const slides = this.slides();
       this.observationRevision();
@@ -257,6 +287,15 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
       this.close.emit();
       return;
     }
+
+    // Terminal progress states are immutable per digest, so already-resolved slides can carry a
+    // real src on the very first PhotoSwipe paint instead of waiting for a progress round trip.
+    const primed = new Map<number, MediaFileProgress>();
+    for (const [i, media] of slides.entries()) {
+      const state = this.fileProgress.snapshot(media.resource);
+      if (state) primed.set(i, state);
+    }
+    if (primed.size > 0) this.slideStatuses.set(primed);
 
     this.photoSwipeSlides.push(
       ...slides.map((image, galleryIndex) => this.toSlide(image, galleryIndex)),
@@ -310,6 +349,7 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
     pswp.on('change', () => {
       this.index.set(pswp.currIndex);
       this.activateVideo(pswp.currIndex);
+      this.ensureOriginalsCached(pswp.currIndex);
       queueMicrotask(() => this.scrollCurrentThumbIntoView());
     });
     pswp.on('loadComplete', ({ content, isError }) => {
@@ -361,32 +401,46 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
     mount.focus({ preventScroll: true });
     this.controls.reveal();
     this.activateVideo(initialIndex);
-    const mediaCache = this.platform.mediaCache;
-    if (!this.browser && mediaCache.supported) {
-      for (const [i, media] of slides.entries()) {
-        if (media.resource.kind !== 'IMAGE') continue;
-        void mediaCache
-          .hasCached(media.resource.url)
-          .then((cached) => {
-            if (!cached || this.destroying) return;
-            this.cachedOriginals.update(
-              (current) => new Set([...current, this.downloads.key(media)]),
-            );
-            if (!this.isSlideReady(i)) return;
-            delete this.photoSwipeSlides[i].html;
-            this.photoSwipeSlides[i].src = this.platform.mediaUrl.assetUrl(
-              media.resource.url,
-            );
-            this.photoSwipeSlides[i].msrc = this.previewUrl(i);
-            this.pswp?.refreshSlideContent(i);
-          })
-          .catch(() => undefined);
-      }
+    this.ensureOriginalsCached(initialIndex);
+  }
+
+  /** Check the native original cache only for slides the pager can actually reach next, instead of
+   *  hashing through every file in a large gallery before the first image is even visible. */
+  private ensureOriginalsCached(center: number): void {
+    if (this.browser || !this.platform.mediaCache.supported) return;
+    const slides = this.slides();
+    for (const i of [center - 1, center, center + 1]) {
+      if (i < 0 || i >= slides.length || this.originalCacheChecks.has(i)) continue;
+      const media = slides[i];
+      if (media.resource.kind !== 'IMAGE') continue;
+      this.originalCacheChecks.add(i);
+      void this.platform.mediaCache
+        .hasCached(media.resource.url)
+        .then((cached) => {
+          if (!cached || this.destroying) return;
+          this.applyOriginalCached(i, media);
+        })
+        .catch(() => undefined);
     }
+  }
+
+  /** Mark a slide's original as durably cached and paint the real src when the pager shows it. */
+  private applyOriginalCached(i: number, media: GallerySlide): void {
+    this.cachedOriginals.update(
+      (current) => new Set([...current, this.downloads.key(media)]),
+    );
+    if (!this.isSlideReady(i)) return;
+    delete this.photoSwipeSlides[i].html;
+    this.photoSwipeSlides[i].src = this.platform.mediaUrl.assetUrl(
+      media.resource.url,
+    );
+    this.photoSwipeSlides[i].msrc = this.previewUrl(i);
+    this.pswp?.refreshSlideContent(i);
   }
 
   ngOnDestroy(): void {
     this.destroying = true;
+    this.unsubscribeMediaEntries();
     this.controls.destroy();
     for (const media of this.slides()) {
       const key = this.downloads.key(media);
@@ -601,6 +655,9 @@ export class GalleryViewerComponent implements AfterViewInit, OnDestroy {
       if (response.data.status === MEDIA_STATUS.FAILED) {
         this.setLoadError(i, true);
       } else {
+        // A retry can move a failed resource toward ready; drop the cached terminal state so
+        // the re-observation asks the server instead of replaying the old verdict.
+        this.fileProgress.invalidate(image.resource);
         this.observationRevision.update((revision) => revision + 1);
       }
     } catch {

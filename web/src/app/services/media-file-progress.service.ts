@@ -53,8 +53,12 @@ export class MediaFileProgressService {
   }
 
   observe(media: MediaProgressRequest): Observable<MediaFileProgress> {
-    const source = this.sourceOf(media, true);
-    if (!source) return new Observable();
+    let source: ReturnType<typeof mediaSource>;
+    try {
+      source = mediaSource(media.url);
+    } catch (error) {
+      return new Observable((subscriber) => subscriber.error(error));
+    }
     if (source.kind === 'unmanaged') {
       return new Observable<MediaFileProgress>((subscriber) => {
         // Local previews have no server acquisition task to observe.
@@ -109,22 +113,17 @@ export class MediaFileProgressService {
 
   private sourceOf(
     media: MediaProgressRequest,
-    propagateError = false,
   ): ReturnType<typeof mediaSource> | null {
     try {
       return mediaSource(media.url);
-    } catch (error) {
-      if (propagateError)
-        queueMicrotask(() => {
-          throw error;
-        });
+    } catch {
       return null;
     }
   }
 
   private progressPath(source: Extract<
     ReturnType<typeof mediaSource>,
-    { kind: 'managed' }
+    { kind: 'message' }
   >): string {
     return `${apiPrefix()}/message/media-file-progress?threadId=${source.threadId}&seq=${source.seq}&digest=${source.digest}`;
   }

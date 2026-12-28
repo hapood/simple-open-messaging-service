@@ -88,10 +88,15 @@ where
         + Clone + Send + 'static,
 {
     let mut failures = Vec::new();
-    let commands = snapshot.limit(commands);
-    for command in commands {
+    // One fresh observation per delivery batch, before computing OS eviction victims.
+    let commands = if commands.iter().any(NotificationCommand::is_message_show) {
+        let focus = crate::notification_platform::focus::observe(&work, platform.facts.clone()).await?;
+        commands.into_iter().filter_map(|command| command.with_focus(focus)).collect()
+    } else {
+        commands
+    };
+    for mut command in snapshot.limit(commands) {
         work.assert_current().map_err(|error| error.to_string())?;
-        let mut command = super::content::observe_before_delivery(command, (platform.facts)()?);
         if let NotificationCommand::Show(content) = &mut command {
             content.silent |= !allow_alert;
         }
@@ -109,6 +114,7 @@ where
 }
 
 pub(crate) enum BatchInput {
+    FocusChanged(DatabaseWork),
     Commands {
         work: DatabaseWork,
         commands: Vec<NotificationCommand>,
@@ -144,7 +150,7 @@ where
         + Clone + Send + 'static,
 {
     let work = match &input {
-        BatchInput::Commands { work, .. } => work.clone(),
+        BatchInput::FocusChanged(work) | BatchInput::Commands { work, .. } => work.clone(),
         BatchInput::Projection(batch) => batch.work.clone(),
     };
     let owner = work.owner().clone();
@@ -153,6 +159,18 @@ where
     work.assert_current().map_err(|e| e.to_string())?;
     let snapshot = crate::notification_platform::delivery_snapshot(String::from(owner.id().clone())).await?;
     let mut batch = match input {
+        BatchInput::FocusChanged(_) => {
+            if !snapshot.cards().iter().any(|card| matches!(card.target, NotificationTarget::Thread { .. })) {
+                return Ok(());
+            }
+            let super::content::Focus::Thread(thread_id) =
+                crate::notification_platform::focus::observe(&work, platform.facts.clone()).await?
+            else {
+                return Ok(());
+            };
+            let clear = NotificationCommand::Remove { target: thread_id.into() };
+            return execute_commands(work, snapshot, vec![clear], vec![], false, platform).await;
+        }
         BatchInput::Commands { commands, avatars, .. } => {
             return execute_commands(work, snapshot, commands, avatars, allow_alert, platform).await;
         }
@@ -160,8 +178,7 @@ where
     };
     // Re-read under the serial presentation lane: later local reads or feed commits
     // must not be undone by an older queued batch.
-    let user = batch.user_id;
-    batch.requests = super::super::spawn_owned_database(Ok(work.clone()), move |conn| super::requests::read(conn, user))
+    batch.requests = super::super::spawn_owned_database(Ok(work.clone()), move |conn| super::requests::read(conn))
         .await.map_err(|e| e.to_string())??;
     let live = snapshot.cards().iter().map(|card| card.target)
         .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
@@ -182,7 +199,7 @@ where
         }
         presentation::package(commands, batch.unread_total, &[])?
     } else {
-        presentation::prepare_batch(work.clone(), &batch, (platform.facts)()?, allow_alert, &live).await?
+        presentation::prepare_batch(work.clone(), &batch, allow_alert, &live).await?
     };
     let delivery_result = execute_commands(
         work, snapshot, projected.commands, projected.avatars, allow_alert, platform,
@@ -227,15 +244,15 @@ mod tests {
         let owner = crate::login_connection::LoginConnection::preparing(crate::login_session_store::LoginSessionId::try_from(uuid::Uuid::new_v4().to_string()).unwrap(),conn);
         owner.begin_activation().unwrap().commit("token".into()).unwrap();
         let work = owner.capture_database_work().unwrap();
-        super::super::requests::capture_baseline(work.clone(),1).await.unwrap();
+        super::super::requests::capture_baseline(work.clone()).await.unwrap();
         let original = owner.notification_requests.lock().unwrap().clone();
-        let mut batch = super::super::from_result(work.clone(),1,&crate::native_db::attention::ThreadFeedSyncResult { states:vec![],cursor:0,error:None }).await.unwrap();
+        let mut batch = super::super::from_result(work.clone(),&crate::native_db::attention::ThreadFeedSyncResult { states:vec![],cursor:0,error:None }).await.unwrap();
         batch.requests_existing_only = true;
         deliver_batch(batch,false,Platform { facts: || Ok(Default::default()), execute: |_,_| panic!("local refresh must not recreate dismissed requests") }).await.unwrap();
         assert_eq!(*owner.notification_requests.lock().unwrap(),original);
         let id = uuid::Uuid::new_v4().to_string();
         owner.notification_delivery.lock().unwrap().import_cards(vec![ObservedCard { target:NotificationTarget::FriendRequests {}, notification_id:id.clone(),handle:PlatformHandle::Android { tag:id,id:65536 } }]).unwrap();
-        let mut batch = super::super::from_result(work,1,&crate::native_db::attention::ThreadFeedSyncResult { states:vec![],cursor:0,error:None }).await.unwrap();
+        let mut batch = super::super::from_result(work,&crate::native_db::attention::ThreadFeedSyncResult { states:vec![],cursor:0,error:None }).await.unwrap();
         batch.requests_existing_only = true;
         deliver_batch(batch,true,Platform { facts: || Ok(Default::default()), execute: |prepared: PreparedDelivery,_| {
             assert!(matches!(prepared.command,NotificationCommand::Show(value) if value.silent));
@@ -344,7 +361,6 @@ mod tests {
             .unwrap();
         let batch = super::super::from_result(
             owner.capture_database_work().unwrap(),
-            1,
             &crate::native_db::attention::ThreadFeedSyncResult {
                 states: vec![],
                 cursor: 0,
@@ -419,7 +435,6 @@ mod tests {
 
         let mut partial = super::super::from_result(
             work.clone(),
-            1,
             &crate::native_db::attention::ThreadFeedSyncResult {
                 states: vec![],
                 cursor: 0,
@@ -445,7 +460,7 @@ mod tests {
             cursor: 0,
             error: None,
         };
-        let batch = super::super::from_result(work.clone(), 1, &complete)
+        let batch = super::super::from_result(work.clone(), &complete)
             .await
             .unwrap();
         assert!(deliver_batch(batch, true, platform(true)).await.is_err());
@@ -462,7 +477,7 @@ mod tests {
             candidates
         );
 
-        let mut batch = super::super::from_result(work.clone(), 1, &complete)
+        let mut batch = super::super::from_result(work.clone(), &complete)
             .await
             .unwrap();
         batch.metadata = "not a JNI envelope".into();
@@ -488,7 +503,7 @@ mod tests {
             .is_empty());
 
         // Subsequent empty ordinary batches do not enumerate or execute a reconstruction.
-        let batch = super::super::from_result(work, 1, &complete).await.unwrap();
+        let batch = super::super::from_result(work, &complete).await.unwrap();
         let ordinary = Platform {
             facts: || Ok(Default::default()),
             execute: |_, _| panic!("empty ordinary batch"),

@@ -66,6 +66,8 @@ describe('GalleryViewerComponent — deferred image actions', () => {
                 bytesPerSecond: null,
               }),
             ),
+            snapshot: vi.fn(() => null),
+            invalidate: vi.fn(),
           },
         },
         {

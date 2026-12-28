@@ -7,11 +7,7 @@ import {
   type OriginTarget,
 } from '../history-interval';
 
-function observe(
-  target: GapInterval | OriginTarget,
-  signal: AbortSignal,
-  userId: number,
-) {
+function observe(target: GapInterval | OriginTarget, signal: AbortSignal) {
   return nativeGapInterval(
     target,
     signal,
@@ -19,7 +15,7 @@ function observe(
       try {
         const Channel = requireNativeChannel();
         const events = new Channel<NativeIntervalEvent>(receive);
-        const args = { userId, threadId: target.threadId, events };
+        const args = { threadId: target.threadId, events };
         return 'originSeq' in target
           ? tauriInvoke<string>('native_message_quote_origin_observe', {
               ...args,

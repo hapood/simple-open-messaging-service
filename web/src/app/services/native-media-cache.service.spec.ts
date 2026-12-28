@@ -48,6 +48,7 @@ describe('media cache facade lifetime', () => {
       setLimit: async (limitMb) => ({ ...info, limitMb }),
       clear: async () => info,
       hasCached: async () => false,
+      subscribe: () => () => undefined,
     };
     const service = setup(cache);
     await service.setLimit(128);
@@ -64,6 +65,7 @@ describe('media cache facade lifetime', () => {
       setLimit: async () => info,
       clear: () => pending.promise,
       hasCached: async () => false,
+      subscribe: () => () => undefined,
     });
     await Promise.resolve();
     const clearing = service.clear();

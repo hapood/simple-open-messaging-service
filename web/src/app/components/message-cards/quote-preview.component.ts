@@ -260,13 +260,12 @@ export class QuotePreviewComponent {
             void read().then(receive, fail);
             return;
           }
-          const userId = this.session.account()?.userId;
-          if (!userId || target.kind !== 'origin') return fail();
+          if (!this.session.account() || target.kind !== 'origin')
+            return fail();
           const { namespaceId, originSeq } = target;
           const wakes = this.platform.historyInterval.observeOrigin(
             { threadId: message.threadId, namespaceId, originSeq },
             demand,
-            userId,
           );
           new GapDemand(wakes, demand, read, receive, fail);
         } catch {

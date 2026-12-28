@@ -1,6 +1,6 @@
-import { tauriInvoke } from '../platform/internal/native-ipc';
+import { tauriInvoke, listenEvent } from '../platform/internal/native-ipc';
 import { UnsupportedCapabilityError } from '../platform/unsupported-capability-error';
-import type { NativeMediaCacheInfo, PlatformMediaCache } from './media-cache';
+import type { MediaEntryChange, NativeMediaCacheInfo, PlatformMediaCache } from './media-cache';
 
 export const browserMediaCache: PlatformMediaCache = {
   supported: false,
@@ -15,6 +15,10 @@ export const browserMediaCache: PlatformMediaCache = {
   },
   async hasCached(_path) {
     throw new UnsupportedCapabilityError('mediaCache.hasCached');
+  },
+  subscribe(_listener) {
+    // A nonexistent cache emits no entry changes; an error stream would force callers to branch.
+    return () => undefined;
   },
 };
 
@@ -35,5 +39,25 @@ export function createNativeMediaCache(
       return info;
     },
     hasCached: (path) => tauriInvoke<boolean>('has_cached_media', { path }),
+    subscribe(listener) {
+      // The subscription itself is eager: Rust starts emitting immediately, so late listeners
+      // only miss events that happened before their subscription, never ones after it.
+      const stop = listenEvent<{ key?: string; kind: string }>(
+        'media-entries-changed',
+        ({ payload }) => {
+          if (payload.kind === 'cleared') {
+            listener({ kind: 'cleared' });
+          } else if (
+            (payload.kind === 'downloaded' || payload.kind === 'evicted') &&
+            typeof payload.key === 'string'
+          ) {
+            listener({ kind: payload.kind, key: payload.key });
+          }
+        },
+      );
+      return () => {
+        void stop.then((unlisten) => unlisten()).catch(() => undefined);
+      };
+    },
   };
 }

@@ -85,7 +85,7 @@ fn pair() -> ProfileNamespacePair {
 
 async fn read_row(work: &crate::login_connection::DatabaseWork) -> Option<ProfileNamespaceBinding> {
     spawn_owned_database(Ok(work.clone()), move |conn| {
-        let mut rows = read_bindings(conn, 42, &[pair()])?;
+        let mut rows = read_bindings(conn, &[pair()])?;
         Ok(rows.pop())
     })
     .await
@@ -140,7 +140,7 @@ async fn drain_applies_pages_advances_the_cursor_and_warms_bindings() {
         )
         .await;
     });
-    synchronize_owned(work.clone(), request, 42).await.unwrap();
+    synchronize_owned(work.clone(), request).await.unwrap();
     let cursor: i64 = spawn_owned_database(Ok(work.clone()), move |conn| {
         conn.query_row(
             "SELECT COALESCE(profile_namespace_change_end_id,0)

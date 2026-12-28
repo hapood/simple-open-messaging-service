@@ -5,7 +5,6 @@ use serde_json::Value;
 #[cfg(test)]
 pub(super) fn register_namespace(
     conn: &rusqlite::Connection,
-    user_id: i64,
     namespace: i64,
     source: &str,
 ) -> Result<(), String> {
@@ -13,13 +12,12 @@ pub(super) fn register_namespace(
         return Err("invalid profile namespace binding".into());
     }
     conn.execute(
-        "INSERT INTO profile_namespaces(
-           user_id,publisher_namespace_id,profile_namespace_id,domain,root_public_key,
+        "INSERT INTO profile_namespaces(publisher_namespace_id,profile_namespace_id,domain,root_public_key,
            update_feed_id,change_seq,expired,status,refreshed_at
-         ) VALUES(?1,?2,?2,?3,NULL,0,0,0,'ACTIVE',0)
-         ON CONFLICT(user_id,publisher_namespace_id,profile_namespace_id) DO UPDATE SET
+         ) VALUES(?1,?1,?2,NULL,0,0,0,'ACTIVE',0)
+         ON CONFLICT(publisher_namespace_id,profile_namespace_id) DO UPDATE SET
            domain=COALESCE(profile_namespaces.domain,excluded.domain)",
-        params![user_id, namespace, source],
+        params![namespace, source],
     )
     .map_err(|e| format!("register profile namespace binding: {e}"))?;
     Ok(())
@@ -27,7 +25,6 @@ pub(super) fn register_namespace(
 
 pub(super) fn write_profile(
     conn: &rusqlite::Connection,
-    user_id: i64,
     profile: &Value,
 ) -> Result<bool, String> {
     let account = profile
@@ -65,23 +62,21 @@ pub(super) fn write_profile(
         .ok_or("profile has no bio")?;
     if let Some(domain) = domain {
         conn.execute(
-            "INSERT INTO profile_namespaces(
-               user_id,publisher_namespace_id,profile_namespace_id,domain,root_public_key,
+            "INSERT INTO profile_namespaces(publisher_namespace_id,profile_namespace_id,domain,root_public_key,
                update_feed_id,change_seq,expired,status,refreshed_at
-             ) VALUES(?1,?2,?3,?4,NULL,0,0,0,'ACTIVE',0)
-             ON CONFLICT(user_id,publisher_namespace_id,profile_namespace_id) DO UPDATE SET
+             ) VALUES(?1,?2,?3,NULL,0,0,0,'ACTIVE',0)
+             ON CONFLICT(publisher_namespace_id,profile_namespace_id) DO UPDATE SET
                domain=excluded.domain",
-            params![user_id, publisher_namespace, profile_namespace, domain],
+            params![publisher_namespace, profile_namespace, domain],
         )
         .map_err(|e| format!("write profile namespace binding: {e}"))?;
     }
     let existing: Option<(String, Option<String>, String)> = conn
         .query_row(
             "SELECT name, avatar_digest, bio FROM profiles
-             WHERE user_id=?1 AND publisher_namespace_id=?2 AND profile_namespace_id=?3
-               AND account=?4 AND profile_rev=?5",
+             WHERE publisher_namespace_id=?1 AND profile_namespace_id=?2
+               AND account=?3 AND profile_rev=?4",
             params![
-                user_id,
                 publisher_namespace,
                 profile_namespace,
                 account,
@@ -101,12 +96,10 @@ pub(super) fn write_profile(
         return Ok(false);
     }
     conn.execute(
-        "INSERT INTO profiles(
-           user_id,publisher_namespace_id,profile_namespace_id,account,profile_rev,
+        "INSERT INTO profiles(publisher_namespace_id,profile_namespace_id,account,profile_rev,
            name,avatar_digest,bio
-         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+         ) VALUES(?1,?2,?3,?4,?5,?6,?7)",
         params![
-            user_id,
             publisher_namespace,
             profile_namespace,
             account,
@@ -126,7 +119,6 @@ pub(super) fn write_profile(
 /// from caller coordinates. A missing binding leaves the display domain empty.
 pub(super) fn read_profile(
     conn: &rusqlite::Connection,
-    user_id: i64,
     publisher_namespace_id: i64,
     profile_namespace_id: i64,
     account: &str,
@@ -137,13 +129,11 @@ pub(super) fn read_profile(
             "SELECT profile.name, profile.avatar_digest, profile.bio, binding.domain
          FROM profiles profile
          LEFT JOIN profile_namespaces binding
-           ON binding.user_id=profile.user_id
-          AND binding.publisher_namespace_id=profile.publisher_namespace_id
+           ON binding.publisher_namespace_id=profile.publisher_namespace_id
           AND binding.profile_namespace_id=profile.profile_namespace_id
-         WHERE profile.user_id=?1 AND profile.publisher_namespace_id=?2
-           AND profile.profile_namespace_id=?3 AND profile.account=?4 AND profile.profile_rev=?5",
+         WHERE profile.publisher_namespace_id=?1
+           AND profile.profile_namespace_id=?2 AND profile.account=?3 AND profile.profile_rev=?4",
             params![
-                user_id,
                 publisher_namespace_id,
                 profile_namespace_id,
                 account,
@@ -185,13 +175,11 @@ pub(crate) struct ProfileDemandTargetWire {
 
 #[tauri::command]
 pub(crate) async fn native_db_get_profile(
-    user_id: i64,
     demand: ProfileDemandWire,
 ) -> Result<Option<Value>, String> {
     super::spawn_login_database(move |conn| {
         read_profile(
             conn,
-            user_id,
             demand.publisher_namespace_id,
             demand.target.profile_namespace_id,
             &demand.target.account,

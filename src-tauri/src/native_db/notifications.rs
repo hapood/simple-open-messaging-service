@@ -15,11 +15,10 @@ pub(crate) mod macos_observation;
 /// Later thread batches must not rediscover this commit.
 pub(crate) async fn deliver_friend_request(
     work: DatabaseWork,
-    user_id: i64,
     alert: bool,
 ) -> Result<(), String> {
     let value = super::spawn_owned_database(Ok(work.clone()), move |conn| {
-        requests::read(conn, user_id)?
+        requests::read(conn)?
             .into_iter()
             .find(|value| value.target == NotificationTarget::FriendRequests {})
             .ok_or_else(|| "friend request head missing after commit".to_string())
@@ -43,13 +42,13 @@ pub(crate) async fn deliver_friend_request(
 }
 
 /// Local reads update OS cards without waiting for the next server wake.
-pub(crate) fn refresh_requests(work: DatabaseWork, user_id: i64) {
+pub(crate) fn refresh_requests(work: DatabaseWork) {
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = refresh_requests_owned(work, user_id).await { log::warn!("request notification refresh failed: {error}"); }
+        if let Err(error) = refresh_requests_owned(work).await { log::warn!("request notification refresh failed: {error}"); }
     });
 }
-async fn refresh_requests_owned(work: DatabaseWork, user_id: i64) -> Result<(), String> {
-    let mut batch = from_result_at(work, user_id, vec![], None).await?;
+async fn refresh_requests_owned(work: DatabaseWork) -> Result<(), String> {
+    let mut batch = from_result_at(work, vec![], None).await?;
     batch.requests_only = true;
     #[cfg(target_os = "android")]
     { crate::android_notifications::deliver_batch(batch, false).await }
@@ -76,7 +75,6 @@ use crate::login_connection::DatabaseWork;
 pub(crate) struct NotificationBatch {
     /// In-process cancellation context, never serialized into an OS notification.
     pub(crate) work: DatabaseWork,
-    pub(crate) user_id: i64,
     pub(crate) avatars: Vec<Vec<u8>>,
     /// Native consumers use the typed projection directly.
     pub(crate) threads: Vec<NotificationThread>,
@@ -102,7 +100,6 @@ pub(crate) struct NotificationThread {
 
 fn projected_count(
     _conn: &Connection,
-    _user_id: i64,
     state: &LocalThreadAttention,
     _owner: Option<&MessageCountOwner>,
 ) -> Result<i64, String> {
@@ -115,7 +112,6 @@ fn projected_count(
 
 fn sender_profile(
     conn: &Connection,
-    user_id: i64,
     publisher_namespace: i64,
     account: &str,
     profile_namespace: i64,
@@ -123,7 +119,6 @@ fn sender_profile(
 ) -> Result<Option<Value>, String> {
     super::contacts::read_profile(
         conn,
-        user_id,
         publisher_namespace,
         profile_namespace,
         account,
@@ -135,10 +130,9 @@ fn sender_profile(
 #[cfg(test)]
 pub(crate) fn synchronize(
     proxy: &crate::ServerSessionState,
-    user_id: i64,
     target: i32,
 ) -> impl std::future::Future<Output = Result<Option<NotificationBatch>, String>> + Send + 'static {
-    synchronize_heads(proxy, user_id, target, if target < 0 { -1 } else { 0 })
+    synchronize_heads(proxy, target, if target < 0 { -1 } else { 0 })
 }
 
 #[cfg(target_os = "android")]
@@ -160,7 +154,6 @@ pub(crate) enum FeedSyncTarget {
 #[cfg(target_os = "android")]
 pub(crate) async fn synchronize_request(
     proxy: &crate::ServerSessionState,
-    user_id: i64,
     request: FeedSyncRequest,
 ) -> Result<Option<NotificationBatch>, String> {
     use super::attention::{FeedBoundary, NativeThreadFeedIntent};
@@ -191,7 +184,7 @@ pub(crate) async fn synchronize_request(
     // Capture one owner before executing either stream. An absent stream has no
     // executor call; Through(0) remains a real coordinate, never an absence marker.
     let thread = targets.remove(&Stream::Thread).map(|boundary|
-        NativeThreadFeedIntent::capture(None, proxy, user_id, boundary)
+        NativeThreadFeedIntent::capture(None, proxy, boundary)
     ).transpose()?;
     let work = match &thread {
         Some(intent) => intent.database_work(),
@@ -204,13 +197,13 @@ pub(crate) async fn synchronize_request(
         };
         let request = crate::login_request::LoginRequest::capture(proxy, work.owner().clone())?;
         super::state_feed_sync::synchronize_owned(
-            work.clone(), request, user_id, boundary,
+            work.clone(), request, boundary,
         ).await?;
     }
     if let Some(intent) = thread {
         // Thread page commits publish through NativeEvents inside the executor.
         let result = intent.synchronize().await?;
-        return from_result_at(work, user_id, result.states, result.error)
+        return from_result_at(work, result.states, result.error)
             .await.map(Some);
     }
     Ok(None)
@@ -219,12 +212,10 @@ pub(crate) async fn synchronize_request(
 #[cfg(any(target_os = "android", desktop, test))]
 pub(crate) async fn from_result(
     work: DatabaseWork,
-    user_id: i64,
     result: &super::attention::ThreadFeedSyncResult,
 ) -> Result<NotificationBatch, String> {
     from_result_at(
         work,
-        user_id,
         result.states.clone(),
         result.error.clone(),
     )
@@ -233,12 +224,11 @@ pub(crate) async fn from_result(
 
 async fn from_result_at(
     work: DatabaseWork,
-    user_id: i64,
     states: Vec<LocalThreadAttention>,
     error: Option<String>,
 ) -> Result<NotificationBatch, String> {
     super::spawn_owned_database(Ok(work.clone()), move |conn| {
-        assemble(conn, &work, user_id, states, error)
+        assemble(conn, &work, states, error)
     })
     .await
     .map_err(|e| format!("join notification assembly: {e}"))?
@@ -257,12 +247,21 @@ mod tests {
         guard
     }
 
+    fn notification_test_work() -> crate::login_connection::DatabaseWork {
+        let database = Connection::open_in_memory().unwrap();
+        crate::native_db::create_cache_schema(&database).unwrap();
+        let id = crate::login_session_store::LoginSessionId::try_from(uuid::Uuid::new_v4().to_string()).unwrap();
+        crate::login_connection::LoginConnection::preparing(id, database)
+            .capture_database_work()
+            .unwrap()
+    }
+
     fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON; CREATE TABLE settings(key TEXT PRIMARY KEY,value_json TEXT,updated_at INTEGER);").unwrap();
         super::super::create_cache_schema(&conn).unwrap();
         conn.execute(
-            "INSERT INTO account_state(user_id,self_profile_json) VALUES(1,?1)",
+            "INSERT INTO account_state(singleton,self_profile_json) VALUES(1,?1)",
             [r#"{"account":"me"}"#],
         )
         .unwrap();
@@ -328,20 +327,19 @@ mod tests {
     }
 
     fn save(conn: &Connection, state: &LocalThreadAttention) {
-        if super::super::thread_store::read(conn, 1, state.thread_id as i64)
+        if super::super::thread_store::read(conn, state.thread_id as i64)
             .unwrap()
             .is_none()
         {
             let server = state.server.as_ref().unwrap();
             super::super::thread_store::insert(
                 conn,
-                1,
                 server,
                 state.local_read_seq.unwrap_or(server.last_read_seq),
             )
             .unwrap();
         }
-        super::super::attention::write_state(conn, 1, state).unwrap();
+        super::super::attention::write_state(conn, state).unwrap();
     }
 
     #[test]
@@ -355,7 +353,7 @@ mod tests {
                 serde_json::json!({"threadId":7,"seq":seq,"contentType":"TEXT",
                     "isDeleted":false,"creator":{"account":account,"namespaceId":0}})
             };
-            conn.execute("INSERT INTO messages(user_id,thread_id,seq,created_at,payload_json) VALUES(1,7,?1,0,?2)",
+            conn.execute("INSERT INTO messages(thread_id,seq,created_at,payload_json) VALUES(1,7,?1,0,?2)",
                 params![seq, payload.to_string()]).unwrap();
         }
         let owner = MessageCountOwner {
@@ -363,17 +361,17 @@ mod tests {
             namespace_id: 0,
         };
         assert_eq!(
-            projected_count(&conn, 1, &state(5), Some(&owner)).unwrap(),
+            projected_count(&conn, &state(5), Some(&owner)).unwrap(),
             8
         );
         assert_eq!(
-            projected_count(&conn, 1, &state(20), Some(&owner)).unwrap(),
+            projected_count(&conn, &state(20), Some(&owner)).unwrap(),
             8
         );
         let mut rollback = state(2);
         rollback.server.as_mut().unwrap().last_read_seq = 5;
         assert_eq!(
-            projected_count(&conn, 1, &rollback, Some(&owner)).unwrap(),
+            projected_count(&conn, &rollback, Some(&owner)).unwrap(),
             8
         );
     }
@@ -385,15 +383,15 @@ mod tests {
         let mut merged = state(2);
         merged.notification_changed = false;
         save(&conn, &merged);
-        assert!(assemble(&mut conn, 1, vec![merged.clone()], None).unwrap().threads.is_empty());
-        let rebuilt = assemble_selected(&mut conn, 1, vec![merged.clone()], None).unwrap();
+        assert!(assemble(&mut conn, &notification_test_work(), vec![merged.clone()], None).unwrap().threads.is_empty());
+        let rebuilt = assemble_selected(&mut conn, vec![merged.clone()], None).unwrap();
         assert_eq!(rebuilt.threads.len(), 1);
         assert_eq!(rebuilt.threads[0].thread_id, merged.thread_id);
         assert_eq!(rebuilt.threads[0].message_end_seq, merged.server.as_ref().unwrap().message_end_seq);
         assert!(!merged.notification_changed);
-        assert!(assemble_selected(&mut conn, 1, vec![], None).unwrap().threads.is_empty());
+        assert!(assemble_selected(&mut conn, vec![], None).unwrap().threads.is_empty());
         merged.notification_changed = true;
-        let delta = assemble(&mut conn, 1, vec![merged], None).unwrap();
+        let delta = assemble(&mut conn, &notification_test_work(), vec![merged], None).unwrap();
         assert_eq!(serde_json::to_value(&rebuilt.threads).unwrap(), serde_json::to_value(&delta.threads).unwrap());
     }
 
@@ -405,17 +403,16 @@ mod tests {
         let bytes = vec![0_u8, 128, 255];
         let _filesystem = avatar_store();
         let digest = super::super::profile_avatars::save(
-            1,
             Some(&base64::engine::general_purpose::STANDARD.encode(&bytes)),
         )
         .unwrap()
         .unwrap();
         conn.execute(
-            "INSERT INTO profiles(user_id,publisher_namespace_id,profile_namespace_id,account,profile_rev,name,avatar_digest,bio) VALUES(1,0,0,'peer',1,'Peer',?1,'')",
+            "INSERT INTO profiles(publisher_namespace_id,profile_namespace_id,account,profile_rev,name,avatar_digest,bio) VALUES(1,0,0,'peer',1,'Peer',?1,'')",
             [digest.clone()],
         )
         .unwrap();
-        let batch = assemble(&mut conn, 1, vec![delivered.clone()], None).unwrap();
+        let batch = assemble(&mut conn, &notification_test_work(), vec![delivered.clone()], None).unwrap();
         let metadata: Value = serde_json::from_str(&batch.metadata).unwrap();
         assert_eq!(batch.avatars, vec![bytes]);
         assert_eq!(batch.threads[0].previews[0]["presentation"]["text"], "hello");
@@ -427,7 +424,7 @@ mod tests {
         );
         assert!(!batch.metadata.contains(&digest));
         save(&conn, &state(5));
-        let batch = assemble(&mut conn, 1, vec![delivered], None).unwrap();
+        let batch = assemble(&mut conn, &notification_test_work(), vec![delivered], None).unwrap();
         let metadata: Value = serde_json::from_str(&batch.metadata).unwrap();
         assert_eq!(
             metadata["threads"][0]["previews"].as_array().unwrap().len(),
@@ -451,7 +448,7 @@ mod tests {
             delivered.server.as_mut().unwrap().notification_previews =
                 vec![serde_json::from_value(value).unwrap()];
             save(&conn, &delivered);
-            let batch = assemble(&mut conn, 1, vec![delivered], None).unwrap();
+            let batch = assemble(&mut conn, &notification_test_work(), vec![delivered], None).unwrap();
             let metadata: Value = serde_json::from_str(&batch.metadata).unwrap();
             let preview = &metadata["threads"][0]["previews"][0];
             assert_eq!(preview["timestamp"].as_i64(), Some(expected));
@@ -469,23 +466,22 @@ mod tests {
         let _filesystem = avatar_store();
         let bytes = vec![10_u8, 20, 30];
         let digest = super::super::profile_avatars::save(
-            1,
             Some(&base64::engine::general_purpose::STANDARD.encode(&bytes)),
         )
         .unwrap()
         .unwrap();
         conn.execute(
-            "INSERT INTO profiles(user_id,publisher_namespace_id,profile_namespace_id,account,profile_rev,name,avatar_digest,bio) VALUES(1,0,0,'peer',1,'Old peer',NULL,'')",
+            "INSERT INTO profiles(publisher_namespace_id,profile_namespace_id,account,profile_rev,name,avatar_digest,bio) VALUES(1,0,0,'peer',1,'Old peer',NULL,'')",
             [],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO profiles(user_id,publisher_namespace_id,profile_namespace_id,account,profile_rev,name,avatar_digest,bio) VALUES(1,0,0,'peer',2,'New peer',?1,'')",
+            "INSERT INTO profiles(publisher_namespace_id,profile_namespace_id,account,profile_rev,name,avatar_digest,bio) VALUES(1,0,0,'peer',2,'New peer',?1,'')",
             [digest.clone()],
         )
         .unwrap();
 
-        let batch = assemble(&mut conn, 1, vec![delivered], None).unwrap();
+        let batch = assemble(&mut conn, &notification_test_work(), vec![delivered], None).unwrap();
         let metadata: Value = serde_json::from_str(&batch.metadata).unwrap();
         assert_eq!(batch.avatars, vec![bytes]);
         assert_eq!(
@@ -506,7 +502,6 @@ mod tests {
         ] {
             super::super::contacts::write_profile(
                 &conn,
-                1,
                 &serde_json::json!({
                     "publisherNamespaceId": publisher, "profileNamespaceId": namespace,
                     "account": "alice", "profileRev": 3, "name": name,
@@ -516,17 +511,17 @@ mod tests {
             .unwrap();
         }
         assert_eq!(
-            sender_profile(&conn, 1, 7, "alice", 2, 3).unwrap().unwrap()["name"],
+            sender_profile(&conn, 7, "alice", 2, 3).unwrap().unwrap()["name"],
             "Correct member"
         );
         assert_eq!(
-            sender_profile(&conn, 1, 7, "alice", 0, 3).unwrap().unwrap()["name"],
+            sender_profile(&conn, 7, "alice", 0, 3).unwrap().unwrap()["name"],
             "Publisher-local member"
         );
-        assert!(sender_profile(&conn, 1, 8, "alice", 2, 3)
+        assert!(sender_profile(&conn, 8, "alice", 2, 3)
             .unwrap()
             .is_none());
-        assert!(sender_profile(&conn, 1, 7, "alice", 2, 4)
+        assert!(sender_profile(&conn, 7, "alice", 2, 4)
             .unwrap()
             .is_none());
     }
@@ -541,7 +536,7 @@ mod tests {
         server.subject_account = "!group".into();
         delivered.server.as_mut().unwrap().alias = Some("Private name".into());
         save(&conn, &delivered);
-        let batch = assemble(&mut conn, 1, vec![delivered.clone()], None).unwrap();
+        let batch = assemble(&mut conn, &notification_test_work(), vec![delivered.clone()], None).unwrap();
         let metadata: Value = serde_json::from_str(&batch.metadata).unwrap();
         assert_eq!(metadata["threads"][0]["title"], "Private name");
         assert_eq!(batch.threads[0].title, "Private name");
@@ -549,26 +544,26 @@ mod tests {
         assert_eq!(serde_json::to_value(&batch.threads).unwrap(), metadata["threads"]);
         delivered.server.as_mut().unwrap().alias = None;
         save(&conn, &delivered);
-        let batch = assemble(&mut conn, 1, vec![delivered.clone()], None).unwrap();
+        let batch = assemble(&mut conn, &notification_test_work(), vec![delivered.clone()], None).unwrap();
         let metadata: Value = serde_json::from_str(&batch.metadata).unwrap();
         assert_eq!(metadata["threads"][0]["title"], "!group");
         delivered.server.as_mut().unwrap().thread_profile_rev = 3;
         save(&conn, &delivered);
-        super::super::contacts::write_profile(&conn, 1, &serde_json::json!({
+        super::super::contacts::write_profile(&conn, &serde_json::json!({
             "account":"!group","domain":"local","publisherNamespaceId":0,"profileNamespaceId":0,"profileRev":3,
             "name":"Resolved group","avatarDigest":null,"bio":"",
         })).unwrap();
-        let batch = assemble(&mut conn, 1, vec![delivered.clone()], None).unwrap();
+        let batch = assemble(&mut conn, &notification_test_work(), vec![delivered.clone()], None).unwrap();
         let metadata: Value = serde_json::from_str(&batch.metadata).unwrap();
         assert_eq!(metadata["threads"][0]["title"], "Resolved group");
         assert_eq!(
-            super::super::thread_store::read(&conn, 1, 7)
+            super::super::thread_store::read(&conn, 7)
                 .unwrap()
                 .unwrap()["profile"]["name"],
             "!group"
         );
         delivered.notification_changed = false;
-        let batch = assemble(&mut conn, 1, vec![delivered], None).unwrap();
+        let batch = assemble(&mut conn, &notification_test_work(), vec![delivered], None).unwrap();
         let metadata: Value = serde_json::from_str(&batch.metadata).unwrap();
         assert!(metadata["threads"].as_array().unwrap().is_empty());
     }
@@ -580,7 +575,7 @@ mod tests {
         blocked.server.as_mut().unwrap().blocked = true;
         save(&conn, &blocked);
         conn.execute("UPDATE threads SET server_unread_count=8 WHERE user_id=1", []).unwrap();
-        let batch = assemble(&mut conn, 1, vec![blocked], None).unwrap();
+        let batch = assemble(&mut conn, &notification_test_work(), vec![blocked], None).unwrap();
         assert_eq!(batch.unread_total, 8);
         assert_eq!(batch.threads.len(), 1);
         assert_eq!(batch.threads[0].unread_count, 0);
@@ -596,7 +591,7 @@ mod tests {
         let mut conn = db();
         save(&conn, &state(2));
         conn.execute("UPDATE threads SET server_unread_count=17 WHERE user_id=1", []).unwrap();
-        let batch = assemble(&mut conn, 1, vec![], None).unwrap();
+        let batch = assemble(&mut conn, &notification_test_work(), vec![], None).unwrap();
         assert_eq!(batch.unread_total, 17);
         assert_eq!(batch.login_session_id, "");
         let metadata: Value = serde_json::from_str(&batch.metadata).unwrap();
@@ -624,7 +619,7 @@ mod tests {
             cursor: 0,
             error: None,
         };
-        let batch = from_result(work, 1, &result).await.unwrap();
+        let batch = from_result(work, &result).await.unwrap();
         assert_eq!(batch.login_session_id, String::from(id.clone()));
         let metadata: Value = serde_json::from_str(&batch.metadata).unwrap();
         assert_eq!(
@@ -642,7 +637,7 @@ mod tests {
         let stale = owner.capture_database_work().unwrap();
         owner.end().unwrap();
         assert!(captured.assert_current().is_err());
-        match from_result(stale, 1, &result).await {
+        match from_result(stale, &result).await {
             Err(error) => assert_eq!(error, "native login superseded"),
             Ok(_) => panic!("an ended login assembled a notification batch"),
         }
@@ -652,7 +647,6 @@ mod tests {
 fn assemble(
     conn: &mut Connection,
     work: &DatabaseWork,
-    user_id: i64,
     states: Vec<LocalThreadAttention>,
     error: Option<String>,
 ) -> Result<NotificationBatch, String> {
@@ -663,8 +657,8 @@ fn assemble(
         .map_err(|e| e.to_string())?;
     let profile_json: Option<String> = tx
         .query_row(
-            "SELECT self_profile_json FROM account_state WHERE user_id=?1",
-            [user_id],
+            "SELECT self_profile_json FROM account_state",
+            [],
             |row| row.get(0),
         )
         .optional()
@@ -685,7 +679,7 @@ fn assemble(
     let mut avatars = super::profile_avatars::AvatarBatch::default();
     for delivered in states {
         // UI reads may have advanced since the page commit. Reconcile against the current local position.
-        let current = read_state(&tx, user_id, delivered.thread_id)?;
+        let current = read_state(&tx, delivered.thread_id)?;
         let Some(server) = current.server.as_ref() else {
             continue;
         };
@@ -699,13 +693,12 @@ fn assemble(
         let local = current.local_read_seq.unwrap_or(server.last_read_seq);
         // Blocking suppresses notification presentation, not the shared unread total.
         let count = if server.blocked { 0 } else {
-            projected_count(&tx, user_id, &current, owner.as_ref())?
+            projected_count(&tx, &current, owner.as_ref())?
         };
         // Resolve the thread title without materializing the conversation list preview.
         let mut thread = serde_json::json!({"account": server.subject_account});
         super::thread_store::apply_selected_profile(
             &tx,
-            user_id,
             i64::from(current.thread_id),
             &mut thread,
         )?;
@@ -727,7 +720,6 @@ fn assemble(
                 .ok_or("invalid preview sender revision")?;
             let profile = sender_profile(
                 &tx,
-                user_id,
                 publisher_namespace,
                 account,
                 profile_namespace,
@@ -735,7 +727,6 @@ fn assemble(
             )?;
             let domain = super::profile_namespaces::display_domain(
                 &tx,
-                user_id,
                 publisher_namespace,
                 profile_namespace,
             )?;
@@ -761,7 +752,7 @@ fn assemble(
                 .as_ref()
                 .and_then(|value| value["avatarDigest"].as_str())
             {
-                let index = avatars.index(user_id, digest)?;
+                let index = avatars.index(digest)?;
                 if let Some(index) = index {
                     value["avatarIndex"] = serde_json::json!(index);
                 }
@@ -794,15 +785,14 @@ fn assemble(
             previews,
         });
     }
-    let requests = requests::read(&tx, user_id)?;
-    let unread_total = super::unread::unread_total(&tx, user_id)?;
+    let requests = requests::read(&tx)?;
+    let unread_total = super::unread::unread_total(&tx)?;
     if let Some(error) = error {
         log::warn!("notification projection follows a partial feed synchronization: {error}");
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(NotificationBatch {
         work: work.clone(),
-        user_id,
         unread_total,
         threads: notifications,
         requests,

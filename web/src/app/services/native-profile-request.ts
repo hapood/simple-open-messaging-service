@@ -6,7 +6,6 @@ import type { ProfileRequest } from '../../../../shared/profile-demand';
  * harmless; cancellation is sent at most once while the invocation is live.
  */
 export async function nativeProfileRequest<T>(
-  userId: number,
   request: ProfileRequest,
   signal?: AbortSignal,
 ): Promise<T> {
@@ -32,7 +31,6 @@ export async function nativeProfileRequest<T>(
     const result = await tauriInvoke<T | { status: 'CANCELLED' }>(
       'native_profile_resolve',
       {
-        userId,
         requestId,
         request,
         registered: acknowledgement,

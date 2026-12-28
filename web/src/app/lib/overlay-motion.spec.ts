@@ -79,9 +79,14 @@ describe('OverlayMotion', () => {
 
       motion.update(false, true, () => events.push('closed'));
       expect(el.getAnimations()).toHaveLength(1);
-      await advance(130);
+      // Fast initial departure: >75% of exit travel completes in the first 75ms.
+      await advance(75);
       expect(motion.animating()).toBe(true);
-      await advance(70);
+      const exitMidMatrix = getComputedStyle(el).transform;
+      expect(exitMidMatrix).not.toBe('none');
+      await advance(125);
+      expect(motion.animating()).toBe(true);
+      await advance(50);
       expect(el.style.transform).toContain('100%');
       expect(events.slice(-3)).toEqual(['thaw', 0, 'closed']);
     } finally {
@@ -110,7 +115,7 @@ describe('OverlayMotion', () => {
       expect(String(keyframes[0]?.['transform'])).not.toContain(
         'translate3d(100%',
       );
-      await advance(152);
+      await advance(190);
       expect(motion.animating()).toBe(true);
       await advance(5);
       expect(events.slice(-3)).toEqual(['thaw', 0, 'closed']);

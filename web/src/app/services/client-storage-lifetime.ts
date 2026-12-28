@@ -13,10 +13,7 @@ import {
 } from './client-storage.types';
 /** Host-neutral renderer admission and publication ports. No database or executor is created here. */
 export abstract class ClientStorageLifetime {
-  protected readonly messageDbCommitted = new Subject<{
-    userId: number;
-    threadId: number;
-  }>();
+  protected readonly messageDbCommitted = new Subject<{ threadId: number }>();
 
   readonly messageDbCommitted$ = this.messageDbCommitted
     .asObservable()
@@ -74,7 +71,6 @@ export abstract class ClientStorageLifetime {
   }
 
   protected readonly groupMetaCommitted = new Subject<{
-    userId: number;
     threadIds: number[];
     patches: GroupMetaCommitPatch[];
   }>();
@@ -83,7 +79,7 @@ export abstract class ClientStorageLifetime {
     .asObservable()
     .pipe(filter(() => !this.appDataEnded));
 
-  protected readonly stateFeedCommitted = new Subject<{ userId: number }>();
+  protected readonly stateFeedCommitted = new Subject<void>();
 
   readonly stateFeedCommitted$ = this.stateFeedCommitted
     .asObservable()
@@ -105,11 +101,8 @@ export abstract class ClientStorageLifetime {
     this.retireBinding();
   };
 
-  protected currentUserId: string | null = null;
-
-  get numericUserId(): number | null {
-    return this.currentUserId === null ? null : Number(this.currentUserId);
-  }
+  /** Login-session UUID of the admitted cache owner; null while no cache is open. */
+  protected admittedSessionId: string | null = null;
 
   readonly ready = signal(false);
 

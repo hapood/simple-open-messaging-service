@@ -22,11 +22,11 @@ describe('shared background storage', () => {
     storage.bindSessionCache(session);
   });
   afterEach(async () => {
-    await storage.closeAndDelete(userId);
+    await storage.closeAndDelete();
   });
 
   it('rejects embedded file bytes before writing tasks, including gallery members', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const file = {
       partId: 'part',
       name: 'image.png',
@@ -53,18 +53,18 @@ describe('shared background storage', () => {
   });
 
   it('clears pending sends during full account cache recreation', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     await storage.enqueuePendingSend({
       clientMessageId: 'discard-on-reset',
       threadId: 7,
       item: { type: 'PURE_TEXT', content: 'hello' },
     });
-    await storage.recreateForUser(userId);
+    await storage.recreateForUser();
     expect(await storage.pendingSends()).toEqual([]);
   });
 
   it('clears pending path metadata through the database manager', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     await storage.enqueuePendingSend({
       clientMessageId: 'audio',
       threadId: 7,
@@ -84,7 +84,7 @@ describe('shared background storage', () => {
   });
 
   it('preserves pending sends through message eviction and close, but deletes them with account data', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const task = {
       clientMessageId: 'persisted',
       threadId: 7,
@@ -96,15 +96,15 @@ describe('shared background storage', () => {
     await storage.recreateMessageCache();
     expect(await storage.pendingSends()).toEqual([task]);
     await storage.close();
-    await storage.openForUser(userId);
+    await storage.openForUser();
     expect(await storage.pendingSends()).toEqual([task]);
-    await storage.closeAndDelete(userId);
-    await storage.openForUser(userId);
+    await storage.closeAndDelete();
+    await storage.openForUser();
     expect(await storage.pendingSends()).toEqual([]);
   });
 
   it('runs feed synchronization without an Angular injector or a nested worker', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const committedRows: Promise<unknown>[] = [];
     const committed = vi.fn((feedId: number) => {
       expect(feedId).toBe(1);
@@ -154,7 +154,7 @@ describe('shared background storage', () => {
     );
     page.bindSessionCache(session);
     try {
-      await page.openExistingForUser(userId);
+      await page.openExistingForUser();
       expect((await page.readAccountState()).threadFeedCursor).toBe(1);
       const { author, ...persistedState } = result.states[0];
       expect(author).toEqual({ account: 'peer', namespaceId: 0 });
@@ -168,7 +168,7 @@ describe('shared background storage', () => {
   });
 
   it('persists the newest preview from each stream without changing tomb/read heads', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const preview = (seq: number, status: 'LIVE' | 'USER_RETRACTION') => ({
       seq,
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -280,7 +280,7 @@ describe('shared background storage', () => {
   });
 
   it('joins preview display fields on reads without duplicating them in thread projections', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const state = threadFeedSnapshot(7, {
       profileAccount: 'peer',
       publisherNamespaceId: 0,
@@ -336,7 +336,7 @@ describe('shared background storage', () => {
   });
 
   it('reads committed server counts without consulting message slots or persisting derived columns', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     await storage.mergeThreadStates(
       [
         threadFeedSnapshot(7, {
@@ -364,7 +364,7 @@ describe('shared background storage', () => {
   });
 
   it('does not publish a partial page when a required preview array is absent', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const snapshot = threadFeedSnapshot(7, {
       profileAccount: 'peer',
       publisherNamespaceId: 0,
@@ -400,7 +400,7 @@ describe('shared background storage', () => {
   });
 
   it('keeps the selected avatar revision only in the unified thread row', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const db = await storage.db();
     expect(await storage.getThreads()).toEqual([]);
     await storage.mergeThreadStates([
@@ -427,7 +427,7 @@ describe('shared background storage', () => {
   });
 
   it('does not synthesize missing feed state when advancing local read progress', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     await expect(storage.advanceThreadRead(7, 1)).rejects.toThrow(
       'cannot mark a thread read before its feed snapshot',
     );
@@ -448,7 +448,7 @@ describe('shared background storage', () => {
   });
 
   it('rolls back a page that changes an established thread identity', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     await storage.mergeThreadStates(
       [
         threadFeedSnapshot(7, {
@@ -486,7 +486,7 @@ describe('shared background storage', () => {
   });
 
   it('clears unified state, preview and group metadata together on account recreation', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     await storage.mergeThreadStates(
       [
         threadFeedSnapshot(7, {
@@ -517,7 +517,7 @@ describe('shared background storage', () => {
     expect(await before.get('threads', 7)).toBeDefined();
     expect(await before.get('threadPreviews', 7)).toBeDefined();
     expect(await before.get('groupMeta', 7)).toBeDefined();
-    await storage.recreateForUser(userId);
+    await storage.recreateForUser();
     const db = await storage.db();
     expect(await db.get('threads', 7)).toBeUndefined();
     expect(await db.get('threadPreviews', 7)).toBeUndefined();
@@ -526,7 +526,7 @@ describe('shared background storage', () => {
   });
 
   it('stores only typed, flat peer fields rather than a nested subject', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     await storage.mergeThreadStates([
       threadFeedSnapshot(7, {
         profileAccount: 'peer',
@@ -549,7 +549,7 @@ describe('shared background storage', () => {
   });
 
   it('materializes only the exact selected home profile without storing display copies in threads', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     await storage.mergeThreadStates([
       threadFeedSnapshot(7, {
         profileAccount: 'peer',
@@ -588,12 +588,12 @@ describe('shared background storage', () => {
     ]);
     expect((await storage.getThreads())[0].profile.name).toBe('Selected peer');
     await storage.close();
-    await storage.openForUser(userId);
+    await storage.openForUser();
     expect((await storage.getThreads())[0].profile.name).toBe('Selected peer');
   });
 
   it('preserves feed aliases across committed mute changes, stale replay and reopening', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const state = threadFeedSnapshot(7, {
       profileAccount: 'peer',
       publisherNamespaceId: 0,
@@ -611,7 +611,7 @@ describe('shared background storage', () => {
       'Private',
     );
     await storage.close();
-    await storage.openExistingForUser(userId);
+    await storage.openExistingForUser();
     expect((await storage.getThreads())[0].alias).toBe('Private');
     await storage.mergeThreadStates(
       [{ ...state, threadFeedId: 3, alias: null }],
@@ -622,20 +622,20 @@ describe('shared background storage', () => {
   });
 
   it('does not create a missing account cache on the background existing-only path', async () => {
-    await expect(storage.openExistingForUser(userId)).rejects.toThrow();
+    await expect(storage.openExistingForUser()).rejects.toThrow();
     expect(
       (await indexedDB.databases()).some((db) => db.name?.endsWith(userId)),
     ).toBe(false);
   });
 
   it('serializes cursor consumption across two account database owners', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const background = new BrowserClientStorage(
       () => null,
       new SessionLifecycleService(new AppDataLifetime()),
     );
     background.bindSessionCache(session);
-    await background.openExistingForUser(userId);
+    await background.openExistingForUser();
     const previous = Object.getOwnPropertyDescriptor(navigator, 'locks');
     let tail: Promise<unknown> = Promise.resolve();
     const lock = vi.fn(
@@ -685,20 +685,20 @@ describe('shared background storage', () => {
     const lifetime = new SessionLifecycleService(new AppDataLifetime());
     storage = new BrowserClientStorage(() => null, lifetime);
     storage.bindSessionCache(session);
-    await storage.openForUser(userId);
+    await storage.openForUser();
     lifetime.invalidateSession();
     await expect(storage.getThreadStates()).rejects.toThrow();
     storage.dispose();
   });
 
   it('closes the background handle when another context deletes the cache and rejects a late response', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const background = new BrowserClientStorage(
       () => null,
       new SessionLifecycleService(new AppDataLifetime()),
     );
     background.bindSessionCache(session);
-    await background.openExistingForUser(userId);
+    await background.openExistingForUser();
     let respond!: (value: unknown) => void;
     let started!: () => void;
     const requested = new Promise<void>((resolve) => {
@@ -717,7 +717,7 @@ describe('shared background storage', () => {
       committed,
     );
     await requested;
-    await storage.closeAndDelete(userId);
+    await storage.closeAndDelete();
     expect(background.ready()).toBe(false);
     respond({
       code: 0,
@@ -756,11 +756,11 @@ describe('profile-namespace change feed consumption', () => {
     storage.bindSessionCache(session);
   });
   afterEach(async () => {
-    await storage.closeAndDelete(userId);
+    await storage.closeAndDelete();
   });
 
   it('expires cached rows and plants tombs for uncached pairs', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     await storage.commitProfileNamespaceBindings(
       [
         {
@@ -804,7 +804,7 @@ describe('profile-namespace change feed consumption', () => {
   });
 
   it('skips stale-replay items and keeps newer-round expiries authoritative', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     await storage.applyProfileNamespaceChanges([
       { publisherNamespaceId: 12, profileNamespaceId: 0, changeId: 9 },
     ]);
@@ -862,7 +862,7 @@ describe('profile-namespace change feed consumption', () => {
   });
 
   it('stores a stale-window answer as-is: data kept, expired preserved, coordinates pinned', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     await storage.commitProfileNamespaceBindings(
       [
         {
@@ -929,7 +929,7 @@ describe('profile-namespace change feed consumption', () => {
   });
 
   it('commits the cursor before wake and never waits for optional namespace resolution', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const wakes: Array<
       Array<{ publisherNamespaceId: number; profileNamespaceId: number }>
     > = [];
@@ -1012,7 +1012,7 @@ describe('profile-namespace change feed consumption', () => {
   });
 
   it('drains the change feed without resolving touched pairs and advances the cursor', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const pages = [
       {
         code: 0,
@@ -1100,7 +1100,7 @@ describe('profile-namespace change feed consumption', () => {
   });
 
   it('finishes fact drain while wake-triggered optional resolution is stalled', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => ({
@@ -1140,7 +1140,7 @@ describe('profile-namespace change feed consumption', () => {
   it.each([0, 50032])(
     'rejects old-account namespace answers before binding/tomb commit (code %s)',
     async (code) => {
-      await storage.openForUser(userId);
+      await storage.openForUser();
       let release!: (response: Response) => void;
       vi.stubGlobal(
         'fetch',
@@ -1156,10 +1156,10 @@ describe('profile-namespace change feed consumption', () => {
       const otherUser = `${userId}-other`;
       try {
         const resolution = storage.resolveProfileNamespacePairs([pair], 3);
-        await storage.closeAndDelete(userId);
+        await storage.closeAndDelete();
         // An account switch on one handle arrives with its own login-session cache.
         storage.bindSessionCache(await prepareSession());
-        await storage.openForUser(otherUser);
+        await storage.openForUser();
         release({
           ok: true,
           json: async () => ({
@@ -1182,7 +1182,7 @@ describe('profile-namespace change feed consumption', () => {
         expect(await db.get('profileNamespaces', [12, 0])).toBeUndefined();
         expect(await db.get('profileNamespaceTombs', [12, 0])).toBeUndefined();
       } finally {
-        await storage.closeAndDelete(otherUser);
+        await storage.closeAndDelete();
         // Restore the describe-level binding so afterEach cleanup stays user-matched.
         storage.bindSessionCache(session);
         warn.mockRestore();
@@ -1192,7 +1192,7 @@ describe('profile-namespace change feed consumption', () => {
   );
 
   it('writes a namespace tomb on FEDERATION_NAMESPACE_UNRECOVERABLE and does not mark pending', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.includes('/user/profile-namespace-feed')) {
         return {
@@ -1276,11 +1276,11 @@ describe('profile-namespace pull single-flight', () => {
     storage.bindSessionCache(session);
   });
   afterEach(async () => {
-    await storage.closeAndDelete(userId);
+    await storage.closeAndDelete();
   });
 
   it('joins concurrent triggers onto one drain and runs one trailing round with the newest anchor', async () => {
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const feedUrls: string[] = [];
     let releaseFirst: (value: unknown) => void = () => undefined;
     const firstFeed = new Promise((resolve) => {

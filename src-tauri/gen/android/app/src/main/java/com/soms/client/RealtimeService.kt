@@ -22,8 +22,6 @@ class RealtimeService : Service(), RealtimeCallbacks {
         override fun start() = RustRuntimeBridge.realtimeStart(this@RealtimeService)
         override fun stop(instance: Long) = RustRuntimeBridge.realtimeStop(instance)
         override fun network(instance: Long, online: Boolean) = RustRuntimeBridge.realtimeNet(instance, online)
-        override fun retry(instance: Long) = RustRuntimeBridge.realtimeRetryNow(instance)
-        override fun reconnect(instance: Long) = RustRuntimeBridge.realtimeForceReconnect(instance)
     })
     private var connectivityManager: ConnectivityManager? = null
     private var callbackRegistered = false
@@ -55,7 +53,7 @@ class RealtimeService : Service(), RealtimeCallbacks {
         }
         val action = intent?.action
         val enabled = SomsSecureStore.getForegroundServiceEnabled(this)
-        if (action != ACTION_FOREGROUND && action != ACTION_RETRY && action != ACTION_FORCE_RECONNECT && !enabled) {
+        if (action != ACTION_FOREGROUND && !enabled) {
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
@@ -64,10 +62,6 @@ class RealtimeService : Service(), RealtimeCallbacks {
         } else dropForegroundNotification()
         adapter.start()
         adapter.network(networkOnline)
-        when (action) {
-            ACTION_RETRY -> adapter.retry()
-            ACTION_FORCE_RECONNECT -> adapter.reconnect()
-        }
         return START_STICKY
     }
 
@@ -87,11 +81,7 @@ class RealtimeService : Service(), RealtimeCallbacks {
     }
 
     private fun dropForegroundNotification() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
-        else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
     /** JNI may deliver on any Rust worker. Fence the queued main-thread operation too, not just ingress.
@@ -112,23 +102,12 @@ class RealtimeService : Service(), RealtimeCallbacks {
         }
     }
 
-    override fun onEvent(generation: Long, envelopeJson: String) = dispatch(generation) {
+    override fun onCallFrame(generation: Long, envelopeJson: String) = dispatch(generation) {
         val envelope = JSONObject(envelopeJson)
         if (!RustRuntimeBridge.isLoginSessionCurrent(envelope.getString("loginSessionId"))) return@dispatch
         val type = envelope.getString("event")
-        // Platform media routing reads data, but WebView delivery preserves the full Rust envelope.
         if (type == "CALL_SIGNAL" || type == "CALL_EVENT")
             CallController.onFrame(type, envelope.getJSONObject("data").toString(), envelope.getString("loginSessionId"))
-        if (SomsMessagingService.appInForeground)
-            SomsBridge.eval("window.__SOMS_EVENT__ && window.__SOMS_EVENT__($envelopeJson);")
-    }
-
-    override fun onState(generation: Long, state: String) = dispatch(generation) {
-        SomsBridge.eval("window.__SOMS_CONN_STATE__ && window.__SOMS_CONN_STATE__(${SomsBridge.jsonStr(state)});")
-    }
-
-    override fun onReconnectIn(generation: Long, ms: Long) = dispatch(generation) {
-        SomsBridge.eval("window.__SOMS_RECONNECT_IN__ && window.__SOMS_RECONNECT_IN__($ms);")
     }
 
     override fun onForceLogout(generation: Long, envelopeJson: String) = dispatch(generation) {
@@ -136,7 +115,6 @@ class RealtimeService : Service(), RealtimeCallbacks {
         val loginSessionId = envelope.getString("loginSessionId")
         if (!RustRuntimeBridge.isLoginSessionCurrent(loginSessionId)) return@dispatch
         SomsSecureStore.setSessionToken(this, null, loginSessionId)
-        SomsBridge.eval("window.__SOMS_EVENT__ && window.__SOMS_EVENT__($envelopeJson);")
         adapter.destroy()
         stopSelf()
     }
@@ -178,7 +156,5 @@ class RealtimeService : Service(), RealtimeCallbacks {
 
     companion object {
         const val ACTION_FOREGROUND = "com.soms.client.action.FOREGROUND"
-        const val ACTION_RETRY = "com.soms.client.action.RETRY"
-        const val ACTION_FORCE_RECONNECT = "com.soms.client.action.FORCE_RECONNECT"
     }
 }

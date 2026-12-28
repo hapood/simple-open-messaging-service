@@ -71,7 +71,7 @@ describe('database-worker state-feed executor', () => {
     const db = new BrowserClientStorage(() => null, lifetime);
     const cache = await prepareTestSessionCache();
     db.bindSessionCache(cache);
-    await db.openForUser('94082');
+    await db.openForUser();
     const committed = vi.fn();
     const subscription = db.stateFeedCommitted$.subscribe(committed);
     try {
@@ -90,7 +90,7 @@ describe('database-worker state-feed executor', () => {
       expect(committed).not.toHaveBeenCalled();
     } finally {
       subscription.unsubscribe();
-      await db.closeAndDelete('94082');
+      await db.closeAndDelete();
       db.dispose();
     }
   });

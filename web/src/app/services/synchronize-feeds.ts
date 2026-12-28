@@ -40,7 +40,6 @@ export async function currentLogin(
     current.lifecycleState === 'active' &&
     captured.lifecycleState === 'active' &&
     current.session?.id === captured.session?.id &&
-    current.identity?.userId === captured.identity?.userId &&
     current.identity?.serverSessionId === captured.identity?.serverSessionId
   );
 }
@@ -64,11 +63,11 @@ export async function synchronizeFeeds(
       login.session?.id !== loginSessionId
     )
       return;
-    const { userId, serverSessionId } = login.identity;
+    const { serverSessionId } = login.identity;
     const storage = new BrowserClientStorage();
     storage.bindSessionCache(login.session);
     try {
-      await storage.openExistingForUser(String(userId));
+      await storage.openExistingForUser();
       const current = async () =>
         (await currentLogin(sessionStore, login)) && storage.ready();
       if (!(await current())) return;
@@ -131,7 +130,6 @@ export async function synchronizeFeeds(
         commit({
           type: SOMS_NOTIF_MSG.STATE_COMMITTED,
           loginSessionId,
-          userId,
           feedId: result.cursor,
         });
       }
@@ -145,7 +143,6 @@ export async function synchronizeFeeds(
         commit({
           type: SOMS_NOTIF_MSG.THREAD_COMMITTED,
           loginSessionId,
-          userId,
           feedId,
           ...(heads && { heads }),
         });
@@ -156,7 +153,6 @@ export async function synchronizeFeeds(
         if (worker && copy) {
           result = await syncPushThreads(
             storage,
-            userId,
             target.feedId,
             requestThreads,
             worker.preferences,

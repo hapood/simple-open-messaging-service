@@ -11,7 +11,6 @@ export interface NativeComposerContext {
   canRecord: boolean;
   canUpload: boolean;
   mentionsEnabled: boolean;
-  userId: number;
   mentionAllLabel: string;
   quote?: { seq: number; preview: string };
   theme: 'light' | 'dark' | 'system';

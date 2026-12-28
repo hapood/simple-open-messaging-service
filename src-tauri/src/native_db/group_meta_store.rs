@@ -2,7 +2,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 pub(super) const SCHEMA: &str = r#"
 CREATE TABLE group_meta (
-  user_id INTEGER NOT NULL,
   thread_id INTEGER NOT NULL,
   member_count INTEGER NOT NULL DEFAULT 0 CHECK(member_count >= 0),
   feed_id TEXT NOT NULL DEFAULT '0',
@@ -11,8 +10,8 @@ CREATE TABLE group_meta (
   announcement_created_at INTEGER CHECK(announcement_created_at IS NULL OR announcement_created_at >= 0),
   announcement_origin_created_at INTEGER CHECK(announcement_origin_created_at IS NULL OR announcement_origin_created_at >= 0),
   recovery_through TEXT,
-  PRIMARY KEY(user_id,thread_id),
-  FOREIGN KEY(user_id,thread_id) REFERENCES threads(user_id,thread_id) ON DELETE CASCADE,
+  PRIMARY KEY(thread_id),
+  FOREIGN KEY(thread_id) REFERENCES threads(thread_id) ON DELETE CASCADE,
   CHECK(announcement_feed_id IS NOT NULL OR announcement_text IS NULL),
   CHECK(announcement_created_at IS NOT NULL OR announcement_feed_id IS NULL)
 );
@@ -30,15 +29,14 @@ pub(super) struct GroupMetaState {
 
 pub(super) fn read(
     conn: &Connection,
-    user_id: i64,
     thread_id: i64,
 ) -> Result<GroupMetaState, String> {
     conn.query_row(
         "SELECT member_count,feed_id,announcement_feed_id,announcement_text,
                 announcement_created_at,announcement_origin_created_at,
                 recovery_through
-         FROM group_meta WHERE user_id=?1 AND thread_id=?2",
-        params![user_id, thread_id],
+         FROM group_meta WHERE thread_id=?1",
+        params![thread_id],
         |row| {
             Ok(GroupMetaState {
                 member_count: row.get(0)?,
@@ -60,18 +58,16 @@ pub(super) fn read(
 /// intentionally absent from this operation, even when the caller read them.
 pub(super) fn commit(
     conn: &Connection,
-    user_id: i64,
     thread_id: i64,
     state: &GroupMetaState,
 ) -> Result<(), String> {
     let changed = conn
         .execute(
-            "UPDATE group_meta SET member_count=?3,feed_id=?4,
-           announcement_feed_id=?5,announcement_text=?6,
-           announcement_created_at=?7,announcement_origin_created_at=?8,recovery_through=?9
-         WHERE user_id=?1 AND thread_id=?2",
+            "UPDATE group_meta SET member_count=?1,feed_id=?2,
+           announcement_feed_id=?3,announcement_text=?4,
+           announcement_created_at=?5,announcement_origin_created_at=?6,recovery_through=?7
+         WHERE thread_id=?8",
             params![
-                user_id,
                 thread_id,
                 state.member_count,
                 state.feed_id,

@@ -15,8 +15,8 @@ import { BrowserClientStorage } from './browser-client-storage';
 import { createSessionCacheDescriptor } from './session/session-identity';
 
 class NativeDraftHarness extends NativeClientStorage {
-  admit(userId = '42'): void {
-    this.currentUserId = userId;
+  admit(): void {
+    this.bindSessionCache(createSessionCacheDescriptor());
     this.activateBinding();
   }
   retire(): void {
@@ -98,7 +98,7 @@ describe('platform-owned composer-draft persistence', () => {
     const storage = new BrowserClientStorage(() => null);
     storage.bindSessionCache(createSessionCacheDescriptor());
     stores.push(storage);
-    await storage.recreateForUser('42');
+    await storage.recreateForUser();
     return storage;
   }
 
@@ -141,8 +141,8 @@ describe('platform-owned composer-draft persistence', () => {
     await expect(storage.writeComposerDrafts(drafts)).resolves.toBeUndefined();
     await storage.writeComposerDrafts([]);
     expect(invoke.mock.calls).toEqual([
-      ['native_db_write_composer_drafts', { userId: 42, drafts }],
-      ['native_db_write_composer_drafts', { userId: 42, drafts: [] }],
+      ['native_db_write_composer_drafts', { drafts }],
+      ['native_db_write_composer_drafts', { drafts: [] }],
     ]);
     expect(open).not.toHaveBeenCalled();
     expect(worker).not.toHaveBeenCalled();
@@ -195,7 +195,7 @@ describe('platform-owned composer-draft persistence', () => {
         AccountCacheEndedError,
       );
       expect(invoke.mock.calls).toEqual([
-        ['native_db_write_composer_drafts', { userId: 42, drafts }],
+        ['native_db_write_composer_drafts', { drafts }],
       ]);
     },
   );
@@ -213,13 +213,13 @@ describe('platform-owned composer-draft persistence', () => {
     const pending = storage.writeComposerDrafts(drafts);
     const assertion = expect(pending).rejects.toBe(error);
     storage.retire();
-    storage.admit('43');
+    storage.admit();
     await storage.writeComposerDrafts([]);
     reject(error);
     await assertion;
     expect(invoke.mock.calls).toEqual([
-      ['native_db_write_composer_drafts', { userId: 42, drafts }],
-      ['native_db_write_composer_drafts', { userId: 43, drafts: [] }],
+      ['native_db_write_composer_drafts', { drafts }],
+      ['native_db_write_composer_drafts', { drafts: [] }],
     ]);
   });
 });

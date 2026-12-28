@@ -36,7 +36,7 @@ describe('native profile request cancellation', () => {
           : Promise.resolve(true),
       );
       const controller = new AbortController();
-      const pending = nativeProfileRequest(42, request, controller.signal);
+      const pending = nativeProfileRequest(request, controller.signal);
       const assertion = expect(pending).rejects.toMatchObject({
         name: 'AbortError',
       });
@@ -63,7 +63,7 @@ describe('native profile request cancellation', () => {
     const controller = new AbortController();
     controller.abort();
     await expect(
-      nativeProfileRequest(42, request, controller.signal),
+      nativeProfileRequest(request, controller.signal),
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(invoke).not.toHaveBeenCalled();
   });
@@ -71,7 +71,7 @@ describe('native profile request cancellation', () => {
   it('does not send a late cancellation for a completed invocation', async () => {
     invoke.mockResolvedValue({ status: 'READY', profile: {} });
     const controller = new AbortController();
-    await nativeProfileRequest(42, request, controller.signal);
+    await nativeProfileRequest(request, controller.signal);
     const args = invoke.mock.calls[0][1]!;
     controller.abort();
     (args['registered'] as TestChannel<null>).onmessage(null);

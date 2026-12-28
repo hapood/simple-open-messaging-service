@@ -12,27 +12,12 @@ export interface LoginWorkScope {
 export class LoginConnection {
   private readonly cancellation = new AbortController();
   private readonly scope: LoginWorkScope;
-  private accountId: string | null = null;
 
   constructor(readonly id: LoginSessionId | null) {
     this.scope = Object.freeze({
       sessionId: id,
       signal: this.cancellation.signal,
     });
-  }
-
-  bindAccount(userId: string): void {
-    this.assertCurrent(this.scope);
-    if (!/^[1-9][0-9]*$/.test(userId)) throw new Error('Invalid login account');
-    if (this.accountId !== null && this.accountId !== userId) {
-      throw new SessionSupersededError();
-    }
-    this.accountId = userId;
-  }
-
-  assertAccount(userId: string): void {
-    this.assertCurrent(this.scope);
-    if (this.accountId !== userId) throw new SessionSupersededError();
   }
 
   capture(): LoginWorkScope {

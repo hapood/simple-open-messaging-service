@@ -37,7 +37,7 @@ export class BrowserFeedCompletions {
   }
 
   private deliver(message: SwNotifMessage): void {
-    if (message.type === SOMS_NOTIF_MSG.OPEN) return;
+    if (message.type === SOMS_NOTIF_MSG.OPEN || message.type === SOMS_NOTIF_MSG.FOCUSED_THREAD) return;
     const scope = this.sessions.capture();
     if (message.loginSessionId !== scope.sessionId || !this.sessions.isCurrent(scope)) return;
     if (message.type === SOMS_NOTIF_MSG.THREAD_COMMITTED)

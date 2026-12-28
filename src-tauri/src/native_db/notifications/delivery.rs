@@ -225,19 +225,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shared_lane_rechecks_facts_and_does_not_execute_ended_work() {
+    async fn ended_work_cannot_query_focus_or_reach_the_os() {
+        use super::super::runtime::{deliver_batch, BatchInput, Platform};
         let owner = owner();
         let work = owner.capture_database_work().unwrap();
-        deliver(work.clone(), show(), policy(), true,
-            || Ok(super::super::content::PresentationFacts { visible: true, focused: true, active_thread: Some(7) }),
-            |prepared| async move {
-                assert!(matches!(prepared.command, NotificationCommand::Remove { target: NotificationTarget::Thread { thread_id: 7 } }));
-                Ok(DeliveryResult::Accepted { handle: None })
-            },
-        ).await.unwrap();
         owner.end().unwrap();
-        assert!(deliver(work, show(), policy(), true, || Ok(Default::default()),
-            |_| async { panic!("ended work must not reach the OS") }).await.is_err());
+        let input = BatchInput::Commands { work, commands: vec![show()], avatars: vec![] };
+        let platform = Platform {
+            facts: || panic!("ended work must not query focus"),
+            execute: |_, _| panic!("ended work must not reach the OS"),
+        };
+        assert!(deliver_batch(input, true, platform).await.is_err());
     }
 
     fn observed(target: NotificationTarget) -> ObservedCard {

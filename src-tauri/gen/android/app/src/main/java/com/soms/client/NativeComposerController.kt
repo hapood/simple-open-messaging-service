@@ -228,7 +228,6 @@ class NativeComposerController(
     private var mentionRequestId = 0L
     private var latestMentionRequestId = 0L
     private var mentionsEnabled = false
-    private var mentionUserId = 0L
     private var mentionAllLabel = ""
     @Volatile private var mentionDestroyed = false
     private val mentionLease = RustMentionBridge.open(object : RustMentionBridge.Callbacks {
@@ -741,7 +740,6 @@ class NativeComposerController(
 
     internal fun show(context: JSONObject, id: String) {
         assignContext(id)
-        mentionUserId = context.optLong("userId")
         mentionAllLabel = context.optString("mentionAllLabel")
         threadId = context.optString("threadId").toLongOrNull() ?: 0L
         closeAttachmentMenu()
@@ -1337,7 +1335,7 @@ class NativeComposerController(
         val requestId = ++mentionRequestId
         latestMentionRequestId = requestId
         runCatching {
-            RustMentionBridge.query(mentionLease, mentionUserId, threadId, contextId, requestId, query.query, mentionAllLabel)
+            RustMentionBridge.query(mentionLease, threadId, contextId, requestId, query.query, mentionAllLabel)
         }.onFailure {
             android.util.Log.w("NativeComposer", "Mention query unavailable", it)
             cancelMentions()
@@ -1675,12 +1673,10 @@ class NativeComposerController(
             }
         }
         elevation = elevationDp * density
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            outlineAmbientShadowColor =
-                if (darkTheme) Color.argb(36, 0, 0, 0) else Color.argb(24, 24, 32, 38)
-            outlineSpotShadowColor =
-                if (darkTheme) Color.argb(74, 0, 0, 0) else Color.argb(46, 24, 32, 38)
-        }
+        outlineAmbientShadowColor =
+            if (darkTheme) Color.argb(36, 0, 0, 0) else Color.argb(24, 24, 32, 38)
+        outlineSpotShadowColor =
+            if (darkTheme) Color.argb(74, 0, 0, 0) else Color.argb(46, 24, 32, 38)
     }
 
     private fun rounded(color: Int, radiusDp: Int) = GradientDrawable().apply {

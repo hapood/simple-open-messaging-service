@@ -35,6 +35,10 @@
   padding-bottom: var(--shell-safe-bottom, 0px);
 }
 
+:host([data-surface='fullscreen']) .dialog-panel.moving {
+  box-shadow: -8px 0 24px rgb(0 0 0 / 14%);
+}
+
 :host([data-surface='bare']) .dialog-panel {
   background: transparent;
   overflow: visible;

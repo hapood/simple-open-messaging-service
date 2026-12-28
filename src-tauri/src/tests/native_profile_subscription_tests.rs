@@ -28,8 +28,7 @@ pub(crate) fn fixture_for_user(proxy: &ServerSessionState, user_id: i64) -> Feed
         .commit("profile-token".into())
         .unwrap();
     FeedIntent::from_parts(
-        user_id,
-        owner.capture_database_work().unwrap(),
+                owner.capture_database_work().unwrap(),
         LoginRequest::capture(proxy, owner.clone()).unwrap(),
     )
     .unwrap()
@@ -114,7 +113,7 @@ async fn shared_pending_demand_survives_one_consumers_release() {
         .unwrap();
     drop(first);
     assert_eq!(count.load(Ordering::SeqCst), 1);
-    wake(intent.user_id, "PROFILE_AVAILABLE", &key());
+    wake("PROFILE_AVAILABLE", &key());
     let profile = tokio::time::timeout(Duration::from_secs(3), second.ready())
         .await
         .unwrap()

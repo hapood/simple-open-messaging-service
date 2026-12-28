@@ -18,40 +18,34 @@ use crate::ServerSessionState;
 pub(super) struct FeedIntent {
     pub(super) work: DatabaseWork,
     pub(super) request: LoginRequest,
-    pub(super) user_id: i64,
 }
 
 impl FeedIntent {
     pub(super) fn from_parts(
-        user_id: i64,
         work: DatabaseWork,
         request: LoginRequest,
     ) -> Result<Self, String> {
-        if user_id <= 0 {
-            return Err("invalid user id".into());
-        }
         work.assert_current().map_err(|e| e.to_string())?;
         request.assert_owner(work.owner())?;
         Ok(Self {
             work,
             request,
-            user_id,
         })
     }
 
-    pub(super) fn capture(proxy: &ServerSessionState, user_id: i64) -> Result<Self, String> {
+    pub(super) fn capture(proxy: &ServerSessionState) -> Result<Self, String> {
         let work = super::capture_database_work()?;
         let request = LoginRequest::capture(proxy, work.owner().clone())?;
-        Self::from_parts(user_id, work, request)
+        Self::from_parts(work, request)
     }
 
     /// A realtime worker prefers its run's captured binding, so an old stream never adopts a
     /// successor installed between the loop's admission check and this capture.
-    fn capture_for_run(proxy: &ServerSessionState, user_id: i64) -> Result<Self, String> {
+    fn capture_for_run(proxy: &ServerSessionState) -> Result<Self, String> {
         match crate::realtime::WORK_RUN.try_with(|run| run.login_request()) {
-            Ok(Ok((work, request))) => Self::from_parts(user_id, work, request),
+            Ok(Ok((work, request))) => Self::from_parts(work, request),
             Ok(Err(error)) => Err(error),
-            Err(_) => Self::capture(proxy, user_id),
+            Err(_) => Self::capture(proxy),
         }
     }
 
@@ -114,10 +108,9 @@ impl FeedIntent {
         scanned: i32,
     ) -> Result<Vec<LocalThreadAttention>, String> {
         let work = self.work.clone();
-        let user_id = self.user_id;
         super::spawn_owned_work(work.clone(), move || {
             let merged = super::with_owned_database(&work, move |conn| {
-                merge_states(conn, user_id, items, Some(scanned))
+                merge_states(conn, items, Some(scanned))
             })?;
             work.assert_current().map_err(|e| e.to_string())?;
             // SQL and maintenance locks are released before events are emitted.
@@ -125,25 +118,23 @@ impl FeedIntent {
             // hide a committed page.
             for snapshot in merged.iter().filter_map(|state| state.server.as_ref()) {
                 let _ = events.emit(
-                    "soms-sse-event",
                     LocalEventPayload {
                         event: "THREAD_ALIAS_APPLIED".into(),
                         status: 0,
                         message: "thread alias applied".into(),
                         data: serde_json::json!({
-                            "userId": user_id, "threadId": snapshot.thread_id,
+                            "threadId": snapshot.thread_id,
                             "threadFeedId": snapshot.thread_feed_id, "alias": snapshot.alias,
                         }),
                     },
                 );
             }
             let _ = events.emit(
-                "soms-sse-event",
                 LocalEventPayload {
                     event: "LOCAL_THREAD_FEED_COMMITTED".into(),
                     status: 0,
                     message: "local data committed".into(),
-                    data: serde_json::json!({ "userId": user_id, "feedId": scanned }),
+                    data: serde_json::json!({ "feedId": scanned }),
                 },
             );
             Ok(merged)
@@ -208,7 +199,6 @@ struct GroupMetaResponse {
 
 fn commit_resolved_profile(
     conn: &Connection,
-    user_id: i64,
     profile: &Value,
 ) -> Result<Value, String> {
     let publisher_namespace_id = profile
@@ -225,7 +215,6 @@ fn commit_resolved_profile(
         .ok_or("resolved profile has no account")?;
     let domain = super::profile_namespaces::display_domain(
         conn,
-        user_id,
         publisher_namespace_id,
         profile_namespace_id,
     )?
@@ -243,7 +232,7 @@ fn commit_resolved_profile(
         .and_then(Value::as_str)
         .ok_or("resolved profile has no bio")?;
     let avatar_digest =
-        super::profile_avatars::save(user_id, profile.get("avatarBase64").and_then(Value::as_str))?;
+        super::profile_avatars::save(profile.get("avatarBase64").and_then(Value::as_str))?;
     let snapshot = serde_json::json!({
         "publisherNamespaceId": publisher_namespace_id,
         "account": account,
@@ -255,7 +244,7 @@ fn commit_resolved_profile(
         "avatarDigest": avatar_digest,
         "bio": bio,
     });
-    super::contacts::write_profile(conn, user_id, &snapshot)?;
+    super::contacts::write_profile(conn, &snapshot)?;
     Ok(snapshot)
 }
 
@@ -361,7 +350,6 @@ fn parse_profile_request(request: &Value) -> Result<(ProfileCacheKey, bool), Str
 
 fn find_profile_for_key(
     conn: &Connection,
-    user_id: i64,
     key: &ProfileCacheKey,
 ) -> Result<Option<Value>, String> {
     let payload: Option<String> = conn
@@ -369,19 +357,17 @@ fn find_profile_for_key(
             "SELECT json_object('publisherNamespaceId',profile.publisher_namespace_id,
            'account',profile.account,
            'domain',COALESCE((SELECT domain FROM profile_namespaces binding
-             WHERE binding.user_id=profile.user_id
-               AND binding.publisher_namespace_id=profile.publisher_namespace_id
+             WHERE binding.publisher_namespace_id=profile.publisher_namespace_id
                AND binding.profile_namespace_id=profile.profile_namespace_id),''),
            'namespaceId',profile.profile_namespace_id,
            'profileNamespaceId',profile.profile_namespace_id,
            'profileRev',profile.profile_rev,
            'name',profile.name,'avatarDigest',profile.avatar_digest,'bio',profile.bio)
          FROM profiles profile
-         WHERE profile.user_id=?1 AND profile.publisher_namespace_id=?2
-           AND profile.profile_namespace_id=?3 AND profile.account=?4
-           AND profile.profile_rev=?5",
+         WHERE profile.publisher_namespace_id=?1
+           AND profile.profile_namespace_id=?2 AND profile.account=?3
+           AND profile.profile_rev=?4",
             params![
-                user_id,
                 key.publisher_namespace_id,
                 key.target.profile_namespace_id,
                 key.target.account,
@@ -404,7 +390,6 @@ async fn handle_profile_error(
     }
     // Permanent loss is sparse: the tomb covers the identity across all revisions.
     if code == 50033 {
-        let intent_user_id = intent.user_id;
         let tomb = serde_json::from_value(serde_json::json!({
             "publisherNamespaceId": key.publisher_namespace_id,
             "profileNamespaceId": key.target.profile_namespace_id,
@@ -415,7 +400,6 @@ async fn handle_profile_error(
             .db(move |conn| {
                 super::profile_namespaces::write_profile_tomb(
                     conn,
-                    intent_user_id,
                     &tomb,
                     super::client_state::chrono_millis(),
                 )
@@ -429,13 +413,12 @@ async fn handle_profile_error(
 #[tauri::command]
 pub(crate) async fn native_profile_resolve(
     proxy: tauri::State<'_, ServerSessionState>,
-    user_id: i64,
     request_id: String,
     request: Value,
     registered: tauri::ipc::Channel<()>,
 ) -> Result<Value, String> {
     uuid::Uuid::parse_str(&request_id).map_err(|_| "invalid profile request UUID")?;
-    let intent = FeedIntent::capture(&proxy, user_id)?;
+    let intent = FeedIntent::capture(&proxy)?;
     resolve_profile_request(&proxy, intent, request_id, request, || {
         registered.send(()).map_err(|e| e.to_string())
     })
@@ -471,10 +454,9 @@ async fn resolve_profile_request(
 
 async fn resolve_profile(
     proxy: &ServerSessionState,
-    user_id: i64,
     request: Value,
 ) -> Result<Value, String> {
-    let intent = FeedIntent::capture_for_run(proxy, user_id)?;
+    let intent = FeedIntent::capture_for_run(proxy)?;
     resolve_profile_intent(intent, request).await
 }
 
@@ -482,11 +464,10 @@ pub(super) async fn resolve_profile_intent(
     mut intent: FeedIntent,
     request: Value,
 ) -> Result<Value, String> {
-    let user_id = intent.user_id;
     let (key, _) = parse_profile_request(&request)?;
     let cached_key = key.clone();
     if let Some(profile) = intent
-        .db(move |conn| find_profile_for_key(conn, user_id, &cached_key))
+        .db(move |conn| find_profile_for_key(conn, &cached_key))
         .await?
     {
         return Ok(serde_json::json!({ "status": "READY", "profile": profile }));
@@ -499,12 +480,10 @@ pub(super) async fn resolve_profile_intent(
         .get("profile")
         .cloned()
         .ok_or("missing resolved profile")?;
-    let user_id = intent.user_id;
     let committed = intent
-        .db(move |conn| commit_resolved_profile(conn, user_id, &profile))
+        .db(move |conn| commit_resolved_profile(conn, &profile))
         .await?;
     super::profile_subscriptions::wake(
-        user_id,
         "PROFILE_AVAILABLE",
         &serde_json::json!({
             "publisherNamespaceId": committed["publisherNamespaceId"],
@@ -570,7 +549,6 @@ fn validate_resolved_profile(key: &ProfileCacheKey, profile: &Value) -> Result<(
 
 pub(crate) async fn materialize_profile_event(
     proxy: &ServerSessionState,
-    user_id: i64,
     key: &Value,
 ) -> Result<(), String> {
     let publisher_namespace_id = key
@@ -595,7 +573,6 @@ pub(crate) async fn materialize_profile_event(
         .ok_or("profile event has no revision")?;
     let result = resolve_profile(
         proxy,
-        user_id,
         serde_json::json!({
             "demand": {
                 "publisherNamespaceId": publisher_namespace_id,
@@ -642,7 +619,6 @@ pub(super) struct PendingThreadResourceWork {
 
 pub(super) fn pending_thread_resource_work(
     conn: &Connection,
-    user_id: i64,
 ) -> Result<PendingThreadResourceWork, String> {
     let mut tomb_thread_ids = Vec::new();
     let mut meta_thread_ids = Vec::new();
@@ -651,14 +627,14 @@ pub(super) fn pending_thread_resource_work(
             "SELECT threads.thread_id, threads.kind, threads.deleted_hwm, targets.tombstone_end_seq,
                     targets.group_meta_feed_end_id, meta.feed_id, meta.recovery_through
              FROM threads JOIN thread_resource_sync targets
-               ON targets.user_id=threads.user_id AND targets.thread_id=threads.thread_id
+               ON targets.thread_id=threads.thread_id
              LEFT JOIN group_meta meta
-               ON meta.user_id=threads.user_id AND meta.thread_id=threads.thread_id
-             WHERE threads.user_id=?1",
+               ON meta.thread_id=threads.thread_id
+             WHERE threads.thread_id>0",
         )
         .map_err(|e| format!("prepare pending thread resource scan: {e}"))?;
     let rows = stmt
-        .query_map([user_id], |row| {
+        .query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
@@ -694,15 +670,14 @@ pub(super) fn pending_thread_resource_work(
 
 pub(super) fn read_tomb_progress(
     conn: &Connection,
-    user_id: i64,
     thread_id: i64,
 ) -> Result<Option<(i64, i64, i64)>, String> {
     let row = conn
         .query_row(
             "SELECT targets.tombstone_end_seq, threads.deleted_hwm
-             FROM threads JOIN thread_resource_sync targets USING(user_id,thread_id)
-             WHERE threads.user_id=?1 AND threads.thread_id=?2",
-            params![user_id, thread_id],
+             FROM threads JOIN thread_resource_sync targets USING(thread_id)
+             WHERE threads.thread_id=?1",
+            params![thread_id],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         )
         .optional()
@@ -710,7 +685,7 @@ pub(super) fn read_tomb_progress(
     let Some((target, hwm)) = row else {
         return Ok(None);
     };
-    let cutoff = super::messages::read_tombstone_cutoff(conn, user_id, thread_id)?;
+    let cutoff = super::messages::read_tombstone_cutoff(conn, thread_id)?;
     Ok(Some((target, hwm, cutoff)))
 }
 
@@ -729,7 +704,6 @@ pub(super) enum TombPageOutcome {
 
 fn group_meta_plan(
     conn: &Connection,
-    user_id: i64,
     thread_id: i64,
 ) -> Result<Option<GroupMetaPlan>, String> {
     let row = conn
@@ -737,11 +711,11 @@ fn group_meta_plan(
             "SELECT threads.thread_id,targets.group_meta_feed_end_id,
                     threads.subject_account,threads.authority_namespace_id,
                     meta.feed_id,meta.recovery_through
-             FROM threads JOIN thread_resource_sync targets USING(user_id,thread_id)
+             FROM threads JOIN thread_resource_sync targets USING(thread_id)
              LEFT JOIN group_meta meta
-               ON meta.user_id=threads.user_id AND meta.thread_id=threads.thread_id
-             WHERE threads.user_id=?1 AND threads.thread_id=?2 AND threads.kind='GROUP'",
-            params![user_id, thread_id],
+               ON meta.thread_id=threads.thread_id
+             WHERE threads.thread_id=?1 AND threads.kind='GROUP'",
+            params![thread_id],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -790,13 +764,11 @@ pub(super) async fn sync_group_meta_page(
     if changed {
         let patches = patch.into_iter().collect::<Vec<_>>();
         let _ = events.emit(
-            "soms-sse-event",
             LocalEventPayload {
                 event: "LOCAL_GROUP_META_COMMITTED".into(),
                 status: 0,
                 message: "local group meta committed".into(),
                 data: serde_json::json!({
-                    "userId": intent.user_id,
                     "threadIds": [thread_id],
                     "patches": patches,
                 }),
@@ -810,9 +782,8 @@ async fn sync_group_meta_page_inner(
     intent: &mut FeedIntent,
     thread_id: i64,
 ) -> Result<(MetaPageOutcome, bool, Option<super::client_state::GroupMetaCommitPatch>), String> {
-    let user_id = intent.user_id;
     let Some(plan) = intent
-        .db(move |conn| group_meta_plan(conn, user_id, thread_id))
+        .db(move |conn| group_meta_plan(conn, thread_id))
         .await?
     else {
         return Ok((MetaPageOutcome::Done, false, None));
@@ -838,7 +809,6 @@ async fn sync_group_meta_page_inner(
             .db(move |conn| {
                 super::client_state::begin_group_meta_recovery(
                     conn,
-                    user_id,
                     plan.thread_id,
                     &boundary,
                 )
@@ -879,7 +849,7 @@ async fn sync_group_meta_page_inner(
         intent
             .db(move |conn| {
                 super::client_state::begin_group_meta_recovery(
-                    conn, user_id, thread_id, &boundary,
+                    conn, thread_id, &boundary,
                 )
             })
             .await?;
@@ -915,7 +885,7 @@ async fn sync_group_meta_page_inner(
         page,
     };
     let patch = intent
-        .db(move |conn| super::client_state::apply_group_meta_page(conn, user_id, update))
+        .db(move |conn| super::client_state::apply_group_meta_page(conn, update))
         .await?;
     let changed = began_recovery || patch.is_some();
     Ok((
@@ -990,9 +960,8 @@ async fn sync_tombstone_page_inner(
     thread_id: i64,
     events: &crate::realtime::NativeEvents,
 ) -> Result<(TombPageOutcome, Vec<Value>), String> {
-    let user_id = intent.user_id;
     let (target, hwm, cutoff) = intent
-        .db(move |conn| read_tomb_progress(conn, user_id, thread_id))
+        .db(move |conn| read_tomb_progress(conn, thread_id))
         .await?
         .ok_or_else(|| "thread deletion progress is not initialized".to_string())?;
     if hwm >= target {
@@ -1055,7 +1024,6 @@ async fn sync_tombstone_page_inner(
     let page_committed = tombstones.clone();
     super::messages::apply_deleted_messages(
         intent.work.clone(),
-        user_id,
         thread_id,
         tombstones,
         applied,
@@ -1063,12 +1031,11 @@ async fn sync_tombstone_page_inner(
     .await?;
     intent.work.assert_current().map_err(|e| e.to_string())?;
     let _ = events.emit(
-        "soms-sse-event",
         LocalEventPayload {
             event: "LOCAL_TOMBSTONE_COMMITTED".into(),
             status: 0,
             message: "local tombstone committed".into(),
-            data: serde_json::json!({"userId":user_id,"threadId":thread_id,
+            data: serde_json::json!({"threadId":thread_id,
             "tombstones":page_committed.iter().map(|item| serde_json::json!({
                 "seq":item["messageSeq"],"type":item["type"]
             })).collect::<Vec<_>>() }),
@@ -1149,16 +1116,16 @@ fn validate_sync_page(
     }
 }
 
+#[cfg(test)]
 fn read_feed_changes(
     conn: &mut Connection,
-    user_id: i64,
     after: i32,
 ) -> Result<ThreadFeedSyncResult, String> {
     let tx = conn
         .transaction()
         .map_err(|e| format!("begin thread feed changes: {e}"))?;
-    let cursor = read_cursor(&tx, user_id)?;
-    let states = read_states(&tx, user_id)?
+    let cursor = read_cursor(&tx)?;
+    let states = read_states(&tx)?
         .into_iter()
         .filter(|state| {
             state.server.as_ref().is_some_and(|server| {
@@ -1177,24 +1144,23 @@ fn read_feed_changes(
 
 #[tauri::command]
 pub(crate) async fn native_thread_feed_changes(
-    user_id: i64,
     after: i32,
     through: i32,
     take: i32,
 ) -> Result<serde_json::Value, String> {
-    if user_id <= 0 || after < 0 || through < after || !(1..=1000).contains(&take) {
+    if after < 0 || through < after || !(1..=1000).contains(&take) {
         return Err("invalid thread feed changes request".into());
     }
     super::spawn_login_database(move |conn| {
         let tx = conn.transaction().map_err(|e| format!("begin conversation page: {e}"))?;
-        if read_cursor(&tx, user_id)? < through {
+        if read_cursor(&tx)? < through {
             return Err("conversation target exceeds committed cursor".into());
         }
         let rows = {
             let mut stmt = tx.prepare("SELECT thread_id,thread_feed_id FROM threads
-                WHERE user_id=?1 AND thread_feed_id>?2 AND thread_feed_id<=?3
-                ORDER BY thread_feed_id LIMIT ?4").map_err(|e| e.to_string())?;
-            let rows = stmt.query_map(params![user_id, after, through, take + 1], |row| {
+                WHERE thread_feed_id>?1 AND thread_feed_id<=?2
+                ORDER BY thread_feed_id LIMIT ?3").map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![after, through, take + 1], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, i32>(1)?))
             }).map_err(|e| e.to_string())?;
             rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
@@ -1203,9 +1169,9 @@ pub(crate) async fn native_thread_feed_changes(
         let selected = &rows[..rows.len().min(take as usize)];
         let mut items = Vec::with_capacity(selected.len());
         for &(id, _) in selected {
-            let mut item = super::thread_store::read(&tx, user_id, id)?
+            let mut item = super::thread_store::read(&tx, id)?
                 .ok_or("committed conversation is missing")?;
-            super::thread_store::apply_selected_profile(&tx, user_id, id, &mut item)?;
+            super::thread_store::apply_selected_profile(&tx, id, &mut item)?;
             items.push(item);
         }
         let scanned = if has_more { selected.last().unwrap().1 } else { through };
@@ -1216,6 +1182,7 @@ pub(crate) async fn native_thread_feed_changes(
 
 #[derive(Clone, Copy)]
 pub(crate) enum FeedBoundary<T> {
+    #[cfg(target_os = "android")]
     Poll,
     Through(T),
 }
@@ -1231,13 +1198,12 @@ impl NativeThreadFeedIntent {
     pub(crate) fn capture(
         app: Option<&tauri::AppHandle>,
         proxy: &ServerSessionState,
-        user_id: i64,
         target: FeedBoundary<i32>,
     ) -> Result<Self, String> {
         if matches!(target, FeedBoundary::Through(value) if value < 0) {
             return Err("invalid thread feed owner or target".into());
         }
-        let feed = FeedIntent::capture_for_run(proxy, user_id)?;
+        let feed = FeedIntent::capture_for_run(proxy)?;
         let events = feed.events(app);
         Ok(Self {
             feed,
@@ -1257,7 +1223,6 @@ impl NativeThreadFeedIntent {
         super::state_feed_sync::synchronize_owned(
             self.database_work(),
             self.feed.request.clone(),
-            self.feed.user_id,
             target,
         )
     }
@@ -1272,8 +1237,7 @@ async fn sync_thread_feed_intent(
     events: crate::realtime::NativeEvents,
     target: FeedBoundary<i32>,
 ) -> Result<ThreadFeedSyncResult, String> {
-    let user_id = intent.user_id;
-    super::notifications::requests::capture_baseline(intent.work.clone(), user_id).await?;
+    super::notifications::requests::capture_baseline(intent.work.clone()).await?;
     let cancellation = intent.work.cancellation();
     let _sync = tokio::select! {
         biased;
@@ -1284,10 +1248,11 @@ async fn sync_thread_feed_intent(
         lane = THREAD_FEED_SYNC.lock() => lane,
     };
     intent.work.assert_current().map_err(|e| e.to_string())?;
-    let mut cursor = intent.db(move |conn| read_cursor(conn, user_id)).await?;
+    let mut cursor = intent.db(move |conn| read_cursor(conn)).await?;
     let mut states: BTreeMap<i32, LocalThreadAttention> = BTreeMap::new();
     // Only scheduled polling lacks a wake head. Its first page discovers the server boundary.
     let mut target = match target {
+        #[cfg(target_os = "android")]
         FeedBoundary::Poll => None,
         FeedBoundary::Through(value) => Some(value),
     };
@@ -1336,7 +1301,6 @@ async fn sync_thread_feed_intent(
         super::resource_scheduler::schedule_pending(
             intent.work.clone(),
             intent.request.clone(),
-            user_id,
             events,
         );
     }
@@ -1562,7 +1526,6 @@ fn validate_snapshot(state: &ThreadFeedSnapshot) -> Result<(), String> {
 
 pub(super) fn read_state(
     conn: &Connection,
-    user_id: i64,
     thread_id: i32,
 ) -> Result<LocalThreadAttention, String> {
     let state = conn
@@ -1574,9 +1537,9 @@ pub(super) fn read_state(
                 join_request_end_feed_id, join_request_read_feed_id,
                 group_invite_end_feed_id, server_last_read_seq, announcement_read_feed_id,
                 server_unread_count, local_read_seq, self_mention_namespace_id
-         FROM threads JOIN thread_resource_sync targets USING(user_id,thread_id)
-         WHERE threads.user_id=?1 AND threads.thread_id=?2",
-            params![user_id, thread_id],
+         FROM threads JOIN thread_resource_sync targets USING(thread_id)
+         WHERE threads.thread_id=?1",
+            params![thread_id],
             |row| {
                 Ok(LocalThreadAttention {
                     notification_changed: false,
@@ -1625,14 +1588,13 @@ pub(super) fn read_state(
         });
     };
     let server = state.server.as_mut().unwrap();
-    server.previews = read_preview(conn, user_id, thread_id, "LIST")?;
-    server.notification_previews = read_preview(conn, user_id, thread_id, "NOTIFICATION")?;
+    server.previews = read_preview(conn, thread_id, "LIST")?;
+    server.notification_previews = read_preview(conn, thread_id, "NOTIFICATION")?;
     Ok(state)
 }
 
 fn read_preview(
     conn: &Connection,
-    user_id: i64,
     thread_id: i32,
     purpose: &str,
 ) -> Result<Vec<ThreadPreview>, String> {
@@ -1640,8 +1602,8 @@ fn read_preview(
         .query_row(
             "SELECT seq, created_at, sender_account, sender_namespace_id,
                 sender_profile_rev, status, presentation
-         FROM thread_previews WHERE user_id=?1 AND thread_id=?2 AND purpose=?3",
-            params![user_id, thread_id, purpose],
+         FROM thread_previews WHERE thread_id=?1 AND purpose=?2",
+            params![thread_id, purpose],
             |row| {
                 Ok((
                     row.get(0)?,
@@ -1676,7 +1638,6 @@ fn read_preview(
 
 pub(super) fn write_state(
     conn: &Connection,
-    user_id: i64,
     state: &LocalThreadAttention,
 ) -> Result<(), String> {
     let server = state.server.as_ref().ok_or("attention snapshot missing")?;
@@ -1684,22 +1645,21 @@ pub(super) fn write_state(
         .local_read_seq
         .ok_or("attention read position missing")?;
     super::thread_resource_sync::advance(
-        conn, user_id, i64::from(state.thread_id), i64::from(server.message_end_seq), 0, "0",
+        conn, i64::from(state.thread_id), i64::from(server.message_end_seq), 0, "0",
     )?;
     let affected = conn
         .execute(
             "UPDATE threads SET
-           thread_feed_id=?3,conversation_state=?6,blocked=?7,role=?8,
-           alias=?10,thread_profile_rev=?11,
-           join_request_end_feed_id=?12,join_request_read_feed_id=?13,
-           group_invite_end_feed_id=?14,server_last_read_seq=?15,
-           announcement_read_feed_id=?16,server_unread_count=?17,
-           local_read_seq=?18,self_mention_namespace_id=?19,
-           thread_order_id=?20,muted=?21,pinned=?22,pinned_at=?23
-         WHERE user_id=?1 AND thread_id=?2 AND kind=?4
-           AND authority_namespace_id=?5 AND subject_account=?9",
+           thread_feed_id=?2,conversation_state=?5,blocked=?6,role=?7,
+           alias=?9,thread_profile_rev=?10,
+           join_request_end_feed_id=?11,join_request_read_feed_id=?12,
+           group_invite_end_feed_id=?13,server_last_read_seq=?14,
+           announcement_read_feed_id=?15,server_unread_count=?16,
+           local_read_seq=?17,self_mention_namespace_id=?18,
+           thread_order_id=?19,muted=?20,pinned=?21,pinned_at=?22
+         WHERE thread_id=?1 AND kind=?3
+           AND authority_namespace_id=?4 AND subject_account=?8",
             params![
-                user_id,
                 state.thread_id,
                 server.thread_feed_id,
                 server.kind,
@@ -1728,13 +1688,12 @@ pub(super) fn write_state(
     if affected != 1 {
         return Err("thread snapshot has no matching structural identity".into());
     }
-    write_preview(conn, user_id, state.thread_id, "LIST", server.previews.iter().max_by_key(|p| p.seq))?;
-    write_preview(conn, user_id, state.thread_id, "NOTIFICATION", server.latest_notification())
+    write_preview(conn, state.thread_id, "LIST", server.previews.iter().max_by_key(|p| p.seq))?;
+    write_preview(conn, state.thread_id, "NOTIFICATION", server.latest_notification())
 }
 
 fn write_preview(
     conn: &Connection,
-    user_id: i64,
     thread_id: i32,
     purpose: &str,
     latest: Option<&ThreadPreview>,
@@ -1747,17 +1706,16 @@ fn write_preview(
         };
         conn.execute(
             "INSERT INTO thread_previews (
-               user_id, thread_id, seq, created_at, sender_account,
+               thread_id, seq, created_at, sender_account,
                sender_namespace_id, sender_profile_rev, status, presentation, purpose
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
-             ON CONFLICT(user_id,thread_id,purpose) DO UPDATE SET
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             ON CONFLICT(thread_id,purpose) DO UPDATE SET
                (seq, created_at, sender_account,
                 sender_namespace_id, sender_profile_rev, status, presentation) =
                (excluded.seq, excluded.created_at, excluded.sender_account,
                 excluded.sender_namespace_id,
                 excluded.sender_profile_rev, excluded.status, excluded.presentation)",
             params![
-                user_id,
                 thread_id,
                 preview.seq,
                 preview.created_at,
@@ -1772,8 +1730,8 @@ fn write_preview(
         .map_err(|e| format!("write thread preview: {e}"))?;
     } else {
         conn.execute(
-            "DELETE FROM thread_previews WHERE user_id=?1 AND thread_id=?2 AND purpose=?3",
-            params![user_id, thread_id, purpose],
+            "DELETE FROM thread_previews WHERE thread_id=?1 AND purpose=?2",
+            params![thread_id, purpose],
         )
         .map_err(|e| format!("clear thread preview: {e}"))?;
     }
@@ -1782,7 +1740,6 @@ fn write_preview(
 
 fn merge_states(
     conn: &mut Connection,
-    user_id: i64,
     states: Vec<ThreadFeedSnapshot>,
     cursor: Option<i32>,
 ) -> Result<Vec<LocalThreadAttention>, String> {
@@ -1798,7 +1755,7 @@ fn merge_states(
         .map_err(|e| format!("begin attention merge: {e}"))?;
     let mut merged = BTreeMap::new();
     for snapshot in states {
-        let mut state = read_state(&tx, user_id, snapshot.thread_id)?;
+        let mut state = read_state(&tx, snapshot.thread_id)?;
         if state
             .server
             .as_ref()
@@ -1834,20 +1791,20 @@ fn merge_states(
             });
             // The validated snapshot flows to the identity writer directly;
             // no intermediate JSON shape is constructed or reparsed.
-            super::client_state::ensure_thread_identity(&tx, user_id, &snapshot)?;
+            super::client_state::ensure_thread_identity(&tx, &snapshot)?;
             state.server = Some(snapshot);
             state.notification_changed = notification_changed;
             state.notification_silent = notification_silent;
-            write_state(&tx, user_id, &state)?;
+            write_state(&tx, &state)?;
         }
         merged.insert(state.thread_id, state);
     }
     if let Some(cursor) = cursor {
         tx.execute(
-            "INSERT INTO account_state(user_id,thread_feed_cursor) VALUES(?1,?2)
-             ON CONFLICT(user_id) DO UPDATE SET thread_feed_cursor=
+            "INSERT INTO account_state(singleton,thread_feed_cursor) VALUES(1,?1)
+             ON CONFLICT(singleton) DO UPDATE SET thread_feed_cursor=
                MAX(COALESCE(account_state.thread_feed_cursor,0),excluded.thread_feed_cursor)",
-            params![user_id, cursor],
+            params![cursor],
         )
         .map_err(|e| format!("write attention cursor: {e}"))?;
     }
@@ -1858,7 +1815,6 @@ fn merge_states(
 
 fn advance_read(
     conn: &mut Connection,
-    user_id: i64,
     thread_id: i32,
     seq: i32,
 ) -> Result<LocalThreadAttention, String> {
@@ -1868,15 +1824,15 @@ fn advance_read(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("begin attention read: {e}"))?;
-    let mut state = read_state(&tx, user_id, thread_id)?;
+    let mut state = read_state(&tx, thread_id)?;
     if state.server.is_none() {
         return Err("cannot mark a thread read before its feed snapshot".into());
     }
     if state.local_read_seq.is_none_or(|old| seq > old) {
         state.local_read_seq = Some(seq);
         tx.execute(
-            "UPDATE threads SET local_read_seq=?3 WHERE user_id=?1 AND thread_id=?2",
-            params![user_id, thread_id, seq],
+            "UPDATE threads SET local_read_seq=?1 WHERE thread_id=?2",
+            params![seq, thread_id],
         )
         .map_err(|e| format!("advance local thread read: {e}"))?;
     }
@@ -1931,7 +1887,6 @@ fn project_thread_attention(
 
 fn project_attention(
     conn: &mut Connection,
-    user_id: i64,
     thread_id: i32,
     _self_identity: &MessageCountOwner,
 ) -> Result<ThreadAttentionProjection, String> {
@@ -1939,7 +1894,7 @@ fn project_attention(
         return Err("invalid local attention projection".into());
     }
     let tx = conn.transaction().map_err(|e| format!("begin attention projection: {e}"))?;
-    let state = read_state(&tx, user_id, thread_id)?;
+    let state = read_state(&tx, thread_id)?;
     if state.server.is_none() {
         return Err("cannot project attention before its feed snapshot".into());
     }
@@ -1951,31 +1906,28 @@ fn project_attention(
 
 #[tauri::command]
 pub(crate) async fn native_db_project_thread_attention(
-    user_id: i64,
     thread_id: i32,
     owner: MessageCountOwner,
 ) -> Result<ThreadAttentionProjection, String> {
-    super::spawn_login_database(move |conn| project_attention(conn, user_id, thread_id, &owner))
+    super::spawn_login_database(move |conn| project_attention(conn, thread_id, &owner))
         .await
         .map_err(|e| format!("join attention projection: {e}"))?
 }
 
 #[tauri::command]
 pub(crate) async fn native_db_thread_states(
-    user_id: i64,
 ) -> Result<Vec<LocalThreadAttention>, String> {
-    super::spawn_login_database(move |conn| read_states(conn, user_id))
+    super::spawn_login_database(move |conn| read_states(conn))
         .await
         .map_err(|e| format!("join attention query: {e}"))?
 }
 
 #[tauri::command]
 pub(crate) async fn native_db_advance_thread_read(
-    user_id: i64,
     thread_id: i32,
     seq: i32,
 ) -> Result<LocalThreadAttention, String> {
-    super::spawn_login_database(move |conn| advance_read(conn, user_id, thread_id, seq))
+    super::spawn_login_database(move |conn| advance_read(conn, thread_id, seq))
         .await
         .map_err(|e| format!("join attention read: {e}"))?
 }
@@ -2019,20 +1971,20 @@ mod tests {
     #[test]
     fn creation_starts_deletion_progress_at_zero_independent_of_targets() {
         let mut conn = db();
-        super::super::thread_resource_sync::advance(&conn, 1, 7, 0, 17, "0").unwrap();
+        super::super::thread_resource_sync::advance(&conn, 7, 0, 17, "0").unwrap();
         let mut next = snapshot(1, 0);
-        merge_states(&mut conn, 1, vec![next.clone()], Some(1)).unwrap();
-        assert_eq!(super::super::messages::read_deleted_hwm(&conn, 1, 7).unwrap(), Some(0));
-        conn.execute("UPDATE threads SET deleted_hwm=5 WHERE user_id=1 AND thread_id=7", []).unwrap();
-        super::super::thread_resource_sync::advance(&conn, 1, 7, 0, 23, "0").unwrap();
+        merge_states(&mut conn, vec![next.clone()], Some(1)).unwrap();
+        assert_eq!(super::super::messages::read_deleted_hwm(&conn, 7).unwrap(), Some(0));
+        conn.execute("UPDATE threads SET deleted_hwm=5 WHERE thread_id=7", []).unwrap();
+        super::super::thread_resource_sync::advance(&conn, 7, 0, 23, "0").unwrap();
         next.thread_feed_id = 2;
-        merge_states(&mut conn, 1, vec![next.clone()], Some(2)).unwrap();
-        assert_eq!(super::super::messages::read_deleted_hwm(&conn, 1, 7).unwrap(), Some(5));
-        super::super::client_state::delete_thread(&mut conn, 1, 7).unwrap();
-        merge_states(&mut conn, 1, vec![next], Some(2)).unwrap();
-        assert_eq!(super::super::messages::read_deleted_hwm(&conn, 1, 7).unwrap(), Some(0));
+        merge_states(&mut conn, vec![next.clone()], Some(2)).unwrap();
+        assert_eq!(super::super::messages::read_deleted_hwm(&conn, 7).unwrap(), Some(5));
+        assert_eq!(conn.execute("DELETE FROM threads WHERE thread_id=7", []).unwrap(), 1);
+        merge_states(&mut conn, vec![next], Some(2)).unwrap();
+        assert_eq!(super::super::messages::read_deleted_hwm(&conn, 7).unwrap(), Some(0));
         assert!(conn.execute("UPDATE threads SET deleted_hwm=NULL", []).is_err());
-        let target: i64 = conn.query_row("SELECT tombstone_end_seq FROM thread_resource_sync WHERE user_id=1 AND thread_id=7", [], |row| row.get(0)).unwrap();
+        let target: i64 = conn.query_row("SELECT tombstone_end_seq FROM thread_resource_sync WHERE thread_id=7", [], |row| row.get(0)).unwrap();
         assert_eq!(target, 23);
     }
 
@@ -2063,9 +2015,9 @@ mod tests {
         };
         let mut next = snapshot(1, 0);
         next.previews = vec![preview(4)];
-        merge_states(&mut conn, 1, vec![next.clone()], Some(1)).unwrap();
+        merge_states(&mut conn, vec![next.clone()], Some(1)).unwrap();
         // A resource wake can advance beyond both the feed and its preview.
-        super::super::thread_resource_sync::advance(&conn, 1, 7, 300, 0, "0").unwrap();
+        super::super::thread_resource_sync::advance(&conn, 7, 300, 0, "0").unwrap();
         for (feed, status, expected) in [
             (2, ThreadPreviewStatus::Live, "message"),
             (3, ThreadPreviewStatus::UserRetraction, "[Message retracted]"),
@@ -2077,10 +2029,10 @@ mod tests {
         ] {
             next.thread_feed_id = feed;
             next.previews[0].status = status;
-            merge_states(&mut conn, 1, vec![next.clone()], Some(feed)).unwrap();
+            merge_states(&mut conn, vec![next.clone()], Some(feed)).unwrap();
             let projected =
-                serde_json::to_value(project_attention(&mut conn, 1, 7, &owner).unwrap()).unwrap();
-            let restored = super::super::thread_store::read(&conn, 1, 7)
+                serde_json::to_value(project_attention(&mut conn, 7, &owner).unwrap()).unwrap();
+            let restored = super::super::thread_store::read(&conn, 7)
                 .unwrap()
                 .unwrap();
             assert_eq!(restored["messageEndSeq"], 300);
@@ -2092,10 +2044,10 @@ mod tests {
         }
         next.thread_feed_id = 5;
         next.previews.clear();
-        merge_states(&mut conn, 1, vec![next], Some(5)).unwrap();
+        merge_states(&mut conn, vec![next], Some(5)).unwrap();
         let projected =
-            serde_json::to_value(project_attention(&mut conn, 1, 7, &owner).unwrap()).unwrap();
-        let restored = super::super::thread_store::read(&conn, 1, 7)
+            serde_json::to_value(project_attention(&mut conn, 7, &owner).unwrap()).unwrap();
+        let restored = super::super::thread_store::read(&conn, 7)
             .unwrap()
             .unwrap();
         for item in [&projected, &restored] {
@@ -2111,13 +2063,13 @@ mod tests {
         let mut value = snapshot(1, 0);
         value.unread_count = 3;
         value.notification_previews = vec![preview(10)];
-        let merged = merge_states(&mut conn, 1, vec![value], None).unwrap();
+        let merged = merge_states(&mut conn, vec![value], None).unwrap();
         assert!(merged[0].notification_changed);
         assert!(!merged[0].notification_silent);
 
         let mut empty = db();
         let value = snapshot(1, 0);
-        assert!(!merge_states(&mut empty, 1, vec![value], None).unwrap()[0].notification_changed);
+        assert!(!merge_states(&mut empty, vec![value], None).unwrap()[0].notification_changed);
     }
 
     #[test]
@@ -2127,30 +2079,30 @@ mod tests {
         let mut own = preview(12);
         own.sender.account = "self".into();
         feed.previews = vec![own];
-        let first = merge_states(&mut conn, 1, vec![feed.clone()], None).unwrap();
+        let first = merge_states(&mut conn, vec![feed.clone()], None).unwrap();
         assert!(!first[0].notification_changed);
 
         feed.thread_feed_id = 2;
         feed.notification_previews = vec![preview(9)];
-        let peer = merge_states(&mut conn, 1, vec![feed.clone()], None).unwrap();
+        let peer = merge_states(&mut conn, vec![feed.clone()], None).unwrap();
         assert!(peer[0].notification_changed && !peer[0].notification_silent);
 
         feed.thread_feed_id = 3;
         feed.previews.clear();
-        let cleared = merge_states(&mut conn, 1, vec![feed.clone()], None).unwrap();
+        let cleared = merge_states(&mut conn, vec![feed.clone()], None).unwrap();
         assert!(!cleared[0].notification_changed && cleared[0].notification_silent);
-        let saved = read_state(&conn, 1, 7).unwrap().server.unwrap();
+        let saved = read_state(&conn, 7).unwrap().server.unwrap();
         assert!(saved.previews.is_empty());
         assert_eq!(saved.notification_previews, vec![preview(9)]);
-        let item = super::super::thread_store::read(&conn, 1, 7).unwrap().unwrap();
+        let item = super::super::thread_store::read(&conn, 7).unwrap().unwrap();
         assert!(item["lastMessageStatus"].is_null());
 
         feed.thread_feed_id = 4;
         feed.previews = vec![preview(13)];
         feed.notification_previews.clear();
-        let cleared = merge_states(&mut conn, 1, vec![feed], None).unwrap();
+        let cleared = merge_states(&mut conn, vec![feed], None).unwrap();
         assert!(cleared[0].notification_changed && cleared[0].notification_silent);
-        let saved = read_state(&conn, 1, 7).unwrap().server.unwrap();
+        let saved = read_state(&conn, 7).unwrap().server.unwrap();
         assert_eq!(saved.previews, vec![preview(13)]);
         assert!(saved.notification_previews.is_empty());
     }
@@ -2160,32 +2112,32 @@ mod tests {
         let mut conn = db();
         let mut value = snapshot(1, 0);
         value.unread_count = -1;
-        merge_states(&mut conn, 1, vec![value.clone()], None).unwrap();
-        advance_read(&mut conn, 1, 7, 99).unwrap();
-        let state = read_state(&conn, 1, 7).unwrap();
+        merge_states(&mut conn, vec![value.clone()], None).unwrap();
+        advance_read(&mut conn, 7, 99).unwrap();
+        let state = read_state(&conn, 7).unwrap();
         assert_eq!(project_thread_attention(&state).unwrap().unread_count, -1);
         value.thread_feed_id = 2;
         value.unread_count = 8;
-        let merged = merge_states(&mut conn, 1, vec![value.clone()], None).unwrap();
+        let merged = merge_states(&mut conn, vec![value.clone()], None).unwrap();
         assert!(merged[0].notification_changed);
         assert!(merged[0].notification_silent);
         value.thread_feed_id = 3;
         value.unread_count = 12;
-        assert!(!merge_states(&mut conn, 1, vec![value.clone()], None).unwrap()[0].notification_changed);
+        assert!(!merge_states(&mut conn, vec![value.clone()], None).unwrap()[0].notification_changed);
         value.thread_feed_id = 4;
         value.unread_count = 0;
-        assert!(merge_states(&mut conn, 1, vec![value.clone()], None).unwrap()[0].notification_changed);
+        assert!(merge_states(&mut conn, vec![value.clone()], None).unwrap()[0].notification_changed);
         value.thread_feed_id = 5;
         value.unread_count = -1;
-        assert!(!merge_states(&mut conn, 1, vec![value.clone()], None).unwrap()[0].notification_changed);
+        assert!(!merge_states(&mut conn, vec![value.clone()], None).unwrap()[0].notification_changed);
         value.thread_feed_id = 6;
         value.unread_count = 3;
         value.previews = vec![preview(10)];
-        let completed = merge_states(&mut conn, 1, vec![value.clone()], None).unwrap();
+        let completed = merge_states(&mut conn, vec![value.clone()], None).unwrap();
         assert!(completed[0].notification_changed);
         assert!(completed[0].notification_silent);
         let projected = serde_json::to_value(project_thread_attention(&completed[0]).unwrap()).unwrap();
-        let restored = super::super::thread_store::read(&conn, 1, 7).unwrap().unwrap();
+        let restored = super::super::thread_store::read(&conn, 7).unwrap().unwrap();
         for item in [&projected, &restored] {
             assert_eq!(item["lastMessageSenderProfileRev"], value.previews[0].sender.profile_rev);
         }
@@ -2199,34 +2151,34 @@ mod tests {
         let mut feed = snapshot(1, 3);
         feed.previews = vec![preview(12)];
         feed.notification_previews = vec![preview(9)];
-        merge_states(&mut conn, 1, vec![feed.clone()], Some(1)).unwrap();
+        merge_states(&mut conn, vec![feed.clone()], Some(1)).unwrap();
 
         feed.thread_feed_id = 2;
         feed.last_read_seq = 1;
         feed.previews[0].status = ThreadPreviewStatus::UserRetraction;
         feed.previews[0].presentation = None;
-        let list = merge_states(&mut conn, 1, vec![feed.clone()], Some(2)).unwrap();
+        let list = merge_states(&mut conn, vec![feed.clone()], Some(2)).unwrap();
         assert!(!list[0].notification_changed);
         assert_eq!(list[0].local_read_seq, Some(3));
 
         feed.thread_feed_id = 3;
         feed.unread_count -= 1;
-        super::super::thread_resource_sync::advance(&conn, 1, 7, 0, 2, "0").unwrap();
-        let unrelated = merge_states(&mut conn, 1, vec![feed.clone()], Some(3)).unwrap();
+        super::super::thread_resource_sync::advance(&conn, 7, 0, 2, "0").unwrap();
+        let unrelated = merge_states(&mut conn, vec![feed.clone()], Some(3)).unwrap();
         assert!(!unrelated[0].notification_changed);
 
         feed.thread_feed_id = 4;
         feed.notification_previews[0].status = ThreadPreviewStatus::ModerationRemoval;
         feed.notification_previews[0].presentation = None;
-        let peer = merge_states(&mut conn, 1, vec![feed.clone()], Some(4)).unwrap();
+        let peer = merge_states(&mut conn, vec![feed.clone()], Some(4)).unwrap();
         assert!(peer[0].notification_changed && peer[0].notification_silent);
-        let saved = read_state(&conn, 1, 7).unwrap().server.unwrap();
+        let saved = read_state(&conn, 7).unwrap().server.unwrap();
         assert_eq!(saved.notification_previews, feed.notification_previews);
         assert_eq!(saved.previews, feed.previews);
 
         feed.thread_feed_id = 5;
         feed.unread_count = 0;
-        let cleared = merge_states(&mut conn, 1, vec![feed], Some(5)).unwrap();
+        let cleared = merge_states(&mut conn, vec![feed], Some(5)).unwrap();
         assert!(cleared[0].notification_changed && cleared[0].notification_silent);
     }
 
@@ -2237,27 +2189,27 @@ mod tests {
         let mut tomb = preview(9);
         tomb.status = ThreadPreviewStatus::UserRetraction;
         tomb.presentation = None;
-        super::super::thread_resource_sync::advance(&conn, 1, 7, 0, 2, "0").unwrap();
+        super::super::thread_resource_sync::advance(&conn, 7, 0, 2, "0").unwrap();
         snapshot.last_read_seq = 5;
         snapshot.previews = vec![preview(12), preview(11)];
         snapshot.notification_previews = vec![preview(4), tomb.clone(), preview(6)];
-        let merged = merge_states(&mut conn, 1, vec![snapshot], Some(1)).unwrap();
+        let merged = merge_states(&mut conn, vec![snapshot], Some(1)).unwrap();
         let bridge = serde_json::to_value(&merged[0]).unwrap();
         assert_eq!(bridge["previews"].as_array().unwrap().len(), 2);
         assert_eq!(bridge["notificationPreviews"].as_array().unwrap().len(), 3);
-        let saved = read_state(&conn, 1, 7).unwrap().server.unwrap();
+        let saved = read_state(&conn, 7).unwrap().server.unwrap();
         assert_eq!(saved.previews, vec![preview(12)]);
         assert_eq!(saved.notification_previews, vec![tomb]);
         let persisted: (i32, String, Option<String>) = conn
             .query_row(
-                "SELECT seq, status, presentation FROM thread_previews WHERE user_id=1 AND thread_id=7 AND purpose='NOTIFICATION'",
+                "SELECT seq, status, presentation FROM thread_previews WHERE thread_id=7 AND purpose='NOTIFICATION'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
         assert_eq!(persisted, (9, "USER_RETRACTION".into(), None));
         let row: (i32, i32) = conn.query_row(
-            "SELECT server_last_read_seq, tombstone_end_seq FROM threads JOIN thread_resource_sync USING(user_id,thread_id) WHERE user_id=1 AND thread_id=7",
+            "SELECT server_last_read_seq, tombstone_end_seq FROM threads JOIN thread_resource_sync USING(thread_id) WHERE thread_id=7",
             [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
         assert_eq!(row, (5, 2));
@@ -2297,7 +2249,7 @@ mod tests {
         let mut feed = snapshot(1, 0);
         feed.previews = vec![preview(10)];
         feed.notification_previews = vec![preview(8)];
-        merge_states(&mut conn, 1, vec![feed.clone()], Some(1)).unwrap();
+        merge_states(&mut conn, vec![feed.clone()], Some(1)).unwrap();
         conn.execute_batch(
             "CREATE TRIGGER reject_peer BEFORE UPDATE ON thread_previews
              WHEN NEW.purpose='NOTIFICATION' BEGIN SELECT RAISE(ABORT, 'reject peer'); END;",
@@ -2305,35 +2257,35 @@ mod tests {
         feed.thread_feed_id = 2;
         feed.previews = vec![preview(12)];
         feed.notification_previews = vec![preview(11)];
-        assert!(merge_states(&mut conn, 1, vec![feed], Some(2)).unwrap_err().contains("reject peer"));
-        let saved = read_state(&conn, 1, 7).unwrap().server.unwrap();
+        assert!(merge_states(&mut conn, vec![feed], Some(2)).unwrap_err().contains("reject peer"));
+        let saved = read_state(&conn, 7).unwrap().server.unwrap();
         assert_eq!(saved.thread_feed_id, 1);
         assert_eq!(saved.previews, vec![preview(10)]);
         assert_eq!(saved.notification_previews, vec![preview(8)]);
-        assert_eq!(read_cursor(&conn, 1).unwrap(), 1);
+        assert_eq!(read_cursor(&conn).unwrap(), 1);
     }
 
     #[test]
     fn changed_identity_rolls_back_the_whole_feed_page_and_cursor() {
         let mut conn = db();
-        merge_states(&mut conn, 1, vec![snapshot(1, 0)], Some(1)).unwrap();
+        merge_states(&mut conn, vec![snapshot(1, 0)], Some(1)).unwrap();
         let mut other = snapshot(2, 0);
         other.thread_id = 8;
         let mut replacement = snapshot(3, 0);
         replacement.subject_account = "different-peer".into();
-        assert!(merge_states(&mut conn, 1, vec![other, replacement], Some(3)).is_err());
+        assert!(merge_states(&mut conn, vec![other, replacement], Some(3)).is_err());
         assert_eq!(
-            read_state(&conn, 1, 7)
+            read_state(&conn, 7)
                 .unwrap()
                 .server
                 .unwrap()
                 .thread_feed_id,
             1
         );
-        assert!(read_state(&conn, 1, 8).unwrap().server.is_none());
+        assert!(read_state(&conn, 8).unwrap().server.is_none());
         let cursor: Option<i64> = conn
             .query_row(
-                "SELECT thread_feed_cursor FROM account_state WHERE user_id=1",
+                "SELECT thread_feed_cursor FROM account_state WHERE singleton=1",
                 [],
                 |row| row.get(0),
             )
@@ -2369,17 +2321,17 @@ mod tests {
     #[test]
     fn renderer_reads_background_progress_from_its_own_applied_cursor() {
         let mut conn = db();
-        merge_states(&mut conn, 1, vec![snapshot(1, 0)], Some(1)).unwrap();
-        merge_states(&mut conn, 1, vec![snapshot(3, 0)], Some(3)).unwrap();
-        let changes = read_feed_changes(&mut conn, 1, 1).unwrap();
+        merge_states(&mut conn, vec![snapshot(1, 0)], Some(1)).unwrap();
+        merge_states(&mut conn, vec![snapshot(3, 0)], Some(3)).unwrap();
+        let changes = read_feed_changes(&mut conn, 1).unwrap();
         assert_eq!(changes.cursor, 3);
         assert_eq!(changes.states.len(), 1);
         assert_eq!(changes.states[0].server.as_ref().unwrap().thread_feed_id, 3);
-        assert!(read_feed_changes(&mut conn, 1, 3)
+        assert!(read_feed_changes(&mut conn, 3)
             .unwrap()
             .states
             .is_empty());
-        assert!(read_feed_changes(&mut conn, 2, 0)
+        assert!(read_feed_changes(&mut conn, 0)
             .unwrap()
             .states
             .is_empty());
@@ -2412,11 +2364,11 @@ mod tests {
         conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value_json TEXT,updated_at INTEGER);").unwrap();
         super::super::create_cache_schema(&conn).unwrap();
         super::super::validate_cache_schema(&conn).unwrap();
-        merge_states(&mut conn, 1, vec![snapshot(1, 0)], Some(1)).unwrap();
-        advance_read(&mut conn, 1, 7, 105).unwrap();
+        merge_states(&mut conn, vec![snapshot(1, 0)], Some(1)).unwrap();
+        advance_read(&mut conn, 7, 105).unwrap();
         super::super::recreate_cache_schema(&mut conn).unwrap();
         super::super::validate_cache_schema(&conn).unwrap();
-        assert_eq!(read_state(&conn, 1, 7).unwrap().local_read_seq, None);
+        assert_eq!(read_state(&conn, 7).unwrap().local_read_seq, None);
     }
 
     fn db() -> Connection {
@@ -2431,26 +2383,26 @@ mod tests {
         let mut group = snapshot(1, 0);
         group.kind = "GROUP".into();
         group.subject_account = "!team".into();
-        super::super::thread_resource_sync::advance(&conn, 1, 7, 0, 0, "2").unwrap();
-        merge_states(&mut conn, 1, vec![group.clone()], None).unwrap();
+        super::super::thread_resource_sync::advance(&conn, 7, 0, 0, "2").unwrap();
+        merge_states(&mut conn, vec![group.clone()], None).unwrap();
         group.thread_id = 8;
-        merge_states(&mut conn, 1, vec![group], None).unwrap();
+        merge_states(&mut conn, vec![group], None).unwrap();
         // An unrelated broken cache row must not block the open thread's drain.
-        conn.execute("DELETE FROM group_meta WHERE user_id=1 AND thread_id=8", [])
+        conn.execute("DELETE FROM group_meta WHERE thread_id=8", [])
             .unwrap();
-        let plan = group_meta_plan(&conn, 1, 7).unwrap().unwrap();
+        let plan = group_meta_plan(&conn, 7).unwrap().unwrap();
         assert_eq!(plan.thread_id, 7);
         assert_eq!(plan.target, "2");
         assert_eq!(plan.processed_through, "0");
-        assert!(group_meta_plan(&conn, 2, 7).unwrap().is_none());
-        assert!(group_meta_plan(&conn, 1, 99).unwrap().is_none());
-        assert!(group_meta_plan(&conn, 1, 8).is_err());
+        assert!(group_meta_plan(&conn, 7).unwrap().is_none());
+        assert!(group_meta_plan(&conn, 99).unwrap().is_none());
+        assert!(group_meta_plan(&conn, 8).is_err());
         conn.execute(
-            "UPDATE threads SET conversation_state='READ_ONLY' WHERE user_id=1 AND thread_id=7",
+            "UPDATE threads SET conversation_state='READ_ONLY' WHERE thread_id=7",
             [],
         )
         .unwrap();
-        assert!(group_meta_plan(&conn, 1, 7).unwrap().is_some());
+        assert!(group_meta_plan(&conn, 7).unwrap().is_some());
     }
 
     #[test]
@@ -2458,24 +2410,24 @@ mod tests {
         let mut conn = db();
         let mut next = snapshot(1, 0);
         next.thread_profile_rev = 2;
-        merge_states(&mut conn, 1, vec![next], Some(1)).unwrap();
-        let state = read_state(&conn, 1, 7).unwrap();
+        merge_states(&mut conn, vec![next], Some(1)).unwrap();
+        let state = read_state(&conn, 7).unwrap();
         assert_eq!(state.server.unwrap().thread_profile_rev, 2);
-        let stored = super::super::thread_store::read(&conn, 1, 7)
+        let stored = super::super::thread_store::read(&conn, 7)
             .unwrap()
             .unwrap();
         assert_eq!(stored["profileRev"], 2);
         assert!(stored["profile"].get("profileRev").is_none());
-        super::super::contacts::write_profile(&conn, 1, &serde_json::json!({
+        super::super::contacts::write_profile(&conn, &serde_json::json!({
             "account":"peer","domain":"local","publisherNamespaceId":0,"profileNamespaceId":0,"profileRev":2,
             "name":"Selected peer","avatarDigest":null,"bio":"Latest",
         })).unwrap();
-        let list = super::super::client_state::read_threads(&conn, 1).unwrap();
+        let list = super::super::client_state::read_threads(&conn).unwrap();
         assert_eq!(list[0]["profileRev"], 2);
         assert_eq!(list[0]["profile"]["name"], "Selected peer");
         assert_eq!(list[0]["profile"]["bio"], "Latest");
         assert_eq!(
-            super::super::thread_store::read(&conn, 1, 7)
+            super::super::thread_store::read(&conn, 7)
                 .unwrap()
                 .unwrap()["profile"]["name"],
             "peer"
@@ -2608,7 +2560,7 @@ mod tests {
             "account": "peer", "rev": 2, "name": "Peer", "bio": "About",
             "avatarBase64": null,
         });
-        let snapshot = commit_resolved_profile(&conn, 1, &profile).unwrap();
+        let snapshot = commit_resolved_profile(&conn, &profile).unwrap();
         assert_eq!(snapshot["name"], "Peer");
         let (key, _) = parse_profile_request(&serde_json::json!({
             "publisherNamespaceId": 3, "lookup": "ACCOUNT_PROFILE",
@@ -2616,7 +2568,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            find_profile_for_key(&conn, 1, &key).unwrap().unwrap()["name"],
+            find_profile_for_key(&conn, &key).unwrap().unwrap()["name"],
             "Peer"
         );
         let bindings: i64 = conn
@@ -2627,7 +2579,7 @@ mod tests {
         assert_eq!(bindings, 0);
         let mut other = key;
         other.publisher_namespace_id = 4;
-        assert!(find_profile_for_key(&conn, 1, &other).unwrap().is_none());
+        assert!(find_profile_for_key(&conn, &other).unwrap().is_none());
     }
 
     #[test]
@@ -2639,23 +2591,23 @@ mod tests {
         group.authority_namespace_id = 7;
         group.authority_namespace_id = 7;
         group.subject_account = "!team".into();
-        merge_states(&mut conn, 1, vec![group], None).unwrap();
+        merge_states(&mut conn, vec![group], None).unwrap();
 
         let mut profile = serde_json::json!({
             "publisherNamespaceId": 2, "profileNamespaceId": 2,
             "account": "alice", "rev": 3, "name": "Wrong diagonal", "bio": "",
             "avatarBase64": null,
         });
-        commit_resolved_profile(&conn, 1, &profile).unwrap();
-        assert!(super::super::contacts::read_profile(&conn, 1, 7, 2, "alice", 3).unwrap().is_none());
+        commit_resolved_profile(&conn, &profile).unwrap();
+        assert!(super::super::contacts::read_profile(&conn, 7, 2, "alice", 3).unwrap().is_none());
         profile["publisherNamespaceId"] = serde_json::json!(7);
         profile["name"] = serde_json::json!("Correct publisher");
-        commit_resolved_profile(&conn, 1, &profile).unwrap();
-        let exact = super::super::contacts::read_profile(&conn, 1, 7, 2, "alice", 3)
+        commit_resolved_profile(&conn, &profile).unwrap();
+        let exact = super::super::contacts::read_profile(&conn, 7, 2, "alice", 3)
             .unwrap()
             .unwrap();
         assert_eq!(exact["name"], "Correct publisher");
-        let diagonal = super::super::contacts::read_profile(&conn, 1, 2, 2, "alice", 3)
+        let diagonal = super::super::contacts::read_profile(&conn, 2, 2, "alice", 3)
             .unwrap()
             .unwrap();
         assert_eq!(diagonal["name"], "Wrong diagonal");
@@ -2670,7 +2622,7 @@ mod tests {
         group.subject_account = "!team".into();
         group.thread_profile_rev = 2;
         group.thread_profile_rev = 2;
-        merge_states(&mut conn, 1, vec![group], None).unwrap();
+        merge_states(&mut conn, vec![group], None).unwrap();
 
         let mut profile = serde_json::json!({
             "publisherNamespaceId": 0, "profileNamespaceId": 0,
@@ -2678,15 +2630,15 @@ mod tests {
             "avatarBase64": null,
         });
         profile["rev"] = serde_json::json!(3);
-        commit_resolved_profile(&conn, 1, &profile).unwrap();
-        assert!(super::super::contacts::read_profile(&conn, 1, 0, 0, "!team", 2).unwrap().is_none());
+        commit_resolved_profile(&conn, &profile).unwrap();
+        assert!(super::super::contacts::read_profile(&conn, 0, 0, "!team", 2).unwrap().is_none());
         profile["rev"] = serde_json::json!(2);
-        commit_resolved_profile(&conn, 1, &profile).unwrap();
-        let mut stored = super::super::thread_store::read(&conn, 1, 7)
+        commit_resolved_profile(&conn, &profile).unwrap();
+        let mut stored = super::super::thread_store::read(&conn, 7)
             .unwrap()
             .unwrap();
         assert_eq!(stored["profile"]["name"], "!team");
-        super::super::thread_store::apply_selected_profile(&conn, 1, 7, &mut stored).unwrap();
+        super::super::thread_store::apply_selected_profile(&conn, 7, &mut stored).unwrap();
         assert_eq!(stored["profile"]["name"], "Team");
     }
 
@@ -2699,26 +2651,26 @@ mod tests {
         group.subject_account = "!team".into();
         group.authority_namespace_id = 7;
         group.thread_profile_rev = 2;
-        merge_states(&mut conn, 1, vec![group], None).unwrap();
+        merge_states(&mut conn, vec![group], None).unwrap();
 
         let mut profile = serde_json::json!({
             "publisherNamespaceId": 7, "profileNamespaceId": 7,
             "account": "!team", "rev": 2, "name": "Remote Team", "bio": "About",
             "avatarBase64": null,
         });
-        commit_resolved_profile(&conn, 1, &profile).unwrap();
-        assert!(super::super::contacts::read_profile(&conn, 1, 7, 0, "!team", 2).unwrap().is_none());
+        commit_resolved_profile(&conn, &profile).unwrap();
+        assert!(super::super::contacts::read_profile(&conn, 7, 0, "!team", 2).unwrap().is_none());
         profile["profileNamespaceId"] = 0.into();
-        commit_resolved_profile(&conn, 1, &profile).unwrap();
-        let list = super::super::client_state::read_threads(&conn, 1).unwrap();
+        commit_resolved_profile(&conn, &profile).unwrap();
+        let list = super::super::client_state::read_threads(&conn).unwrap();
         assert_eq!(list[0]["profile"]["name"], "Remote Team");
     }
 
     #[test]
     fn exact_profile_key_uses_the_typed_cache() {
         let conn = db();
-        super::super::contacts::register_namespace(&conn, 1, 0, "local").unwrap();
-        super::super::contacts::write_profile(&conn, 1, &serde_json::json!({
+        super::super::contacts::register_namespace(&conn, 0, "local").unwrap();
+        super::super::contacts::write_profile(&conn, &serde_json::json!({
             "account": "peer", "domain": "local", "publisherNamespaceId": 0, "profileNamespaceId": 0,
             "profileRev": 2, "name": "Peer", "avatarDigest": null, "bio": "About",
         })).unwrap();
@@ -2727,7 +2679,7 @@ mod tests {
             "target": { "profileNamespaceId": 0, "account": "peer", "rev": 2 },
         }))
         .unwrap();
-        let actual = find_profile_for_key(&conn, 1, &key).unwrap();
+        let actual = find_profile_for_key(&conn, &key).unwrap();
         assert_eq!(
             actual,
             Some(serde_json::json!({
@@ -2747,13 +2699,13 @@ mod tests {
         group.subject_account = "!team".into();
         group.thread_profile_rev = 2;
         group.thread_profile_rev = 2;
-        merge_states(&mut conn, 1, vec![group], None).unwrap();
-        super::super::contacts::write_profile(&conn, 1, &serde_json::json!({
+        merge_states(&mut conn, vec![group], None).unwrap();
+        super::super::contacts::write_profile(&conn, &serde_json::json!({
             "account": "!team", "domain": "local", "publisherNamespaceId": 0, "profileNamespaceId": 0,
             "profileRev": 2, "name": "Team", "avatarDigest": null, "bio": "",
         })).unwrap();
         assert_eq!(
-            super::super::thread_store::read(&conn, 1, 7)
+            super::super::thread_store::read(&conn, 7)
                 .unwrap()
                 .unwrap()["profileRev"],
             2
@@ -2764,7 +2716,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            find_profile_for_key(&conn, 1, &key).unwrap().unwrap()["name"],
+            find_profile_for_key(&conn, &key).unwrap().unwrap()["name"],
             "Team"
         );
     }
@@ -2829,8 +2781,8 @@ mod tests {
         // snapshot plus localReadSeq. A nested `server` object breaks isThreadStateSnapshot
         // and silently aborts onHello (observed on device as navigationReady never set).
         let mut conn = db();
-        merge_states(&mut conn, 1, vec![snapshot(1, 0)], Some(1)).unwrap();
-        let states = read_states(&conn, 1).unwrap();
+        merge_states(&mut conn, vec![snapshot(1, 0)], Some(1)).unwrap();
+        let states = read_states(&conn).unwrap();
         assert_eq!(states.len(), 1);
         let json = serde_json::to_value(&states[0]).unwrap();
         assert!(json.get("server").is_none());
@@ -2892,30 +2844,30 @@ mod tests {
             target[key] = "local".into();
             assert!(serde_json::from_value::<ThreadFeedSnapshot>(leaked).is_err());
         }
-        let merged = merge_states(&mut conn, 1, vec![feed.clone()], None).unwrap();
+        let merged = merge_states(&mut conn, vec![feed.clone()], None).unwrap();
         assert_eq!(merged[0].server, Some(feed.clone()));
         let persisted = ThreadFeedSnapshot { author: None, ..feed.clone() };
-        assert_eq!(read_state(&conn, 1, 7).unwrap().server, Some(persisted.clone()));
+        assert_eq!(read_state(&conn, 7).unwrap().server, Some(persisted.clone()));
         for domain in ["local", "renamed.test"] {
-            super::super::contacts::register_namespace(&conn, 1, 7, domain).unwrap();
+            super::super::contacts::register_namespace(&conn, 7, domain).unwrap();
             conn.execute(
-                "UPDATE profile_namespaces SET domain=?1 WHERE user_id=1",
+                "UPDATE profile_namespaces SET domain=?1",
                 [domain],
             )
             .unwrap();
-            let state = read_state(&conn, 1, 7).unwrap();
-            write_state(&conn, 1, &state).unwrap();
+            let state = read_state(&conn, 7).unwrap();
+            write_state(&conn, &state).unwrap();
             assert_eq!(state.server, Some(persisted.clone()));
-            let presentation = super::super::thread_store::read(&conn, 1, 7)
+            let presentation = super::super::thread_store::read(&conn, 7)
                 .unwrap()
                 .unwrap();
             assert_eq!(presentation["publisherNamespaceId"], 7);
             assert!(presentation["profile"].get("namespaceId").is_none());
             assert!(presentation["profile"].get("domain").is_none());
         }
-        let mut wrong = read_state(&conn, 1, 7).unwrap();
+        let mut wrong = read_state(&conn, 7).unwrap();
         wrong.server.as_mut().unwrap().authority_namespace_id = 8;
-        assert!(write_state(&conn, 1, &wrong).is_err());
+        assert!(write_state(&conn, &wrong).is_err());
         for table in ["threads", "thread_previews"] {
             let mut statement = conn
                 .prepare(&format!("PRAGMA table_info({table})"))
@@ -2955,15 +2907,15 @@ mod tests {
     fn blocking_removes_notification_but_unblocking_does_not_realert_history() {
         let mut conn = db();
         let mut value = snapshot(1, 0);
-        merge_states(&mut conn, 1, vec![value.clone()], None).unwrap();
+        merge_states(&mut conn, vec![value.clone()], None).unwrap();
         value.thread_feed_id = 2;
         value.blocked = true;
         assert!(
-            merge_states(&mut conn, 1, vec![value.clone()], None).unwrap()[0].notification_changed
+            merge_states(&mut conn, vec![value.clone()], None).unwrap()[0].notification_changed
         );
         value.thread_feed_id = 3;
         value.blocked = false;
-        assert!(!merge_states(&mut conn, 1, vec![value], None).unwrap()[0].notification_changed);
+        assert!(!merge_states(&mut conn, vec![value], None).unwrap()[0].notification_changed);
     }
 
     #[test]
@@ -2972,16 +2924,16 @@ mod tests {
         let mut first = snapshot(1, 0);
         first.alias = Some("Private".into());
         assert!(
-            !merge_states(&mut conn, 1, vec![first.clone()], Some(1)).unwrap()[0]
+            !merge_states(&mut conn, vec![first.clone()], Some(1)).unwrap()[0]
                 .notification_changed
         );
         let mut cleared = first.clone();
         cleared.thread_feed_id = 2;
         cleared.alias = None;
-        let result = merge_states(&mut conn, 1, vec![cleared], Some(2)).unwrap();
+        let result = merge_states(&mut conn, vec![cleared], Some(2)).unwrap();
         assert!(!result[0].notification_changed);
-        merge_states(&mut conn, 1, vec![first], Some(1)).unwrap();
-        let state = read_state(&conn, 1, 7).unwrap();
+        merge_states(&mut conn, vec![first], Some(1)).unwrap();
+        let state = read_state(&conn, 7).unwrap();
         assert_eq!(state.server.as_ref().unwrap().alias, None);
         assert_eq!(state.server.as_ref().unwrap().thread_feed_id, 2);
         let mut encoded = serde_json::to_value(snapshot(3, 0)).unwrap();
@@ -2995,44 +2947,44 @@ mod tests {
         let mut first = snapshot(1, 40);
         first.message_end_seq = 41;
         first.unread_count = 0;
-        merge_states(&mut conn, 1, vec![first], None).unwrap();
-        let read = |conn: &Connection| super::super::thread_store::read(conn, 1, 7).unwrap().unwrap();
+        merge_states(&mut conn, vec![first], None).unwrap();
+        let read = |conn: &Connection| super::super::thread_store::read(conn, 7).unwrap().unwrap();
         let item = read(&conn);
         assert_eq!(item["lastReadSeq"], 40);
         assert_eq!(item["unreadCount"], 0);
-        advance_read(&mut conn, 1, 7, 42).unwrap();
+        advance_read(&mut conn, 7, 42).unwrap();
         assert_eq!(read(&conn)["lastReadSeq"], 42);
-        let state = read_state(&conn, 1, 7).unwrap();
+        let state = read_state(&conn, 7).unwrap();
         assert_eq!(project_thread_attention(&state).unwrap().last_read_seq, 42);
-        merge_states(&mut conn, 1, vec![snapshot(2, 45)], None).unwrap();
+        merge_states(&mut conn, vec![snapshot(2, 45)], None).unwrap();
         assert_eq!(read(&conn)["lastReadSeq"], 45);
     }
 
     #[test]
     fn snapshot_merge_preserves_local_position_and_orders_by_feed() {
         let mut conn = db();
-        merge_states(&mut conn, 1, vec![snapshot(1, 0)], None).unwrap();
-        advance_read(&mut conn, 1, 7, 105).unwrap();
+        merge_states(&mut conn, vec![snapshot(1, 0)], None).unwrap();
+        advance_read(&mut conn, 7, 105).unwrap();
         for (feed, seq) in [(2, 110), (1, 120), (2, 130), (3, 95)] {
-            merge_states(&mut conn, 1, vec![snapshot(feed, seq)], None).unwrap();
+            merge_states(&mut conn, vec![snapshot(feed, seq)], None).unwrap();
         }
-        let state = read_state(&conn, 1, 7).unwrap();
+        let state = read_state(&conn, 7).unwrap();
         assert_eq!(state.local_read_seq, Some(110));
         assert_eq!(project_thread_attention(&state).unwrap().last_read_seq, 110);
         assert_eq!(
             state.server,
             Some(ThreadFeedSnapshot { author: None, ..snapshot(3, 95) })
         );
-        assert_eq!(advance_read(&mut conn, 1, 7, 100).unwrap(), state);
-        assert_eq!(read_state(&conn, 2, 7).unwrap().server, None);
+        assert_eq!(advance_read(&mut conn, 7, 100).unwrap(), state);
+        assert_eq!(read_state(&conn, 7).unwrap().server, None);
     }
     #[test]
     fn partial_snapshots_do_not_advance_cursor_and_empty_pages_can() {
         let mut conn = db();
-        merge_states(&mut conn, 1, vec![snapshot(50, 100)], None).unwrap();
+        merge_states(&mut conn, vec![snapshot(50, 100)], None).unwrap();
         let cursor: Option<i64> = conn
             .query_row(
-                "SELECT thread_feed_cursor FROM account_state WHERE user_id=1",
+                "SELECT thread_feed_cursor FROM account_state WHERE singleton=1",
                 [],
                 |r| r.get(0),
             )
@@ -3041,32 +2993,32 @@ mod tests {
             .flatten();
         assert_eq!(cursor, None);
         for cursor in [20, 10, 30] {
-            merge_states(&mut conn, 1, vec![], Some(cursor)).unwrap();
+            merge_states(&mut conn, vec![], Some(cursor)).unwrap();
         }
         let final_cursor: i64 = conn
             .query_row(
-                "SELECT thread_feed_cursor FROM account_state WHERE user_id=1",
+                "SELECT thread_feed_cursor FROM account_state WHERE singleton=1",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
         assert_eq!(final_cursor, 30);
-        assert_eq!(read_state(&conn, 1, 7).unwrap().local_read_seq, Some(100));
+        assert_eq!(read_state(&conn, 7).unwrap().local_read_seq, Some(100));
     }
     #[test]
     fn failed_cursor_write_rolls_back_rows() {
         let mut conn = db();
         conn.execute_batch("CREATE TRIGGER fail_cursor BEFORE INSERT ON account_state BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
-        assert!(merge_states(&mut conn, 1, vec![snapshot(1, 100)], Some(1)).is_err());
-        assert_eq!(read_state(&conn, 1, 7).unwrap().server, None);
+        assert!(merge_states(&mut conn, vec![snapshot(1, 100)], Some(1)).is_err());
+        assert_eq!(read_state(&conn, 7).unwrap().server, None);
     }
 }
 
-fn read_cursor(conn: &Connection, user_id: i64) -> Result<i32, String> {
+fn read_cursor(conn: &Connection) -> Result<i32, String> {
     let cursor: Option<i64> = conn
         .query_row(
-            "SELECT COALESCE(thread_feed_cursor,0) FROM account_state WHERE user_id=?1",
-            [user_id],
+            "SELECT COALESCE(thread_feed_cursor,0) FROM account_state WHERE singleton=1",
+            [],
             |row| row.get(0),
         )
         .optional()
@@ -3080,17 +3032,16 @@ fn read_cursor(conn: &Connection, user_id: i64) -> Result<i32, String> {
 
 pub(super) fn read_states(
     conn: &Connection,
-    user_id: i64,
 ) -> Result<Vec<LocalThreadAttention>, String> {
     let mut query = conn
-        .prepare("SELECT thread_id FROM threads WHERE user_id=?1 ORDER BY thread_id")
+        .prepare("SELECT thread_id FROM threads ORDER BY thread_id")
         .map_err(|e| format!("prepare attention query: {e}"))?;
     let ids = query
-        .query_map([user_id], |row| row.get::<_, i32>(0))
+        .query_map([], |row| row.get::<_, i32>(0))
         .map_err(|e| format!("query attention: {e}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("read attention ids: {e}"))?;
     ids.into_iter()
-        .map(|id| read_state(conn, user_id, id))
+        .map(|id| read_state(conn, id))
         .collect()
 }

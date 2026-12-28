@@ -155,7 +155,6 @@ object NativeUploadManager {
     private data class Preview(val bitmap: Bitmap, val width: Int, val height: Int, val duration: Double = 0.0)
 
     private fun decodeImagePreview(context: Context, uri: Uri): Preview? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
         var width = 0
         var height = 0
         val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) {

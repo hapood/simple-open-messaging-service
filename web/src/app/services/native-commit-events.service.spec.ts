@@ -4,7 +4,7 @@ import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import type { Observable } from 'rxjs';
 import { ConversationFeedCompletions } from './conversation/feed-completions.service';
 import { NativeCommitEventsService } from './native-commit-events.service';
-import { NativeEventTransport } from './native-event.transport';
+import { RustChannelSseTransport } from './rust-channel-sse.transport';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import {
   parseLoginSessionId,
@@ -32,7 +32,7 @@ describe('native database completion port', () => {
     lifecycle.bindSession(sessionId);
     storage = TestBed.inject(ClientStorage);
     port = TestBed.inject(NativeCommitEventsService);
-    await storage.openExistingForUser('42');
+    await storage.openSession(sessionId);
   }
 
   async function recreateForSuccessor(): Promise<void> {
@@ -49,15 +49,14 @@ describe('native database completion port', () => {
   beforeEach(async () => {
     window.__TAURI_INTERNALS__ = {};
     window.__TAURI__ = nativeTauriFixture({
-      core: { invoke: vi.fn(async () => null) },
+      core: { invoke: vi.fn(async (command: string) =>
+        command === 'native_db_initialize_account_state' ? lifecycle.capture().sessionId : null,
+      ) },
     });
     await createRuntime(originalId);
   });
 
   afterEach(() => {
-    window.__SOMS_EVENT__ = undefined;
-    window.__SOMS_CONN_STATE__ = undefined;
-    window.__SOMS_RECONNECT_IN__ = undefined;
     vi.unstubAllGlobals();
     TestBed.resetTestingModule();
     Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
@@ -89,7 +88,7 @@ describe('native database completion port', () => {
   ] as const;
 
   it.each(cases)(
-    'maps %s once and rejects other users and ended logins',
+    'maps %s once and rejects foreign and ended logins',
     (event, channel, data) => {
       const received = vi.fn();
       if (channel === 'threadFeedCommitted$')
@@ -100,15 +99,9 @@ describe('native database completion port', () => {
         const events: Observable<unknown> = storage[channel];
         events.subscribe(received);
       }
-      const publish = (payload: unknown) =>
-        port.publish({
-          event,
-          status: 0,
-          message: '',
-          data: payload,
-          loginSessionId: originalId,
-        });
-      publish({ ...data, userId: 43 });
+      const publish = (payload: unknown, loginSessionId = originalId) =>
+        port.publish({ event, status: 0, message: '', data: payload, loginSessionId });
+      publish(data, successorId);
       expect(received).not.toHaveBeenCalled();
       publish(data);
       expect(received).toHaveBeenCalledOnce();
@@ -153,7 +146,22 @@ describe('native database completion port', () => {
         const events: Observable<unknown> = storage[channel];
         events.subscribe(received);
       }
-      const transport = new NativeEventTransport(
+      let deliver!: (event: { payload: unknown }) => void;
+      let owner: Record<string, unknown> | undefined;
+      window.__TAURI__ = nativeTauriFixture({
+        event: {
+          listen: async (name, callback) => {
+            if (name === 'soms-realtime') deliver = callback;
+            return () => undefined;
+          },
+        },
+        core: {
+          invoke: async (command, args) => {
+            if (command === 'realtime_attach') owner = args;
+          },
+        },
+      });
+      const transport = new RustChannelSseTransport(
         {
           onEvent: (message) => port.publish(message),
           onState: vi.fn(),
@@ -162,14 +170,12 @@ describe('native database completion port', () => {
           onReconnectIn: vi.fn(),
         },
         successorId,
-        {
-          getConnState: () => 'closed',
-          replayHello: vi.fn(),
-          retryNow: vi.fn(),
-          forceReconnect: vi.fn(),
-        },
+        false,
       );
       transport.start();
+      await vi.waitFor(() =>
+        expect(owner?.['loginSessionId']).toBe(successorId),
+      );
       const queued = {
         event,
         status: 0,
@@ -177,9 +183,15 @@ describe('native database completion port', () => {
         data,
         loginSessionId: originalId,
       };
-      window.__SOMS_EVENT__?.(queued);
+      deliver({ payload: { ...owner, kind: 'event', ...queued } });
       expect(received).not.toHaveBeenCalled();
-      window.__SOMS_EVENT__?.({ ...queued, loginSessionId: successorId });
+      deliver({
+        payload: {
+          ...owner,
+          kind: 'event',
+          ...queued, loginSessionId: successorId,
+        },
+      });
       expect(received).toHaveBeenCalledOnce();
       transport.stop();
     },
@@ -204,7 +216,9 @@ describe('native database completion port', () => {
     await storage.close();
     port.publish(message);
     expect(states).not.toHaveBeenCalled();
-    await storage.openExistingForUser('43');
+    lifecycle.invalidateSession();
+    lifecycle.bindSession(successorId);
+    await storage.openSession(successorId);
     port.publish(message);
     expect(states).not.toHaveBeenCalled();
   });

@@ -1,11 +1,13 @@
 import {
   Injectable,
+  DestroyRef,
   computed,
   effect,
   inject,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
+import { ChatboxActivationService } from './chatbox-activation.service';
 import { ConversationService } from './conversation.service';
 import { PLATFORM } from './platform-bridge';
 import { SOMS_NOTIF_MSG } from './sw-notif-protocol';
@@ -17,8 +19,7 @@ import { BrowserFeedCompletions } from './browser-feed-completions.service';
 import { DesktopBadgeService } from './desktop-badge.service';
 import { ForegroundPresentation } from './foreground-presentation.service';
 
-/** Browser: bridge worker-projected updates to the push service worker, and answer active-chat
- * queries. Android sends only the selected chat to native; Rust projects its notifications. */
+/** Relay browser projection changes and answer native session-bound Chatbox queries. */
 @Injectable({ providedIn: 'root' })
 export class UnreadAttentionService {
   private readonly convList = inject(ConversationService);
@@ -29,9 +30,6 @@ export class UnreadAttentionService {
   private readonly baseTitle =
     typeof document !== 'undefined' ? document.title : 'SOMS';
   private readonly focused = inject(ForegroundPresentation).focused;
-  // TODO: Consume the shared focused-thread projection once host foreground/focus
-  // facts are unified across web and native. Do not derive a platform-specific
-  // focused thread inside notification consumers.
   private readonly unreadTotal = computed(() =>
     this.convList.items().reduce((sum, item) => sum + Math.max(0, item.unreadCount), 0),
   );
@@ -40,27 +38,22 @@ export class UnreadAttentionService {
     const platform = inject(PLATFORM);
     const kind = platform.kind;
     if (typeof document === 'undefined') return;
-    if (kind === 'android') {
-      // TODO: Replace route-selected active-thread publication with the unified
-      // Web focusedThread projection: Rust app-focus facts + active Chatbox identity.
-      // Publish explicit focus loss as well as thread changes through a Rust command.
-      // Rust validates session/generation and cancels stale work before delivery.
-      // Kotlin no longer accepts a separate active-thread setter.
-      // Session notification clearing remains in the native session lifecycle.
-      // New focusedThread publication must own explicit blur/teardown invalidation.
-      return;
+    if (kind !== 'browser') {
+      // Rust checks host focus at delivery time. WebView focus is not app focus.
+      const activation = inject(ChatboxActivationService);
+      const owner = inject(DestroyRef);
+      void platform.notificationHost.answerFocusQueries(sessionUuid => {
+        if (owner.destroyed) return undefined;
+        const scope = this.lifecycle.capture();
+        if (scope.sessionId !== sessionUuid || !this.lifecycle.isCurrent(scope)) return undefined;
+        return activation.activeThreadId() ?? null;
+      }).then(stop => {
+        if (owner.destroyed) stop();
+        else owner.onDestroy(stop);
+      }).catch(error => console.warn('[notification] focus listener failed', error));
     }
+    if (kind === 'android') return;
     if (kind === 'desktop') inject(DesktopBadgeService);
-    // TODO: Replace route-derived presentation identity with effective focused
-    // Chatbox thread identity. Active selection alone does not suppress attention;
-    // foreground focus is required, but viewport pinning/atBottom is not. Migrate
-    // adapter presentation context and notification decisions together, including
-    // focus loss. Keep peer-only notification eligibility separate from self-inclusive
-    // thread preview and do not treat suppression as a server read acknowledgement.
-    // TODO: Subscribe to unified focusedThread changes, including loss, and notify
-    // the matching adapter. No route-derived presentation effect remains here.
-    // Native app-focus facts originate in Rust; Web publishes the composed thread
-    // back with session/generation protection. Do not infer it from tab readiness.
     effect(() => {
       const count = this.unreadTotal();
       document.title =

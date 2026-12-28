@@ -51,12 +51,6 @@ interface NativeWatchRegistration {
 export class NativeProfileWatchEngine {
   constructor(private readonly webdb: ClientStorage) {}
 
-  private userId(): number {
-    const userId = this.webdb.numericUserId;
-    if (userId === null) throw new Error('account cache lifetime expired');
-    return userId;
-  }
-
   private register<Event>(
     command: 'native_watch_profile' | 'native_watch_namespace',
     args: Record<string, unknown>,
@@ -101,7 +95,7 @@ export class NativeProfileWatchEngine {
     try {
       registration = this.register<ProfileWatchIpcEvent>(
         'native_watch_profile',
-        { userId: this.userId(), request },
+        { request },
         (event) => this.onProfileEvent(event, sink),
       );
     } catch (error) {
@@ -119,7 +113,7 @@ export class NativeProfileWatchEngine {
     try {
       registration = this.register<NamespaceWatchIpcEvent>(
         'native_watch_namespace',
-        { userId: this.userId(), pair },
+        { pair },
         (event) => {
           if (event.state === 'empty') {
             sink.next(null);

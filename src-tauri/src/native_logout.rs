@@ -188,6 +188,11 @@ impl LogoutCoordinator {
                 #[cfg(target_os = "macos")]
                 crate::desktop_badge::reset();
                 crate::logout_platform::cleanup(&app, &String::from(id.clone()))?;
+                // Media keys are account-scoped (the entries index lives in the account database),
+                // so the directory must not survive the account switch. Best-effort: a failed
+                // directory purge leaves inert bytes that the next login's index never adopts.
+                let _ =
+                    tauri::async_runtime::block_on(crate::media_cache::clear_account_media(&app));
                 crate::media_cache::clear_owned_upload_cache(&app)?;
                 crate::native_db::finish_local_cleanup(&id)
             }));

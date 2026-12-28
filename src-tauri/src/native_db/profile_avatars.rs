@@ -15,11 +15,11 @@ pub(super) struct AvatarBatch {
     indices: std::collections::BTreeMap<String, usize>,
 }
 impl AvatarBatch {
-    pub(super) fn index(&mut self, user_id: i64, digest: &str) -> Result<Option<usize>, String> {
+    pub(super) fn index(&mut self, digest: &str) -> Result<Option<usize>, String> {
         if let Some(index) = self.indices.get(digest) {
             return Ok(Some(*index));
         }
-        let Some(bytes) = read(user_id, digest)? else {
+        let Some(bytes) = read(digest)? else {
             return Ok(None);
         };
         let index = self.bytes.len();
@@ -33,22 +33,19 @@ fn root() -> Result<PathBuf, String> {
     Ok(super::db_path()?.with_extension("profile-avatars"))
 }
 
-fn path(user_id: i64, digest: &str) -> Result<PathBuf, String> {
-    if user_id <= 0
-        || digest.len() != 64
+fn path(digest: &str) -> Result<PathBuf, String> {
+    if digest.len() != 64
         || !digest
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     {
         return Err("invalid profile avatar digest".into());
     }
-    Ok(root()?
-        .join(user_id.to_string())
-        .join(&digest[..2])
-        .join(digest))
+    // Avatars are content-addressed; the login lifecycle clears the whole root.
+    Ok(root()?.join(&digest[..2]).join(digest))
 }
 
-pub(super) fn save(user_id: i64, base64: Option<&str>) -> Result<Option<String>, String> {
+pub(super) fn save(base64: Option<&str>) -> Result<Option<String>, String> {
     let Some(base64) = base64 else {
         return Ok(None);
     };
@@ -56,7 +53,7 @@ pub(super) fn save(user_id: i64, base64: Option<&str>) -> Result<Option<String>,
         .decode(base64)
         .map_err(|e| format!("decode profile avatar: {e}"))?;
     let digest = format!("{:x}", Sha256::digest(&bytes));
-    let target = path(user_id, &digest)?;
+    let target = path(&digest)?;
     if target.exists() {
         if fs::read(&target).map_err(|e| format!("read profile avatar: {e}"))? == bytes {
             return Ok(Some(digest));
@@ -85,8 +82,8 @@ pub(super) fn save(user_id: i64, base64: Option<&str>) -> Result<Option<String>,
     Ok(Some(digest))
 }
 
-pub(super) fn read(user_id: i64, digest: &str) -> Result<Option<Vec<u8>>, String> {
-    let target = path(user_id, digest)?;
+pub(super) fn read(digest: &str) -> Result<Option<Vec<u8>>, String> {
+    let target = path(digest)?;
     let bytes = match fs::read(&target) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -100,12 +97,11 @@ pub(super) fn read(user_id: i64, digest: &str) -> Result<Option<Vec<u8>>, String
 
 #[tauri::command]
 pub(crate) async fn native_db_get_profile_avatar(
-    user_id: i64,
     digest: String,
 ) -> Result<Option<Vec<u8>>, String> {
     // Avatar bytes live on the filesystem; the captured cache view only fences the login.
     let work = super::capture_database_work()?;
-    super::spawn_owned_work(work, move || read(user_id, &digest))
+    super::spawn_owned_work(work, move || read(&digest))
         .await
         .map_err(|e| format!("join profile avatar read: {e}"))?
 }
@@ -115,16 +111,5 @@ pub(super) fn clear() -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("clear profile avatar files: {error}")),
-    }
-}
-
-pub(super) fn clear_user(user_id: i64) -> Result<(), String> {
-    if user_id <= 0 {
-        return Err("invalid profile avatar user".into());
-    }
-    match fs::remove_dir_all(root()?.join(user_id.to_string())) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("clear user profile avatar files: {error}")),
     }
 }

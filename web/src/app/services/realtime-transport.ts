@@ -1,20 +1,4 @@
-/**
- * The realtime downlink transport abstraction — the adapter that hides platform differences behind one
- * polymorphic surface. The facade ({@link WebsocketService}) selects ONE implementation at construction
- * by platform and delegates `start`/`stop`/`retryNow` to it; both implementations push into the same
- * {@link RealtimeSink}, so the public `eventSubject`/`state`/`reconnect$` are platform-agnostic and every
- * downstream consumer (HttpItemSource, HomeComponent, ConnectionBanner, HomeShell) is
- * unchanged regardless of whether events arrive from:
- *  - a browser Web Worker SSE loop — {@link WorkerSseTransport};
- *  - the desktop Rust event channel — {@link RustChannelSseTransport}; or
- *  - the Android JNI/WebView bridge — {@link NativeEventTransport}.
- *
- * Both native adapters consume the shared Rust runtime's connection policy and login-owned events;
- * Kotlin forwards OS observations and commands rather than owning a second transport state machine.
- * Browser connection policy remains in its worker. This interface separates host delivery mechanisms,
- * not the native business rules.
- */
-
+/** Browser Worker and native Rust own network policy; the UI binds after login. */
 /** A single inbound SSE business event, in the shape every downstream consumer already reads from
  *  {@link WebsocketService.eventSubject}. `event` is the server-named SSE event type dispatched on;
  *  `data` is its parsed JSON payload. */
@@ -44,7 +28,7 @@ export type ConnectionState =
 /** The outputs every transport produces, funneled into the facade's single set of subjects/signal. The
  *  transport is a pure producer; the facade owns the public `eventSubject`/`state`/`reconnect$` and the
  *  FORCE_LOGOUT side-effect (re-login). */
-export interface RealtimeSink {
+export interface RealtimeCallbacks {
   onEvent(message: StandardMessage): void;
   onState(state: ConnectionState): void;
   onReconnect(): void;
@@ -62,9 +46,9 @@ export interface RealtimeSink {
 }
 
 /** Abstract realtime transport — the swappable platform adapter. Subclasses push inbound events + state
- *  through the {@link RealtimeSink}; the facade drives `start`/`stop`/`retryNow`. */
+ *  through the {@link RealtimeCallbacks}; the facade drives `start`/`stop`/`retryNow`. */
 export abstract class RealtimeTransport {
-  constructor(protected readonly sink: RealtimeSink) {}
+  constructor(protected readonly callbacks: RealtimeCallbacks) {}
 
   /** Begin receiving (idempotent — no-op if already started). */
   abstract start(): void;
@@ -75,16 +59,4 @@ export abstract class RealtimeTransport {
   /** User-initiated retry (the disconnected chip was clicked). Default no-op — correct for transports
    *  whose platform owns its own reconnect backoff (e.g. the native transport). */
   retryNow(): void {}
-
-  /** Force a reconnect of an already-OPEN stream — used by the facade's HELLO-timeout (an open stream that
-   *  never delivered its HELLO handshake is unusable: the threadlist cannot delta-replay without HELLO's
-   *  stateFeedEndId). `retryNow` cannot serve this: it is a skip-pending-backoff primitive that is a
-   *  documented no-op against an already-open stream, so it cannot break the open-but-HELLO-less socket.
-   *  Default: tear down + restart — correct for transports that own their connection (the browser worker +
-   *  the desktop Rust supervisor). The Android {@link NativeEventTransport} overrides it, since it cannot
-   *  close Kotlin's socket from JS and so delegates to the `SomsFcm.forceReconnect` native bridge. */
-  forceReconnect(): void {
-    this.stop();
-    this.start();
-  }
 }

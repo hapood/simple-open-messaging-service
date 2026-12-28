@@ -42,6 +42,26 @@ async fn replacement_attempt_has_its_own_deadline() {
 }
 
 #[test]
+fn hello_requires_the_admitted_identity_and_usable_feed_heads() {
+    let hello =
+        serde_json::json!({"userId":42,"sessionId":7,"stateFeedEndId":0,"threadFeedEndId":1});
+    assert_eq!(super::valid_hello(&hello, Some(42)), Some((42, 7)));
+    assert_eq!(super::valid_hello(&hello, None), None);
+    assert_eq!(super::valid_hello(&hello, Some(43)), None);
+    for field in ["userId", "sessionId", "stateFeedEndId", "threadFeedEndId"] {
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!(-1),
+            serde_json::json!("42"),
+        ] {
+            let mut malformed = hello.clone();
+            malformed[field] = invalid;
+            assert_eq!(super::valid_hello(&malformed, Some(42)), None);
+        }
+    }
+}
+
+#[test]
 fn heartbeat_is_not_a_domain_event() {
     let frame = format!("event: {SSE_HEARTBEAT_EVENT}\ndata: {{}}\n");
     assert!(parse_sse_frame(frame.as_bytes()).is_none());

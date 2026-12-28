@@ -1,160 +1,106 @@
 //! JNI is an OS callback adapter only; transport and projection live in the shared Rust core.
-use crate::realtime::{Output, Sink, Supervisor};
+use crate::realtime::{Run, Supervisor};
 use jni::{
     objects::{GlobalRef, JObject, JValue},
     sys::{jboolean, jlong, jstring},
     JNIEnv, JavaVM,
 };
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc,
-};
+use serde_json::Value;
+use std::sync::Arc;
+
 fn runtime() -> &'static Supervisor {
     crate::realtime::runtime()
 }
-pub(crate) fn current_run() -> Option<Arc<crate::realtime::Run>> {
-    runtime().current()
-}
-struct Callbacks {
-    vm: Arc<JavaVM>,
+
+pub(crate) struct Host {
+    vm: JavaVM,
     object: GlobalRef,
-    lease: AtomicU64,
 }
-impl Sink for Callbacks {
-    fn fork(&self) -> Arc<dyn Sink> {
-        Arc::new(Self {
-            vm: self.vm.clone(),
-            object: self.object.clone(),
-            lease: AtomicU64::new(0),
-        })
+
+impl Host {
+    pub(crate) fn call_frame(&self, run: &Run, frame: &Value) {
+        self.invoke_json(run, "onCallFrame", frame);
     }
-    fn bind_lease(&self, lease: u64) {
-        self.lease.store(lease, Ordering::Release);
+
+    pub(crate) fn force_logout(&self, run: &Run, reason: Option<&str>) {
+        if let Some(envelope) =
+            run.event_payload("FORCE_LOGOUT", reason.unwrap_or_default(), Value::Null)
+        {
+            self.invoke_json(run, "onForceLogout", &envelope);
+        }
     }
-    fn publish(&self, output: Output) {
-        let lease = self.lease.load(Ordering::Acquire);
-        let Some(run) = runtime()
-            .current()
-            .filter(|r| r.lease == lease && r.active())
-        else {
+
+    pub(crate) fn incoming_call(&self, run: &Run, mut data: Value) {
+        if let Some(envelope) = run.event_payload("CALL_RECOVERY", "", Value::Null) {
+            data["loginSessionId"] = envelope["loginSessionId"].clone();
+            self.invoke_json(run, "onIncomingCall", &data);
+        }
+    }
+
+    pub(crate) fn origin(&self, run: &Run, origin: &str, mode: &str) {
+        self.invoke(run, |env, callback, lease| {
+            let origin = JObject::from(env.new_string(origin)?);
+            let mode = JObject::from(env.new_string(mode)?);
+            env.call_method(
+                callback,
+                "onOriginActive",
+                "(JLjava/lang/String;Ljava/lang/String;)V",
+                &[
+                    JValue::Long(lease),
+                    JValue::Object(&origin),
+                    JValue::Object(&mode),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    pub(crate) fn identity(&self, run: &Run, user: i32, session: i64) {
+        self.invoke(run, |env, callback, lease| {
+            env.call_method(
+                callback,
+                "onIdentity",
+                "(JIJ)V",
+                &[
+                    JValue::Long(lease),
+                    JValue::Int(user),
+                    JValue::Long(session),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn invoke_json(&self, run: &Run, method: &str, value: &Value) {
+        self.invoke(run, |env, callback, lease| {
+            let data = JObject::from(env.new_string(value.to_string())?);
+            env.call_method(
+                callback,
+                method,
+                "(JLjava/lang/String;)V",
+                &[JValue::Long(lease), JValue::Object(&data)],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn invoke(
+        &self,
+        run: &Run,
+        call: impl FnOnce(&mut JNIEnv, &JObject, jlong) -> jni::errors::Result<()>,
+    ) {
+        if !run.authenticated() {
             return;
-        };
+        }
         let Ok(mut env) = self.vm.attach_current_thread() else {
             return;
         };
-        // Revalidate after attaching: attachment and queued projection can cross stop/logout.
-        if !run.active() || (!matches!(&output, Output::State(_)) && !run.authenticated()) {
-            return;
-        }
+        // The service object survives worker retries. Always use the originating worker's lease.
         let _ = env.with_local_frame(32, |env| -> jni::errors::Result<()> {
-            let callback = self.object.as_obj();
-            match output {
-                Output::Event(envelope) => {
-                    let envelope = JObject::from(env.new_string(envelope.to_string())?);
-                    env.call_method(
-                        callback,
-                        "onEvent",
-                        "(JLjava/lang/String;)V",
-                        &[JValue::Long(lease as i64), JValue::Object(&envelope)],
-                    )?;
-                }
-                Output::State(state) => {
-                    let state = JObject::from(env.new_string(state)?);
-                    env.call_method(
-                        callback,
-                        "onState",
-                        "(JLjava/lang/String;)V",
-                        &[JValue::Long(lease as i64), JValue::Object(&state)],
-                    )?;
-                }
-                Output::ReconnectIn(ms) => {
-                    env.call_method(
-                        callback,
-                        "onReconnectIn",
-                        "(JJ)V",
-                        &[JValue::Long(lease as i64), JValue::Long(ms as i64)],
-                    )?;
-                }
-                Output::ForceLogout(reason) => {
-                    let Some(envelope) = run.event_payload(
-                        "FORCE_LOGOUT",
-                        reason.as_deref().unwrap_or(""),
-                        serde_json::Value::Null,
-                    ) else {
-                        return Ok(());
-                    };
-                    let envelope = JObject::from(env.new_string(envelope.to_string())?);
-                    env.call_method(
-                        callback,
-                        "onForceLogout",
-                        "(JLjava/lang/String;)V",
-                        &[JValue::Long(lease as i64), JValue::Object(&envelope)],
-                    )?;
-                }
-                Output::Origin(origin, mode) => {
-                    let origin = JObject::from(env.new_string(origin)?);
-                    let mode = JObject::from(env.new_string(mode)?);
-                    env.call_method(
-                        callback,
-                        "onOriginActive",
-                        "(JLjava/lang/String;Ljava/lang/String;)V",
-                        &[
-                            JValue::Long(lease as i64),
-                            JValue::Object(&origin),
-                            JValue::Object(&mode),
-                        ],
-                    )?;
-                }
-                Output::Identity(user, session) => {
-                    env.call_method(
-                        callback,
-                        "onIdentity",
-                        "(JIJ)V",
-                        &[
-                            JValue::Long(lease as i64),
-                            JValue::Int(user),
-                            JValue::Long(session),
-                        ],
-                    )?;
-                }
-                Output::Notifications(batch) => {
-                    tauri::async_runtime::spawn(async move {
-                        if crate::android_notifications::deliver_batch(batch, true).await.is_err() {
-                            log::warn!("Android notification delivery failed");
-                        }
-                    });
-                }
-                Output::IncomingCall(mut data) => {
-                    let Some(envelope) =
-                        run.event_payload("CALL_RECOVERY", "", serde_json::Value::Null)
-                    else {
-                        return Ok(());
-                    };
-                    data["loginSessionId"] = envelope["loginSessionId"].clone();
-                    let data = JObject::from(env.new_string(data.to_string())?);
-                    env.call_method(
-                        callback,
-                        "onIncomingCall",
-                        "(JLjava/lang/String;)V",
-                        &[JValue::Long(lease as i64), JValue::Object(&data)],
-                    )?;
-                }
-                Output::Reconnect => {
-                    let Some(envelope) =
-                        run.event_payload("RECONNECT", "reconnected", serde_json::Value::Null)
-                    else {
-                        return Ok(());
-                    };
-                    let envelope = JObject::from(env.new_string(envelope.to_string())?);
-                    env.call_method(
-                        callback,
-                        "onEvent",
-                        "(JLjava/lang/String;)V",
-                        &[JValue::Long(lease as i64), JValue::Object(&envelope)],
-                    )?;
-                }
+            if !run.authenticated() {
+                return Ok(());
             }
-            Ok(())
+            call(env, self.object.as_obj(), run.lease as jlong)
         });
         // A Java callback must never poison an attached Rust worker thread. No exception text
         // is logged: event payloads and credentials can appear in platform exception messages.
@@ -173,12 +119,11 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_realtimeStart(
     let result = (|| -> Result<i64, String> {
         let proxy = crate::android_runtime::proxy_state()?.clone();
         // Each service instance owns its own callback object and nonzero lease.
-        let sink = Arc::new(Callbacks {
-            vm: Arc::new(env.get_java_vm().map_err(|e| e.to_string())?),
+        let host = Arc::new(Host {
+            vm: env.get_java_vm().map_err(|e| e.to_string())?,
             object: env.new_global_ref(callbacks).map_err(|e| e.to_string())?,
-            lease: AtomicU64::new(0),
         });
-        let lease = runtime().replace(proxy, sink);
+        let lease = runtime().replace(proxy, host);
         Ok(lease as i64)
     })();
     match result {
@@ -213,43 +158,6 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_realtimeNet(
     online: jboolean,
 ) {
     runtime().net(lease as u64, online != 0, false);
-}
-#[no_mangle]
-pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_realtimeRetryNow(
-    _: JNIEnv,
-    _: JObject,
-    lease: jlong,
-) -> jlong {
-    runtime().retry(lease as u64, false) as jlong
-}
-#[no_mangle]
-pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_realtimeForceReconnect(
-    _: JNIEnv,
-    _: JObject,
-    lease: jlong,
-) -> jlong {
-    runtime().retry(lease as u64, true) as jlong
-}
-#[no_mangle]
-pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_realtimeGetState(
-    env: JNIEnv,
-    _: JObject,
-) -> jstring {
-    env.new_string(runtime().state())
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
-}
-#[no_mangle]
-pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_realtimeReplayHello(
-    env: JNIEnv,
-    _: JObject,
-) -> jstring {
-    runtime()
-        .current()
-        .and_then(|r| r.replay_snapshot())
-        .and_then(|v| env.new_string(v.to_string()).ok())
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
 }
 #[no_mangle]
 pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_realtimePickOrigin(

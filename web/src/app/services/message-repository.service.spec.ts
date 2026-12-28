@@ -44,11 +44,11 @@ describe('MessageRepository page transactions', () => {
       throw new Error('Expected browser storage');
     storage = value;
     storage.bindSessionCache(createSessionCacheDescriptor());
-    await storage.openForUser('1');
+    await storage.openForUser();
     repo = TestBed.inject(MessageRepository);
   });
   afterEach(async () => {
-    await storage.closeAndDelete('1');
+    await storage.closeAndDelete();
   });
 
   it.each(['USER_RETRACTION', 'MODERATION_REMOVAL'] as const)(

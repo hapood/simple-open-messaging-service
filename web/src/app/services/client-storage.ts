@@ -8,7 +8,7 @@ import type {
 import type { ProfileDemand } from '../../../../shared/profile-demand';
 import type { LocalThreadAttention } from '../../../../shared/thread-attention';
 import type { MessageDeletionType } from '../../../../shared/message-tomb';
-import type { SessionCacheDescriptor } from './session/session-identity';
+import type { LoginSessionId } from './session/session-identity';
 import type { StoredSendTask } from './send-outbox-storage';
 import type { StoredDownloadRecord } from './download-history-storage';
 import type { CommittedThreadFeed } from './committed-feed-contract';
@@ -57,15 +57,9 @@ export interface QuoteEvidence {
 }
 
 export interface StorageLifecycle {
-  bindSessionCache(value: SessionCacheDescriptor): void;
-  initializeSessionCache(): Promise<void>;
-  recreateSessionCache(): Promise<void>;
-  readonly numericUserId: number | null;
   bindAppDataLifetime(signal: AbortSignal): void;
-  openForUser(userId: string): Promise<unknown>;
-  openExistingForUser(userId: string): Promise<unknown>;
-  recreateForUser(userId: string): Promise<unknown>;
-  closeAndDelete(userId: string): Promise<void>;
+  openSession(id: LoginSessionId): Promise<void>;
+  closeAndDelete(): Promise<void>;
   close(): Promise<void>;
   dispose(): void;
   readonly ready: Signal<boolean>;
@@ -89,7 +83,6 @@ export interface DownloadHistoryStorage {
 }
 
 export interface AccountStorage {
-  initializeAccountState(): Promise<void>;
   readAccountState(): Promise<AccountState>;
   advanceIntentRequestRead(observedEndId: string): Promise<AccountState>;
   writeComposerDrafts(drafts: AccountComposerDraft[]): Promise<void>;
@@ -121,11 +114,10 @@ export interface ConversationStorage {
   ): Promise<ThreadAttentionProjection>;
   readonly notificationTargetChanges$: Observable<NotificationTargetChange>;
   readonly groupMetaCommitted$: Observable<{
-    userId: number;
     threadIds: number[];
     patches: GroupMetaCommitPatch[];
   }>;
-  readonly stateFeedCommitted$: Observable<{ userId: number }>;
+  readonly stateFeedCommitted$: Observable<void>;
 }
 
 export interface ProfileStorage {
@@ -230,10 +222,7 @@ export interface MessageStorage {
   ): Promise<void>;
   getNewestMessages(threadIds: number[]): Promise<Message[]>;
   deleteMessagesByThread(threadId: number): Promise<void>;
-  readonly messageDbCommitted$: Observable<{
-    userId: number;
-    threadId: number;
-  }>;
+  readonly messageDbCommitted$: Observable<{ threadId: number }>;
   readonly tombstoneCommitted$: Observable<{
     threadId: number;
     deletions: Array<{ seq: number; type: MessageDeletionType }>;

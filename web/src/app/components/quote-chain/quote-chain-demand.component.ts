@@ -315,14 +315,13 @@ export class QuoteChainDemandComponent {
             .then(receive, fail);
           return;
         }
-        const userId = this.session.account()?.userId;
-        if (!userId || request.target.kind !== 'origin') return fail();
+        if (!this.session.account() || request.target.kind !== 'origin')
+          return fail();
         const { namespaceId, originSeq } = request.target;
         try {
           const wakes = this.platform.historyInterval.observeOrigin(
             { threadId: request.threadId, namespaceId, originSeq },
             signal,
-            userId,
           );
           new GapDemand(
             wakes,

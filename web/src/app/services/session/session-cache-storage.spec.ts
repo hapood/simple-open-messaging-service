@@ -29,7 +29,7 @@ async function readProbe(cache: BrowserClientStorage): Promise<string | undefine
 }
 
 afterEach(async () => {
-  for (const item of owned.splice(0)) await item.closeAndDelete('1');
+  for (const item of owned.splice(0)) await item.closeAndDelete();
 });
 
 describe('session-bound browser cache', () => {
@@ -37,10 +37,10 @@ describe('session-bound browser cache', () => {
     const cache = storage();
     const descriptor = createSessionCacheDescriptor();
     cache.bindSessionCache(descriptor);
-    expect((await cache.openForUser('1'))?.name).toBe(descriptor.indexedDbName);
+    expect((await cache.openForUser())?.name).toBe(descriptor.indexedDbName);
     const names = (await indexedDB.databases()).map((item) => item.name);
     expect(names).toContain(descriptor.indexedDbName);
-    await cache.closeAndDelete('1');
+    await cache.closeAndDelete();
     const remaining = (await indexedDB.databases()).map((item) => item.name);
     expect(remaining).not.toContain(descriptor.indexedDbName);
   });
@@ -51,7 +51,7 @@ describe('session-bound browser cache', () => {
     cache.bindSessionCache(descriptor);
     await cache.initializeSessionCache();
     expect(cache.ready()).toBe(false);
-    expect((await cache.openExistingForUser('1'))?.name).toBe(
+    expect((await cache.openExistingForUser())?.name).toBe(
       descriptor.indexedDbName,
     );
     expect(cache.ready()).toBe(true);
@@ -61,24 +61,24 @@ describe('session-bound browser cache', () => {
     const descriptor = createSessionCacheDescriptor();
     const original = storage();
     original.bindSessionCache(descriptor);
-    await original.openForUser('1');
+    await original.openForUser();
     await writeProbe(original, 'old-session');
     await original.close();
 
     const restored = storage();
     restored.bindSessionCache(descriptor);
-    await restored.openExistingForUser('1');
+    await restored.openExistingForUser();
     expect(await readProbe(restored)).toBe('old-session');
     // One cache name serves every login, so the ended login's data must be deleted
     // before the next login reuses the name.
-    await restored.closeAndDelete('1');
+    await restored.closeAndDelete();
 
     const successor = storage();
     const next = createSessionCacheDescriptor();
     expect(next.id).not.toBe(descriptor.id);
     expect(next.indexedDbName).toBe(descriptor.indexedDbName);
     successor.bindSessionCache(next);
-    await successor.openForUser('1');
+    await successor.openForUser();
     expect(await readProbe(successor)).toBeUndefined();
   });
 
@@ -87,26 +87,26 @@ describe('session-bound browser cache', () => {
     const first = createSessionCacheDescriptor();
     const second = createSessionCacheDescriptor();
     cache.bindSessionCache(first);
-    await cache.openForUser('1');
+    await cache.openForUser();
     expect(() => cache.bindSessionCache(second)).toThrow(
       'close session resources',
     );
-    const deleting = cache.closeAndDelete('1');
+    const deleting = cache.closeAndDelete();
     expect(() => cache.bindSessionCache(second)).toThrow(
       'close session resources',
     );
     await deleting;
     cache.bindSessionCache(second);
-    expect((await cache.openForUser('1'))?.name).toBe(second.indexedDbName);
+    expect((await cache.openForUser())?.name).toBe(second.indexedDbName);
   });
 
   it('rejects a different user instead of deleting and reusing the login cache', async () => {
     const cache = storage();
     const descriptor = createSessionCacheDescriptor();
     cache.bindSessionCache(descriptor);
-    await cache.openForUser('1');
+    await cache.openForUser();
     await writeProbe(cache, 'original-user');
-    await expect(cache.openForUser('2')).rejects.toThrow(
+    await expect(cache.openForUser()).rejects.toThrow(
       'bound to another user',
     );
     expect(await readProbe(cache)).toBe('original-user');
@@ -116,9 +116,9 @@ describe('session-bound browser cache', () => {
     const cache = storage();
     const descriptor = createSessionCacheDescriptor();
     cache.bindSessionCache(descriptor);
-    await cache.openForUser('1');
+    await cache.openForUser();
     await writeProbe(cache, 'before-rebuild');
-    expect((await cache.recreateForUser('1'))?.name).toBe(
+    expect((await cache.recreateForUser())?.name).toBe(
       descriptor.indexedDbName,
     );
     expect(await readProbe(cache)).toBeUndefined();
@@ -137,7 +137,7 @@ describe('session-bound browser cache', () => {
     const cache = storage(worker);
     const descriptor = createSessionCacheDescriptor();
     cache.bindSessionCache(descriptor);
-    await cache.openForUser('1');
+    await cache.openForUser();
     const binding = cache.createThreadFeedPort();
     const request = vi.mocked(worker.postMessage).mock.calls[0][0] as {
       id: number;

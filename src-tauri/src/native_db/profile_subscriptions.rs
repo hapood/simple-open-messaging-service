@@ -16,7 +16,7 @@ struct Flight {
     intent: FeedIntent,
 }
 static FLIGHTS: OnceLock<Mutex<HashMap<String, Weak<Flight>>>> = OnceLock::new();
-static WAKES: OnceLock<broadcast::Sender<(i64, String, Value)>> = OnceLock::new();
+static WAKES: OnceLock<broadcast::Sender<(String, Value)>> = OnceLock::new();
 /** Capacity mirrors the web repository's profile LRU. */
 static LRU: OnceLock<Mutex<RecencyLru<Value>>> = OnceLock::new();
 
@@ -24,9 +24,8 @@ fn lru() -> &'static Mutex<RecencyLru<Value>> {
     LRU.get_or_init(|| Mutex::new(RecencyLru::new(1000)))
 }
 
-pub(crate) fn wake(user_id: i64, event: &str, data: &Value) {
+pub(crate) fn wake(event: &str, data: &Value) {
     let _ = WAKES.get_or_init(|| broadcast::channel(128).0).send((
-        user_id,
         event.to_owned(),
         data.clone(),
     ));
@@ -148,8 +147,8 @@ pub(super) fn subscribe(intent: FeedIntent, request: Value) -> Result<Subscripti
                 let pending_key = result.get("key").ok_or("pending profile has no key")?;
                 loop {
                     match wakes.recv().await {
-                        Ok((user_id, event, data))
-                            if user_id == work.intent.user_id && same_key(pending_key, &data) =>
+                        Ok((event, data))
+                            if same_key(pending_key, &data) =>
                         {
                             if event == "PROFILE_UNAVAILABLE" {
                                 return Err("profile unavailable".into());

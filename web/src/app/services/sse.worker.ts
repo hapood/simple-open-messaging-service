@@ -6,8 +6,7 @@
  * parsing and backoff timers no longer contend with the virtual-scroll kernel or the Tiptap
  * editor; the realtime layer is fully decoupled from rendering.
  *
- * Auth: the worker is browser-only (the facade selects `RustChannelSseTransport` under Tauri desktop +
- * `NativeEventTransport` under Android), so the stream is SAME-ORIGIN and authenticates via the httpOnly
+ * Auth: the browser stream is same-origin and authenticates via the httpOnly
  * session cookie — fetch's default `credentials: same-origin` attaches it. NO session token is held in the
  * worker. A 401 means the session is revoked/expired → the worker posts `force-logout` (main re-logs in)
  * and stops; it does NOT retry (that would just 401-loop).
@@ -47,17 +46,15 @@ let url = '';
 let running = false;
 /** Set by `stop` so the loop exits without reconnecting. */
 let manualClose = false;
-/** Backoff step (increments on failure, resets to 0 once a stream opens). */
+/** Backoff step (increments on failure, resets after a valid HELLO). */
 let attempt = 0;
-/** Whether a stream has ever opened — only a non-first open emits the `reconnect` backfill pulse. */
+/** Only a subsequent successful handshake emits the `reconnect` backfill pulse. */
 let openedOnce = false;
 let aborter: AbortController | undefined;
 let receipts: SseReceiptCoalescer | undefined;
 /** Resolver for the current `sleep`, so an `online` event can wake the backoff loop to retry at once. */
 let sleepResolver: (() => void) | undefined;
-let helloUserId: number | undefined;
-let threadFeedTarget = 0;
-let stateFeedTarget = 0;
+const HELLO_TIMEOUT_MS = 10_000;
 
 /** Post a message to the main thread. */
 function post(msg: ToMain): void {
@@ -87,6 +84,8 @@ async function run(): Promise<void> {
       await reconnectAfter();
     }
   }
+  receipts?.stop();
+  receipts = undefined;
   running = false;
   post({ type: 'state', state: 'closed' });
 }
@@ -107,35 +106,69 @@ async function reconnectAfter(): Promise<void> {
 /** Open one SSE stream. Same-origin cookie auth: no token — fetch's default `credentials: same-origin`
  *  attaches the httpOnly session cookie. A 401 throws AuthNeededError. */
 async function openOnce(): Promise<void> {
-  aborter = new AbortController();
-  await consumeSse(url, {
-    transport: consumeHttpStream,
-    signal: aborter.signal,
-    onResponse: (response) => {
-      if (response.status === 401) throw new AuthNeededError();
-    },
-    onOpen: () => {
-      attempt = 0;
-      if (openedOnce) post({ type: 'reconnect' });
-      openedOnce = true;
-      post({ type: 'state', state: 'open' });
-    },
-    onFrame: ({ event, data }) => dispatch(event, data),
-  });
+  const controller = new AbortController();
+  aborter = controller;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await consumeSse(url, {
+      transport: consumeHttpStream,
+      signal: controller.signal,
+      onResponse: (response) => {
+        if (response.status === 401) throw new AuthNeededError();
+      },
+      onOpen: () => {
+        deadline = setTimeout(() => controller.abort(), HELLO_TIMEOUT_MS);
+        post({ type: 'state', state: 'open' });
+      },
+      onFrame: ({ event, data }) => {
+        dispatch(event, data);
+        // Only a validated HELLO completes the handshake, not headers or heartbeats.
+        if (event === 'HELLO' && deadline !== undefined) {
+          clearTimeout(deadline);
+          deadline = undefined;
+          attempt = 0;
+          if (openedOnce) post({ type: 'reconnect' });
+          openedOnce = true;
+        }
+      },
+    });
+  } finally {
+    clearTimeout(deadline);
+    aborter = undefined;
+  }
+}
+
+function isCursor(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isThreadCursor(value: unknown): value is number {
+  return isCursor(value) && value <= 2147483647;
 }
 
 /** Dispatch by the event field: FORCE_LOGOUT ends the session; other frames go to main. */
 function dispatch(event: string, rawData: string | undefined): void {
   const data = rawData ? JSON.parse(rawData) : undefined;
+  // Throw through the shared reader to cancel the response and enter normal backoff.
   if (
-    event === 'THREAD_FEED_UPDATED' &&
-    typeof data?.sseUuid === 'string' &&
-    Number.isInteger(data.threadFeedEndId)
-  ) {
-    receipts?.queue({
-      sseUuid: data.sseUuid,
-      threadFeedEndId: data.threadFeedEndId,
-    });
+    event === 'HELLO' &&
+    (!isCursor(data?.userId) ||
+      data.userId === 0 ||
+      !isCursor(data.stateFeedEndId) ||
+      !isThreadCursor(data.threadFeedEndId))
+  )
+    throw new Error('Invalid SSE HELLO');
+  if (event === 'STATE_FEED_UPDATED' && !isCursor(data?.feedId))
+    throw new Error('Invalid SSE state feed cursor');
+  if (event === 'THREAD_FEED_UPDATED') {
+    if (!isThreadCursor(data?.threadFeedEndId))
+      throw new Error('Invalid SSE thread feed cursor');
+    if (typeof data.sseUuid === 'string') {
+      receipts?.queue({
+        sseUuid: data.sseUuid,
+        threadFeedEndId: data.threadFeedEndId,
+      });
+    }
   }
   if (event === SSE_EVENT_FORCE_LOGOUT) {
     // Server-initiated kick (all-device logout / password change). Tell main to clear state + re-login,
@@ -152,35 +185,6 @@ function dispatch(event: string, rawData: string | undefined): void {
     post({ type: 'replaced' });
     return;
   }
-  if (event === 'HELLO') {
-    const userId = (data as { userId?: number } | undefined)?.userId;
-    if (helloUserId !== userId) {
-      stateFeedTarget = 0;
-      threadFeedTarget = 0;
-    }
-    helloUserId = userId;
-  }
-  if (event === 'HELLO' || event === 'STATE_FEED_UPDATED') {
-    const target = event === 'HELLO' ? data?.stateFeedEndId : data?.feedId;
-    if (Number.isSafeInteger(target) && target >= 0) {
-      stateFeedTarget = Math.max(stateFeedTarget, target);
-    }
-  }
-  if (event === 'HELLO' || event === 'THREAD_FEED_UPDATED') {
-    const head = data as
-      | { userId?: number; threadFeedEndId?: number }
-      | undefined;
-    if (
-      Number.isInteger(head?.threadFeedEndId) &&
-      Number(head?.threadFeedEndId) >= 0 &&
-      Number(head?.threadFeedEndId) <= 2147483647
-    ) {
-      threadFeedTarget = Math.max(
-        threadFeedTarget,
-        Number(head!.threadFeedEndId),
-      );
-    }
-  }
   post({
     type: 'event',
     payload: { event, status: 0, message: 'new message', data },
@@ -196,12 +200,13 @@ function backoff(): number {
 function sleep(ms: number): Promise<void> {
   sleepResolver = undefined;
   return new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    // Stored so an `online` event can resolve the current backoff sleep early and retry at once.
-    sleepResolver = (): void => {
+    const wake = (): void => {
       clearTimeout(timer);
+      sleepResolver = undefined;
       resolve();
     };
+    const timer = setTimeout(wake, ms);
+    sleepResolver = wake;
   });
 }
 
@@ -210,16 +215,17 @@ function sleep(ms: number): Promise<void> {
 // DedicatedWorkerGlobalScope may receive `online`/`offline` directly, but browsers and WebViews do not
 // guarantee that behavior. WorkerSseTransport therefore forwards the main-thread events through the
 // protocol as a fallback. Both paths below are idempotent and share the same reconnect behavior.
-sw.addEventListener('offline', () => {
-  if (manualClose) return;
-  post({ type: 'state', state: 'reconnecting' });
+function offline(): void {
+  if (!running || manualClose) return;
   aborter?.abort();
-});
-sw.addEventListener('online', () => {
-  if (manualClose) return;
+}
+function retryNow(): void {
+  if (!running || manualClose || !sleepResolver) return;
   attempt = 0;
-  sleepResolver?.();
-});
+  sleepResolver();
+}
+sw.addEventListener('offline', offline);
+sw.addEventListener('online', retryNow);
 
 // --- main-thread messages -----------------------------------------------------
 
@@ -251,38 +257,23 @@ sw.addEventListener('message', (e: MessageEvent) => {
       running = true;
       manualClose = false;
       attempt = 0;
+      openedOnce = false;
       post({ type: 'state', state: 'connecting' });
       void run();
       break;
     case 'stop':
-      helloUserId = undefined;
-      threadFeedTarget = 0;
-      stateFeedTarget = 0;
       manualClose = true;
-      running = false;
       aborter?.abort();
-      receipts?.stop();
-      receipts = undefined;
-      post({ type: 'state', state: 'closed' });
-      break;
-    case 'retry-now':
-      // User-initiated retry: reset the backoff attempt counter (so a fresh failure starts from 1s, not
-      // wherever the loop had climbed to) and resolve the current backoff sleep so the loop reconnects
-      // at once. Mirrors the browser `online` fast-path. No-op when not in backoff (sleepResolver
-      // undefined) — e.g. already open — which is the correct harmless behavior.
-      if (manualClose) return;
-      attempt = 0;
       sleepResolver?.();
+      receipts?.stop();
+      // Only run() releases ownership and publishes closed after cancellation.
       break;
     case 'network-offline':
-      if (manualClose) return;
-      post({ type: 'state', state: 'reconnecting' });
-      aborter?.abort();
+      offline();
       break;
+    case 'retry-now':
     case 'network-online':
-      if (manualClose) return;
-      attempt = 0;
-      sleepResolver?.();
+      retryNow();
       break;
   }
 });

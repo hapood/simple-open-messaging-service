@@ -23,6 +23,33 @@ static KEY_LOCKS: OnceLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> = OnceLock::
 static CACHE_MAINTENANCE: OnceLock<RwLock<()>> = OnceLock::new();
 static THUMBNAIL_CACHE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 mod thumbnail;
+mod entries;
+
+/// Run one synchronous media_entries statement on the account database. The entries table is an
+/// index over the media directory, not a correctness gate: when no login is active the cache still
+/// serves from the filesystem and the operation degrades to a no-op result chosen by the caller.
+async fn with_entries<T>(
+    operation: impl FnOnce(&mut rusqlite::Connection) -> Result<T, String> + Send + 'static,
+) -> Result<Option<T>, String>
+where
+    T: Send + 'static,
+{
+    let work = match crate::native_db::capture_database_work() {
+        Ok(work) => work,
+        Err(_) => return Ok(None),
+    };
+    crate::native_db::spawn_owned_database(Ok(work), move |conn| operation(conn))
+        .await
+        .map_err(|e| format!("join media entries write: {e}"))?
+        .map(Some)
+}
+
+async fn publish_entry_change(app: &tauri::AppHandle, key: &str, kind: &str) {
+    let _ = app.emit(
+        "media-entries-changed",
+        serde_json::json!({ "key": key, "kind": kind }),
+    );
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CacheMeta {
@@ -152,13 +179,18 @@ fn valid_download_task_id(task_id: &str) -> bool {
             .all(|value| value.is_ascii_alphanumeric() || matches!(value, b'-' | b'_'))
 }
 
-fn cache_key(origin: &str, credential: Option<&str>, path: &str) -> String {
+fn cache_key(origin: &str, path: &str) -> String {
+    // Message asset paths are content-addressed by protocol (the server-issued digest is the
+    // file name), so the digest alone identifies the bytes across sessions and origins. The
+    // hash fallback serves derivative resources (thumbnails) that live in their own directory
+    // without entering the media_entries index. Ownership is enforced by the account database
+    // lifecycle (entries table + directory purge on account switch), not by the session
+    // credential: a token rotation must not discard the whole cache.
+    if let Some(digest) = expected_digest(path) {
+        return digest.to_string();
+    }
     let mut hash = Sha256::new();
     hash.update(origin.as_bytes());
-    hash.update(b"\n");
-    // Authorization is part of the namespace: a logout/login as another user must never expose bytes
-    // cached by the previous session. Only the digest reaches the filename; the token is never persisted.
-    hash.update(credential.unwrap_or("anonymous").as_bytes());
     hash.update(b"\n");
     hash.update(path.as_bytes());
     format!("{:x}", hash.finalize())
@@ -167,7 +199,7 @@ fn cache_key(origin: &str, credential: Option<&str>, path: &str) -> String {
 fn request_identity(proxy: &ServerSessionState, path: &str) -> (String, Option<String>, String) {
     let origin = proxy.routes.snapshot().active.clone();
     let token = proxy.session_token();
-    let key = cache_key(&origin, token.as_deref(), path);
+    let key = cache_key(&origin, path);
     (origin, token, key)
 }
 
@@ -203,7 +235,7 @@ pub(crate) async fn fetch_thumbnail(
     let canonical = thumbnail::canonical_path(path)?;
     let owner = crate::native_db::active_login().map_err(|e| e.to_string())?;
     let endpoint = crate::login_request::LoginRequest::capture(proxy, owner.clone())?.endpoint()?;
-    let key = cache_key(&endpoint.origin, Some(&endpoint.credential), &canonical);
+    let key = cache_key(&endpoint.origin, &canonical);
     let output = thumbnail_path(app, &key)?;
     let request = endpoint.client.get(format!("{}{path}", endpoint.origin))
         .bearer_auth(&endpoint.credential)
@@ -519,6 +551,11 @@ pub(crate) async fn get_or_fetch_range(
             if range_is_cached(&meta, range) {
                 let bytes = read_file_range(&data_path, range).await?;
                 let _ = write_meta(&meta_path, &meta).await;
+                let entry_key = key.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ =
+                        with_entries(move |conn| entries::touch(conn, &entry_key)).await;
+                });
                 return Ok(CachedRangeResponse {
                     status: 206,
                     content_type: meta.content_type,
@@ -763,6 +800,12 @@ async fn get_or_fetch_inner(
             // Cache metadata is not an HTTP Content-Length declaration.
             observer.progress(size, None);
         }
+        // Serving a hit is the LRU access point: refresh the entry recency without blocking the
+        // response on the index write.
+        let entry_key = key.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = with_entries(move |conn| entries::touch(conn, &entry_key)).await;
+        });
         return Ok(cached);
     }
     if let Some(mut meta) = read_meta(&meta_path)
@@ -1035,6 +1078,8 @@ async fn get_or_fetch_inner(
     tokio::fs::write(&meta_path, encoded)
         .await
         .map_err(|e| format!("write cache metadata: {e}"))?;
+    index_complete_entry(&key, size, content_type.as_deref()).await;
+    publish_entry_change(app, &key, "downloaded").await;
     prune_cache(
         app,
         data_path
@@ -1050,50 +1095,41 @@ async fn get_or_fetch_inner(
     })
 }
 
+/// Index a fully downloaded entry and report the resulting recency/size. Best-effort: a missing
+/// row only means the next hit re-adopts it from the sidecar metadata.
+async fn index_complete_entry(key: &str, size: u64, content_type: Option<&str>) {
+    let entry_key = key.to_string();
+    let content_type = content_type.map(str::to_string);
+    let _ = with_entries(move |conn| {
+        entries::upsert(conn, &entry_key, size, true, content_type.as_deref())
+    })
+    .await;
+}
+
 async fn prune_cache(app: &tauri::AppHandle, root: &Path, protected_key: &str) {
-    let Ok(mut entries) = tokio::fs::read_dir(root).await else {
+    // LRU accounting comes from the media_entries index instead of a directory census: the SQL
+    // sum and ORDER BY replace per-file metadata reads at every growth point. Thumbnail entries
+    // stay directory-scanned because they are server derivatives without a durable index.
+    let index_root = root.to_path_buf();
+    let index_protected = protected_key.to_string();
+    let indexed = with_entries(move |conn| {
+        entries::reconcile_directory(conn, &index_root)?;
+        let total = entries::total_bytes(conn)?;
+        let candidates = entries::evict_candidates(conn, &index_protected)?;
+        Ok((total, candidates))
+    })
+    .await;
+    let indexed = match indexed {
+        Ok(value) => value,
+        Err(_) => return,
+    };
+    let Some((mut total, candidates)) = indexed else {
+        // No active login means no index and no budget accounting yet; adoption on the next hit
+        // restores it. The filesystem cache still serves without eviction.
         return;
     };
-    let mut total = 0u64;
-    let mut candidates = Vec::new();
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("bin") {
-            continue;
-        }
-        let Ok(metadata) = entry.metadata().await else {
-            continue;
-        };
-        let key = path
-            .file_stem()
-            .and_then(|value| value.to_str())
-            .unwrap_or("");
-        let meta_path = root.join(format!("{key}.json"));
-        let size = read_meta(&meta_path)
-            .await
-            .map(|meta| {
-                if meta.complete {
-                    meta.size
-                } else {
-                    meta.ranges
-                        .iter()
-                        .map(|range| range.end.saturating_sub(range.start))
-                        .sum()
-                }
-            })
-            .unwrap_or_else(|| metadata.len());
-        total = total.saturating_add(size);
-        if key != protected_key {
-            let touched = tokio::fs::metadata(&meta_path)
-                .await
-                .ok()
-                .and_then(|value| value.modified().ok())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            candidates.push((touched, size, key.to_string()));
-        }
-    }
     let thumbnail_entries = thumbnail_entries(app).await;
-    total = total.saturating_add(thumbnail_entries.iter().map(|(_, size)| size).sum::<u64>());
+    total = total.saturating_add(thumbnail_entries.iter().map(|(_, size): &(PathBuf, u64)| *size).sum::<u64>());
     let max_cache_bytes = cache_limit_mb(app).saturating_mul(1024 * 1024);
     for (path, size) in thumbnail_entries {
         if total <= max_cache_bytes {
@@ -1109,10 +1145,13 @@ async fn prune_cache(app: &tauri::AppHandle, root: &Path, protected_key: &str) {
     if total <= max_cache_bytes {
         return;
     }
-    candidates.sort_by_key(|entry| entry.0);
-    for (_, size, key) in candidates {
+    for (key, size) in candidates {
         let _ = tokio::fs::remove_file(root.join(format!("{key}.bin"))).await;
         let _ = tokio::fs::remove_file(root.join(format!("{key}.json"))).await;
+        let evicted_key = key.clone();
+        let entry_app = app.clone();
+        let _ = with_entries(move |conn| entries::remove(conn, &evicted_key)).await;
+        publish_entry_change(&entry_app, &key, "evicted").await;
         total = total.saturating_sub(size);
         if total <= max_cache_bytes {
             break;
@@ -1403,6 +1442,7 @@ pub(crate) async fn clear_media_cache(app: tauri::AppHandle) -> Result<MediaCach
         Err(error) => return Err(format!("clear thumbnail cache: {error}")),
     }
     std::fs::create_dir_all(&root).map_err(|e| format!("recreate media cache: {e}"))?;
+    clear_account_media_index(&app).await;
     let (avatar_bytes, temporary_upload_bytes) = additional_cache_bytes(&app).await?;
     Ok(MediaCacheInfo {
         limit_mb: cache_limit_mb(&app),
@@ -1410,6 +1450,43 @@ pub(crate) async fn clear_media_cache(app: tauri::AppHandle) -> Result<MediaCach
         avatar_bytes,
         temporary_upload_bytes,
     })
+}
+
+/// Account-level cache reset: the entries index lives in the account database, so it is cleared
+/// together with the media directory. Called both by the explicit settings command and by the
+/// logout/account-switch cleanup, where the database itself is deleted right after.
+pub(crate) async fn clear_account_media(app: &tauri::AppHandle) -> Result<(), String> {
+    let maintenance = CACHE_MAINTENANCE.get_or_init(|| RwLock::new(()));
+    let _guard = maintenance.write().await;
+    THUMBNAIL_CACHE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let root = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("resolve app cache: {e}"))?
+        .join(CACHE_DIR);
+    match tokio::fs::remove_dir_all(&root).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("clear media cache: {error}")),
+    }
+    let thumbnails = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("resolve app cache: {e}"))?
+        .join(CHAT_THUMBNAIL_DIR);
+    match tokio::fs::remove_dir_all(thumbnails).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("clear thumbnail cache: {error}")),
+    }
+    std::fs::create_dir_all(&root).map_err(|e| format!("recreate media cache: {e}"))?;
+    clear_account_media_index(app).await;
+    Ok(())
+}
+
+async fn clear_account_media_index(app: &tauri::AppHandle) {
+    let _ = with_entries(move |conn| entries::clear(conn)).await;
+    let _ = app.emit("media-entries-changed", serde_json::json!({ "kind": "cleared" }));
 }
 
 #[cfg(test)]
@@ -1427,7 +1504,35 @@ pub(crate) async fn has_cached_media(
     let (data, meta) = cache_paths(&app, &key)?;
     let lock = key_lock(&key).await;
     let _guard = lock.lock().await;
+    if let Ok(Some(true)) =
+        with_entries({
+            let lookup_key = key.clone();
+            move |conn| entries::lookup(conn, &lookup_key).map(|indexed| indexed.unwrap_or(false))
+        })
+        .await
+    {
+        // An indexed complete entry is authoritative: rows are written only after the data file
+        // and its sidecar are durable, and reconciliation drops rows whose files disappear.
+        return Ok(request_identity(&proxy, &path).2 == key);
+    }
     let found = read_cached(&data, &meta, false).await.is_some();
+    if !found {
+        return Ok(false);
+    }
+    // A hit without an index row adopts the sidecar metadata now: the directory is the source of
+    // truth, and the index self-heals instead of hiding entries from eviction accounting.
+    if let Some(sidecar) = read_meta(&meta).await {
+        let size = tokio::fs::metadata(&data)
+            .await
+            .map(|value| value.len())
+            .unwrap_or(sidecar.size);
+        index_complete_entry(
+            &key,
+            if sidecar.complete { sidecar.size } else { size },
+            sidecar.content_type.as_deref(),
+        )
+        .await;
+    }
     Ok(found && request_identity(&proxy, &path).2 == key)
 }
 

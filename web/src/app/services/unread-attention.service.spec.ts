@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { Subject } from 'rxjs';
+import { ChatboxActivationService } from './chatbox-activation.service';
 import { UnreadAttentionService } from './unread-attention.service';
 import { ConversationService } from './conversation.service';
 import { SOMS_NOTIF_MSG } from './sw-notif-protocol';
@@ -50,7 +51,7 @@ describe('UnreadAttentionService notification bridge', () => {
   for (const kind of ['browser', 'desktop', 'android']) {
     it(`leaves ${kind} notification cleanup to the session lifecycle`, () => {
       TestBed.overrideProvider(PLATFORM, {
-        useValue: { kind, clearSessionNotifications },
+        useValue: { kind, clearSessionNotifications, notificationHost: { answerFocusQueries: async () => () => {} } },
       });
       TestBed.inject(UnreadAttentionService);
       const lifecycle = TestBed.inject(SessionLifecycleService);
@@ -61,6 +62,31 @@ describe('UnreadAttentionService notification bridge', () => {
       expect(worker).not.toHaveBeenCalled();
     });
   }
+
+  it.each(['android', 'desktop'])('answers %s focus queries from the current binding only', async kind => {
+    let query!: (session: string) => number | null | undefined;
+    const stop = vi.fn();
+    const notificationHost = {
+      answerFocusQueries: async (resolve: typeof query) => { query = resolve; return stop; },
+    };
+    TestBed.overrideProvider(PLATFORM, { useValue: { kind, notificationHost } });
+    const lifecycle = TestBed.inject(SessionLifecycleService);
+    const id = createSessionCacheDescriptor().id;
+    lifecycle.bindSession(id);
+    TestBed.inject(UnreadAttentionService);
+    await Promise.resolve();
+    expect(query(id)).toBeNull();
+    const chat = TestBed.inject(ChatboxActivationService).register(signal({ kind: 'chat' as const, threadId: 7 }));
+    chat.activate();
+    expect(query(id)).toBe(7);
+    expect(query('other')).toBeUndefined();
+    chat.release();
+    expect(query(id)).toBeNull();
+    lifecycle.invalidateSession();
+    expect(query(id)).toBeUndefined();
+    TestBed.resetTestingModule();
+    expect(stop).toHaveBeenCalledOnce();
+  });
 
   it('relays target changes with the captured session identity', async () => {
     const lifecycle = TestBed.inject(SessionLifecycleService);

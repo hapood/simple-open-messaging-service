@@ -77,7 +77,7 @@ describe('ClientStorage', () => {
 
     afterEach(async () => {
       try {
-        await webdb.closeAndDelete('1');
+        await webdb.closeAndDelete();
       } catch {
         /* already closed */
       }
@@ -85,14 +85,14 @@ describe('ClientStorage', () => {
 
     it('rejects cache opens without a login-session binding', async () => {
       const unbound = new BrowserClientStorage();
-      await expect(unbound.openForUser('1')).rejects.toThrow(
+      await expect(unbound.openForUser()).rejects.toThrow(
         'no login-session cache is bound',
       );
       await unbound.close();
     });
 
     it('exposes committed feed pages without creating a thread-feed worker port or broadcasting business state', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const completed = vi.spyOn(
         TestBed.inject(ConversationFeedCompletions),
         'deliver',
@@ -119,7 +119,7 @@ describe('ClientStorage', () => {
     });
 
     it('creates a conversation from the complete feed snapshot without advancing the cursor', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const snapshot = {
         ...threadFeedSnapshot(7, {
           profileAccount: peerProfile.account,
@@ -150,7 +150,7 @@ describe('ClientStorage', () => {
     });
 
     it('projects a counterpart-only thread revision and preserves it across stale list writes', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.mergeThreadStates([
         {
           ...threadFeedSnapshot(7, {
@@ -190,7 +190,7 @@ describe('ClientStorage', () => {
     });
 
     it('preserves optimistic progress across snapshots and accepts remote rollback by feed ID', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const snapshot = {
         ...threadFeedSnapshot(7, {
           profileAccount: peerProfile.account,
@@ -234,7 +234,7 @@ describe('ClientStorage', () => {
     });
 
     it('serializes concurrent local progress and snapshots without losing either', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const snapshot = {
         ...threadFeedSnapshot(7, {
           profileAccount: peerProfile.account,
@@ -267,7 +267,7 @@ describe('ClientStorage', () => {
     });
 
     it('keeps attention across message-only resets but clears it on account cache deletion', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const snapshot = threadFeedSnapshot(7, {
         profileAccount: peerProfile.account,
         publisherNamespaceId: peerProfile.namespaceId,
@@ -280,20 +280,20 @@ describe('ClientStorage', () => {
       expect(await webdb.getThreadStates()).toEqual([
         { ...snapshot, localReadSeq: 105 },
       ]);
-      await webdb.closeAndDelete('1');
-      await webdb.openForUser('1');
+      await webdb.closeAndDelete();
+      await webdb.openForUser();
       expect(await webdb.getThreadStates()).toEqual([]);
     });
 
     it('advances the cursor on empty pages without regressing it', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.mergeThreadStates([], 20);
       await webdb.mergeThreadStates([], 10);
       expect((await webdb.readAccountState()).threadFeedCursor).toBe(20);
     });
 
     it('rejects an invalid batch before writing any snapshot or cursor', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const snapshot = {
         ...threadFeedSnapshot(7, {
           profileAccount: peerProfile.account,
@@ -324,7 +324,7 @@ describe('ClientStorage', () => {
     });
 
     it('rejects incomplete profile text without pinning a placeholder', async () => {
-      const db = await webdb.openForUser('1');
+      const db = await webdb.openForUser();
       for (const missing of ['name', 'bio']) {
         const profile = {
           account: 'alice',
@@ -344,7 +344,7 @@ describe('ClientStorage', () => {
     });
 
     it('rejects a different avatar for an immutable profile revision', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const profile = {
         account: 'alice',
         publisherNamespaceId: 0,
@@ -370,7 +370,7 @@ describe('ClientStorage', () => {
     });
 
     it('caches exact profile versions independently and normalizes namespace-zero subjects', async () => {
-      const db = await webdb.openForUser('1');
+      const db = await webdb.openForUser();
       const base = {
         publisherNamespaceId: 9,
         profileNamespaceId: 9,
@@ -428,7 +428,7 @@ describe('ClientStorage', () => {
     });
 
     it('distinguishes tombstones from missing bodies and scopes them to the thread', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.mergeThreadStates([
         threadFeedSnapshot(42, {
           publisherNamespaceId: 0,
@@ -494,7 +494,7 @@ describe('ClientStorage', () => {
     it.each(['USER_RETRACTION', 'MODERATION_REMOVAL'] as const)(
       'merges deletion and message arrival orders without reviving bodies: %s',
       async (type) => {
-        await webdb.openForUser('1');
+        await webdb.openForUser();
         const message: Message = {
           profileNamespaceId: 1,
           publisherNamespaceId: 0,
@@ -558,7 +558,7 @@ describe('ClientStorage', () => {
     );
 
     it('indexes origin targets by thread and emits only after the cache commit', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const message: Message = {
         threadId: 42,
         seq: 104,
@@ -643,7 +643,7 @@ describe('ClientStorage', () => {
     });
 
     it('stores coordinate-only tombs and rejects stale history bodies for prior deletions', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const message: Message = {
         profileNamespaceId: 1,
         publisherNamespaceId: 0,
@@ -716,7 +716,7 @@ describe('ClientStorage', () => {
     });
 
     it('counts visible unread slots but not deletions, own messages, or gaps', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.mergeThreadStates([
         threadFeedSnapshot(42, {
           publisherNamespaceId: 0,
@@ -844,7 +844,7 @@ describe('ClientStorage', () => {
     });
 
     it('keeps a system profile correction local to its row across cache refills', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const message: Message = {
         profileNamespaceId: 0,
         publisherNamespaceId: 0,
@@ -886,7 +886,7 @@ describe('ClientStorage', () => {
     });
 
     it('does not cap unread slot counts at 100', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.putCachedMessages(
         Array.from(
           { length: 120 },
@@ -917,7 +917,7 @@ describe('ClientStorage', () => {
     });
 
     it('opens one per-user account database and signals ready', async () => {
-      const db = await webdb.openForUser('1');
+      const db = await webdb.openForUser();
       expect(db, 'opened handle').toBeTruthy();
       expect(db!.name, 'login-session partition key').toBe(
         session.indexedDbName,
@@ -957,14 +957,14 @@ describe('ClientStorage', () => {
       );
       old.close();
 
-      await webdb.openForUser('1');
+      await webdb.openForUser();
 
       expect((await webdb.db()).version).toBe(5);
       expect((await webdb.readAccountState()).intentRequestEndId).toBeNull();
     });
 
     it('strict startup open does not create missing databases', async () => {
-      await expect(webdb.openExistingForUser('1')).rejects.toThrow();
+      await expect(webdb.openExistingForUser()).rejects.toThrow();
 
       const names = (await indexedDB.databases()).map(
         (database) => database.name,
@@ -974,7 +974,7 @@ describe('ClientStorage', () => {
     });
 
     it('does not recreate a cache deleted between enumeration and strict opening', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.close();
       const databases = indexedDB.databases.bind(indexedDB);
       const enumerate = vi
@@ -985,7 +985,7 @@ describe('ClientStorage', () => {
           return names;
         });
       try {
-        await expect(webdb.openExistingForUser('1')).rejects.toThrowError(
+        await expect(webdb.openExistingForUser()).rejects.toThrowError(
           LocalCacheUnavailableError,
         );
         expect((await databases()).map((db) => db.name)).not.toContain(
@@ -998,7 +998,7 @@ describe('ClientStorage', () => {
     });
 
     it('strict startup open preserves an existing valid cache', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.writeSelfProfile({
         id: 1,
         account: 'me',
@@ -1009,7 +1009,7 @@ describe('ClientStorage', () => {
       });
       await webdb.close();
 
-      await webdb.openExistingForUser('1');
+      await webdb.openExistingForUser();
 
       expect((await webdb.readAccountState()).selfProfile).toEqual({
         id: 1,
@@ -1022,7 +1022,7 @@ describe('ClientStorage', () => {
     });
 
     it('strict startup open reports a version mismatch without deleting the cache', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.writeSelfProfile({
         id: 1,
         account: 'me',
@@ -1035,7 +1035,7 @@ describe('ClientStorage', () => {
       const newer = await openDB(session.indexedDbName, 6);
       newer.close();
 
-      await expect(webdb.openExistingForUser('1')).rejects.toThrowError(
+      await expect(webdb.openExistingForUser()).rejects.toThrowError(
         LocalCacheVersionMismatchError,
       );
       const raw = await openDB(session.indexedDbName);
@@ -1048,7 +1048,7 @@ describe('ClientStorage', () => {
     it.each(['physical-version', 'missing-store'] as const)(
       'strict startup rejects %s without changing cached data or ancillary databases',
       async (corruption) => {
-        await webdb.openForUser('1');
+        await webdb.openForUser();
         const originalVersion = (await webdb.db()).version;
         await webdb.close();
         if (corruption === 'missing-store')
@@ -1080,7 +1080,7 @@ describe('ClientStorage', () => {
         await ancillary.put('probe', 'preserve pending work', 'value');
         ancillary.close();
 
-        await expect(webdb.openExistingForUser('1')).rejects.toThrowError(
+        await expect(webdb.openExistingForUser()).rejects.toThrowError(
           corruption === 'physical-version'
             ? LocalCacheVersionMismatchError
             : LocalCacheUnavailableError,
@@ -1108,7 +1108,7 @@ describe('ClientStorage', () => {
     );
 
     it('drops and reinitializes a cache whose physical format is newer', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.writeSelfProfile({
         id: 1,
         account: 'me',
@@ -1121,7 +1121,7 @@ describe('ClientStorage', () => {
       const newer = await openDB(session.indexedDbName, 6);
       newer.close();
 
-      await webdb.openForUser('1');
+      await webdb.openForUser();
 
       expect((await webdb.db()).version).toBe(5);
       expect(await webdb.readAccountState()).not.toHaveProperty(
@@ -1131,7 +1131,7 @@ describe('ClientStorage', () => {
     });
 
     it('counts only cached message rows', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.putCachedMessages([
         { threadId: 7, seq: 1, isDeleted: false, content: '' } as Message,
         { threadId: 7, seq: 2, isDeleted: false, content: '' } as Message,
@@ -1142,7 +1142,7 @@ describe('ClientStorage', () => {
     });
 
     it('atomically commits messages and canonical explicit ranges', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.mergeThreadStates([
         threadFeedSnapshot(7, {
           publisherNamespaceId: 0,
@@ -1172,7 +1172,7 @@ describe('ClientStorage', () => {
     });
 
     it('does not partially write a page rejected by the range reducer', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
 
       await expect(
         webdb.commitMessagePage({
@@ -1188,7 +1188,7 @@ describe('ClientStorage', () => {
     });
 
     it('finishes an admitted page atomically after its caller cancels, while rejecting later admission', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.mergeThreadStates([
         threadFeedSnapshot(7, {
           publisherNamespaceId: 0,
@@ -1243,7 +1243,7 @@ describe('ClientStorage', () => {
     });
 
     it('serializes complete page commits for one thread before opening either transaction', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const liveDb = await webdb.db();
       let release!: () => void;
       const held = new Promise<void>((resolve) => (release = resolve));
@@ -1284,7 +1284,7 @@ describe('ClientStorage', () => {
     });
 
     it('deletes one thread messages and ranges but preserves its head without touching another thread', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       for (const threadId of [7, 8]) {
         await webdb.mergeThreadStates([
           threadFeedSnapshot(threadId, {
@@ -1316,7 +1316,7 @@ describe('ClientStorage', () => {
     });
 
     it('closeAndDelete physically removes the database (per-user wipe)', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const snapshot = await webdb.commitResolvedProfile({
         account: 'alice',
         publisherNamespaceId: 0,
@@ -1326,11 +1326,11 @@ describe('ClientStorage', () => {
         bio: '',
         avatarBase64: 'eA==',
       });
-      await webdb.closeAndDelete('1');
+      await webdb.closeAndDelete();
       expect(webdb.ready()).toBe(false);
       // Reopen → empty: the DB was deleted, not just closed. (Combined with the name-embeds-user
       // assertion above, this is the per-user isolation guarantee.)
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       expect(
         await webdb.getProfileAvatarBlob(snapshot.avatarDigest!),
       ).toBeUndefined();
@@ -1341,16 +1341,16 @@ describe('ClientStorage', () => {
     // transparently RE-OPEN this user's database via the lazy re-open path. Before the fix,
     // currentUserId stayed '1' and db() would silently re-create the deleted login cache.
     it('closeAndDelete resets currentUserId so db() does not transparently re-open that user', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       expect(webdb.ready()).toBe(true);
-      await webdb.closeAndDelete('1');
+      await webdb.closeAndDelete();
       // db() has no handle and no currentUserId → it must reject (it must NOT lazily reopen '1').
       await expect(webdb.db()).rejects.toThrow();
       expect(webdb.ready()).toBe(false);
     });
 
     it('account invalidation aborts old rounds before durable cleanup begins', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const lifecycle = TestBed.inject(SessionLifecycleService);
       const lifetime = lifecycle.capture().signal;
       lifecycle.invalidateSession();
@@ -1362,9 +1362,9 @@ describe('ClientStorage', () => {
     });
 
     it('logout wins a race with full recreation and the stale reset cannot reopen either DB', async () => {
-      await webdb.openForUser('1');
-      const recreate = webdb.recreateForUser('1');
-      const logout = webdb.closeAndDelete('1');
+      await webdb.openForUser();
+      const recreate = webdb.recreateForUser();
+      const logout = webdb.closeAndDelete();
       await Promise.all([recreate, logout]);
 
       await expect(webdb.getMessage(7, 1)).rejects.toThrow();
@@ -1377,7 +1377,7 @@ describe('ClientStorage', () => {
     });
 
     it('full recreation closes admission without waiting for a suspended old-handle read', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.mergeThreadStates([
         threadFeedSnapshot(7, {
           profileAccount: peerProfile.account,
@@ -1401,7 +1401,7 @@ describe('ClientStorage', () => {
         name: 'InvalidStateError',
       });
       await Promise.resolve();
-      const recreate = webdb.recreateForUser('1');
+      const recreate = webdb.recreateForUser();
 
       await expect(
         webdb.mergeThreadStates([
@@ -1427,7 +1427,7 @@ describe('ClientStorage', () => {
     });
 
     it('rebuilds state-feed projections without resetting independently committed group metadata', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.mergeThreadStates([
         threadFeedSnapshot(7, {
           profileAccount: peerProfile.account,
@@ -1487,7 +1487,7 @@ describe('ClientStorage', () => {
     });
 
     it('atomically creates the thread and attention from one complete feed snapshot', async () => {
-      const db = await webdb.openForUser('1');
+      const db = await webdb.openForUser();
       const head = {
         ...threadFeedSnapshot(9, {
           profileAccount: peerProfile.account,
@@ -1556,7 +1556,7 @@ describe('ClientStorage', () => {
     });
 
     it('applies block and unblock deltas from the thread feed', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const event = (feedId: number, blocked: boolean) =>
         threadFeedSnapshot(7, {
           threadFeedId: feedId,
@@ -1573,7 +1573,7 @@ describe('ClientStorage', () => {
     });
 
     it('commits announcement publish, clear and clipped full recovery as distinct states', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await seedGroupFeed(webdb);
       const page = (
         scannedThrough: string,
@@ -1640,7 +1640,7 @@ describe('ClientStorage', () => {
     });
 
     it('publishes recovered counts only at the fixed boundary and retains progress across reopening', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await seedGroupFeed(webdb);
       const countPage = (
         feedId: number,
@@ -1674,7 +1674,7 @@ describe('ClientStorage', () => {
         groupMetaFeedId: '3',
       });
       await webdb.close();
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       expect(await groupMeta()).toMatchObject({
         memberCount: 8,
         recoveryThrough: '5',
@@ -1688,7 +1688,7 @@ describe('ClientStorage', () => {
     });
 
     it('stages an announcement across full pages until the fixed recovery boundary', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await seedGroupFeed(webdb);
       await webdb.beginGroupMetaRecovery(9, '3');
       await webdb.applyGroupMetaPage({
@@ -1733,7 +1733,7 @@ describe('ClientStorage', () => {
     });
 
     it('clears every staged recovery announcement field when a recovery window restarts', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await seedGroupFeed(webdb);
       await webdb.beginGroupMetaRecovery(9, '3');
       await webdb.applyGroupMetaPage({
@@ -1786,7 +1786,7 @@ describe('ClientStorage', () => {
     });
 
     it('materializes a group from the complete thread snapshot before background meta commits', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.commitResolvedProfile({
         name: 'Bob',
         account: 'bob',
@@ -1922,7 +1922,7 @@ describe('ClientStorage', () => {
     });
 
     it('keeps a newly created local group visible across the relationship and thread feeds', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const group = {
         account: '!repro-group',
         namespaceId: 0,
@@ -1980,7 +1980,7 @@ describe('ClientStorage', () => {
     });
 
     it('recreates only the message DB and preserves the core cache', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       await webdb.mergeThreadStates([
         threadFeedSnapshot(7, {
           publisherNamespaceId: 0,
@@ -2025,7 +2025,7 @@ describe('ClientStorage', () => {
     });
 
     it('evicts message bodies atomically without retiring the shared session lifetime', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const lifetime = TestBed.inject(SessionLifecycleService).capture().signal;
       await webdb.commitMessagePage({
         threadId: 7,
@@ -2052,7 +2052,7 @@ describe('ClientStorage', () => {
     });
 
     it('rejects a cancelled caller write after message-cache recreation', async () => {
-      await webdb.openForUser('1');
+      await webdb.openForUser();
       const caller = new AbortController();
       const lifetime = caller.signal;
       caller.abort();

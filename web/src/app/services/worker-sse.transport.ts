@@ -1,7 +1,7 @@
 import {
   RealtimeTransport,
   type ConnectionState,
-  type RealtimeSink,
+  type RealtimeCallbacks,
   type StandardMessage,
 } from './realtime-transport';
 import type { ToMain, ToWorker } from './sse-worker-protocol';
@@ -12,11 +12,10 @@ import { sseUrl } from './constants';
  * `ReadableStream` SSE loop, the reconnect/backoff, the liveness watchdog, and the online/offline fast-path
  * — everything off the main thread so SSE parsing never contends with the virtual-scroll kernel or the
  * Tiptap editor. This class is a thin `postMessage` bridge: it spawns the worker, forwards its
- * `state`/`event`/`reconnect`/`force-logout` messages onto the {@link RealtimeSink}, and owns the respawn
+ * `state`/`event`/`reconnect`/`force-logout` messages onto the {@link RealtimeCallbacks}, and owns the respawn
  * lifecycle.
  *
- * Browser-only by construction (the facade selects `RustChannelSseTransport` under Tauri desktop +
- * `NativeEventTransport` under Android), so the stream is SAME-ORIGIN and authenticates via the httpOnly
+ * Browser-only: native hosts use Rust. The stream is same-origin and authenticates via the httpOnly
  * session cookie (fetch's default `credentials: same-origin` attaches it) — NO session token is held in JS
  * or handed to the worker. A 401 means the session is revoked/expired → the worker posts `force-logout`
  * (main re-logs in) and stops; there is no token renewal.
@@ -39,15 +38,15 @@ export class WorkerSseTransport extends RealtimeTransport {
     if (this.replaced && !document.hidden) this.retryNow();
   };
 
-  constructor(sink: RealtimeSink) {
-    super(sink);
+  constructor(callbacks: RealtimeCallbacks) {
+    super(callbacks);
   }
 
   start(): void {
     if (this.worker) return; // idempotent — the worker owns the single connection
     this.replaced = false;
     this.respawnTimer = undefined; // respawn fired (or retryNow spawned directly) — no longer pending
-    this.sink.onState('connecting');
+    this.callbacks.onState('connecting');
     // `new URL('./sse.worker', import.meta.url)` is what tells the `application` builder to emit the
     // worker as its own hashed chunk (auto-bundled; no separate tsConfig needed). `type: 'module'`
     // because the worker is ESM. sseUrl() is read fresh so a backend-origin swap (the facade tears this
@@ -81,7 +80,7 @@ export class WorkerSseTransport extends RealtimeTransport {
     this.worker = undefined;
     clearTimeout(this.respawnTimer);
     this.respawnTimer = undefined;
-    this.sink.onState('closed');
+    this.callbacks.onState('closed');
   }
 
   /** User-initiated retry (the disconnected chip clicked while `reconnecting`). Two cases:
@@ -97,7 +96,7 @@ export class WorkerSseTransport extends RealtimeTransport {
     // A manual retry voids the scheduled backoff (the current sleep is resolved, the loop reconnects at
     // once), so drop the countdown immediately — otherwise the chip keeps ticking a stale deadline while
     // the reconnect is in flight. A fresh deadline is posted on the next failure; success clears via state.
-    this.sink.onReconnectIn(null);
+    this.callbacks.onReconnectIn(null);
     if (this.worker) {
       this.worker.postMessage({ type: 'retry-now' } satisfies ToWorker);
     } else if (this.respawnTimer) {
@@ -110,28 +109,28 @@ export class WorkerSseTransport extends RealtimeTransport {
   private onMessage(m: ToMain): void {
     switch (m.type) {
       case 'state':
-        this.sink.onState(m.state as ConnectionState);
+        this.callbacks.onState(m.state as ConnectionState);
         break;
       case 'event':
-        this.sink.onEvent(m.payload as StandardMessage);
+        this.callbacks.onEvent(m.payload as StandardMessage);
         break;
       case 'reconnect':
-        this.sink.onReconnect();
+        this.callbacks.onReconnect();
         break;
       case 'reconnect-in':
-        this.sink.onReconnectIn(m.ms);
+        this.callbacks.onReconnectIn(m.ms);
         break;
       case 'force-logout':
         // The session 401'd (cookie revoked/expired) OR the server pushed FORCE_LOGOUT — the worker has
         // already stopped itself; the facade clears state + re-logs in (onForceLogout).
-        this.sink.onForceLogout();
+        this.callbacks.onForceLogout();
         break;
       case 'replaced':
         this.replaced = true;
         this.removeNetworkListeners();
         this.worker?.terminate();
         this.worker = undefined;
-        this.sink.onState('closed');
+        this.callbacks.onState('closed');
         break;
     }
   }
@@ -143,10 +142,10 @@ export class WorkerSseTransport extends RealtimeTransport {
     this.removeNetworkListeners();
     this.worker?.terminate();
     this.worker = undefined;
-    this.sink.onState('reconnecting');
+    this.callbacks.onState('reconnecting');
     // Announce the respawn delay so the countdown ticks during this main-thread wait too (the worker
     // isn't alive to emit its own deadline; `start()` posts `connecting` on respawn, which clears it).
-    this.sink.onReconnectIn(1000);
+    this.callbacks.onReconnectIn(1000);
     this.respawnTimer = setTimeout(() => {
       this.respawnTimer = undefined;
       this.start();

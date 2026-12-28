@@ -18,7 +18,6 @@ fn fixture(proxy: &ServerSessionState) -> FeedIntent {
         .commit("original-token".into())
         .unwrap();
     FeedIntent::from_parts(
-        42,
         owner.capture_database_work().unwrap(),
         LoginRequest::capture(proxy, owner).unwrap(),
     )
@@ -107,7 +106,7 @@ async fn dropping_a_commit_awaiter_does_not_hide_its_durable_page() {
     loop {
         let cursor = intent
             .work
-            .with_database(|conn| read_cursor(conn, 42))
+            .with_database(|conn| read_cursor(conn))
             .unwrap();
         if cursor == 1 {
             break;
@@ -147,7 +146,7 @@ async fn queued_page_rejects_repair_or_end_without_committing() {
         assert_eq!(
             successor
                 .work
-                .with_database(|conn| read_cursor(conn, 42))
+                .with_database(|conn| read_cursor(conn))
                 .unwrap(),
             0
         );
@@ -156,7 +155,7 @@ async fn queued_page_rejects_repair_or_end_without_committing() {
                 intent
                     .work
                     .owner()
-                    .with_database(|conn| read_cursor(conn, 42))
+                    .with_database(|conn| read_cursor(conn))
                     .unwrap(),
                 0
             );
@@ -268,7 +267,7 @@ async fn paged_feed(invalid_second: bool) {
                 .collect::<Result<_, _>>()
                 .map_err(|e| e.to_string())?;
             assert_eq!(cursors, if invalid_second { vec![1] } else { vec![1, 2] });
-            assert_eq!(read_cursor(conn, 42)?, result.cursor);
+            assert_eq!(read_cursor(conn)?, result.cursor);
             Ok(())
         })
         .unwrap();

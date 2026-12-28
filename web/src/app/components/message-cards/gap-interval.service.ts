@@ -15,9 +15,8 @@ export class GapIntervalService {
     const scope = this.sessions.capture();
     this.sessions.assertCurrent(scope);
     const signal = AbortSignal.any([binding, scope.signal]);
-    const userId = this.session.account()?.userId;
-    if (!userId)
+    if (!this.session.account())
       throw new Error('History interval requires an admitted account');
-    return this.platform.historyInterval.observe(bounds, signal, userId);
+    return this.platform.historyInterval.observe(bounds, signal);
   }
 }

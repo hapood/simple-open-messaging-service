@@ -7,23 +7,23 @@ import type {
 /** Reviewed IPC argument/result contracts. Failures reject; no success-shaped fallback. */
 export interface AccountStateCommands {
   native_db_initialize_account_state: {
-    args: { userId: number };
+    args: Record<string, never>;
     result: string;
   };
   native_db_read_account_state: {
-    args: { userId: number };
+    args: Record<string, never>;
     result: AccountState;
   };
   native_db_write_self_profile: {
-    args: { userId: number; profile: AccountSelfProfile };
+    args: { profile: AccountSelfProfile };
     result: void;
   };
   native_db_advance_intent_request_read: {
-    args: { userId: number; observedEndId: string };
+    args: { observedEndId: string };
     result: AccountState;
   };
   native_db_write_composer_drafts: {
-    args: { userId: number; drafts: AccountComposerDraft[] };
+    args: { drafts: AccountComposerDraft[] };
     result: void;
   };
 }

@@ -146,7 +146,6 @@ async fn server_page_is_bounded_excludes_self_and_profiles_resolve_independently
             for (rev, name) in [(4, "Wrong revision"), (3, "Alice pinned")] {
                 contacts::write_profile(
                     conn,
-                    42,
                     &json!({"publisherNamespaceId":7,"profileNamespaceId":12,
                 "account":"alice","profileRev":rev,"name":name,"bio":"","avatarDigest":null}),
                 )?;
@@ -155,8 +154,7 @@ async fn server_page_is_bounded_excludes_self_and_profiles_resolve_independently
         })
         .unwrap();
     profile_subscriptions::wake(
-        42,
-        "PROFILE_AVAILABLE",
+                "PROFILE_AVAILABLE",
         &json!({"publisherNamespaceId":7,"profileNamespaceId":12,"account":"alice","rev":3}),
     );
     let (_, pinned) = page(&mut received).await;

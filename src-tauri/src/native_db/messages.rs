@@ -6,12 +6,11 @@ mod quote;
 #[tauri::command]
 pub(crate) async fn native_db_read_quote_target(
     session_id: LoginSessionId,
-    user_id: i64,
     thread_id: i64,
     anchor: quote::HistoryAnchor,
 ) -> Result<Option<Value>, String> {
     super::spawn_owned_database(history_work(&session_id), move |conn| {
-        quote::read_quote_target(conn, user_id, thread_id, &anchor)
+        quote::read_quote_target(conn, thread_id, &anchor)
     })
     .await
     .map_err(|e| format!("join quote target read: {e}"))?
@@ -25,13 +24,12 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-fn emit_message_commit(events: &crate::realtime::NativeEvents, user_id: i64, thread_id: i64) {
+fn emit_message_commit(events: &crate::realtime::NativeEvents, thread_id: i64) {
     let _ = events.emit(
-        "soms-sse-event",
         serde_json::json!({
             "event": "LOCAL_MESSAGE_DB_COMMITTED", "status": 0,
             "message": "local message cache committed",
-            "data": { "userId": user_id, "threadId": thread_id },
+            "data": { "threadId": thread_id },
         }),
     );
 }
@@ -54,19 +52,17 @@ fn history_work(session_id: &LoginSessionId) -> Result<DatabaseWork, String> {
 #[tauri::command]
 pub(crate) async fn native_db_get_message_ranges(
     session_id: LoginSessionId,
-    user_id: i64,
     thread_id: i64,
 ) -> Result<Vec<MessageRange>, String> {
-    read_native_message_ranges(&history_work(&session_id)?, user_id, thread_id).await
+    read_native_message_ranges(&history_work(&session_id)?, thread_id).await
 }
 
 #[tauri::command]
 pub(crate) async fn native_db_get_message_end_seq(
     session_id: LoginSessionId,
-    user_id: i64,
     thread_id: i64,
 ) -> Result<Option<i64>, String> {
-    read_native_message_end_seq(&history_work(&session_id)?, user_id, thread_id).await
+    read_native_message_end_seq(&history_work(&session_id)?, thread_id).await
 }
 
 #[derive(Deserialize)]
@@ -84,7 +80,6 @@ pub(crate) async fn native_db_commit_message_page(
     app: tauri::AppHandle,
     proxy: tauri::State<'_, ServerSessionState>,
     session_id: LoginSessionId,
-    user_id: i64,
     input: CommitMessagePageInput,
     registered: tauri::ipc::Channel<String>,
 ) -> Result<CommittedMessagePage, String> {
@@ -96,7 +91,6 @@ pub(crate) async fn native_db_commit_message_page(
     let thread_id = input.thread_id;
     let page = commit_native_message_page(
         consumer,
-        user_id,
         thread_id,
         input.scan,
         input.messages,
@@ -105,8 +99,8 @@ pub(crate) async fn native_db_commit_message_page(
     )
     .await?;
     work.assert_current().map_err(|e| e.to_string())?;
-    emit_message_commit(&events, user_id, thread_id);
-    super::resource_scheduler::wake_tomb_cutoff(work, request, user_id, thread_id, events);
+    emit_message_commit(&events, thread_id);
+    super::resource_scheduler::wake_tomb_cutoff(work, request, thread_id, events);
     Ok(page)
 }
 
@@ -119,10 +113,9 @@ pub(super) struct NativeHistoryIntent {
 impl NativeHistoryIntent {
     pub(super) fn capture(
         proxy: &ServerSessionState,
-        user_id: i64,
         thread_id: i64,
     ) -> Result<Self, String> {
-        if user_id <= 0 || thread_id <= 0 {
+        if thread_id <= 0 {
             return Err("native history demand has an invalid owner or thread".into());
         }
         let work = super::capture_database_work()?;
@@ -174,19 +167,18 @@ fn prepare_message(mut message: Value) -> Result<Value, String> {
 
 fn store_message_deletion(
     tx: &rusqlite::Transaction<'_>,
-    user_id: i64,
     thread_id: i64,
     seq: i64,
     reason: &str,
 ) -> Result<(), String> {
     let tomb = message_tomb(thread_id, seq, reason)?;
-    quote::remember_deletion(tx, user_id, thread_id, seq)?;
+    quote::remember_deletion(tx, thread_id, seq)?;
     tx.execute(
-        "INSERT INTO messages(user_id, thread_id, seq, created_at, payload_json)
-         VALUES(?1, ?2, ?3, 0, ?4)
-         ON CONFLICT(user_id, thread_id, seq) DO UPDATE SET
+        "INSERT INTO messages(thread_id, seq, created_at, payload_json)
+         VALUES(?1, ?2, 0, ?3)
+         ON CONFLICT(thread_id, seq) DO UPDATE SET
            created_at=0, payload_json=excluded.payload_json",
-        params![user_id, thread_id, seq, json_text(&tomb)?],
+        params![thread_id, seq, json_text(&tomb)?],
     )
     .map_err(|e| format!("store message deletion tomb: {e}"))?;
     Ok(())
@@ -195,26 +187,21 @@ fn store_message_deletion(
 /// Insert live bodies only. Deletion-feed writes own tomb replacement separately.
 fn upsert_message_batch(
     tx: &rusqlite::Transaction<'_>,
-    user_id: i64,
     messages: &[&Value],
 ) -> Result<(), String> {
-    if user_id <= 0 {
-        return Err("message has invalid owner".into());
-    }
     let mut statement = tx
         .prepare(
-            "INSERT INTO messages(user_id, thread_id, seq, created_at, payload_json)
+            "INSERT INTO messages(thread_id, seq, created_at, payload_json)
          SELECT ?1, json_extract(value, '$.threadId'), json_extract(value, '$.seq'),
                 COALESCE(json_extract(value, '$.createdAt'), 0), value
          FROM json_each(?2) WHERE 1
-         ON CONFLICT(user_id, thread_id, seq) DO NOTHING",
+         ON CONFLICT(thread_id, seq) DO NOTHING",
         )
         .map_err(|e| format!("prepare message batch: {e}"))?;
     // Bound serialized statement size without imposing SQLite's per-variable limit on a page.
     for chunk in messages.chunks(256) {
         statement
             .execute(params![
-                user_id,
                 serde_json::to_string(chunk).map_err(|e| e.to_string())?
             ])
             .map_err(|e| format!("write message batch: {e}"))?;
@@ -227,7 +214,6 @@ fn upsert_message_batch(
 /// these reads outside the owned database callback or open a parallel physical connection.
 fn insert_uncovered_messages(
     tx: &rusqlite::Transaction<'_>,
-    user_id: i64,
     thread_id: i64,
     current: &[MessageRange],
     messages: Vec<Value>,
@@ -242,8 +228,8 @@ fn insert_uncovered_messages(
                 .is_some_and(|range| range.state == MessageRangeState::LocalCovered)
         })
         .collect();
-    upsert_message_batch(tx, user_id, &candidates)?;
-    quote::reconcile(tx, user_id, thread_id, &messages)
+    upsert_message_batch(tx, &candidates)?;
+    quote::reconcile(tx, thread_id, &messages)
 }
 
 #[cfg(test)]
@@ -261,14 +247,12 @@ pub(crate) struct MessageCountOwner {
 /// contribute zero, independently of any identity or timestamp in an incoming server tomb.
 pub(super) fn count_unread_message_slots(
     conn: &Connection,
-    user_id: i64,
     thread_id: i32,
     after_seq: i32,
     through_seq: i32,
     owner: &MessageCountOwner,
 ) -> Result<i64, String> {
-    if user_id <= 0
-        || thread_id <= 0
+    if thread_id <= 0
         || after_seq < 0
         || through_seq < after_seq
         || owner.account.is_empty()
@@ -279,14 +263,13 @@ pub(super) fn count_unread_message_slots(
     let namespace = owner.namespace_id;
     conn.query_row(
         "SELECT COUNT(*) FROM messages
-         WHERE user_id=?1 AND thread_id=?2 AND seq>?3 AND seq<=?4
+         WHERE thread_id=?1 AND seq>?2 AND seq<=?3
            AND COALESCE(json_extract(payload_json, '$.isDeleted'), 0) != 1
            AND json_type(payload_json, '$.creator') IN ('object', 'null')
            AND NOT COALESCE(
-             json_extract(payload_json, '$.creator.account')=?5
-             AND json_extract(payload_json, '$.creator.namespaceId')=?6, 0)",
+             json_extract(payload_json, '$.creator.account')=?4
+             AND json_extract(payload_json, '$.creator.namespaceId')=?5, 0)",
         params![
-            user_id,
             thread_id,
             after_seq,
             through_seq,
@@ -300,14 +283,13 @@ pub(super) fn count_unread_message_slots(
 
 #[tauri::command]
 pub(crate) async fn native_db_count_unread_message_slots(
-    user_id: i64,
     thread_id: i32,
     after_seq: i32,
     through_seq: i32,
     owner: MessageCountOwner,
 ) -> Result<i64, String> {
     super::spawn_login_database(move |conn| {
-        count_unread_message_slots(conn, user_id, thread_id, after_seq, through_seq, &owner)
+        count_unread_message_slots(conn, thread_id, after_seq, through_seq, &owner)
     })
     .await
     .map_err(|e| format!("join unread message count: {e}"))?
@@ -316,7 +298,6 @@ pub(crate) async fn native_db_count_unread_message_slots(
 #[tauri::command]
 pub(crate) async fn native_db_query_messages(
     session_id: LoginSessionId,
-    user_id: i64,
     thread_id: i64,
     anchor: Option<i64>,
     order_by: String,
@@ -324,7 +305,6 @@ pub(crate) async fn native_db_query_messages(
 ) -> Result<Vec<Value>, String> {
     query_cached_messages(
         history_work(&session_id)?,
-        user_id,
         thread_id,
         anchor,
         order_by,
@@ -335,7 +315,6 @@ pub(crate) async fn native_db_query_messages(
 
 async fn query_cached_messages(
     work: DatabaseWork,
-    user_id: i64,
     thread_id: i64,
     anchor: Option<i64>,
     order_by: String,
@@ -345,34 +324,34 @@ async fn query_cached_messages(
         let (sql, bound) = match (order_by.as_str(), anchor) {
             ("desc", Some(anchor)) => (
                 "SELECT payload_json FROM messages
-                 WHERE user_id = ?1 AND thread_id = ?2 AND seq < ?3
+                 WHERE thread_id = ?1 AND seq < ?2
                    AND json_type(payload_json, '$.createdAt') IS NOT NULL
                     AND COALESCE(json_extract(payload_json, '$.isDeleted'), 0) != 1
-                 ORDER BY seq DESC LIMIT ?4",
+                 ORDER BY seq DESC LIMIT ?3",
                 anchor,
             ),
             ("asc", Some(anchor)) => (
                 "SELECT payload_json FROM messages
-                 WHERE user_id = ?1 AND thread_id = ?2 AND seq > ?3
+                 WHERE thread_id = ?1 AND seq > ?2
                    AND json_type(payload_json, '$.createdAt') IS NOT NULL
                     AND COALESCE(json_extract(payload_json, '$.isDeleted'), 0) != 1
-                 ORDER BY seq ASC LIMIT ?4",
+                 ORDER BY seq ASC LIMIT ?3",
                 anchor,
             ),
             ("desc", None) => (
                 "SELECT payload_json FROM messages
-                 WHERE user_id = ?1 AND thread_id = ?2 AND seq <= ?3
+                 WHERE thread_id = ?1 AND seq <= ?2
                    AND json_type(payload_json, '$.createdAt') IS NOT NULL
                     AND COALESCE(json_extract(payload_json, '$.isDeleted'), 0) != 1
-                 ORDER BY seq DESC LIMIT ?4",
+                 ORDER BY seq DESC LIMIT ?3",
                 i64::MAX,
             ),
             ("asc", None) => (
                 "SELECT payload_json FROM messages
-                 WHERE user_id = ?1 AND thread_id = ?2 AND seq >= ?3
+                 WHERE thread_id = ?1 AND seq >= ?2
                    AND json_type(payload_json, '$.createdAt') IS NOT NULL
                     AND COALESCE(json_extract(payload_json, '$.isDeleted'), 0) != 1
-                 ORDER BY seq ASC LIMIT ?4",
+                 ORDER BY seq ASC LIMIT ?3",
                 i64::MIN,
             ),
             (other, _) => return Err(format!("unknown message order: {other}")),
@@ -381,7 +360,7 @@ async fn query_cached_messages(
             .prepare(sql)
             .map_err(|e| format!("prepare message query: {e}"))?;
         let rows = stmt
-            .query_map(params![user_id, thread_id, bound, take.max(0)], |row| {
+            .query_map(params![thread_id, bound, take.max(0)], |row| {
                 row.get::<_, String>(0)
             })
             .map_err(|e| format!("query messages: {e}"))?;
@@ -456,19 +435,18 @@ pub(crate) struct CommittedMessagePage {
 
 pub(super) fn load_message_ranges(
     conn: &Connection,
-    user_id: i64,
     thread_id: i64,
 ) -> Result<Vec<MessageRange>, String> {
     let mut statement = conn
         .prepare(
             "SELECT left_exclusive, right_inclusive, state
              FROM message_ranges
-             WHERE user_id=?1 AND thread_id=?2
+             WHERE thread_id=?1
              ORDER BY left_exclusive ASC",
         )
         .map_err(|e| format!("prepare message range query: {e}"))?;
     let rows = statement
-        .query_map(params![user_id, thread_id], |row| {
+        .query_map(params![thread_id], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, i64>(1)?,
@@ -662,11 +640,10 @@ pub(crate) fn reduce_message_ranges(
 
 async fn read_native_message_ranges(
     work: &DatabaseWork,
-    user_id: i64,
     thread_id: i64,
 ) -> Result<Vec<MessageRange>, String> {
     super::spawn_owned_database(Ok(work.clone()), move |conn| {
-        let ranges = load_message_ranges(conn, user_id, thread_id)?;
+        let ranges = load_message_ranges(conn, thread_id)?;
         validate_message_ranges(thread_id, &ranges)?;
         Ok(ranges)
     })
@@ -676,13 +653,12 @@ async fn read_native_message_ranges(
 
 async fn read_native_message_end_seq(
     work: &DatabaseWork,
-    user_id: i64,
     thread_id: i64,
 ) -> Result<Option<i64>, String> {
     super::spawn_owned_database(Ok(work.clone()), move |conn| {
         conn.query_row(
-            "SELECT message_end_seq FROM thread_resource_sync WHERE user_id=?1 AND thread_id=?2",
-            params![user_id, thread_id],
+            "SELECT message_end_seq FROM thread_resource_sync WHERE thread_id=?1",
+            params![thread_id],
             |row| row.get(0),
         )
         .optional()
@@ -694,15 +670,14 @@ async fn read_native_message_end_seq(
 
 fn load_live_messages_by_seqs(
     conn: &Connection,
-    user_id: i64,
     thread_id: i64,
     seqs: &[i64],
 ) -> Result<Vec<Value>, String> {
     let mut statement = conn
         .prepare(
-            "SELECT payload_json FROM json_each(?3) AS requested
+            "SELECT payload_json FROM json_each(?1) AS requested
          JOIN messages ON seq=requested.value
-         WHERE user_id=?1 AND thread_id=?2
+         WHERE thread_id=?2
            AND json_type(payload_json, '$.createdAt') IS NOT NULL
            AND COALESCE(json_extract(payload_json, '$.isDeleted'), 0) != 1
          ORDER BY CAST(requested.key AS INTEGER)",
@@ -711,7 +686,6 @@ fn load_live_messages_by_seqs(
     let rows = statement
         .query_map(
             params![
-                user_id,
                 thread_id,
                 serde_json::to_string(seqs).map_err(|e| e.to_string())?
             ],
@@ -745,7 +719,6 @@ fn range_containing(ranges: &[MessageRange], coordinate: i64) -> Option<MessageR
 
 pub(crate) async fn commit_native_message_page(
     work: DatabaseWork,
-    user_id: i64,
     thread_id: i64,
     scan: Option<MessageInterval>,
     messages: Vec<Value>,
@@ -757,7 +730,7 @@ pub(crate) async fn commit_native_message_page(
         if message_end_seq.is_some_and(|seq| !(0..=9_007_199_254_740_991).contains(&seq)) {
             return Err("message end sequence is invalid".to_string());
         }
-        if user_id <= 0 || thread_id <= 0 {
+        if thread_id <= 0 {
             return Err("message page has invalid owner or thread".into());
         }
         // Validate the raw response, including rows that coverage or tombs will later exclude.
@@ -785,30 +758,28 @@ pub(crate) async fn commit_native_message_page(
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("begin message page commit: {e}"))?;
-        if read_deleted_hwm(&tx, user_id, thread_id)?.is_none() {
+        if read_deleted_hwm(&tx, thread_id)?.is_none() {
             return Err("thread message progress is not initialized".into());
         }
-        let current = load_message_ranges(&tx, user_id, thread_id)?;
+        let current = load_message_ranges(&tx, thread_id)?;
         let ranges = reduce_message_ranges(thread_id, &current, scan, &gaps, &message_seqs)?;
 
-        insert_uncovered_messages(&tx, user_id, thread_id, &current, messages)?;
+        insert_uncovered_messages(&tx, thread_id, &current, messages)?;
         // Return stored live values for response coordinates only: preserve covered local values
         // without exposing deletion markers or adding other cached messages from the scan.
         let committed_messages =
-            load_live_messages_by_seqs(&tx, user_id, thread_id, &message_seqs)?;
+            load_live_messages_by_seqs(&tx, thread_id, &message_seqs)?;
 
         tx.execute(
-            "DELETE FROM message_ranges WHERE user_id=?1 AND thread_id=?2",
-            params![user_id, thread_id],
+            "DELETE FROM message_ranges WHERE thread_id=?1",
+            params![thread_id],
         )
         .map_err(|e| format!("replace message ranges: {e}"))?;
         tx.execute(
-            "INSERT INTO message_ranges(
-               user_id, thread_id, left_exclusive, right_inclusive, state
+            "INSERT INTO message_ranges(thread_id, left_exclusive, right_inclusive, state
              ) SELECT ?1, ?2, json_extract(value, '$.left'), json_extract(value, '$.right'),
                       json_extract(value, '$.state') FROM json_each(?3)",
             params![
-                user_id,
                 thread_id,
                 serde_json::to_string(&ranges).map_err(|e| e.to_string())?
             ],
@@ -816,7 +787,7 @@ pub(crate) async fn commit_native_message_page(
         .map_err(|e| format!("insert canonical message ranges: {e}"))?;
 
         if let Some(incoming) = message_end_seq {
-            super::thread_resource_sync::advance(&tx, user_id, thread_id, incoming, 0, "0")?;
+            super::thread_resource_sync::advance(&tx, thread_id, incoming, 0, "0")?;
         }
         commit_work.assert_current().map_err(|e| e.to_string())?;
         tx.commit()
@@ -850,13 +821,9 @@ pub(crate) struct SparseCommit {
 
 fn put_cached_messages(
     tx: &rusqlite::Transaction<'_>,
-    user_id: i64,
     messages: Vec<Value>,
     evidence: Option<quote::QuoteEvidence>,
 ) -> Result<SparseCommit, String> {
-    if user_id <= 0 {
-        return Err("message has invalid owner".into());
-    }
     let mut by_thread = std::collections::BTreeMap::<i64, Vec<Value>>::new();
     let mut positions = std::collections::BTreeMap::new();
     for (index, message) in messages.into_iter().enumerate() {
@@ -870,14 +837,14 @@ fn put_cached_messages(
     }
     let mut live = vec![None; positions.len()];
     for (thread_id, messages) in by_thread {
-        let current = load_message_ranges(tx, user_id, thread_id)?;
+        let current = load_message_ranges(tx, thread_id)?;
         validate_message_ranges(thread_id, &current)?;
         let seqs = messages
             .iter()
             .map(|row| message_seq(row, thread_id))
             .collect::<Result<Vec<_>, _>>()?;
-        insert_uncovered_messages(tx, user_id, thread_id, &current, messages)?;
-        for row in load_live_messages_by_seqs(tx, user_id, thread_id, &seqs)? {
+        insert_uncovered_messages(tx, thread_id, &current, messages)?;
+        for row in load_live_messages_by_seqs(tx, thread_id, &seqs)? {
             let seq = message_seq(&row, thread_id)?;
             let index = positions
                 .get(&(thread_id, seq))
@@ -886,7 +853,7 @@ fn put_cached_messages(
         }
     }
     let target = evidence
-        .map(|item| quote::store_outcome(tx, user_id, item))
+        .map(|item| quote::store_outcome(tx, item))
         .transpose()?;
     Ok(SparseCommit {
         messages: live.into_iter().flatten().collect(),
@@ -896,13 +863,11 @@ fn put_cached_messages(
 
 #[tauri::command]
 pub(crate) async fn native_db_set_message_media_status(
-    user_id: i64,
     thread_id: i64,
     seq: i64,
     status: String,
 ) -> Result<bool, String> {
-    if user_id <= 0
-        || thread_id <= 0
+    if thread_id <= 0
         || seq <= 0
         || !matches!(
             status.as_str(),
@@ -913,12 +878,12 @@ pub(crate) async fn native_db_set_message_media_status(
     }
     super::spawn_owned_database(super::capture_database_work(), move |conn| {
         conn.execute(
-            "UPDATE messages SET payload_json=json_set(payload_json,'$.mediaStatus',?4)
-             WHERE user_id=?1 AND thread_id=?2 AND seq=?3
+            "UPDATE messages SET payload_json=json_set(payload_json,'$.mediaStatus',?1)
+             WHERE thread_id=?2 AND seq=?3
                AND COALESCE(json_extract(payload_json,'$.isDeleted'),0)=0
                AND json_extract(payload_json,'$.contentType')!='TOMB'
-               AND COALESCE(json_extract(payload_json,'$.mediaStatus'),'')!=?4",
-            params![user_id, thread_id, seq, status],
+               AND COALESCE(json_extract(payload_json,'$.mediaStatus'),'')!=?1",
+            params![thread_id, seq, status],
         )
         .map(|count| count > 0)
         .map_err(|e| format!("update message media status: {e}"))
@@ -932,7 +897,6 @@ pub(crate) async fn native_db_put_cached_messages(
     app: tauri::AppHandle,
     proxy: tauri::State<'_, ServerSessionState>,
     session_id: LoginSessionId,
-    user_id: i64,
     messages: Vec<Value>,
     evidence: Option<quote::QuoteEvidence>,
 ) -> Result<SparseCommit, String> {
@@ -953,7 +917,7 @@ pub(crate) async fn native_db_put_cached_messages(
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| format!("begin cached message write: {error}"))?;
-        let live = put_cached_messages(&tx, user_id, messages, evidence)?;
+        let live = put_cached_messages(&tx, messages, evidence)?;
         commit_work.assert_current().map_err(|e| e.to_string())?;
         tx.commit()
             .map_err(|error| format!("commit cached message write: {error}"))?;
@@ -963,12 +927,11 @@ pub(crate) async fn native_db_put_cached_messages(
     .map_err(|error| format!("join cached message write: {error}"))??;
     work.assert_current().map_err(|e| e.to_string())?;
     for thread_id in thread_ids {
-        emit_message_commit(&commit_events, user_id, thread_id);
+        emit_message_commit(&commit_events, thread_id);
         if body_threads.contains(&thread_id) {
             super::resource_scheduler::wake_tomb_cutoff(
                 work.clone(),
                 request.clone(),
-                user_id,
                 thread_id,
                 commit_events.clone(),
             );
@@ -979,24 +942,22 @@ pub(crate) async fn native_db_put_cached_messages(
 
 pub(super) fn read_tombstone_cutoff(
     conn: &Connection,
-    user_id: i64,
     thread_id: i64,
 ) -> Result<i64, String> {
     conn.query_row("SELECT MAX(
-        COALESCE((SELECT MAX(seq) FROM messages WHERE user_id=?1 AND thread_id=?2),0),
-        COALESCE((SELECT MAX(right_inclusive) FROM message_ranges WHERE user_id=?1 AND thread_id=?2),0))",
-        params![user_id,thread_id], |row| row.get(0))
+        COALESCE((SELECT MAX(seq) FROM messages WHERE thread_id=?1),0),
+        COALESCE((SELECT MAX(right_inclusive) FROM message_ranges WHERE thread_id=?1),0))",
+        params![thread_id], |row| row.get(0))
         .map_err(|e| format!("read tombstone cutoff: {e}"))
 }
 
 pub(super) fn read_deleted_hwm(
     conn: &Connection,
-    user_id: i64,
     thread_id: i64,
 ) -> Result<Option<i64>, String> {
     conn.query_row(
-        "SELECT deleted_hwm FROM threads WHERE user_id=?1 AND thread_id=?2",
-        params![user_id, thread_id],
+        "SELECT deleted_hwm FROM threads WHERE thread_id=?1",
+        params![thread_id],
         |row| row.get::<_, i64>(0),
     )
     .optional()
@@ -1004,9 +965,9 @@ pub(super) fn read_deleted_hwm(
 }
 
 #[tauri::command]
-pub(crate) async fn native_db_get_deleted_hwm(user_id: i64, thread_id: i64) -> Result<i64, String> {
+pub(crate) async fn native_db_get_deleted_hwm(thread_id: i64) -> Result<i64, String> {
     super::spawn_login_database(move |conn| {
-        read_deleted_hwm(conn, user_id, thread_id)?
+        read_deleted_hwm(conn, thread_id)?
             .ok_or_else(|| "thread deletion progress is not initialized".to_string())
     })
     .await
@@ -1015,26 +976,24 @@ pub(crate) async fn native_db_get_deleted_hwm(user_id: i64, thread_id: i64) -> R
 
 #[tauri::command]
 pub(crate) async fn native_db_apply_deleted_messages(
-    user_id: i64,
     thread_id: i64,
     items: Vec<Value>,
     hwm: i64,
 ) -> Result<(), String> {
     let work = super::capture_database_work()?;
-    apply_deleted_messages(work, user_id, thread_id, items, hwm).await
+    apply_deleted_messages(work, thread_id, items, hwm).await
 }
 
 /// A tombstone drain applies pages through the login it captured at its start, never the
 /// slot's current owner at each page boundary.
 pub(super) async fn apply_deleted_messages(
     work: crate::login_connection::DatabaseWork,
-    user_id: i64,
     thread_id: i64,
     items: Vec<Value>,
     hwm: i64,
 ) -> Result<(), String> {
     super::spawn_owned_database(Ok(work), move |conn| {
-        if user_id <= 0 || thread_id <= 0 || hwm < 0 {
+        if thread_id <= 0 || hwm < 0 {
             return Err("invalid deletion owner, thread or high-water mark".to_string());
         }
         let tx = conn
@@ -1064,13 +1023,13 @@ pub(super) async fn apply_deleted_messages(
                 .get("type")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "deleted message has no deletion type".to_string())?;
-            store_message_deletion(&tx, user_id, thread_id, message_seq, reason)?;
+            store_message_deletion(&tx, thread_id, message_seq, reason)?;
         }
         let updated = tx
             .execute(
-                "UPDATE threads SET deleted_hwm=MAX(deleted_hwm,?3)
-                 WHERE user_id=?1 AND thread_id=?2",
-                params![user_id, thread_id, hwm],
+                "UPDATE threads SET deleted_hwm=MAX(deleted_hwm,?1)
+                 WHERE thread_id=?2",
+                params![thread_id, hwm],
             )
             .map_err(|e| format!("advance deleted hwm: {e}"))?;
         if updated != 1 {
@@ -1086,7 +1045,6 @@ pub(super) async fn apply_deleted_messages(
 #[tauri::command]
 pub(crate) async fn native_db_get_message(
     session_id: LoginSessionId,
-    user_id: i64,
     thread_id: i64,
     seq: i64,
 ) -> Result<Option<Value>, String> {
@@ -1094,9 +1052,9 @@ pub(crate) async fn native_db_get_message(
         let value = conn
             .query_row(
                 "SELECT payload_json FROM messages
-                 WHERE user_id = ?1 AND thread_id = ?2 AND seq = ?3
+                 WHERE thread_id = ?1 AND seq = ?2
                    AND COALESCE(json_extract(payload_json, '$.isDeleted'), 0) != 1",
-                params![user_id, thread_id, seq],
+                params![thread_id, seq],
                 |row| row.get::<_, String>(0),
             )
             .optional()
@@ -1109,14 +1067,13 @@ pub(crate) async fn native_db_get_message(
 
 #[tauri::command]
 pub(crate) async fn native_db_newest_messages(
-    user_id: i64,
     thread_ids: Vec<i64>,
 ) -> Result<Vec<Value>, String> {
     super::spawn_login_database(move |conn| {
         let mut stmt = conn
             .prepare(
                 "SELECT payload_json FROM messages
-                 WHERE user_id = ?1 AND thread_id = ?2
+                 WHERE thread_id = ?1
                    AND COALESCE(json_extract(payload_json, '$.isDeleted'), 0) != 1
                  ORDER BY seq DESC LIMIT 1",
             )
@@ -1124,7 +1081,7 @@ pub(crate) async fn native_db_newest_messages(
         let mut out = Vec::with_capacity(thread_ids.len());
         for thread_id in thread_ids {
             let value = stmt
-                .query_row(params![user_id, thread_id], |row| row.get::<_, String>(0))
+                .query_row(params![thread_id], |row| row.get::<_, String>(0))
                 .optional()
                 .map_err(|e| format!("query newest message: {e}"))?;
             if let Some(value) = value {
@@ -1139,7 +1096,6 @@ pub(crate) async fn native_db_newest_messages(
 
 #[tauri::command]
 pub(crate) async fn native_db_correct_system_message_profile(
-    user_id: i64,
     thread_id: i64,
     seq: i64,
     account: String,
@@ -1147,8 +1103,7 @@ pub(crate) async fn native_db_correct_system_message_profile(
     profile_namespace_id: i64,
     profile_rev: i64,
 ) -> Result<bool, String> {
-    if user_id < 1
-        || thread_id < 1
+    if thread_id < 1
         || seq < 1
         || account.is_empty()
         || publisher_namespace_id < 0
@@ -1160,7 +1115,6 @@ pub(crate) async fn native_db_correct_system_message_profile(
     super::spawn_login_database(move |conn| {
         correct_system_message_profile(
             conn,
-            user_id,
             thread_id,
             seq,
             &account,
@@ -1175,7 +1129,6 @@ pub(crate) async fn native_db_correct_system_message_profile(
 
 fn correct_system_message_profile(
     conn: &mut Connection,
-    user_id: i64,
     thread_id: i64,
     seq: i64,
     account: &str,
@@ -1188,8 +1141,8 @@ fn correct_system_message_profile(
         .map_err(|e| format!("begin system profile correction: {e}"))?;
     let existing: Option<String> = tx
         .query_row(
-            "SELECT payload_json FROM messages WHERE user_id=?1 AND thread_id=?2 AND seq=?3",
-            params![user_id, thread_id, seq],
+            "SELECT payload_json FROM messages WHERE thread_id=?1 AND seq=?2",
+            params![thread_id, seq],
             |row| row.get(0),
         )
         .optional()
@@ -1218,8 +1171,8 @@ fn correct_system_message_profile(
     }
     map.insert(participant, Value::from(profile_rev));
     tx.execute(
-        "UPDATE messages SET payload_json=?4 WHERE user_id=?1 AND thread_id=?2 AND seq=?3",
-        params![user_id, thread_id, seq, json_text(&message)?],
+        "UPDATE messages SET payload_json=?1 WHERE thread_id=?2 AND seq=?3",
+        params![thread_id, seq, json_text(&message)?],
     )
     .map_err(|e| format!("write system profile correction: {e}"))?;
     tx.commit()
@@ -1229,12 +1182,11 @@ fn correct_system_message_profile(
 
 #[tauri::command]
 pub(crate) async fn native_db_delete_messages_by_thread(
-    user_id: i64,
     thread_id: i64,
 ) -> Result<(), String> {
     let owner = super::login_connections::LOGIN_CONNECTIONS.capture()?;
     tauri::async_runtime::spawn_blocking(move || {
-        reset_thread_message_cache(&owner, user_id, thread_id)
+        reset_thread_message_cache(&owner, thread_id)
     })
     .await
     .map_err(|e| format!("join thread-message delete: {e}"))?
@@ -1242,7 +1194,6 @@ pub(crate) async fn native_db_delete_messages_by_thread(
 
 fn reset_thread_message_cache(
     owner: &crate::login_connection::LoginConnection,
-    user_id: i64,
     thread_id: i64,
 ) -> Result<(), String> {
     // Independent deletion facts survive body eviction together with the cursor,
@@ -1253,18 +1204,18 @@ fn reset_thread_message_cache(
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| format!("begin delete thread messages: {e}"))?;
             tx.execute(
-                "DELETE FROM messages WHERE user_id = ?1 AND thread_id = ?2",
-                params![user_id, thread_id],
+                "DELETE FROM messages WHERE thread_id = ?1",
+                params![thread_id],
             )
             .map_err(|e| format!("delete thread messages: {e}"))?;
             tx.execute(
-                "DELETE FROM message_ranges WHERE user_id = ?1 AND thread_id = ?2",
-                params![user_id, thread_id],
+                "DELETE FROM message_ranges WHERE thread_id = ?1",
+                params![thread_id],
             )
             .map_err(|e| format!("delete thread message ranges: {e}"))?;
             tx.execute(
-                "DELETE FROM quote_evidence WHERE user_id = ?1 AND thread_id = ?2",
-                params![user_id, thread_id],
+                "DELETE FROM quote_evidence WHERE thread_id = ?1",
+                params![thread_id],
             )
             .map_err(|e| format!("delete thread quote evidence: {e}"))?;
             // Thread-owned progress outlives disposable message bodies.

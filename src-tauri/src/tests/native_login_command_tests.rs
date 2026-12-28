@@ -42,16 +42,15 @@ pub(super) async fn verify_owned_local_commands() {
     owner
         .with_database(|conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
-            thread_store::insert_test_thread(&tx, 42, 7, 0);
+            thread_store::insert_test_thread(&tx, 7, 0);
             tx.commit().map_err(|e| e.to_string())
         })
         .unwrap();
-    assert_eq!(messages::native_db_get_message_end_seq(owner.id().clone(), 42, 7).await.unwrap(), Some(0));
-    assert!(messages::native_db_get_message_ranges(owner.id().clone(), 42, 7).await.unwrap().is_empty());
-    assert_eq!(messages::native_db_get_message_end_seq(crate::login_session_store::LoginSessionId::new(), 42, 7).await.unwrap_err(), "native login superseded");
+    assert_eq!(messages::native_db_get_message_end_seq(owner.id().clone(), 7).await.unwrap(), Some(0));
+    assert!(messages::native_db_get_message_ranges(owner.id().clone(), 7).await.unwrap().is_empty());
+    assert_eq!(messages::native_db_get_message_end_seq(crate::login_session_store::LoginSessionId::new(), 7).await.unwrap_err(), "native login superseded");
     messages::native_db_apply_deleted_messages(
-        42,
-        7,
+7,
         vec![json!({
             "threadId": 7, "deletionSeq": 1, "messageSeq": 8, "type": "USER_RETRACTION",
         })],
@@ -59,27 +58,26 @@ pub(super) async fn verify_owned_local_commands() {
     )
     .await
     .unwrap();
-    assert_eq!(messages::native_db_get_deleted_hwm(42, 7).await.unwrap(), 1);
+    assert_eq!(messages::native_db_get_deleted_hwm(7).await.unwrap(), 1);
     assert_retraction_slot(&owner);
-    assert_eq!(native_db_count_messages(42).await.unwrap(), 0);
-    assert!(messages::native_db_get_message(owner.id().clone(), 42, 7, 8)
+    assert_eq!(native_db_count_messages().await.unwrap(), 0);
+    assert!(messages::native_db_get_message(owner.id().clone(), 7, 8)
         .await
         .unwrap()
         .is_none());
-    assert!(messages::native_db_newest_messages(42, vec![7])
+    assert!(messages::native_db_newest_messages(vec![7])
         .await
         .unwrap()
         .is_empty());
     assert!(
-        messages::native_db_query_messages(owner.id().clone(), 42, 7, None, "desc".into(), 20)
+        messages::native_db_query_messages(owner.id().clone(), 7, None, "desc".into(), 20)
             .await
             .unwrap()
             .is_empty()
     );
     assert_eq!(
         messages::native_db_count_unread_message_slots(
-            42,
-            7,
+7,
             0,
             10,
             messages::MessageCountOwner {
@@ -92,18 +90,17 @@ pub(super) async fn verify_owned_local_commands() {
         0
     );
     assert!(
-        !messages::native_db_correct_system_message_profile(42, 7, 8, "peer".into(), 0, 0, 1)
+        !messages::native_db_correct_system_message_profile(7, 8, "peer".into(), 0, 0, 1)
             .await
             .unwrap()
     );
-    messages::native_db_delete_messages_by_thread(42, 7)
+    messages::native_db_delete_messages_by_thread(7)
         .await
         .unwrap();
-    assert_eq!(native_db_count_messages(42).await.unwrap(), 0);
-    assert_eq!(messages::native_db_get_deleted_hwm(42, 7).await.unwrap(), 1);
+    assert_eq!(native_db_count_messages().await.unwrap(), 0);
+    assert_eq!(messages::native_db_get_deleted_hwm(7).await.unwrap(), 1);
     let pair = json!({"publisherNamespaceId": 0, "profileNamespaceId": 7});
     profile_namespaces::native_db_commit_profile_namespace_bindings(
-        42,
         vec![serde_json::from_value(json!({
             "publisherNamespaceId": 0, "profileNamespaceId": 7,
             "domain": "peer.test", "rootPublicKey": null,
@@ -115,7 +112,6 @@ pub(super) async fn verify_owned_local_commands() {
     .await
     .unwrap();
     let bindings = profile_namespaces::native_db_profile_namespace_bindings(
-        42,
         vec![serde_json::from_value(pair.clone()).unwrap()],
     )
     .await
@@ -124,11 +120,10 @@ pub(super) async fn verify_owned_local_commands() {
         serde_json::to_value(bindings).unwrap()[0]["domain"],
         "peer.test"
     );
-    profile_namespaces::native_db_apply_profile_namespace_changes(42, vec![], None)
+    profile_namespaces::native_db_apply_profile_namespace_changes(vec![], None)
         .await
         .unwrap();
     profile_namespaces::native_db_write_profile_tomb(
-        42,
         serde_json::from_value(json!({
             "publisherNamespaceId": 0, "profileNamespaceId": 7, "account": "missing",
         }))
@@ -137,13 +132,11 @@ pub(super) async fn verify_owned_local_commands() {
     .await
     .unwrap();
     profile_namespaces::native_db_write_profile_namespace_tomb(
-        42,
         serde_json::from_value(pair).unwrap(),
     )
     .await
     .unwrap();
     assert!(contacts::native_db_get_profile(
-        42,
         serde_json::from_value(json!({
             "publisherNamespaceId": 0,
             "target": {"profileNamespaceId": 0, "account": "missing", "rev": 1},
@@ -153,7 +146,7 @@ pub(super) async fn verify_owned_local_commands() {
     .await
     .unwrap()
     .is_none());
-    assert_eq!(client_state::native_db_threads(42).await.unwrap().len(), 1);
+    assert_eq!(client_state::native_db_threads().await.unwrap().len(), 1);
     client_state::native_db_delete_thread(42, 7).await.unwrap();
     assert_eq!(
         client_state::native_db_patch_thread(42, 7, json!({"muted":true}))
@@ -178,10 +171,10 @@ pub(super) async fn verify_owned_local_commands() {
 
     owner
         .with_database(|conn| {
-            thread_store::insert_test_thread(conn, 42, 7, 12);
-            thread_resource_sync::advance(conn, 42, 7, 99, 0, "0")?;
+            thread_store::insert_test_thread(conn, 7, 12);
+            thread_resource_sync::advance(conn, 7, 99, 0, "0")?;
             conn.execute(
-                "UPDATE threads SET deleted_hwm=12 WHERE user_id=42 AND thread_id=7",
+                "UPDATE threads SET deleted_hwm=12 WHERE thread_id=7",
                 [],
             )
             .map_err(|e| e.to_string())?;
@@ -189,8 +182,7 @@ pub(super) async fn verify_owned_local_commands() {
         })
         .unwrap();
     messages::native_db_apply_deleted_messages(
-        42,
-        7,
+7,
         vec![json!({
             "threadId": 7, "deletionSeq": 12, "messageSeq": 8, "type": "USER_RETRACTION",
         })],
@@ -199,19 +191,19 @@ pub(super) async fn verify_owned_local_commands() {
     .await
     .unwrap();
     let proxy = crate::ServerSessionState::new();
-    let old_sync = state_feed_sync::synchronize(&proxy, 42, 1);
+    let old_sync = state_feed_sync::synchronize(&proxy, attention::FeedBoundary::Through(1));
     let old_view = owner.capture_database_work().unwrap();
     native_db_recreate_messages().await.unwrap();
     assert!(old_view.assert_current().is_err());
     assert_eq!(old_sync.await.unwrap_err(), "native cache work superseded");
     native_db_validate_cache().await.unwrap();
     assert_eq!(
-        messages::native_db_get_deleted_hwm(42, 7).await.unwrap(),
+        messages::native_db_get_deleted_hwm(7).await.unwrap(),
         12
     );
     assert_retraction_slot(&owner);
     assert_eq!(
-        messages::native_db_get_message_end_seq(owner.id().clone(), 42, 7).await.unwrap(),
+        messages::native_db_get_message_end_seq(owner.id().clone(), 7).await.unwrap(),
         Some(99)
     );
     assert_eq!(owner.credential().unwrap(), "secret-one");
@@ -224,30 +216,30 @@ pub(super) async fn verify_owned_local_commands() {
     // executing reconstruction skips new wakes without waiting or touching the feed.
     let proxy = crate::ServerSessionState::new();
     *owner.notification_reconstruction.lock().await = Some(vec![]);
-    let skipped = notifications::synchronize(&proxy, 42, 0);
+    let skipped = notifications::synchronize(&proxy, 0);
     *owner.notification_reconstruction.lock().await = None;
     assert!(skipped.await.unwrap().is_none());
     *owner.notification_reconstruction.lock().await = Some(vec![]);
     let held = owner.notification_reconstruction.lock().await;
-    assert!(notifications::synchronize(&proxy, 42, 0)
+    assert!(notifications::synchronize(&proxy, 0)
         .await
         .unwrap()
         .is_none());
     drop(held);
     *owner.notification_reconstruction.lock().await = None;
-    let admitted = notifications::synchronize(&proxy, 42, 0);
+    let admitted = notifications::synchronize(&proxy, 0);
     *owner.notification_reconstruction.lock().await = Some(vec![]);
     assert!(admitted.await.unwrap().is_some());
     *owner.notification_reconstruction.lock().await = None;
 
     let before_clear = owner.capture_database_work().unwrap();
     let delayed_thread_feed =
-        attention::NativeThreadFeedIntent::capture(None, &crate::ServerSessionState::new(), 42, 0)
+        attention::NativeThreadFeedIntent::capture(None, &crate::ServerSessionState::new(), attention::FeedBoundary::Through(0))
             .unwrap()
             .synchronize();
     let delayed_notifications =
-        notifications::synchronize(&crate::ServerSessionState::new(), 42, 0);
-    native_db_clear_user(42).await.unwrap();
+        notifications::synchronize(&crate::ServerSessionState::new(), 0);
+    native_db_clear_user().await.unwrap();
     assert!(before_clear.assert_current().is_err());
     assert_eq!(
         delayed_thread_feed.await.err().unwrap(),
@@ -257,13 +249,13 @@ pub(super) async fn verify_owned_local_commands() {
         delayed_notifications.await.err().unwrap(),
         "native cache work superseded"
     );
-    account_state::native_db_initialize_account_state(42)
+    account_state::native_db_initialize_account_state()
         .await
         .unwrap();
     let before_clear_all = owner.capture_database_work().unwrap();
     native_db_clear_all().await.unwrap();
     assert!(before_clear_all.assert_current().is_err());
-    account_state::native_db_initialize_account_state(42)
+    account_state::native_db_initialize_account_state()
         .await
         .unwrap();
     verify_state_feed_pages_on_captured_connection(&owner).await;
@@ -328,7 +320,7 @@ async fn verify_state_feed_pages_on_captured_connection(
     });
     let cursor = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        state_feed_sync::synchronize(&proxy, 42, 2),
+        state_feed_sync::synchronize(&proxy, attention::FeedBoundary::Through(2)),
     )
     .await
     .unwrap()
@@ -357,14 +349,13 @@ pub(super) fn verify_queued_commands_end_before_sql() {
         let proxy = crate::ServerSessionState::new();
         // Deliberately do not poll this future until a successor is installed. Its owner must
         // already be fixed at the call site, before any scheduling or lane wait.
-        let old_state_feed = state_feed_sync::synchronize(&proxy, 42, 1);
-        let old_thread_feed = attention::NativeThreadFeedIntent::capture(None, &proxy, 42, 0)
+        let old_state_feed = state_feed_sync::synchronize(&proxy, attention::FeedBoundary::Through(1));
+        let old_thread_feed = attention::NativeThreadFeedIntent::capture(None, &proxy, attention::FeedBoundary::Through(0))
             .unwrap()
             .synchronize();
-        let old_notifications = notifications::synchronize(&proxy, 42, 0);
+        let old_notifications = notifications::synchronize(&proxy, 0);
         let mut page_commit = Box::pin(messages::commit_native_message_page(
             owner.capture_database_work().unwrap(),
-            42,
             7,
             Some(messages::MessageInterval { left: 7, right: 8 }),
             vec![json!({"threadId": 7, "seq": 8, "createdAt": 1})],
@@ -372,14 +363,13 @@ pub(super) fn verify_queued_commands_end_before_sql() {
             Some(8),
         ));
         let fence = lifetime::CACHE_LIFETIME.invalidate().unwrap();
-        let mut threads = Box::pin(client_state::native_db_threads(42));
+        let mut threads = Box::pin(client_state::native_db_threads());
         let mut delete = Box::pin(client_state::native_db_delete_thread(42, 7));
         let mut bindings = Box::pin(profile_namespaces::native_db_profile_namespace_bindings(
-            42,
             vec![],
         ));
-        let mut message_end_seq = Box::pin(messages::native_db_get_message_end_seq(owner.id().clone(), 42, 7));
-        let mut message_read = Box::pin(messages::native_db_get_message(owner.id().clone(), 42, 7, 8));
+        let mut message_end_seq = Box::pin(messages::native_db_get_message_end_seq(owner.id().clone(), 7));
+        let mut message_read = Box::pin(messages::native_db_get_message(owner.id().clone(), 7, 8));
         assert!(page_commit.as_mut().now_or_never().is_none());
         assert!(message_end_seq.as_mut().now_or_never().is_none());
         assert!(message_read.as_mut().now_or_never().is_none());
@@ -413,7 +403,7 @@ pub(super) fn verify_queued_commands_end_before_sql() {
         );
         assert_eq!(page_commit.await.err().unwrap(), "native login superseded");
         assert_eq!(
-            state_feed_sync::synchronize(&proxy, 42, 0).await.unwrap(),
+            state_feed_sync::synchronize(&proxy, attention::FeedBoundary::Through(0)).await.unwrap(),
             0
         );
         assert_eq!(message_end_seq.await.unwrap_err(), "native login superseded");
@@ -426,7 +416,7 @@ pub(super) fn verify_queued_commands_end_before_sql() {
             &successor,
             &login_connections::LOGIN_CONNECTIONS.capture().unwrap()
         ));
-        assert!(client_state::native_db_threads(42)
+        assert!(client_state::native_db_threads()
             .await
             .unwrap()
             .is_empty());

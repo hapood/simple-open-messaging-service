@@ -106,7 +106,7 @@ export type CallSignalPayload = {
  * Capable browser/desktop hosts use {@link WebCallAdapter}. Hosts without either implementation
  * use {@link UnsupportedCallAdapter}, and the UI hides the call controls.
  *
- * The EVENT direction is separate: CALL_EVENT/CALL_SIGNAL ride the existing `window.__SOMS_EVENT__` SSE
+ * The EVENT direction is separate: CALL_EVENT/CALL_SIGNAL ride the shared realtime
  * channel, and call state snapshots reach {@link CallEventService} through the selected adapter's snapshot
  * listener on every host.
  */

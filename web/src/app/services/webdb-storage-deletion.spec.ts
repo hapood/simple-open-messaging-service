@@ -56,11 +56,11 @@ describe('durable browser deletion state', () => {
     );
     session = await prepareTestSessionCache();
     storage.bindSessionCache(session);
-    await storage.openForUser(userId);
+    await storage.openForUser();
   });
 
   afterEach(async () => {
-    await storage.closeAndDelete(userId);
+    await storage.closeAndDelete();
   });
 
   const local = { kind: 'local', seq: 4 } as const;
@@ -77,7 +77,7 @@ describe('durable browser deletion state', () => {
       outcome: { kind: 'missing', target: local },
     });
     await storage.close();
-    await storage.openExistingForUser(userId);
+    await storage.openExistingForUser();
     expect(await storage.readQuoteTarget(42, remote)).toEqual(syncing);
     expect(
       await storage.readQuoteTarget(42, {
@@ -149,7 +149,7 @@ describe('durable browser deletion state', () => {
       await storage.deleteMessagesByThread(42);
       await storage.recreateMessageCache();
       await storage.close();
-      await storage.openExistingForUser(userId);
+      await storage.openExistingForUser();
       for (const target of [local, remote])
         expect(await storage.readQuoteTarget(42, target)).toEqual({
           kind: 'missing',
@@ -208,13 +208,13 @@ describe('durable browser deletion state', () => {
       },
     });
     legacy.close();
-    await expect(storage.openExistingForUser(userId)).rejects.toMatchObject({
+    await expect(storage.openExistingForUser()).rejects.toMatchObject({
       name: 'LocalCacheVersionMismatchError',
     });
     const untouched = await openDB(name);
     expect(untouched.version).toBe(version);
     untouched.close();
-    await storage.openForUser(userId);
+    await storage.openForUser();
     const current = await storage.db();
     expect([...current.objectStoreNames]).not.toContain('obsolete');
     expect(await current.getAll('threadResourceSync')).toEqual([]);
@@ -242,7 +242,7 @@ describe('durable browser deletion state', () => {
     });
     legacy.close();
 
-    await storage.recreateForUser(userId);
+    await storage.recreateForUser();
     const db = await storage.db();
     expect([...db.objectStoreNames]).not.toContain('messageDeletions');
     expect(await db.getAll('threads')).toEqual([]);
@@ -265,7 +265,7 @@ describe('durable browser deletion state', () => {
     await storage.mergeThreadStates([{ ...snapshot(2), messageEndSeq: 38 }], 2);
     await storage.commitMessagePage(page);
     await storage.close();
-    await storage.openExistingForUser(userId);
+    await storage.openExistingForUser();
     expect(await storage.getMessageEndSeq(42)).toBe(38);
     expect(await storage.getMessageRanges(42)).toEqual([
       { threadId: 42, left: 0, right: 1, state: 'LOCAL_COVERED' },
@@ -313,7 +313,7 @@ describe('durable browser deletion state', () => {
       await storage.advanceThreadRead(42, 5);
       await storage.applyDeletedMessages(42, [], 2);
       await storage.close();
-      await storage.openExistingForUser(userId);
+      await storage.openExistingForUser();
       expect(await storage.getDeletedHwm(42)).toBe(8);
       expect(await storage.getMessageEndSeq(42)).toBe(10);
       const reopened = await storage.db();
@@ -402,7 +402,7 @@ describe('durable browser deletion state', () => {
         createMessageDeletionMarker(42, 5, 'MODERATION_REMOVAL'),
       ]);
       await storage.close();
-      await storage.openExistingForUser(userId);
+      await storage.openExistingForUser();
       await storage.putCachedMessages([message(), message(5)]);
       const committed = await storage.commitMessagePage({
         threadId: 42,
@@ -438,7 +438,7 @@ describe('durable browser deletion state', () => {
         new SessionLifecycleService(new AppDataLifetime()),
       );
       background.bindSessionCache(session);
-      await background.openExistingForUser(userId);
+      await background.openExistingForUser();
       const lock = vi.spyOn(navigator.locks, 'request');
       const live = () =>
         storage.commitMessagePage({
@@ -636,7 +636,7 @@ describe('durable browser deletion state', () => {
         if (kind === 'caller') caller.abort();
         else await storage.close();
         await rejected;
-        if (kind === 'close') await storage.openExistingForUser(userId);
+        if (kind === 'close') await storage.openExistingForUser();
         expect(await storage.getMessageEndSeq(42)).toBe(10);
         expect(await storage.getMessage(42, 4)).toBeUndefined();
         expect(await storage.getMessageRanges(42)).toEqual([]);
@@ -901,7 +901,7 @@ describe('durable browser deletion state', () => {
       2,
     );
     await storage.close();
-    await storage.openExistingForUser(userId);
+    await storage.openExistingForUser();
     expect(await (await storage.db()).getAll('messages')).toEqual([
       message(1),
       createMessageDeletionMarker(42, 2, 'USER_RETRACTION'),

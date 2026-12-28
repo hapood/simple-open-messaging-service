@@ -5,7 +5,6 @@ import type { NotificationOpening } from '../../../../shared/notification-openin
 
 /** A committed local change; the executor derives presentation from its database. */
 export interface NotificationTargetChange {
-  userId: number;
   target: NotificationTarget;
 }
 

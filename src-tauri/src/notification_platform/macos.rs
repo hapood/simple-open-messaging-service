@@ -1,8 +1,8 @@
 use super::CardObservation;
 use crate::desktop_notifications::{macos_platform, DesktopNotificationPermission};
 
-pub(crate) async fn badge_refresh(app: tauri::AppHandle, session_uuid: String, user_id: i64) -> Result<(), String> {
-    crate::desktop_badge::refresh(app, session_uuid, user_id).await
+pub(crate) async fn badge_refresh(app: tauri::AppHandle, session_uuid: String) -> Result<(), String> {
+    crate::desktop_badge::refresh(app, session_uuid).await
 }
 
 pub(crate) async fn permission() -> Result<DesktopNotificationPermission, String> {

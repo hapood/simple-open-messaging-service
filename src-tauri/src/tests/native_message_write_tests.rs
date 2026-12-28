@@ -4,7 +4,7 @@ use serde_json::json;
 fn owner() -> std::sync::Arc<crate::login_connection::LoginConnection> {
     let conn = Connection::open_in_memory().unwrap();
     crate::native_db::create_cache_schema(&conn).unwrap();
-    crate::native_db::thread_store::insert_test_thread(&conn, 1, 42, 0);
+    crate::native_db::thread_store::insert_test_thread(&conn, 42, 0);
     let owner = crate::login_connection::LoginConnection::preparing(
         crate::login_session_store::LoginSessionId::try_from(uuid::Uuid::new_v4().to_string())
             .unwrap(),
@@ -30,7 +30,6 @@ async fn page(
 ) -> Result<CommittedMessagePage, String> {
     commit_native_message_page(
         owner.capture_database_work().unwrap(),
-        1,
         42,
         Some(MessageInterval { left: 0, right: 10 }),
         messages,
@@ -43,7 +42,6 @@ async fn page(
 async fn delete(owner: &std::sync::Arc<crate::login_connection::LoginConnection>) {
     apply_deleted_messages(
         owner.capture_database_work().unwrap(),
-        1,
         42,
         vec![json!({"threadId":42,"messageSeq":4,"deletionSeq":1,"type":"USER_RETRACTION"})],
         1,
@@ -59,7 +57,7 @@ fn deleted_body(seq: i64) -> Value {
 fn raw(conn: &Connection, seq: i64) -> Value {
     parse_json(
         conn.query_row(
-            "SELECT payload_json FROM messages WHERE user_id=1 AND thread_id=42 AND seq=?1",
+            "SELECT payload_json FROM messages WHERE thread_id=42 AND seq=?1",
             [seq],
             |r| r.get(0),
         )
@@ -74,25 +72,25 @@ async fn cutoff_uses_actual_rows_not_target_or_absent_facts() {
     delete(&owner).await;
     owner
         .with_database(|conn| {
-            assert_eq!(read_tombstone_cutoff(conn, 1, 42)?, 4);
+            assert_eq!(read_tombstone_cutoff(conn, 42)?, 4);
             let tx = conn.transaction().unwrap();
-            crate::native_db::thread_resource_sync::advance(&tx, 1, 42, 100, 0, "0")?;
-            put_cached_messages(&tx, 1, vec![body(4), body(20)], None)?;
+            crate::native_db::thread_resource_sync::advance(&tx, 42, 100, 0, "0")?;
+            put_cached_messages(&tx, vec![body(4), body(20)], None)?;
             tx.commit().unwrap();
             // The target is 100, but only rows through 20 are stored.
-            assert_eq!(read_tombstone_cutoff(conn, 1, 42)?, 20);
+            assert_eq!(read_tombstone_cutoff(conn, 42)?, 20);
             let tx = conn.transaction().unwrap();
-            store_message_deletion(&tx, 1, 42, 20, "USER_RETRACTION")?;
+            store_message_deletion(&tx, 42, 20, "USER_RETRACTION")?;
             tx.commit().unwrap();
-            assert_eq!(read_tombstone_cutoff(conn, 1, 42)?, 20);
+            assert_eq!(read_tombstone_cutoff(conn, 42)?, 20);
             assert_eq!(raw(conn, 20), deleted_body(20));
             Ok(())
         })
         .unwrap();
-    reset_thread_message_cache(&owner, 1, 42).unwrap();
+    reset_thread_message_cache(&owner, 42).unwrap();
     owner
         .with_database(|conn| {
-            assert_eq!(read_tombstone_cutoff(conn, 1, 42)?, 0);
+            assert_eq!(read_tombstone_cutoff(conn, 42)?, 0);
             Ok(())
         })
         .unwrap();
@@ -103,18 +101,18 @@ fn cached_write_returns_persisted_live_slots_without_extending_ranges() {
     let mut conn = Connection::open_in_memory().unwrap();
     crate::native_db::create_cache_schema(&conn).unwrap();
     let tx = conn.transaction().unwrap();
-    store_message_deletion(&tx, 1, 42, 4, "USER_RETRACTION").unwrap();
-    put_cached_messages(&tx, 1, vec![body(6)], None).unwrap();
+    store_message_deletion(&tx, 42, 4, "USER_RETRACTION").unwrap();
+    put_cached_messages(&tx, vec![body(6)], None).unwrap();
     let mut replacement = body(6);
     replacement["content"] = json!("replacement");
     let mut other = body(4);
     other["threadId"] = json!(99);
-    let rows = put_cached_messages(&tx, 1, vec![other.clone(), body(4), replacement], None).unwrap();
+    let rows = put_cached_messages(&tx, vec![other.clone(), body(4), replacement], None).unwrap();
     tx.commit().unwrap();
     assert_eq!(rows.messages, vec![other, body(6)]);
     assert_eq!(rows.target, None);
-    assert!(load_message_ranges(&conn, 1, 42).unwrap().is_empty());
-    assert!(load_message_ranges(&conn, 1, 99).unwrap().is_empty());
+    assert!(load_message_ranges(&conn, 42).unwrap().is_empty());
+    assert!(load_message_ranges(&conn, 99).unwrap().is_empty());
 }
 
 fn evidence(kind: &str, target: &Value) -> Option<quote::QuoteEvidence> {
@@ -125,7 +123,7 @@ fn evidence(kind: &str, target: &Value) -> Option<quote::QuoteEvidence> {
 
 fn quote_at(conn: &Connection, target: &Value) -> Option<Value> {
     let anchor = serde_json::from_value(target.clone()).unwrap();
-    quote::read_quote_target(conn, 1, 42, &anchor).unwrap()
+    quote::read_quote_target(conn, 42, &anchor).unwrap()
 }
 
 fn remote_body() -> Value {
@@ -144,17 +142,17 @@ async fn quote_evidence_only_write_and_live_reconciliation() {
         owner.with_database(|conn| {
             let tx = conn.transaction().unwrap();
             assert_eq!(quote_at(&tx, &remote), None);
-            let commit = put_cached_messages(&tx, 1, vec![], evidence("syncing", &remote))?;
+            let commit = put_cached_messages(&tx, vec![], evidence("syncing", &remote))?;
             assert!(commit.messages.is_empty());
             assert_eq!(commit.target, Some(json!({"kind":"syncing","target":remote})));
-            put_cached_messages(&tx, 1, vec![], evidence("missing", &local))?;
+            put_cached_messages(&tx, vec![], evidence("missing", &local))?;
             tx.commit().unwrap();
             assert_eq!(quote_at(conn, &remote), Some(json!({"kind":"syncing","target":remote})));
             assert_eq!(quote_at(conn, &local), Some(json!({"kind":"missing","target":local})));
-            assert!(load_message_ranges(conn, 1, 42)?.is_empty());
+            assert!(load_message_ranges(conn, 42)?.is_empty());
             if !history {
                 let tx = conn.transaction().unwrap();
-                put_cached_messages(&tx, 1, vec![remote_body()], None)?;
+                put_cached_messages(&tx, vec![remote_body()], None)?;
                 tx.commit().unwrap();
             }
             Ok(())
@@ -182,7 +180,7 @@ async fn quote_tomb_alias_survives_either_arrival_order_until_thread_reset() {
         if deletion_first { delete(&owner).await; }
         owner.with_database(|conn| {
             let tx = conn.transaction().unwrap();
-            let rows = put_cached_messages(&tx, 1, vec![remote_body()], evidence("syncing", &remote))?;
+            let rows = put_cached_messages(&tx, vec![remote_body()], evidence("syncing", &remote))?;
             assert_eq!(rows.messages.is_empty(), deletion_first);
             assert_eq!(rows.target.unwrap()["kind"], if deletion_first { "missing" } else { "message" });
             tx.commit().unwrap();
@@ -191,7 +189,7 @@ async fn quote_tomb_alias_survives_either_arrival_order_until_thread_reset() {
         if !deletion_first { delete(&owner).await; }
         owner.with_database(|conn| {
             let tx = conn.transaction().unwrap();
-            put_cached_messages(&tx, 1, vec![], evidence("syncing", &remote))?;
+            put_cached_messages(&tx, vec![], evidence("syncing", &remote))?;
             tx.commit().unwrap();
             for key in [&remote, &json!({"kind":"local","seq":4})] {
                 assert_eq!(quote_at(conn, key), Some(json!({"kind":"missing","target":key})));
@@ -199,7 +197,7 @@ async fn quote_tomb_alias_survives_either_arrival_order_until_thread_reset() {
             assert_eq!(raw(conn, 4), deleted_body(4));
             Ok(())
         }).unwrap();
-        reset_thread_message_cache(&owner, 1, 42).unwrap();
+        reset_thread_message_cache(&owner, 42).unwrap();
         owner.with_database(|conn| {
             assert_eq!(quote_at(conn, &remote), None);
             Ok(())
@@ -213,14 +211,14 @@ fn quote_missing_hides_stale_body_until_new_authoritative_write() {
     crate::native_db::create_cache_schema(&conn).unwrap();
     let target = json!({"kind":"origin","namespaceId":3,"originSeq":81});
     let tx = conn.transaction().unwrap();
-    put_cached_messages(&tx, 1, vec![remote_body()], None).unwrap();
+    put_cached_messages(&tx, vec![remote_body()], None).unwrap();
     for kind in ["missing", "syncing"] {
-        let commit = put_cached_messages(&tx, 1, vec![], evidence(kind, &target)).unwrap();
+        let commit = put_cached_messages(&tx, vec![], evidence(kind, &target)).unwrap();
         assert_eq!(commit.target, Some(json!({"kind":"missing","target":target})));
         assert_eq!(quote_at(&tx, &target), commit.target);
     }
     assert_eq!(raw(&tx, 4), remote_body());
-    let commit = put_cached_messages(&tx, 1, vec![remote_body()], evidence("syncing", &target)).unwrap();
+    let commit = put_cached_messages(&tx, vec![remote_body()], evidence("syncing", &target)).unwrap();
     assert_eq!(commit.target, Some(json!({"kind":"message","message":remote_body()})));
 }
 
@@ -230,7 +228,7 @@ fn quote_write_rolls_back_with_invalid_body() {
     crate::native_db::create_cache_schema(&conn).unwrap();
     let target = json!({"kind":"local","seq":7});
     let tx = conn.transaction().unwrap();
-    assert!(put_cached_messages(&tx, 1, vec![body(0)], evidence("missing", &target)).is_err());
+    assert!(put_cached_messages(&tx, vec![body(0)], evidence("missing", &target)).is_err());
     drop(tx);
     assert_eq!(quote_at(&conn, &target), None);
 }
@@ -244,10 +242,10 @@ fn tomb_stub_prevents_live_body_insertion() {
         [message_tomb(42, 4, "USER_RETRACTION").unwrap().to_string()],
     )
     .unwrap();
-    assert_eq!(read_tombstone_cutoff(&conn, 1, 42).unwrap(), 4);
+    assert_eq!(read_tombstone_cutoff(&conn, 42).unwrap(), 4);
     assert_eq!(raw(&conn, 4), deleted_body(4));
     let tx = conn.transaction().unwrap();
-    assert!(put_cached_messages(&tx, 1, vec![body(4)], None).unwrap().messages.is_empty());
+    assert!(put_cached_messages(&tx, vec![body(4)], None).unwrap().messages.is_empty());
     tx.commit().unwrap();
     assert_eq!(raw(&conn, 4), deleted_body(4));
 }
@@ -275,7 +273,7 @@ async fn arrival_orders_never_hydrate_and_deletions_are_not_timeline_messages() 
                 let expected = deleted_body(4);
                 assert_eq!(raw(conn, 4), expected);
                 assert_eq!(
-                    quote::read_quote_target(conn, 1, 42, &quote::HistoryAnchor::Local { seq: 4 })?,
+                    quote::read_quote_target(conn, 42, &quote::HistoryAnchor::Local { seq: 4 })?,
                     Some(quote::QuoteOutcome::Missing {
                         target: quote::HistoryAnchor::Local { seq: 4 },
                     }),
@@ -283,7 +281,6 @@ async fn arrival_orders_never_hydrate_and_deletions_are_not_timeline_messages() 
                 assert_eq!(
                     count_unread_message_slots(
                         conn,
-                        1,
                         42,
                         0,
                         10,
@@ -299,22 +296,22 @@ async fn arrival_orders_never_hydrate_and_deletions_are_not_timeline_messages() 
             .unwrap();
         let work = owner.capture_database_work().unwrap();
         assert!(
-            query_cached_messages(work.clone(), 1, 42, Some(11), "desc".into(), 10)
+            query_cached_messages(work.clone(), 42, Some(11), "desc".into(), 10)
                 .await
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            query_cached_messages(work, 1, 42, Some(0), "asc".into(), 10)
+            query_cached_messages(work, 42, Some(0), "asc".into(), 10)
                 .await
                 .unwrap()
                 .is_empty()
         );
-        reset_thread_message_cache(&owner, 1, 42).unwrap();
+        reset_thread_message_cache(&owner, 42).unwrap();
         owner
             .with_database(|conn| {
-                assert!(load_message_ranges(conn, 1, 42)?.is_empty());
-                assert_eq!(read_deleted_hwm(conn, 1, 42)?, Some(1));
+                assert!(load_message_ranges(conn, 42)?.is_empty());
+                assert_eq!(read_deleted_hwm(conn, 42)?, Some(1));
                 assert!(conn
                     .query_row("SELECT seq FROM messages WHERE seq=4", [], |r| r
                         .get::<_, i64>(0))
@@ -348,7 +345,6 @@ async fn current_coverage_protects_existing_rows_and_absences_and_raw_page_is_va
         .contains("duplicate"));
     assert!(commit_native_message_page(
         owner.capture_database_work().unwrap(),
-        1,
         42,
         Some(MessageInterval { left: 0, right: 10 }),
         vec![body(4)],
@@ -413,10 +409,10 @@ async fn cached_batches_filter_current_coverage_and_tombs_but_allow_both_server_
             )
             .unwrap();
             let tx = conn.transaction().unwrap();
-            put_cached_messages(&tx, 1, (1..=6).map(body).collect(), None)?;
+            put_cached_messages(&tx, (1..=6).map(body).collect(), None)?;
             tx.commit().unwrap();
             assert_eq!(raw(conn, 4), deleted_body(4));
-            let visible = load_live_messages_by_seqs(conn, 1, 42, &[1, 2, 3, 4, 5, 6])?;
+            let visible = load_live_messages_by_seqs(conn, 42, &[1, 2, 3, 4, 5, 6])?;
             assert_eq!(visible, vec![body(3), body(5), body(6)]);
             Ok(())
         })
@@ -454,7 +450,6 @@ async fn invalid_deletion_batch_and_failed_page_roll_back_all_writes() {
     let owner = owner();
     let error = apply_deleted_messages(
         owner.capture_database_work().unwrap(),
-        1,
         42,
         vec![
             json!({"threadId":42,"messageSeq":4,"deletionSeq":1,"type":"USER_RETRACTION"}),
@@ -466,8 +461,8 @@ async fn invalid_deletion_batch_and_failed_page_roll_back_all_writes() {
     .unwrap_err();
     assert!(error.contains("deletion type"));
     owner.with_database(|conn| {
-        assert_eq!(read_deleted_hwm(conn, 1, 42)?, Some(0));
-        assert_eq!(read_tombstone_cutoff(conn, 1, 42)?, 0);
+        assert_eq!(read_deleted_hwm(conn, 42)?, Some(0));
+        assert_eq!(read_tombstone_cutoff(conn, 42)?, 0);
         conn.execute_batch("CREATE TEMP TRIGGER fail_range BEFORE INSERT ON message_ranges BEGIN SELECT RAISE(ABORT, 'fail range'); END;").unwrap();
         Ok(())
     }).unwrap();
@@ -477,8 +472,8 @@ async fn invalid_deletion_batch_and_failed_page_roll_back_all_writes() {
         .contains("fail range"));
     owner
         .with_database(|conn| {
-            assert!(load_live_messages_by_seqs(conn, 1, 42, &[4])?.is_empty());
-            assert!(load_message_ranges(conn, 1, 42)?.is_empty());
+            assert!(load_live_messages_by_seqs(conn, 42, &[4])?.is_empty());
+            assert!(load_message_ranges(conn, 42)?.is_empty());
             Ok(())
         })
         .unwrap();
@@ -492,9 +487,9 @@ async fn parallel_body_and_deletion_commits_use_the_same_physical_exclusion() {
     owner
         .with_database(|conn| {
             assert_eq!(raw(conn, 4), deleted_body(4));
-            assert_eq!(read_deleted_hwm(conn, 1, 42)?, Some(1));
+            assert_eq!(read_deleted_hwm(conn, 42)?, Some(1));
             assert_eq!(
-                load_message_ranges(conn, 1, 42)?[0].state,
+                load_message_ranges(conn, 42)?[0].state,
                 MessageRangeState::LocalCovered
             );
             Ok(())
@@ -511,7 +506,7 @@ async fn covered_system_profile_correction_survives_refill_without_merge() {
     owner
         .with_database(|conn| {
             assert!(correct_system_message_profile(
-                conn, 1, 42, 4, "alice", 7, 0, 2
+                conn, 42, 4, "alice", 7, 0, 2
             )?);
             Ok(())
         })
@@ -533,22 +528,22 @@ async fn unread_counts_only_non_self_non_deleted_messages_without_a_page_limit()
             messages[0]["creator"] = json!({"account":"me","namespaceId":0});
             messages[1]["creator"] = json!({"account":"me","namespaceId":2});
             messages[2]["creator"] = Value::Null;
-            put_cached_messages(&tx, 1, messages, None)?;
-            store_message_deletion(&tx, 1, 42, 4, "USER_RETRACTION")?;
+            put_cached_messages(&tx, messages, None)?;
+            store_message_deletion(&tx, 42, 4, "USER_RETRACTION")?;
             tx.commit().unwrap();
             let owner = MessageCountOwner {
                 account: "me".into(),
                 namespace_id: 0,
             };
             assert_eq!(
-                count_unread_message_slots(conn, 1, 42, 0, 120, &owner)?,
+                count_unread_message_slots(conn, 42, 0, 120, &owner)?,
                 118
             );
-            assert_eq!(count_unread_message_slots(conn, 1, 42, 1, 4, &owner)?, 2);
-            assert_eq!(count_unread_message_slots(conn, 1, 42, 4, 4, &owner)?, 0);
-            assert_eq!(count_unread_message_slots(conn, 2, 42, 0, 120, &owner)?, 0);
-            assert_eq!(count_unread_message_slots(conn, 1, 99, 0, 120, &owner)?, 0);
-            assert!(count_unread_message_slots(conn, 1, 42, 5, 4, &owner).is_err());
+            assert_eq!(count_unread_message_slots(conn, 42, 1, 4, &owner)?, 2);
+            assert_eq!(count_unread_message_slots(conn, 42, 4, 4, &owner)?, 0);
+            assert_eq!(count_unread_message_slots(conn, 42, 0, 120, &owner)?, 0);
+            assert_eq!(count_unread_message_slots(conn, 99, 0, 120, &owner)?, 0);
+            assert!(count_unread_message_slots(conn, 42, 5, 4, &owner).is_err());
             Ok(())
         })
         .unwrap();

@@ -33,9 +33,8 @@ import {
 } from './profile-store.service';
 
 import { SessionLifecycleService } from './session-lifecycle.service';
-import { SessionSupersededError } from './session/session-identity';
+import { type LoginSessionId, SessionSupersededError } from './session/session-identity';
 import { SessionStateService } from './session-state.service';
-import { type SessionAccount, parseSessionAccount } from './session/session-store';
 import {
   parseIncomingRequestHead,
   type IncomingRequestHead,
@@ -270,8 +269,7 @@ export class UserService {
   }
 
   /** Host-owned pre-admission storage binding. Never infer identity from cached display data. */
-  async restoreWebdb(signal: AbortSignal, value: SessionAccount): Promise<void> {
-    const account = parseSessionAccount(value);
+  async restoreWebdb(signal: AbortSignal, id: LoginSessionId): Promise<void> {
     const scope = this.sessionLifecycle.capture();
     const check = () => {
       if (signal.aborted || !this.sessionLifecycle.isCurrent(scope))
@@ -279,9 +277,7 @@ export class UserService {
     };
     try {
       check();
-      await restoringDatabase(() =>
-        this.webdb.openExistingForUser(String(account.userId)),
-      );
+      await restoringDatabase(() => this.webdb.openSession(id));
       check();
       // Profile resolution can reach the network. HELLO owns that flow and its existing retry.
       await restoringDatabase(() => this.sendOutbox.restore());

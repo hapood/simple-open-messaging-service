@@ -1,6 +1,8 @@
 //! OS observation adapters. Platform selection stays at this boundary.
 use crate::native_db::notifications::delivery::ObservedCard;
 
+pub(crate) mod focus;
+
 pub(crate) static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
 
 pub(crate) fn initialize(app: tauri::AppHandle) {

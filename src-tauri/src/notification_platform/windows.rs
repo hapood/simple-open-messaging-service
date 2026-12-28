@@ -1,7 +1,7 @@
 use super::CardObservation;
 use crate::desktop_notifications::DesktopNotificationPermission;
 
-pub(crate) async fn badge_refresh(_: tauri::AppHandle, _: String, _: i64) -> Result<(), String> {
+pub(crate) async fn badge_refresh(_: tauri::AppHandle, _: String) -> Result<(), String> {
     Ok(())
 }
 

@@ -79,7 +79,6 @@ fn validate_entry(entry: &ProfileNamespaceEntry) -> Result<(), String> {
 
 pub(super) fn read_bindings(
     conn: &Connection,
-    user_id: i64,
     pairs: &[ProfileNamespacePair],
 ) -> Result<Vec<ProfileNamespaceBinding>, String> {
     let mut rows = Vec::with_capacity(pairs.len());
@@ -89,9 +88,8 @@ pub(super) fn read_bindings(
             .query_row(
                 "SELECT domain,root_public_key,update_feed_id,change_seq,expired,status,refreshed_at
                  FROM profile_namespaces
-                 WHERE user_id=?1 AND publisher_namespace_id=?2 AND profile_namespace_id=?3",
+                 WHERE publisher_namespace_id=?1 AND profile_namespace_id=?2",
                 params![
-                    user_id,
                     pair.publisher_namespace_id,
                     pair.profile_namespace_id
                 ],
@@ -120,7 +118,6 @@ pub(super) fn read_bindings(
 
 pub(super) fn commit_bindings(
     conn: &mut Connection,
-    user_id: i64,
     entries: &[ProfileNamespaceEntry],
     round_end: i64,
     refreshed_at: i64,
@@ -136,11 +133,10 @@ pub(super) fn commit_bindings(
         .map_err(|error| format!("begin profile namespace binding commit: {error}"))?;
     for entry in entries {
         tx.execute(
-            "INSERT INTO profile_namespaces(
-               user_id,publisher_namespace_id,profile_namespace_id,domain,root_public_key,
+            "INSERT INTO profile_namespaces(publisher_namespace_id,profile_namespace_id,domain,root_public_key,
                update_feed_id,change_seq,expired,status,refreshed_at
-             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
-             ON CONFLICT(user_id,publisher_namespace_id,profile_namespace_id) DO UPDATE SET
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             ON CONFLICT(publisher_namespace_id,profile_namespace_id) DO UPDATE SET
                domain=excluded.domain,
                root_public_key=excluded.root_public_key,
                update_feed_id=excluded.update_feed_id,
@@ -151,7 +147,6 @@ pub(super) fn commit_bindings(
              WHERE profile_namespaces.change_seq <= excluded.change_seq
                AND profile_namespaces.update_feed_id <= excluded.update_feed_id",
             params![
-                user_id,
                 entry.publisher_namespace_id,
                 entry.profile_namespace_id,
                 entry.domain,
@@ -175,7 +170,6 @@ pub(super) fn commit_bindings(
 /// only ever moves forward; a replayed page changes no rows and no cursor.
 pub(super) fn apply_changes_with_checkpoint(
     conn: &mut Connection,
-    user_id: i64,
     items: &[ProfileNamespaceChange],
     checkpoint: Option<i64>,
 ) -> Result<Vec<ProfileNamespacePair>, String> {
@@ -195,17 +189,15 @@ pub(super) fn apply_changes_with_checkpoint(
     for item in items {
         let changed = tx
             .execute(
-                "INSERT INTO profile_namespaces(
-                   user_id,publisher_namespace_id,profile_namespace_id,domain,root_public_key,
+                "INSERT INTO profile_namespaces(publisher_namespace_id,profile_namespace_id,domain,root_public_key,
                    update_feed_id,change_seq,expired,status,refreshed_at
-                 ) VALUES(?1,?2,?3,NULL,NULL,0,?4,1,'ACTIVE',0)
-                 ON CONFLICT(user_id,publisher_namespace_id,profile_namespace_id) DO UPDATE SET
+                 ) VALUES(?1,?2,NULL,NULL,0,?3,1,'ACTIVE',0)
+                 ON CONFLICT(publisher_namespace_id,profile_namespace_id) DO UPDATE SET
                    change_seq=excluded.change_seq,expired=1
                  WHERE profile_namespaces.change_seq < excluded.change_seq
                     OR (profile_namespaces.change_seq = excluded.change_seq
                         AND profile_namespaces.expired = 0)",
                 params![
-                    user_id,
                     item.publisher_namespace_id,
                     item.profile_namespace_id,
                     item.change_id,
@@ -224,13 +216,13 @@ pub(super) fn apply_changes_with_checkpoint(
             return Err("profile namespace checkpoint must be non-negative".into());
         }
         tx.execute(
-            "INSERT INTO account_state(user_id, profile_namespace_change_end_id) VALUES(?1,?2)
-             ON CONFLICT(user_id) DO UPDATE SET
+            "INSERT INTO account_state(singleton,profile_namespace_change_end_id) VALUES(1,?1)
+             ON CONFLICT(singleton) DO UPDATE SET
                profile_namespace_change_end_id=
                  MAX(COALESCE(account_state.profile_namespace_change_end_id,0),excluded.profile_namespace_change_end_id)
              WHERE account_state.profile_namespace_change_end_id IS NULL
                 OR account_state.profile_namespace_change_end_id < excluded.profile_namespace_change_end_id",
-            params![user_id, checkpoint],
+            params![checkpoint],
         )
         .map_err(|error| format!("advance profile namespace cursor: {error}"))?;
     }
@@ -241,19 +233,16 @@ pub(super) fn apply_changes_with_checkpoint(
 
 pub(super) fn write_namespace_tomb(
     conn: &Connection,
-    user_id: i64,
     pair: &ProfileNamespacePair,
     created_at: i64,
 ) -> Result<(), String> {
     validate_pair(pair)?;
     conn.execute(
-        "INSERT INTO profile_namespace_tombs(
-           user_id,publisher_namespace_id,profile_namespace_id,created_at
-         ) VALUES(?1,?2,?3,?4)
-         ON CONFLICT(user_id,publisher_namespace_id,profile_namespace_id) DO UPDATE SET
+        "INSERT INTO profile_namespace_tombs(publisher_namespace_id,profile_namespace_id,created_at
+         ) VALUES(?1,?2,?3)
+         ON CONFLICT(publisher_namespace_id,profile_namespace_id) DO UPDATE SET
            created_at=MAX(profile_namespace_tombs.created_at,excluded.created_at)",
         params![
-            user_id,
             pair.publisher_namespace_id,
             pair.profile_namespace_id,
             created_at
@@ -265,7 +254,6 @@ pub(super) fn write_namespace_tomb(
 
 pub(super) fn write_profile_tomb(
     conn: &Connection,
-    user_id: i64,
     key: &ProfileTombKey,
     created_at: i64,
 ) -> Result<(), String> {
@@ -277,13 +265,11 @@ pub(super) fn write_profile_tomb(
         return Err("profile tomb account must be non-empty".into());
     }
     conn.execute(
-        "INSERT INTO profile_tombs(
-           user_id,publisher_namespace_id,profile_namespace_id,account,created_at
-         ) VALUES(?1,?2,?3,?4,?5)
-         ON CONFLICT(user_id,publisher_namespace_id,profile_namespace_id,account) DO UPDATE SET
+        "INSERT INTO profile_tombs(publisher_namespace_id,profile_namespace_id,account,created_at
+         ) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(publisher_namespace_id,profile_namespace_id,account) DO UPDATE SET
            created_at=MAX(profile_tombs.created_at,excluded.created_at)",
         params![
-            user_id,
             key.publisher_namespace_id,
             key.profile_namespace_id,
             key.account,
@@ -298,14 +284,13 @@ pub(super) fn write_profile_tomb(
 /// because unresolved and archived bindings may legitimately have no display value.
 pub(super) fn display_domain(
     conn: &Connection,
-    user_id: i64,
     publisher_namespace_id: i64,
     profile_namespace_id: i64,
 ) -> Result<Option<String>, String> {
     conn.query_row(
         "SELECT domain FROM profile_namespaces
-         WHERE user_id=?1 AND publisher_namespace_id=?2 AND profile_namespace_id=?3",
-        params![user_id, publisher_namespace_id, profile_namespace_id],
+         WHERE publisher_namespace_id=?1 AND profile_namespace_id=?2",
+        params![publisher_namespace_id, profile_namespace_id],
         |row| row.get(0),
     )
     .optional()
@@ -315,24 +300,21 @@ pub(super) fn display_domain(
 
 #[tauri::command]
 pub(crate) async fn native_db_profile_namespace_bindings(
-    user_id: i64,
     pairs: Vec<ProfileNamespacePair>,
 ) -> Result<Vec<ProfileNamespaceBinding>, String> {
-    super::spawn_login_database(move |conn| read_bindings(conn, user_id, &pairs))
+    super::spawn_login_database(move |conn| read_bindings(conn, &pairs))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 pub(crate) async fn native_db_commit_profile_namespace_bindings(
-    user_id: i64,
     entries: Vec<ProfileNamespaceEntry>,
     round_end: i64,
 ) -> Result<(), String> {
-    super::spawn_login_database(move |conn| {
+    super::spawn_login_database(move |mut conn| {
         commit_bindings(
-            conn,
-            user_id,
+            &mut conn,
             &entries,
             round_end,
             super::client_state::chrono_millis(),
@@ -344,12 +326,11 @@ pub(crate) async fn native_db_commit_profile_namespace_bindings(
 
 #[tauri::command]
 pub(crate) async fn native_db_apply_profile_namespace_changes(
-    user_id: i64,
     items: Vec<ProfileNamespaceChange>,
     checkpoint: Option<i64>,
 ) -> Result<Vec<ProfileNamespacePair>, String> {
     super::spawn_login_database(move |conn| {
-        apply_changes_with_checkpoint(conn, user_id, &items, checkpoint)
+        apply_changes_with_checkpoint(conn, &items, checkpoint)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -357,11 +338,10 @@ pub(crate) async fn native_db_apply_profile_namespace_changes(
 
 #[tauri::command]
 pub(crate) async fn native_db_write_profile_namespace_tomb(
-    user_id: i64,
     pair: ProfileNamespacePair,
 ) -> Result<(), String> {
     super::spawn_login_database(move |conn| {
-        write_namespace_tomb(conn, user_id, &pair, super::client_state::chrono_millis())
+        write_namespace_tomb(conn, &pair, super::client_state::chrono_millis())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -369,11 +349,10 @@ pub(crate) async fn native_db_write_profile_namespace_tomb(
 
 #[tauri::command]
 pub(crate) async fn native_db_write_profile_tomb(
-    user_id: i64,
     key: ProfileTombKey,
 ) -> Result<(), String> {
     super::spawn_login_database(move |conn| {
-        write_profile_tomb(conn, user_id, &key, super::client_state::chrono_millis())
+        write_profile_tomb(conn, &key, super::client_state::chrono_millis())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -387,7 +366,6 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE profile_namespaces (
-               user_id INTEGER NOT NULL,
                publisher_namespace_id INTEGER NOT NULL,
                profile_namespace_id INTEGER NOT NULL,
                domain TEXT,
@@ -400,14 +378,12 @@ mod tests {
                PRIMARY KEY(user_id,publisher_namespace_id,profile_namespace_id)
              );
              CREATE TABLE profile_namespace_tombs (
-               user_id INTEGER NOT NULL,
                publisher_namespace_id INTEGER NOT NULL,
                profile_namespace_id INTEGER NOT NULL,
                created_at INTEGER NOT NULL,
                PRIMARY KEY(user_id,publisher_namespace_id,profile_namespace_id)
              );
              CREATE TABLE profile_tombs (
-               user_id INTEGER NOT NULL,
                publisher_namespace_id INTEGER NOT NULL,
                profile_namespace_id INTEGER NOT NULL,
                account TEXT NOT NULL,
@@ -415,11 +391,9 @@ mod tests {
                PRIMARY KEY(user_id,publisher_namespace_id,profile_namespace_id,account)
              );
              CREATE TABLE account_state (
-               user_id INTEGER PRIMARY KEY,
                profile_namespace_change_end_id INTEGER CHECK(profile_namespace_change_end_id >= 0)
              );
              CREATE TABLE profiles (
-               user_id INTEGER NOT NULL,
                publisher_namespace_id INTEGER NOT NULL,
                profile_namespace_id INTEGER NOT NULL,
                account TEXT NOT NULL,
@@ -451,7 +425,6 @@ mod tests {
         let mut conn = database();
         commit_bindings(
             &mut conn,
-            1,
             &[
                 entry(0, 0, "chat.example.test", 3),
                 entry(7, 0, "shared.example.test", 4),
@@ -463,7 +436,6 @@ mod tests {
         .unwrap();
         let rows = read_bindings(
             &conn,
-            1,
             &[
                 ProfileNamespacePair {
                     publisher_namespace_id: 0,
@@ -484,12 +456,11 @@ mod tests {
     #[test]
     fn native_profile_namespace_binding_rejects_older_coordinates() {
         let mut conn = database();
-        commit_bindings(&mut conn, 1, &[entry(7, 2, "new.test", 8)], 10, 100).unwrap();
-        commit_bindings(&mut conn, 1, &[entry(7, 2, "old-change.test", 9)], 9, 200).unwrap();
-        commit_bindings(&mut conn, 1, &[entry(7, 2, "old-feed.test", 7)], 10, 300).unwrap();
+        commit_bindings(&mut conn, &[entry(7, 2, "new.test", 8)], 10, 100).unwrap();
+        commit_bindings(&mut conn, &[entry(7, 2, "old-change.test", 9)], 9, 200).unwrap();
+        commit_bindings(&mut conn, &[entry(7, 2, "old-feed.test", 7)], 10, 300).unwrap();
         let current = read_bindings(
             &conn,
-            1,
             &[ProfileNamespacePair {
                 publisher_namespace_id: 7,
                 profile_namespace_id: 2,
@@ -500,10 +471,9 @@ mod tests {
         assert_eq!(current.domain.as_deref(), Some("new.test"));
         assert_eq!((current.change_seq, current.update_feed_id), (10, 8));
 
-        commit_bindings(&mut conn, 1, &[entry(7, 2, "equal.test", 8)], 10, 400).unwrap();
+        commit_bindings(&mut conn, &[entry(7, 2, "equal.test", 8)], 10, 400).unwrap();
         let equal = read_bindings(
             &conn,
-            1,
             &[ProfileNamespacePair {
                 publisher_namespace_id: 7,
                 profile_namespace_id: 2,
@@ -520,10 +490,9 @@ mod tests {
         let mut conn = database();
         let mut archived = entry(7, 2, "archive.example.test", 8);
         archived.status = "ARCHIVED".into();
-        commit_bindings(&mut conn, 1, &[archived], 10, 100).unwrap();
+        commit_bindings(&mut conn, &[archived], 10, 100).unwrap();
         let row = read_bindings(
             &conn,
-            1,
             &[ProfileNamespacePair {
                 publisher_namespace_id: 7,
                 profile_namespace_id: 2,
@@ -540,10 +509,9 @@ mod tests {
     #[test]
     fn native_profile_namespace_changes_expire_only_current_or_newer_rows() {
         let mut conn = database();
-        commit_bindings(&mut conn, 1, &[entry(7, 2, "current.test", 8)], 10, 100).unwrap();
+        commit_bindings(&mut conn, &[entry(7, 2, "current.test", 8)], 10, 100).unwrap();
         let stale = apply_changes_with_checkpoint(
             &mut conn,
-            1,
             &[ProfileNamespaceChange {
                 publisher_namespace_id: 7,
                 profile_namespace_id: 2,
@@ -555,7 +523,6 @@ mod tests {
         assert!(stale.is_empty());
         let touched = apply_changes_with_checkpoint(
             &mut conn,
-            1,
             &[ProfileNamespaceChange {
                 publisher_namespace_id: 7,
                 profile_namespace_id: 2,
@@ -567,7 +534,6 @@ mod tests {
         assert_eq!(touched.len(), 1);
         let row = read_bindings(
             &conn,
-            1,
             &[ProfileNamespacePair {
                 publisher_namespace_id: 7,
                 profile_namespace_id: 2,
@@ -580,7 +546,6 @@ mod tests {
         assert_eq!(row.domain.as_deref(), Some("current.test"));
         let replay = apply_changes_with_checkpoint(
             &mut conn,
-            1,
             &[ProfileNamespaceChange {
                 publisher_namespace_id: 7,
                 profile_namespace_id: 2,
@@ -595,7 +560,7 @@ mod tests {
     #[test]
     fn native_profile_tombs_are_sparse_and_do_not_delete_cached_content() {
         let mut conn = database();
-        commit_bindings(&mut conn, 1, &[entry(7, 2, "current.test", 8)], 10, 100).unwrap();
+        commit_bindings(&mut conn, &[entry(7, 2, "current.test", 8)], 10, 100).unwrap();
         conn.execute(
             "INSERT INTO profiles VALUES(1,7,2,'alice',3,'Alice',NULL,'bio')",
             [],
@@ -605,10 +570,9 @@ mod tests {
             publisher_namespace_id: 7,
             profile_namespace_id: 2,
         };
-        write_namespace_tomb(&conn, 1, &pair, 200).unwrap();
+        write_namespace_tomb(&conn, &pair, 200).unwrap();
         write_profile_tomb(
             &conn,
-            1,
             &ProfileTombKey {
                 publisher_namespace_id: 7,
                 profile_namespace_id: 2,
@@ -619,7 +583,6 @@ mod tests {
         .unwrap();
         write_profile_tomb(
             &conn,
-            1,
             &ProfileTombKey {
                 publisher_namespace_id: 7,
                 profile_namespace_id: 2,
@@ -644,16 +607,16 @@ mod tests {
     #[test]
     fn native_profile_namespace_checkpoint_advances_monotonically_with_facts() {
         let mut conn = database();
-        conn.execute("INSERT INTO account_state(user_id) VALUES(1)", [])
+        conn.execute("INSERT INTO account_state(singleton) VALUES(1)", [])
             .unwrap();
         let change = |id: i64| ProfileNamespaceChange {
             publisher_namespace_id: 7,
             profile_namespace_id: 2,
             change_id: id,
         };
-        apply_changes_with_checkpoint(&mut conn, 1, &[change(5)], Some(5)).unwrap();
+        apply_changes_with_checkpoint(&mut conn, &[change(5)], Some(5)).unwrap();
         // A replayed page with an older checkpoint moves no cursor and no row.
-        let replayed = apply_changes_with_checkpoint(&mut conn, 1, &[change(5)], Some(4)).unwrap();
+        let replayed = apply_changes_with_checkpoint(&mut conn, &[change(5)], Some(4)).unwrap();
         assert!(replayed.is_empty());
         let cursor: i64 = conn
             .query_row(
@@ -664,7 +627,7 @@ mod tests {
             .unwrap();
         assert_eq!(cursor, 5);
         // The cursor materializes the account row when it does not exist yet.
-        apply_changes_with_checkpoint(&mut conn, 2, &[change(6)], Some(6)).unwrap();
+        apply_changes_with_checkpoint(&mut conn, &[change(6)], Some(6)).unwrap();
         let other: i64 = conn
             .query_row(
                 "SELECT profile_namespace_change_end_id FROM account_state WHERE user_id=2",

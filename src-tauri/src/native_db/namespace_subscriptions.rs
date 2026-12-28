@@ -66,7 +66,7 @@ struct Flight {
     intent: FeedIntent,
 }
 
-type Wake = (i64, Vec<ProfileNamespacePair>);
+type Wake = Vec<ProfileNamespacePair>;
 
 static FLIGHTS: OnceLock<Mutex<HashMap<String, Weak<Flight>>>> = OnceLock::new();
 static WAKES: OnceLock<broadcast::Sender<Wake>> = OnceLock::new();
@@ -79,13 +79,13 @@ fn lru() -> &'static Mutex<RecencyLru<ProfileNamespaceBinding>> {
 
 /// Change-feed drains (and any future native writer) report converged pairs
 /// here; every live flight for a pair re-reads its row and re-emits guarded.
-pub(crate) fn wake(user_id: i64, pairs: &[ProfileNamespacePair]) {
+pub(crate) fn wake(pairs: &[ProfileNamespacePair]) {
     if pairs.is_empty() {
         return;
     }
     let _ = WAKES
         .get_or_init(|| broadcast::channel(256).0)
-        .send((user_id, pairs.to_vec()));
+        .send(pairs.to_vec());
 }
 
 pub(super) struct WatchSubscription {
@@ -224,7 +224,6 @@ pub(super) fn watch(
     // answer and the wait cannot be lost.
     let mut wakes = WAKES.get_or_init(|| broadcast::channel(256).0).subscribe();
     tauri::async_runtime::spawn(async move {
-        let user_id = work.intent.user_id;
         let cancellation = work.intent.work.cancellation();
         let resolve = async {
             let flight_pair = pair.clone();
@@ -236,7 +235,7 @@ pub(super) fn watch(
                 let read_pair = flight_pair.clone();
                 let row = work
                     .intent
-                    .db(move |conn| read_bindings(conn, user_id, &[read_pair]))
+                    .db(move |conn| read_bindings(conn, &[read_pair]))
                     .await?
                     .into_iter()
                     .next();
@@ -257,7 +256,7 @@ pub(super) fn watch(
                             work.result.send_replace(NamespaceWatch::Ready { binding });
                         }
                         // Healthy binding — idle until a change-feed wake.
-                        if !wait_for_wake(&work.result, &mut wakes, user_id, &flight_pair, None)
+                        if !wait_for_wake(&work.result, &mut wakes, &flight_pair, None)
                             .await
                         {
                             return Ok(());
@@ -271,7 +270,7 @@ pub(super) fn watch(
                     _ => {
                         let round_end = row.map(|binding| binding.change_seq).unwrap_or(0);
                         let mut round_intent = work.intent.clone();
-                        match resolve_round(&mut round_intent, user_id, &flight_pair, round_end)
+                        match resolve_round(&mut round_intent, &flight_pair, round_end)
                             .await?
                         {
                             RoundOutcome::Committed => continue,
@@ -279,7 +278,6 @@ pub(super) fn watch(
                                 if !wait_for_wake(
                                     &work.result,
                                     &mut wakes,
-                                    user_id,
                                     &flight_pair,
                                     Some(PENDING_TTL),
                                 )
@@ -326,7 +324,6 @@ pub(super) fn watch(
 async fn wait_for_wake(
     sender: &watch::Sender<NamespaceWatch>,
     wakes: &mut broadcast::Receiver<Wake>,
-    user_id: i64,
     pair: &ProfileNamespacePair,
     timeout: Option<Duration>,
 ) -> bool {
@@ -343,9 +340,8 @@ async fn wait_for_wake(
                 }
             } => return true,
             received = &mut wait => match received {
-                Ok((wake_user, pairs))
-                    if wake_user == user_id
-                        && pairs.iter().any(|item| {
+                Ok(pairs)
+                    if pairs.iter().any(|item| {
                             item.publisher_namespace_id == pair.publisher_namespace_id
                                 && item.profile_namespace_id == pair.profile_namespace_id
                         }) =>
@@ -366,7 +362,6 @@ async fn wait_for_wake(
 /// the row while the request was in flight.
 async fn resolve_round(
     intent: &mut FeedIntent,
-    user_id: i64,
     pair: &ProfileNamespacePair,
     round_end: i64,
 ) -> Result<RoundOutcome, String> {
@@ -385,7 +380,7 @@ async fn resolve_round(
     if envelope.code == NAMESPACE_UNRECOVERABLE {
         let tomb_pair = pair.clone();
         intent
-            .db(move |conn| write_namespace_tomb(conn, user_id, &tomb_pair, super::chrono_millis()))
+            .db(move |conn| write_namespace_tomb(conn, &tomb_pair, super::chrono_millis()))
             .await?;
         return Ok(RoundOutcome::Unrecoverable);
     }
@@ -417,7 +412,7 @@ async fn resolve_round(
         return Err("resolved entry does not match pair coordinates".into());
     }
     intent
-        .db(move |conn| commit_bindings(conn, user_id, &[entry], round_end, super::chrono_millis()))
+        .db(move |conn| commit_bindings(conn, &[entry], round_end, super::chrono_millis()))
         .await?;
     Ok(RoundOutcome::Committed)
 }

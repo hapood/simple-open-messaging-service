@@ -111,13 +111,7 @@ fn facts() -> Result<PresentationFacts, String> {
             .call_static_method(class, "notificationFocused", "()Z", &[])
             .and_then(|v| v.z())
             .map_err(|e| e.to_string())?;
-        Ok(PresentationFacts {
-            visible,
-            focused,
-            // TODO: Read the session/revision-validated focusedThread from the
-            // Web-to-Rust bridge, never a Kotlin selection mirror.
-            active_thread: None,
-        })
+        Ok(PresentationFacts { visible, focused })
     })
 }
 
@@ -225,24 +219,15 @@ pub(crate) fn presentation_changed() {
     tauri::async_runtime::spawn(async {
         let result = async {
             let work = crate::native_db::capture_database_work()?;
-            if let Some(thread_id) =
-                crate::native_db::notifications::content::visible_thread(facts()?)
-            {
-                let login_session_id = String::from(work.owner().id().clone());
-                crate::native_db::notifications::runtime::deliver_batch(
-                    crate::native_db::notifications::runtime::BatchInput::Commands {
-                        work,
-                        commands: vec![NotificationCommand::Remove { target: thread_id.into() }],
-                        avatars: vec![],
-                    },
-                    false,
-                    crate::native_db::notifications::runtime::Platform {
-                        facts,
-                        execute: move |prepared, avatars| execute(prepared, avatars, &login_session_id),
-                    },
-                ).await?;
-            }
-            Ok::<_, String>(())
+            let login_session_id = String::from(work.owner().id().clone());
+            crate::native_db::notifications::runtime::deliver_batch(
+                crate::native_db::notifications::runtime::BatchInput::FocusChanged(work),
+                false,
+                crate::native_db::notifications::runtime::Platform {
+                    facts,
+                    execute: move |prepared, avatars| execute(prepared, avatars, &login_session_id),
+                },
+            ).await
         }
         .await;
         if result.is_err() {

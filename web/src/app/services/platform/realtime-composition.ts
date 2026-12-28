@@ -1,32 +1,25 @@
 import type { PlatformBridge } from '../platform-bridge';
-import {
-  NativeEventTransport,
-  type NativeEventCapability,
-} from '../native-event.transport';
 import { RustChannelSseTransport } from '../rust-channel-sse.transport';
 import { WorkerSseTransport } from '../worker-sse.transport';
-import type { RealtimeSink, RealtimeTransport } from '../realtime-transport';
+import type { RealtimeCallbacks, RealtimeTransport } from '../realtime-transport';
 
 export type RealtimeTransportFactory = (
-  sink: RealtimeSink,
-  sessionId: string | null,
+  callbacks: RealtimeCallbacks,
+  sessionId: string,
 ) => RealtimeTransport;
 
 /** Retain the live injected host, but capture its capability for each operation.
  * Construction is passive: only start() subscribes or opens a transport. */
 export function createRealtimeTransportFactory(
-  platform: Pick<PlatformBridge, 'kind'> & {
-    readonly fcm: NativeEventCapability;
-  },
+  platform: Pick<PlatformBridge, 'kind'>,
 ): RealtimeTransportFactory {
-  return (sink, sessionId) => {
+  return (callbacks, sessionId) => {
     switch (platform.kind) {
       case 'android':
-        return new NativeEventTransport(sink, sessionId, platform.fcm);
       case 'desktop':
-        return new RustChannelSseTransport(sink);
+        return new RustChannelSseTransport(callbacks, sessionId, platform.kind === 'desktop');
       case 'browser':
-        return new WorkerSseTransport(sink);
+        return new WorkerSseTransport(callbacks);
     }
   };
 }

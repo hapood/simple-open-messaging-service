@@ -11,13 +11,13 @@ import { SessionStartupService } from './session-startup.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import { parseLoginSessionId } from './session/session-identity';
 import { UserService } from './user.service';
-import { ThreadRepository } from './thread-store.service';
 
 /** Exercise the production provider graph, not individually mocked services. Only native IPC is fake. */
 describe.each(['browser', 'desktop', 'android'] as const)(
   '%s session bootstrap provider graph',
   (platform) => {
     const originalAgent = navigator.userAgent;
+    let realtime: ((event: { payload: unknown }) => void) | undefined;
 
     async function waitForStartup(): Promise<void> {
       await TestBed.inject(ApplicationInitStatus).donePromise;
@@ -44,34 +44,67 @@ describe.each(['browser', 'desktop', 'android'] as const)(
       }
       vi.stubGlobal('__TAURI_INTERNALS__', {});
       vi.stubGlobal('__TAURI__', {
+        event: {
+          listen: async (
+            name: string,
+            handler: (event: { payload: unknown }) => void,
+          ) => {
+            if (name === 'soms-realtime') realtime = handler;
+            return () => {
+              if (handler === realtime) realtime = undefined;
+            };
+          },
+        },
         core: {
-          invoke: vi.fn(async (command: string) => {
-            if (command === 'get_api_origin') return 'http://localhost:3101';
-            if (command === 'is_origin_configured') return false;
-            if (command === 'native_db_read_account_state') {
-              return {
-                selfProfile: null,
-                selfIdentity: null,
-                composerDrafts: [],
-                threadFeedCursor: null,
-                stateFeedId: null,
-                stateFeedFullThrough: null,
-                profileNamespaceChangeEndId: null,
-                intentRequestEndId: null,
-                intentRequestReadId: null,
-                intentRequestOptimisticReadId: null,
-              };
-            }
-            if (command === 'native_thread_feed_changes') {
-              return { states: [], cursor: 0 };
-            }
-            if (
-              command === 'native_db_threads' ||
-              command === 'native_db_thread_states'
-            )
-              return [];
-            return null;
-          }),
+          invoke: vi.fn(
+            async (command: string, args?: Record<string, unknown>) => {
+              if (command === 'native_db_initialize_account_state')
+                return 'd91f007f-10c4-410f-a837-65ba4edff6b5';
+              if (command === 'realtime_attach') {
+                realtime?.({
+                  payload: {
+                    ...args,
+                    kind: 'event',
+                    event: 'HELLO',
+                      status: 0,
+                      message: 'retained hello',
+                      data: {
+                        userId: 42,
+                        sessionId: 1,
+                        stateFeedEndId: 0,
+                        threadFeedEndId: 0,
+                      },
+                  },
+                });
+                return null;
+              }
+              if (command === 'get_api_origin') return 'http://localhost:3101';
+              if (command === 'is_origin_configured') return false;
+              if (command === 'native_db_read_account_state') {
+                return {
+                  selfProfile: null,
+                  selfIdentity: null,
+                  composerDrafts: [],
+                  threadFeedCursor: null,
+                  stateFeedId: null,
+                  stateFeedFullThrough: null,
+                  profileNamespaceChangeEndId: null,
+                  intentRequestEndId: null,
+                  intentRequestReadId: null,
+                  intentRequestOptimisticReadId: null,
+                };
+              }
+              if (command === 'native_thread_feed_changes') {
+                return { states: [], cursor: 0 };
+              }
+              if (
+                command === 'native_db_threads' ||
+                command === 'native_db_thread_states'
+              )
+                return [];
+              return null;
+            },
+          ),
         },
       });
       TestBed.configureTestingModule({ providers: appConfig.providers });
@@ -95,8 +128,8 @@ describe.each(['browser', 'desktop', 'android'] as const)(
       expect(auth.loggedIn()).toBe(false);
     });
 
-    if (platform === 'android') {
-      it('receives synchronous cached HELLO after login before any home route mounts', async () => {
+    if (platform !== 'browser') {
+      it('receives cached HELLO during attach after login before any home route mounts', async () => {
         await waitForStartup();
         const storage = TestBed.inject(ClientStorage);
         const establish = vi
@@ -106,35 +139,18 @@ describe.each(['browser', 'desktop', 'android'] as const)(
           'd91f007f-10c4-410f-a837-65ba4edff6b5',
         );
         TestBed.inject(SessionLifecycleService).bindSession(loginSessionId);
-        vi.stubGlobal('SomsFcm', {
-          getSessionToken: () => null,
-          getConnState: () => 'open',
-          replayHello: () =>
-            window.__SOMS_EVENT__?.({
-              event: 'HELLO',
-              status: 0,
-              message: 'retained hello',
-              loginSessionId,
-              data: {
-                userId: 42,
-                sessionId: 1,
-                stateFeedEndId: 0,
-                threadFeedEndId: 0,
-              },
-            }),
-        });
         // Account storage belongs to admission, not the synchronous HELLO consumer.
-        await storage.openExistingForUser('42');
+        await storage.openSession(loginSessionId);
         TestBed.inject(SessionStateService).admit({
           userId: 42,
           account: 'me',
           namespaceId: 0,
         });
         TestBed.tick();
-        expect(establish).toHaveBeenCalledWith(42, 0, 1);
         await vi.waitFor(() =>
-          expect(TestBed.inject(ThreadRepository).navigationReady()).toBe(true),
+          expect(establish).toHaveBeenCalledWith(42, 0, 1),
         );
+        expect(TestBed.inject(WebsocketService).helloReady$.value).toBe(true);
       });
     }
 

@@ -16,19 +16,20 @@ const COMMIT_EVENT_NAMES = [
 const COMMIT_EVENTS = new Set<string>(COMMIT_EVENT_NAMES);
 
 interface CommitPayloads {
-  LOCAL_MESSAGE_DB_COMMITTED: { userId: number; threadId: number };
+  LOCAL_MESSAGE_DB_COMMITTED: { threadId: number };
   LOCAL_THREAD_FEED_COMMITTED: CommittedThreadFeed;
-  LOCAL_STATE_FEED_COMMITTED: { userId: number };
-  LOCAL_GROUP_META_COMMITTED: { userId: number; threadIds: number[]; patches: GroupMetaCommitPatch[] };
+  LOCAL_STATE_FEED_COMMITTED: Record<string, never>;
+  LOCAL_GROUP_META_COMMITTED: { threadIds: number[]; patches: GroupMetaCommitPatch[] };
   LOCAL_TOMBSTONE_COMMITTED: {
-    userId: number;
     threadId: number;
     tombstones: Array<{ seq: number; type: 'USER_RETRACTION' | 'MODERATION_REMOVAL' }>;
   };
 }
 
 export type NativeCommitEvent = {
-  [K in keyof CommitPayloads]: Omit<StandardMessage, 'event' | 'data' | 'loginSessionId'> & {
+  [K in keyof CommitPayloads]: {
+    status: number;
+    message: string;
     event: K;
     data: CommitPayloads[K];
     loginSessionId: LoginSessionId;

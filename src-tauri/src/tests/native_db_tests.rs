@@ -250,7 +250,7 @@ fn native_message_ranges_persist_canonical_reducer_output() {
         )
         .unwrap();
     }
-    assert_eq!(load_message_ranges(&conn, 1, 42).unwrap(), ranges);
+    assert_eq!(load_message_ranges(&conn, 42).unwrap(), ranges);
 
     let invalid = [
         ranges[0],
@@ -287,12 +287,12 @@ fn commit_test_thread_state(conn: &mut Connection, body: &serde_json::Value) {
     let snapshot: super::attention::ThreadFeedSnapshot =
         serde_json::from_value(body.clone()).unwrap();
     let tx = conn.transaction().unwrap();
-    super::client_state::ensure_thread_identity(&tx, 1, &snapshot).unwrap();
+    super::client_state::ensure_thread_identity(&tx, &snapshot).unwrap();
     tx.commit().unwrap();
     let local: super::attention::LocalThreadAttention =
         serde_json::from_value(serde_json::json!({"threadId":52,"server":body,"localReadSeq":0}))
             .unwrap();
-    super::attention::write_state(conn, 1, &local).unwrap();
+    super::attention::write_state(conn, &local).unwrap();
 }
 
 #[test]
@@ -313,9 +313,9 @@ fn native_thread_state_restores_history_and_ignores_old_snapshots() {
     let stale_snapshot: super::attention::ThreadFeedSnapshot =
         serde_json::from_value(stale).unwrap();
     let tx = conn.transaction().unwrap();
-    super::client_state::ensure_thread_identity(&tx, 1, &stale_snapshot).unwrap();
+    super::client_state::ensure_thread_identity(&tx, &stale_snapshot).unwrap();
     tx.commit().unwrap();
-    let thread = super::client_state::read_threads(&conn, 1)
+    let thread = super::client_state::read_threads(&conn)
         .unwrap()
         .remove(0);
     assert_eq!(thread["conversationState"], "READ_ONLY");
@@ -332,14 +332,14 @@ fn native_thread_state_restores_history_and_ignores_old_snapshots() {
     ] {
         conn.execute("UPDATE thread_previews SET status=?1,presentation=NULL", [status])
             .unwrap();
-        let item = super::client_state::read_threads(&conn, 1)
+        let item = super::client_state::read_threads(&conn)
             .unwrap()
             .remove(0);
         assert!(item["lastMessagePreview"].is_null());
         assert_eq!(item["lastMessageAt"], 900);
     }
     conn.execute("DELETE FROM thread_previews", []).unwrap();
-    let item = super::client_state::read_threads(&conn, 1)
+    let item = super::client_state::read_threads(&conn)
         .unwrap()
         .remove(0);
     for field in [
@@ -362,7 +362,6 @@ fn newer_thread_snapshot_with_lower_revision_moves_the_selection() {
     // over the locally higher rev-5 number: feed order decides, never magnitude.
     super::contacts::write_profile(
         &conn,
-        1,
         &serde_json::json!({
             "account":"bob","domain":serde_json::Value::Null,
             "publisherNamespaceId":0,"profileNamespaceId":0,
@@ -371,7 +370,7 @@ fn newer_thread_snapshot_with_lower_revision_moves_the_selection() {
     )
     .unwrap();
     commit_test_thread_state(&mut conn, &test_thread_snapshot("P2P", 6, "ACTIVE"));
-    let thread = super::client_state::read_threads(&conn, 1)
+    let thread = super::client_state::read_threads(&conn)
         .unwrap()
         .remove(0);
     assert_eq!(thread["profileRev"], 3);
@@ -402,7 +401,6 @@ fn thread_ipc_selects_and_invalidates_complete_home_profile_snapshots() {
         ] {
             super::contacts::write_profile(
                 &conn,
-                1,
                 &serde_json::json!({
                     "account":account,"domain":null,"publisherNamespaceId":7,
                     "profileNamespaceId":0,"profileRev":revision,
@@ -411,7 +409,7 @@ fn thread_ipc_selects_and_invalidates_complete_home_profile_snapshots() {
             )
             .unwrap();
         }
-        let first = super::client_state::read_threads(&conn, 1)
+        let first = super::client_state::read_threads(&conn)
             .unwrap()
             .remove(0);
         assert_eq!(
@@ -424,7 +422,7 @@ fn thread_ipc_selects_and_invalidates_complete_home_profile_snapshots() {
         lower["threadFeedId"] = 6.into();
         lower["profileRev"] = 3.into();
         commit_test_thread_state(&mut conn, &lower);
-        let selected = super::client_state::read_threads(&conn, 1)
+        let selected = super::client_state::read_threads(&conn)
             .unwrap()
             .remove(0);
         assert_eq!(selected["account"], account);
@@ -451,7 +449,7 @@ fn thread_ipc_selects_and_invalidates_complete_home_profile_snapshots() {
         lower["threadFeedId"] = 7.into();
         lower["profileRev"] = 2.into();
         commit_test_thread_state(&mut conn, &lower);
-        let missing = super::client_state::read_threads(&conn, 1)
+        let missing = super::client_state::read_threads(&conn)
             .unwrap()
             .remove(0);
         assert_eq!(missing["profileRev"], 2);
@@ -497,8 +495,8 @@ fn native_group_meta_recovers_through_departure_and_reestablishment() {
     .unwrap();
     // Departure no longer vetoes local meta writes; recovery resets normally.
     commit_test_thread_state(&mut conn, &test_thread_snapshot("GROUP", 6, "READ_ONLY"));
-    super::client_state::begin_group_meta_recovery(&mut conn, 1, 52, "21").unwrap();
-    let thread = super::thread_store::read(&conn, 1, 52).unwrap().unwrap();
+    super::client_state::begin_group_meta_recovery(&mut conn, 52, "21").unwrap();
+    let thread = super::thread_store::read(&conn, 52).unwrap().unwrap();
     assert_eq!(thread["meta"]["groupMetaFeedId"], "0");
     assert_eq!(thread["meta"]["recoveryThrough"], "21");
     // Re-establishment restores metadata from the server's full page.
@@ -512,16 +510,16 @@ fn native_group_meta_recovers_through_departure_and_reestablishment() {
         }
     }))
     .unwrap();
-    let patch = super::client_state::apply_group_meta_page(&mut conn, 1, page)
+    let patch = super::client_state::apply_group_meta_page(&mut conn, page)
         .unwrap()
         .unwrap();
     assert_eq!(patch.group_meta_feed_id, "21");
     assert_eq!(patch.member_count, 1);
-    let thread = super::thread_store::read(&conn, 1, 52).unwrap().unwrap();
+    let thread = super::thread_store::read(&conn, 52).unwrap().unwrap();
     assert_eq!(thread["meta"]["memberCount"], 1);
     assert_eq!(thread["meta"]["groupMetaFeedId"], "21");
-    super::client_state::begin_group_meta_recovery(&mut conn, 1, 52, "21").unwrap();
-    let thread = super::thread_store::read(&conn, 1, 52).unwrap().unwrap();
+    super::client_state::begin_group_meta_recovery(&mut conn, 52, "21").unwrap();
+    let thread = super::thread_store::read(&conn, 52).unwrap().unwrap();
     assert_eq!(thread["meta"]["groupMetaFeedId"], "0");
 }
 
@@ -534,7 +532,7 @@ fn meta_commits_and_thread_operations_never_write_each_others_table() {
          BEGIN SELECT RAISE(ABORT, 'Meta must not write thread fields'); END;",
     )
     .unwrap();
-    super::client_state::begin_group_meta_recovery(&mut conn, 1, 52, "2").unwrap();
+    super::client_state::begin_group_meta_recovery(&mut conn, 52, "2").unwrap();
     let page = serde_json::from_value(serde_json::json!({
         "threadId":52,"namespaceId":0,"page":{
             "account":"!dev","mode":"full","hasMore":false,
@@ -545,8 +543,8 @@ fn meta_commits_and_thread_operations_never_write_each_others_table() {
         }
     }))
     .unwrap();
-    super::client_state::apply_group_meta_page(&mut conn, 1, page).unwrap();
-    let committed = super::thread_store::read(&conn, 1, 52).unwrap().unwrap();
+    super::client_state::apply_group_meta_page(&mut conn, page).unwrap();
+    let committed = super::thread_store::read(&conn, 52).unwrap().unwrap();
     assert_eq!(committed["meta"]["memberCount"], 1);
     assert_eq!(committed["meta"]["announcementText"], "Notice");
     conn.execute_batch(
@@ -558,8 +556,8 @@ fn meta_commits_and_thread_operations_never_write_each_others_table() {
     )
     .unwrap();
     commit_test_thread_state(&mut conn, &test_thread_snapshot("GROUP", 6, "ACTIVE"));
-    super::thread_patch::apply(&conn, 1, 52, &serde_json::json!({"muted":true})).unwrap();
-    let restored = super::thread_store::read(&conn, 1, 52).unwrap().unwrap();
+    super::thread_patch::apply(&conn, 52, &serde_json::json!({"muted":true})).unwrap();
+    let restored = super::thread_store::read(&conn, 52).unwrap().unwrap();
     assert_eq!(restored["meta"], committed["meta"]);
     assert_eq!(restored["muted"], true);
     assert_eq!(restored["threadFeedId"], 6);
@@ -569,7 +567,7 @@ fn meta_commits_and_thread_operations_never_write_each_others_table() {
 fn native_group_meta_rejects_out_of_contract_member_pages_atomically() {
     let mut conn = profile_cache_db();
     commit_test_thread_state(&mut conn, &test_thread_snapshot("GROUP", 5, "ACTIVE"));
-    super::client_state::begin_group_meta_recovery(&mut conn, 1, 52, "21").unwrap();
+    super::client_state::begin_group_meta_recovery(&mut conn, 52, "21").unwrap();
     // Client Group Meta accepts count/announcement projections, not roster rows.
     // Neither old member operation may advance the current projection cursor.
     let invalid_bodies = [
@@ -594,7 +592,7 @@ fn native_group_meta_rejects_out_of_contract_member_pages_atomically() {
         }))
         .unwrap();
         assert!(
-            super::client_state::apply_group_meta_page(&mut conn, 1, page).is_err(),
+            super::client_state::apply_group_meta_page(&mut conn, page).is_err(),
             "{operation} with an out-of-contract body must be rejected"
         );
         let feed_id: String = conn
@@ -616,7 +614,7 @@ fn native_group_meta_rejects_out_of_contract_member_pages_atomically() {
         }
     }))
     .unwrap();
-    let patch = super::client_state::apply_group_meta_page(&mut conn, 1, page)
+    let patch = super::client_state::apply_group_meta_page(&mut conn, page)
         .unwrap()
         .unwrap();
     assert_eq!(patch.member_count, 1);
@@ -629,7 +627,7 @@ fn native_group_meta_rejects_out_of_contract_member_pages_atomically() {
         }
     }))
     .unwrap();
-    let patch = super::client_state::apply_group_meta_page(&mut conn, 1, page)
+    let patch = super::client_state::apply_group_meta_page(&mut conn, page)
         .unwrap()
         .unwrap();
     assert_eq!(patch.member_count, 0);
@@ -651,7 +649,7 @@ fn late_meta_page_commits_server_truth_even_after_departure() {
     }))
     .unwrap();
     commit_test_thread_state(&mut conn, &test_thread_snapshot("GROUP", 6, "READ_ONLY"));
-    let patch = super::client_state::apply_group_meta_page(&mut conn, 1, page)
+    let patch = super::client_state::apply_group_meta_page(&mut conn, page)
         .unwrap()
         .unwrap();
     assert_eq!(patch.group_meta_feed_id, "2");
@@ -667,9 +665,9 @@ fn missing_group_meta_is_an_invariant_error_and_recovery_rolls_back() {
         [],
     )
     .unwrap();
-    assert!(super::thread_store::read(&conn, 1, 52).is_err());
+    assert!(super::thread_store::read(&conn, 52).is_err());
     assert_eq!(
-        super::client_state::begin_group_meta_recovery(&mut conn, 1, 52, "2").unwrap_err(),
+        super::client_state::begin_group_meta_recovery(&mut conn, 52, "2").unwrap_err(),
         "stored group thread is missing its meta row"
     );
 }
@@ -684,7 +682,7 @@ fn deleting_a_thread_clears_its_state_preview_and_meta_together() {
         "status":"LIVE", "presentation":{"kind":"text","text":"hello"}
     }]);
     commit_test_thread_state(&mut conn, &snapshot);
-    super::client_state::delete_thread(&mut conn, 1, 52).unwrap();
+    super::client_state::delete_thread(&mut conn, 52).unwrap();
     for table in ["threads", "group_meta", "thread_previews"] {
         let count: i64 = conn
             .query_row(
@@ -754,7 +752,7 @@ fn old_message_cache_is_rejected_and_rebuilt_without_importing_bodies() {
         persistent_cache_objects(&conn),
         persistent_cache_objects(&fresh)
     );
-    super::thread_store::insert_test_thread(&conn, 1, 42, 3);
+    super::thread_store::insert_test_thread(&conn, 42, 3);
     assert_eq!(
         conn.query_row("SELECT deleted_hwm FROM threads", [], |row| row.get::<_, i64>(0))
             .unwrap(),
@@ -836,14 +834,14 @@ fn cache_rebuild_discards_unknown_objects_and_restores_foreign_keys() {
 fn native_profiles_keep_exact_revisions_and_local_subject_coordinates() {
     use super::contacts::{read_profile, register_namespace, write_profile};
     let conn = profile_cache_db();
-    register_namespace(&conn, 1, 0, "own.test").unwrap();
-    register_namespace(&conn, 1, 7, "authority.test").unwrap();
+    register_namespace(&conn, 0, "own.test").unwrap();
+    register_namespace(&conn, 7, "authority.test").unwrap();
     for (domain, publisher, profile_namespace, rev, name) in [
         ("authority.test", 7, 0, 3, "New"),
         ("own.test", 0, 0, 2, "Old"),
         ("third.test", 7, 8, 3, "Mirror"),
     ] {
-        write_profile(&conn, 1, &serde_json::json!({"account":"alice","domain":domain,"publisherNamespaceId":publisher,"profileNamespaceId":profile_namespace,"profileRev":rev,"name":name,"avatarDigest":null,"bio":""})).unwrap();
+        write_profile(&conn, &serde_json::json!({"account":"alice","domain":domain,"publisherNamespaceId":publisher,"profileNamespaceId":profile_namespace,"profileRev":rev,"name":name,"avatarDigest":null,"bio":""})).unwrap();
     }
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM profiles", [], |row| row.get(0))
@@ -851,7 +849,7 @@ fn native_profiles_keep_exact_revisions_and_local_subject_coordinates() {
     assert_eq!(count, 3);
     let names: String = conn.query_row("SELECT group_concat(profile.name, ',' ORDER BY profile.profile_rev) FROM profiles profile WHERE profile.profile_namespace_id=0", [], |row| row.get(0)).unwrap();
     assert_eq!(names, "Old,New");
-    let revision = read_profile(&conn, 1, 7, 0, "alice", 3).unwrap().unwrap();
+    let revision = read_profile(&conn, 7, 0, "alice", 3).unwrap().unwrap();
     assert_eq!(
         revision,
         serde_json::json!({
@@ -860,10 +858,10 @@ fn native_profiles_keep_exact_revisions_and_local_subject_coordinates() {
             "profileRev":3, "name":"New", "avatarDigest":null, "bio":"",
         })
     );
-    assert!(!write_profile(&conn, 1, &revision).unwrap());
+    assert!(!write_profile(&conn, &revision).unwrap());
     let mut conflict = revision;
     conflict["name"] = serde_json::json!("Changed");
-    assert!(write_profile(&conn, 1, &conflict).is_err());
+    assert!(write_profile(&conn, &conflict).is_err());
     let columns = conn
         .prepare("PRAGMA table_info(profiles)")
         .unwrap()
@@ -888,7 +886,7 @@ fn native_profile_cache_rejects_missing_text_instead_of_synthesizing_it() {
     for missing in ["name", "bio"] {
         let mut profile = serde_json::json!({"account":"alice","domain":"local","namespaceId":0,"profileRev":1,"name":"Alice","avatarDigest":null,"bio":""});
         profile.as_object_mut().unwrap().remove(missing);
-        assert!(super::contacts::write_profile(&conn, 1, &profile).is_err());
+        assert!(super::contacts::write_profile(&conn, &profile).is_err());
     }
     let count: i64 = conn
         .query_row("SELECT count(*) FROM profiles", [], |row| row.get(0))
@@ -899,13 +897,13 @@ fn native_profile_cache_rejects_missing_text_instead_of_synthesizing_it() {
 #[test]
 fn native_profile_cache_rejects_a_different_avatar_for_one_revision() {
     let conn = profile_cache_db();
-    super::contacts::register_namespace(&conn, 1, 0, "local").unwrap();
+    super::contacts::register_namespace(&conn, 0, "local").unwrap();
     let profile = serde_json::json!({"account":"alice","domain":"local","publisherNamespaceId":0,"profileNamespaceId":0,
         "profileRev":1,"name":"Alice","avatarDigest":"a","bio":""});
-    assert!(super::contacts::write_profile(&conn, 1, &profile).unwrap());
+    assert!(super::contacts::write_profile(&conn, &profile).unwrap());
     let changed = serde_json::json!({"account":"alice","domain":"local","publisherNamespaceId":0,"profileNamespaceId":0,
         "profileRev":1,"name":"Alice","avatarDigest":null,"bio":""});
-    assert!(super::contacts::write_profile(&conn, 1, &changed).is_err());
+    assert!(super::contacts::write_profile(&conn, &changed).is_err());
 }
 
 #[test]
@@ -923,19 +921,18 @@ fn native_group_meta_preserves_member_addresses_and_commits_cursor() {
     let tx = conn.transaction().unwrap();
     let mirror: super::attention::ThreadFeedSnapshot =
         serde_json::from_value(body.clone()).unwrap();
-    super::client_state::ensure_thread_identity(&tx, 1, &mirror).unwrap();
+    super::client_state::ensure_thread_identity(&tx, &mirror).unwrap();
     tx.commit().unwrap();
     let local: super::attention::LocalThreadAttention =
         serde_json::from_value(serde_json::json!({"threadId":90,"server":body,"localReadSeq":0}))
             .unwrap();
-    super::attention::write_state(&conn, 1, &local).unwrap();
+    super::attention::write_state(&conn, &local).unwrap();
     let page = serde_json::json!([{"threadId":90,"namespaceId":7,"page":{
     "mode":"full","scannedThrough":"2","items":[
         {"feedId":"2","createdAt":1000,"originCreatedAt":null,"operation":"GROUP_MEMBER_COUNT","body":{"memberCount":2}}
     ]}}]);
     super::client_state::apply_state_feed_page(
         &mut conn,
-        1,
         vec![],
         99,
         serde_json::from_value(page).unwrap(),
@@ -962,7 +959,7 @@ fn native_group_meta_preserves_member_addresses_and_commits_cursor() {
         .unwrap();
     // Coordinate-only feed and roster references do not invent display bindings.
     assert_eq!(source_count, 0);
-    let thread = super::thread_store::read(&conn, 1, 90).unwrap().unwrap();
+    let thread = super::thread_store::read(&conn, 90).unwrap().unwrap();
     assert_eq!(thread["publisherNamespaceId"], 7);
     assert_eq!(thread["role"], "MEMBER"); // Roster updates do not replace the thread-feed role.
     assert_eq!(thread["profileRev"], 0);
@@ -981,7 +978,6 @@ fn native_group_meta_preserves_member_addresses_and_commits_cursor() {
     ]}}]);
     super::client_state::apply_state_feed_page(
         &mut conn,
-        1,
         vec![],
         100,
         serde_json::from_value(delta).unwrap(),

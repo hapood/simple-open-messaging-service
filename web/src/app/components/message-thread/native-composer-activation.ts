@@ -66,7 +66,6 @@ export class NativeComposerActivation {
     this.native.show({
       contextId: id,
       threadId: String(binding.threadId),
-      userId: this.session.account()?.userId ?? 0,
       initialDraft: untracked(this.draft.text),
       canRecord: true,
       canUpload: true,
