@@ -85,7 +85,7 @@ pub(crate) fn on_hello(data: &Value) {
         .and_then(Value::as_str)
         .map(str::to_owned);
     let mut state = state().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state.server.map(|(id, _)| id) != Some(session_id) {
+    if state.server.as_ref().map(|(id, _)| *id) != Some(session_id) {
         // A new session releases any terminal block from an older one.
         state.blocked_session = None;
     }
@@ -140,7 +140,7 @@ pub(crate) async fn reconcile(work: DatabaseWork, mut request: LoginRequest) -> 
     }
     // The server slot now matches the reported token.
     let mut state = state().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state.server.map(|(id, _)| id) == Some(session_id) {
+    if state.server.as_ref().map(|(id, _)| *id) == Some(session_id) {
         state.server = Some((session_id, Some(token)));
     }
     Ok(())

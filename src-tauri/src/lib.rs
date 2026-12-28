@@ -34,6 +34,7 @@ mod download_history;
 mod download_history_commands;
 mod launch;
 mod login_connection;
+#[cfg(any(target_os = "android", test))]
 mod push_registration;
 mod login_request;
 mod http_request;
