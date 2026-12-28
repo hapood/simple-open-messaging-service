@@ -80,15 +80,29 @@ describe('AvatarComponent: pure presentation', () => {
     expect(mount({ type: UserAvatarType.SELF }).componentInstance.bg()).toBe(
       'var(--app-avatar-self-bg)',
     );
-    const group = mount({ type: UserAvatarType.GROUP });
-    expect(group.componentInstance.groupFill().from).toBe(
-      'var(--app-action-primary)',
-    );
+    const group = mount({
+      name: 'Frontend Core',
+      type: UserAvatarType.GROUP,
+      colorKey: '["g",[0,0],"!fe-core"]',
+    });
+    const fill = group.componentInstance.groupFill();
+    expect(fill.from).not.toBe(fill.to);
+    const rect = group.nativeElement.querySelector('svg.ua rect') as SVGRectElement;
+    expect(rect.getAttribute('fill')).toBe(`url(#${fill.id})`);
+    expect(rect.getAttribute('fill-opacity')).toBeNull();
+    expect(
+      group.nativeElement.querySelector('svg.ua text')?.textContent?.trim(),
+    ).toBe('FC');
+    expect(group.nativeElement.querySelector('svg.ua path')).toBeNull();
     expect(
       group.nativeElement
         .querySelector('.group-avatar-badge path')
         .getAttribute('transform'),
     ).toBe('translate(71 76) scale(1.25)');
+    const draftGroup = mount({ type: UserAvatarType.GROUP });
+    expect(draftGroup.componentInstance.groupFill().from).toBe(
+      'var(--app-action-primary)',
+    );
   });
 
   it('renders federation and loading indicators only when explicitly requested', () => {
@@ -99,7 +113,7 @@ describe('AvatarComponent: pure presentation', () => {
     expect(marker.getAttribute('viewBox')).toBe('0 0 100 100');
     expect(marker.getAttribute('data-domain')).toBe('remote.test');
     expect(marker.querySelector('.avatar-federated-disc')).not.toBeNull();
-    expect(marker.querySelector('.avatar-federated-halo')).not.toBeNull();
+    expect(marker.querySelector('.avatar-federated-globe')).not.toBeNull();
     fixture.componentRef.setInput('view', {
       name: '',
       imageUrl: null,

@@ -481,4 +481,31 @@ describe('mounted conversation window', () => {
     expect(viewport.scrollTop).toBe(0);
     expect(host.entries().some(entry => entry.kind === 'message')).toBe(true);
   });
+
+  it('commits composer bottom reserve during initial loading and hides stale content while skeleton is shown', async () => {
+    let resolveWindow!: (value: { older: never[]; newer: never[]; hasOld: boolean; hasNew: boolean }) => void;
+    vi.spyOn(HttpItemSource.prototype, 'loadWindow').mockImplementation(
+      () => new Promise(resolve => { resolveWindow = resolve; }),
+    );
+    const { host, fixture, viewport } = setup(null, 4);
+    expect(host.initialLoading()).toBe(true);
+    expect(host.showWindowSkeleton()).toBe(true);
+
+    host.enqueueChange({ kind: 'composer-height', heightPx: 64 });
+    host['checkPadding']();
+    fixture.detectChanges();
+
+    const root: HTMLElement = fixture.nativeElement;
+    const container = root.querySelector<HTMLElement>('.msg-container')!;
+    const content = viewport.querySelector<HTMLElement>('.msg-content')!;
+    expect(host.composerHeight()).toBe(64);
+    expect(container.style.getPropertyValue('--soms-content-bottom-reserve')).toBe('64px');
+    expect(content.style.visibility).toBe('hidden');
+
+    resolveWindow({ older: [], newer: [], hasOld: false, hasNew: false });
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    fixture.detectChanges();
+    expect(host.showWindowSkeleton()).toBe(false);
+    expect(content.style.visibility).toBe('');
+  });
 });

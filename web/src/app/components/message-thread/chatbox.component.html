@@ -34,8 +34,15 @@
       [attr.aria-label]="'chat.messageListAria' | transloco"
     >
       <!-- A plain list, deliberately not role="log": virtual-window remounts must not cause assistive
-           technology to announce historical messages as if they were newly received. -->
-      <div class="msg-content" #content role="list">
+           technology to announce historical messages as if they were newly received.
+           Hidden with visibility:hidden while a transparent window-level overlay (skeleton / jump / load error)
+           is active so stale mounted rows never bleed through behind the chat wallpaper. -->
+      <div
+        class="msg-content"
+        #content
+        role="list"
+        [style.visibility]="windowOverlayOccludesHistory() ? 'hidden' : null"
+      >
         <div #topPadding aria-hidden="true" style="height: 0px"></div>
         <div #entriesContainer class="msg-entries">
           @for (day of renderLayout().days; track day.date?.renderId) {

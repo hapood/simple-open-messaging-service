@@ -15,23 +15,11 @@
 }
 
 .avatar-federated-disc {
-  fill: var(--app-surface);
-}
-
-.avatar-federated-halo {
-  fill: none;
-  stroke: var(--app-surface);
-  stroke-width: 4px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  fill: var(--app-thread-list-bg, var(--app-surface));
 }
 
 .avatar-federated-globe {
-  fill: none;
-  stroke: var(--app-action-primary);
-  stroke-width: 2px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  fill: var(--app-action-primary);
 }
 
 :host-context([data-theme='dark']) {
@@ -39,12 +27,8 @@
     fill: var(--app-thread-list-bg, #1b2127);
   }
 
-  .avatar-federated-halo {
-    stroke: var(--app-thread-list-bg, #1b2127);
-  }
-
   .avatar-federated-globe {
-    stroke: #60a5fa;
+    fill: #68a6ff;
   }
 }
 
@@ -61,15 +45,15 @@
   height: 100%;
   overflow: visible;
   pointer-events: none;
-  fill: var(--app-text);
-  stroke: var(--app-surface);
-  stroke-width: 3px;
+  fill: #5c646d;
+  stroke: var(--app-thread-list-bg, var(--app-surface));
+  stroke-width: 4px;
   stroke-linejoin: round;
   paint-order: stroke fill;
 }
 
 :host-context([data-theme='dark']) .group-avatar-badge {
-  fill: #cbd5e1;
+  fill: #9aa3ad;
   stroke: var(--app-thread-list-bg, #1b2127);
 }
 
@@ -95,8 +79,8 @@
   position: relative;
   overflow: hidden;
 
-  // Shimmering highlight sweep — same cadence and band shape as the chat skeleton (.cb-sk-shimmer)
-  // so the two loading states read as one system. 200%-wide band, edge-to-edge, linear easing.
+  // Shimmering highlight sweep — same cadence and band shape as the chat window skeleton
+  // so avatar and message loading states read as one system. 200%-wide band, edge-to-edge, linear easing.
   &::after {
     content: '';
     position: absolute;

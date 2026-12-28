@@ -52,7 +52,7 @@ fn fail_journal() {
 fn account_rows(owner: &crate::login_connection::LoginConnection) -> Vec<i64> {
     owner
         .with_initialization_database(|conn| {
-            conn.prepare("SELECT user_id FROM account_state ORDER BY user_id")
+            conn.prepare("SELECT singleton FROM account_state")
                 .and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect())
                 .map_err(|e| e.to_string())
         })
@@ -93,7 +93,7 @@ fn journal_failure_leaves_preparation_reusable_for_a_different_account() {
     assert!(Arc::ptr_eq(&owner, &login_connection(&id).unwrap()));
     activate_login_account(&id, &bob, "bob-token", &guard).unwrap();
     assert_eq!(owner.credential().unwrap(), "bob-token");
-    assert_eq!(account_rows(&owner), vec![bob.user_id]);
+    assert_eq!(account_rows(&owner), vec![1]);
     end_login_durable(&id).unwrap();
 }
 
@@ -185,7 +185,7 @@ fn cache_commit_failure_after_journal_activation_keeps_durable_identity_for_retr
         .unwrap();
     activate_login_account(&id, &account, "token", &guard).unwrap();
     assert_eq!(owner.credential().unwrap(), "token");
-    assert_eq!(account_rows(&owner), vec![account.user_id]);
+    assert_eq!(account_rows(&owner), vec![1]);
     end_login_durable(&id).unwrap();
 }
 
@@ -245,6 +245,6 @@ fn ended_owner_after_journal_activation_cannot_publish_or_damage_successor() {
         "native login superseded"
     );
     assert_eq!(successor.credential().unwrap(), "successor");
-    assert_eq!(account_rows(&successor), vec![account.user_id]);
+    assert_eq!(account_rows(&successor), vec![1]);
     end_login_durable(&next).unwrap();
 }

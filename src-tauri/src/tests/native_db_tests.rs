@@ -27,8 +27,8 @@ fn message_range_schema_requires_nonnegative_left_and_nonempty_intervals() {
     super::create_cache_schema(&connection).unwrap();
     let insert = |left: i64, right: i64, state: &str| {
         connection.execute(
-            "INSERT INTO message_ranges(user_id, thread_id, left_exclusive, right_inclusive, state)
-             VALUES(1, 42, ?1, ?2, ?3)",
+            "INSERT INTO message_ranges(thread_id, left_exclusive, right_inclusive, state)
+             VALUES(42, ?1, ?2, ?3)",
             params![left, right, state],
         )
     };
@@ -212,17 +212,7 @@ fn native_message_range_reducer_clips_gap_facts_to_the_scan() {
 #[test]
 fn native_message_ranges_persist_canonical_reducer_output() {
     let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch(
-        "CREATE TABLE message_ranges(
-           user_id INTEGER NOT NULL,
-           thread_id INTEGER NOT NULL,
-           left_exclusive INTEGER NOT NULL,
-           right_inclusive INTEGER NOT NULL,
-           state TEXT NOT NULL,
-           PRIMARY KEY(user_id,thread_id,left_exclusive)
-         );",
-    )
-    .unwrap();
+    super::create_cache_schema(&conn).unwrap();
     let ranges = [
         MessageRange {
             thread_id: 42,
@@ -240,7 +230,7 @@ fn native_message_ranges_persist_canonical_reducer_output() {
     validate_message_ranges(42, &ranges).unwrap();
     for range in ranges {
         conn.execute(
-            "INSERT INTO message_ranges VALUES(1,?1,?2,?3,?4)",
+            "INSERT INTO message_ranges VALUES(?1,?2,?3,?4)",
             params![
                 range.thread_id,
                 range.left,
@@ -271,7 +261,8 @@ fn test_thread_snapshot(kind: &str, feed: i64, lifecycle: &str) -> serde_json::V
     // The wire shape of /thread-feed (shared/thread-attention.ts), not the nested
     // structural shape `apply_thread_state` consumes.
     serde_json::json!({
-        "threadId":52,"threadFeedId":feed,"type":kind,"publisherNamespaceId":0,
+        "threadId":52,"threadFeedId":feed,"threadOrderId":feed,"type":kind,"publisherNamespaceId":0,
+        "muted":false,"pinned":false,"pinnedAt":null,
         "selfMentionNamespaceId": if kind == "GROUP" { serde_json::json!(0) } else { serde_json::Value::Null },
         "conversationState":lifecycle,"blocked":lifecycle == "READ_ONLY","role":role,
         "profileAccount":account,"profileRev":3,
@@ -378,7 +369,7 @@ fn newer_thread_snapshot_with_lower_revision_moves_the_selection() {
     assert_eq!(thread["profile"]["bio"], "third");
     let stored: i64 = conn
         .query_row(
-            "SELECT thread_profile_rev FROM threads WHERE user_id=1 AND thread_id=52",
+            "SELECT thread_profile_rev FROM threads WHERE thread_id=52",
             [],
             |row| row.get(0),
         )
@@ -555,8 +546,9 @@ fn meta_commits_and_thread_operations_never_write_each_others_table() {
          BEGIN SELECT RAISE(ABORT, 'thread operations must not reinitialize Meta'); END;",
     )
     .unwrap();
-    commit_test_thread_state(&mut conn, &test_thread_snapshot("GROUP", 6, "ACTIVE"));
-    super::thread_patch::apply(&conn, 52, &serde_json::json!({"muted":true})).unwrap();
+    let mut updated = test_thread_snapshot("GROUP", 6, "ACTIVE");
+    updated["muted"] = true.into();
+    commit_test_thread_state(&mut conn, &updated);
     let restored = super::thread_store::read(&conn, 52).unwrap().unwrap();
     assert_eq!(restored["meta"], committed["meta"]);
     assert_eq!(restored["muted"], true);
@@ -597,7 +589,7 @@ fn native_group_meta_rejects_out_of_contract_member_pages_atomically() {
         );
         let feed_id: String = conn
             .query_row(
-                "SELECT feed_id FROM group_meta WHERE user_id=1 AND thread_id=52",
+                "SELECT feed_id FROM group_meta WHERE thread_id=52",
                 [],
                 |row| row.get(0),
             )
@@ -661,7 +653,7 @@ fn missing_group_meta_is_an_invariant_error_and_recovery_rolls_back() {
     let mut conn = profile_cache_db();
     commit_test_thread_state(&mut conn, &test_thread_snapshot("GROUP", 5, "ACTIVE"));
     conn.execute(
-        "DELETE FROM group_meta WHERE user_id=1 AND thread_id=52",
+        "DELETE FROM group_meta WHERE thread_id=52",
         [],
     )
     .unwrap();
@@ -682,11 +674,11 @@ fn deleting_a_thread_clears_its_state_preview_and_meta_together() {
         "status":"LIVE", "presentation":{"kind":"text","text":"hello"}
     }]);
     commit_test_thread_state(&mut conn, &snapshot);
-    super::client_state::delete_thread(&mut conn, 52).unwrap();
+    assert_eq!(conn.execute("DELETE FROM threads WHERE thread_id=52", []).unwrap(), 1);
     for table in ["threads", "group_meta", "thread_previews"] {
         let count: i64 = conn
             .query_row(
-                &format!("SELECT COUNT(*) FROM {table} WHERE user_id=1 AND thread_id=52"),
+                &format!("SELECT COUNT(*) FROM {table} WHERE thread_id=52"),
                 [],
                 |row| row.get(0),
             )
@@ -722,7 +714,7 @@ fn old_message_cache_is_rejected_and_rebuilt_without_importing_bodies() {
            PRIMARY KEY(user_id,thread_id)
          );
          INSERT INTO thread_sync_state VALUES(1,42,4,3);
-         INSERT INTO messages VALUES(1,42,4,100,'{\"isDeleted\":true,\"content\":\"old body\"}');",
+         INSERT INTO messages VALUES(42,4,100,'{\"isDeleted\":true,\"content\":\"old body\"}');",
     )
     .unwrap();
     assert!(super::validate_cache_schema(&conn)
@@ -940,7 +932,7 @@ fn native_group_meta_preserves_member_addresses_and_commits_cursor() {
     .unwrap();
     let home_binding: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM profile_namespaces WHERE user_id=1 AND publisher_namespace_id=0 AND profile_namespace_id=0",
+            "SELECT COUNT(*) FROM profile_namespaces WHERE publisher_namespace_id=0 AND profile_namespace_id=0",
             [],
             |row| row.get(0),
         )
@@ -952,7 +944,7 @@ fn native_group_meta_preserves_member_addresses_and_commits_cursor() {
     assert_eq!(profiles, 0);
     let source_count: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM profile_namespaces WHERE user_id=1 AND publisher_namespace_id=7 AND profile_namespace_id=7",
+            "SELECT COUNT(*) FROM profile_namespaces WHERE publisher_namespace_id=7 AND profile_namespace_id=7",
             [],
             |row| row.get(0),
         )
@@ -965,7 +957,7 @@ fn native_group_meta_preserves_member_addresses_and_commits_cursor() {
     assert_eq!(thread["profileRev"], 0);
     let cursor: Option<i64> = conn
         .query_row(
-            "SELECT state_feed_id FROM account_state WHERE user_id=1",
+            "SELECT state_feed_id FROM account_state WHERE singleton=1",
             [],
             |row| row.get(0),
         )

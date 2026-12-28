@@ -212,7 +212,7 @@ mod tests {
     async fn baseline_is_seeded_from_persisted_heads_before_first_background_arrival() {
         let conn = Connection::open_in_memory().unwrap();
         super::super::super::create_cache_schema(&conn).unwrap();
-        conn.execute("INSERT INTO account_state(user_id,intent_request_end_id,intent_request_read_id) VALUES(1,100,100)",[]).unwrap();
+        conn.execute("INSERT INTO account_state(singleton,intent_request_end_id,intent_request_read_id) VALUES(1,100,100)",[]).unwrap();
         let owner = crate::login_connection::LoginConnection::preparing(
             crate::login_session_store::LoginSessionId::try_from(uuid::Uuid::new_v4().to_string())
                 .unwrap(),
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(values[0].title, "Group alias");
         assert!(values[0].eligible);
         conn.execute(
-            "UPDATE threads SET join_request_read_feed_id=5 WHERE user_id=1",
+            "UPDATE threads SET join_request_read_feed_id=5 WHERE thread_id=7",
             [],
         )
         .unwrap();
@@ -374,23 +374,25 @@ mod tests {
             NotificationCommand::Remove { .. }
         ));
         conn.execute(
-            "UPDATE threads SET role='MEMBER',join_request_read_feed_id=-1 WHERE user_id=1",
+            "UPDATE threads SET role='MEMBER',join_request_read_feed_id=-1 WHERE thread_id=7",
             [],
         )
         .unwrap();
         assert!(!read(&conn).unwrap()[0].eligible);
     }
     #[test]
-    fn projection_uses_account_scope_and_optimistic_read_without_subtracting_ids() {
+    fn projection_uses_optimistic_read_without_subtracting_ids() {
         let conn = Connection::open_in_memory().unwrap();
         super::super::super::create_cache_schema(&conn).unwrap();
-        conn.execute("INSERT INTO account_state(user_id,intent_request_end_id,intent_request_read_id,intent_request_optimistic_read_id) VALUES(1,9223372036854775800,1,9223372036854775800)",[]).unwrap();
+        conn.execute("INSERT INTO account_state(singleton,intent_request_end_id,intent_request_read_id,intent_request_optimistic_read_id) VALUES(1,9223372036854775800,1,9223372036854775800)",[]).unwrap();
         let current = read(&conn).unwrap();
         assert_eq!(current.len(), 1);
         assert!(matches!(
             command(&current[0], &prefs(), "en", true),
             NotificationCommand::Remove { .. }
         ));
-        assert!(read(&conn).unwrap().is_empty());
+        let other = Connection::open_in_memory().unwrap();
+        super::super::super::create_cache_schema(&other).unwrap();
+        assert!(read(&other).unwrap().is_empty());
     }
 }

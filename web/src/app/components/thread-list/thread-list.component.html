@@ -22,20 +22,9 @@
             [subtitle]="'threadList.noMatchSub' | transloco"
           />
         } @else {
-          <app-empty-state
-            [title]="'threadList.emptyTitle' | transloco"
-            [subtitle]="'threadList.emptySub' | transloco"
-            [ctaLabel]="'threadList.addFriend' | transloco"
-            (ctaClick)="openFriendRequests()"
-          >
-            <img
-              src="logo.svg"
-              width="40"
-              height="40"
-              alt=""
-              aria-hidden="true"
-            />
-          </app-empty-state>
+          <div class="thread-empty-hint" role="status">{{
+            'threadList.emptyTitle' | transloco
+          }}</div>
         }
       } @else {
         <cdk-virtual-scroll-viewport

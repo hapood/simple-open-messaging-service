@@ -17,16 +17,20 @@ mod tests {
 
     #[test]
     fn total_is_account_scoped_and_includes_muted_threads_without_previews() {
+        let schema = "CREATE TABLE threads(thread_feed_id INTEGER PRIMARY KEY,
+                      server_unread_count INTEGER,muted INTEGER)";
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE threads(user_id INTEGER,thread_feed_id INTEGER,server_unread_count INTEGER,muted INTEGER);
-             INSERT INTO threads VALUES(1,1,8,0),(1,2,3,1),(2,1,99,0),(1,0,50,0),(1,3,-1,0);",
-        ).unwrap();
-        assert_eq!(unread_total(&conn).unwrap(), 11);
-        assert_eq!(unread_total(&conn).unwrap(), 99);
-        assert_eq!(unread_total(&conn).unwrap(), 0);
         assert!(unread_total(&conn).is_err());
-        conn.execute("UPDATE threads SET server_unread_count=0 WHERE user_id=1", []).unwrap();
+        conn.execute_batch(schema).unwrap();
         assert_eq!(unread_total(&conn).unwrap(), 0);
+        conn.execute_batch("INSERT INTO threads VALUES(1,8,0),(2,3,1),(0,50,0),(3,-1,0)")
+            .unwrap();
+        let other = Connection::open_in_memory().unwrap();
+        other.execute_batch(schema).unwrap();
+        other.execute("INSERT INTO threads VALUES(1,99,0)", []).unwrap();
+        assert_eq!(unread_total(&conn).unwrap(), 11);
+        conn.execute("UPDATE threads SET server_unread_count=0", []).unwrap();
+        assert_eq!(unread_total(&conn).unwrap(), 0);
+        assert_eq!(unread_total(&other).unwrap(), 99);
     }
 }

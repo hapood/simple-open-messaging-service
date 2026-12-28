@@ -24,6 +24,20 @@
 .thread-slot {
   height: 72px;
 }
+.thread-empty-hint {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  padding: 24px;
+  box-sizing: border-box;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--app-text-faint);
+  text-align: center;
+  user-select: none;
+}
 .thread-loading-status {
   position: absolute;
   width: 1px;

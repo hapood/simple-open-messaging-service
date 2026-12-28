@@ -24,13 +24,14 @@ fn origins(proxy: &ServerSessionState, origin: &str) {
     proxy.routes.replace(origin.into(), None);
 }
 
-fn seed_group_thread(conn: &mut Connection, user_id: i64, meta_end: &str) {
+fn seed_group_thread(conn: &mut Connection, meta_end: &str) {
     let tx = conn.transaction().unwrap();
     let snapshot = serde_json::from_value::<super::super::attention::ThreadFeedSnapshot>(json!({
         "type": "GROUP", "threadId": THREAD_ID, "publisherNamespaceId": 0,
         "selfMentionNamespaceId": 0, "conversationState": "ACTIVE", "blocked": false,
         "role": "MEMBER", "profileAccount": "!dev", "profileRev": 3,
-        "threadFeedId": 5, "alias": null, "messageEndSeq": 0,
+        "threadFeedId": 5, "threadOrderId": 5, "alias": null, "messageEndSeq": 0,
+        "muted": false, "pinned": false, "pinnedAt": null,
         "joinRequestEndFeedId": 0,
         "joinRequestReadFeedId": -1, "groupInviteEndFeedId": 0, "lastReadSeq": 0,
         "announcementReadFeedId": 0, "unreadCount": 0, "previews": [], "notificationPreviews": [],
@@ -45,7 +46,7 @@ fn fixture(proxy: &ServerSessionState, group: bool) -> FeedIntent {
     let mut database = Connection::open_in_memory().unwrap();
     crate::native_db::create_cache_schema(&database).unwrap();
     if group {
-        seed_group_thread(&mut database, 42, "2");
+        seed_group_thread(&mut database, "2");
         database
             .execute_batch(
                 "CREATE TEMP TABLE meta_cursor_proof(value TEXT);
@@ -58,10 +59,10 @@ fn fixture(proxy: &ServerSessionState, group: bool) -> FeedIntent {
             )
             .unwrap();
     } else {
-        seed_p2p_thread(&mut database, 42, 5);
+        seed_p2p_thread(&mut database, 5);
         database
             .execute_batch(
-                "INSERT INTO messages VALUES(42,52,3,1,'{\"threadId\":52,\"seq\":3,\"contentType\":\"TEXT\",\"content\":\"body\",\"isDeleted\":false}');
+                "INSERT INTO messages VALUES(52,3,1,'{\"threadId\":52,\"seq\":3,\"contentType\":\"TEXT\",\"content\":\"body\",\"isDeleted\":false}');
                  CREATE TEMP TABLE tombstone_proof(kind TEXT);
                  CREATE TEMP TRIGGER tombstone_message_proof AFTER UPDATE ON main.messages
                  BEGIN INSERT INTO tombstone_proof VALUES('message'); END;
@@ -141,13 +142,14 @@ async fn respond(socket: &mut TcpStream, body: Value) {
 
 /// A drain scheduled but not yet polled must fail on its first poll after the login ended or
 /// its cache view was invalidated; it cannot read plans, commit pages or adopt a successor.
-fn seed_p2p_thread(conn: &mut Connection, user_id: i64, tombstone_end: i64) {
+fn seed_p2p_thread(conn: &mut Connection, tombstone_end: i64) {
     let tx = conn.transaction().unwrap();
     let snapshot = serde_json::from_value::<super::super::attention::ThreadFeedSnapshot>(json!({
         "type": "P2P", "threadId": THREAD_ID, "publisherNamespaceId": 0,
         "selfMentionNamespaceId": 0, "conversationState": "ACTIVE", "blocked": false,
         "role": null, "profileAccount": "bob", "profileRev": 1,
-        "threadFeedId": 5, "alias": null, "messageEndSeq": 0,
+        "threadFeedId": 5, "threadOrderId": 5, "alias": null, "messageEndSeq": 0,
+        "muted": false, "pinned": false, "pinnedAt": null,
         "joinRequestEndFeedId": 0,
         "joinRequestReadFeedId": -1, "groupInviteEndFeedId": 0, "lastReadSeq": 0,
         "announcementReadFeedId": 0, "unreadCount": 0, "previews": [], "notificationPreviews": [],
@@ -186,7 +188,7 @@ async fn delayed_drain_futures_reject_end_and_repair_before_any_work() {
                     let (feed, members): (String, i64) = conn
                         .query_row(
                             "SELECT feed_id,member_count
-                             FROM group_meta WHERE user_id=42 AND thread_id=?1",
+                             FROM group_meta WHERE thread_id=?1",
                             [THREAD_ID],
                             |row| Ok((row.get(0)?, row.get(1)?)),
                         )
@@ -319,7 +321,7 @@ async fn a_queued_group_meta_page_commit_rejects_end_or_repair() {
                     let (feed, members): (String, i64) = conn
                         .query_row(
                             "SELECT feed_id,member_count
-                             FROM group_meta WHERE user_id=42 AND thread_id=?1",
+                             FROM group_meta WHERE thread_id=?1",
                             [THREAD_ID],
                             |row| Ok((row.get(0)?, row.get(1)?)),
                         )
@@ -385,7 +387,7 @@ async fn a_queued_tombstone_page_commit_rejects_end_or_repair() {
                     let hwm: Option<i64> = conn
                         .query_row(
                             "SELECT deleted_hwm FROM threads
-                             WHERE user_id=42 AND thread_id=?1",
+                             WHERE thread_id=?1",
                             [THREAD_ID],
                             |row| row.get(0),
                         )
@@ -428,7 +430,7 @@ async fn tombstone_cutoff_exhaustion_keeps_last_applied_cursor_and_rereads_maxim
         owner
             .with_database(|conn| {
                 conn.execute(
-                    "INSERT INTO messages VALUES(42,52,20,1,?1)",
+                    "INSERT INTO messages VALUES(52,20,1,?1)",
                     [
                         json!({"threadId":52,"seq":20,"contentType":"TEXT","content":"later"})
                             .to_string(),
@@ -526,7 +528,7 @@ async fn tombstone_drain_commits_through_the_captured_connection() {
             let hwm: Option<i64> = conn
                 .query_row(
                     "SELECT deleted_hwm FROM threads
-                     WHERE user_id=42 AND thread_id=?1",
+                     WHERE thread_id=?1",
                     [THREAD_ID],
                     |row| row.get(0),
                 )
@@ -539,7 +541,7 @@ async fn tombstone_drain_commits_through_the_captured_connection() {
             assert_eq!(tombs, 1);
             let payload: String = conn
                 .query_row(
-                    "SELECT payload_json FROM messages WHERE user_id=42 AND thread_id=?1 AND seq=3",
+                    "SELECT payload_json FROM messages WHERE thread_id=?1 AND seq=3",
                     [THREAD_ID],
                     |row| row.get(0),
                 )

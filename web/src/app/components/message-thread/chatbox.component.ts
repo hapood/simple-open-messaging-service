@@ -402,16 +402,19 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       this.trimSchedule?.request();
   }
 
-  private canRender(): boolean {
+  private canCommitPadding(): boolean {
     return (
       !!this.lifecycle.binding &&
       !this.lifecycle.binding.signal.aborted &&
       this.interactionActive() &&
       !this.rendering &&
-      !this.initialLoading() &&
       !!this.entriesRef() &&
       !!this.viewportRef()
     );
+  }
+
+  private canRender(): boolean {
+    return this.canCommitPadding() && !this.initialLoading();
   }
 
   private checkPadding(): void {
@@ -419,7 +422,19 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   }
 
   private checkChanges(trigger?: SpinnerSlot | 'highlight'): void {
-    if (!this.canRender()) return;
+    if (!this.canRender()) {
+      if (
+        trigger !== 'highlight' &&
+        this.canCommitPadding() &&
+        (this.pending.composer || this.padding.hasPending)
+      ) {
+        const batch = this.pending.capture(new Set<ChangeCategory>(['padding']));
+        this.commitBatch(batch);
+        this.publishBottom();
+        this.completeBatch(batch);
+      }
+      return;
+    }
     const plan = new Set<ChangeCategory>(['highlight']);
     if (trigger !== 'highlight') {
       plan.add('padding');
@@ -1520,6 +1535,13 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       (this.presentation() === 'loading' &&
         this.initialLoading() &&
         !this.initialLoadFailed()),
+  );
+  readonly windowOverlayOccludesHistory = computed(
+    () =>
+      this.showWindowSkeleton() ||
+      this.windowJumpState() === 'failed' ||
+      this.windowJumpState() === 'missing' ||
+      this.initialLoadFailed(),
   );
   readonly selectionMode = signal(false);
   readonly selectedMessageIds = signal<ReadonlySet<number>>(new Set());

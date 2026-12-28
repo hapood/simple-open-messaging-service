@@ -1,3 +1,5 @@
+@use '../../app/assets/chat-surface' as chat-surface;
+
 :host {
   display: block;
   height: 100%;
@@ -143,6 +145,8 @@ a:focus-visible {
   position: relative;
   height: 280px;
   overflow: hidden;
+  --soms-content-bottom-reserve: 0px;
+  @include chat-surface.wallpaper;
 }
 .status-avatar {
   display: block;

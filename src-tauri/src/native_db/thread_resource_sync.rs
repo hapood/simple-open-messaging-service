@@ -55,7 +55,7 @@ mod tests {
         advance(&conn, 42, 19, 7, "0").unwrap();
         let targets: (i64, i64, String) = conn.query_row(
             "SELECT message_end_seq,tombstone_end_seq,group_meta_feed_end_id
-             FROM thread_resource_sync WHERE user_id=1 AND thread_id=42",
+             FROM thread_resource_sync WHERE thread_id=42",
             [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).unwrap();
         assert_eq!(targets, (20, 8, "9007199254740993".into()));

@@ -10,7 +10,7 @@ fn intent(origin: &str) -> NativeHistoryIntent {
     let conn = Connection::open_in_memory().unwrap();
     crate::native_db::create_cache_schema(&conn).unwrap();
     crate::native_db::thread_store::insert_test_thread(&conn, 42, 7);
-    conn.execute("INSERT INTO message_ranges(user_id,thread_id,left_exclusive,right_inclusive,state) VALUES(42,7,0,100,'SERVER_PENDING')", []).unwrap();
+    conn.execute("INSERT INTO message_ranges(thread_id,left_exclusive,right_inclusive,state) VALUES(7,0,100,'SERVER_PENDING')", []).unwrap();
     let owner = LoginConnection::preparing(
         LoginSessionId::try_from(uuid::Uuid::new_v4().to_string()).unwrap(),
         conn,

@@ -358,9 +358,9 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "PRAGMA foreign_keys=ON;
-            CREATE TABLE profile_namespaces(user_id INTEGER,publisher_namespace_id INTEGER,
+            CREATE TABLE profile_namespaces(publisher_namespace_id INTEGER,
               profile_namespace_id INTEGER,domain TEXT,
-              PRIMARY KEY(user_id,publisher_namespace_id,profile_namespace_id));",
+              PRIMARY KEY(publisher_namespace_id,profile_namespace_id));",
         )
         .unwrap();
         conn.execute_batch(SCHEMA).unwrap();
@@ -474,6 +474,7 @@ mod tests {
         }
         let mut peer = snapshot.clone();
         peer.thread_id = 8;
+        peer.thread_feed_id = 2;
         peer.kind = "P2P".into();
         peer.subject_account = "peer".into();
         insert(&conn, &peer, 0).unwrap();

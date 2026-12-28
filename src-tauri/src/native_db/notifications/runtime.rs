@@ -240,7 +240,7 @@ mod tests {
         crate::native_db::shared_test_location();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::native_db::create_cache_schema(&conn).unwrap();
-        conn.execute("INSERT INTO account_state(user_id,intent_request_end_id,intent_request_read_id) VALUES(1,200,0)",[]).unwrap();
+        conn.execute("INSERT INTO account_state(singleton,intent_request_end_id,intent_request_read_id) VALUES(1,200,0)",[]).unwrap();
         let owner = crate::login_connection::LoginConnection::preparing(crate::login_session_store::LoginSessionId::try_from(uuid::Uuid::new_v4().to_string()).unwrap(),conn);
         owner.begin_activation().unwrap().commit("token".into()).unwrap();
         let work = owner.capture_database_work().unwrap();

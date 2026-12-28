@@ -192,9 +192,9 @@ fn upsert_message_batch(
     let mut statement = tx
         .prepare(
             "INSERT INTO messages(thread_id, seq, created_at, payload_json)
-         SELECT ?1, json_extract(value, '$.threadId'), json_extract(value, '$.seq'),
+         SELECT json_extract(value, '$.threadId'), json_extract(value, '$.seq'),
                 COALESCE(json_extract(value, '$.createdAt'), 0), value
-         FROM json_each(?2) WHERE 1
+         FROM json_each(?1) WHERE 1
          ON CONFLICT(thread_id, seq) DO NOTHING",
         )
         .map_err(|e| format!("prepare message batch: {e}"))?;
@@ -675,9 +675,9 @@ fn load_live_messages_by_seqs(
 ) -> Result<Vec<Value>, String> {
     let mut statement = conn
         .prepare(
-            "SELECT payload_json FROM json_each(?1) AS requested
+            "SELECT payload_json FROM json_each(?2) AS requested
          JOIN messages ON seq=requested.value
-         WHERE thread_id=?2
+         WHERE thread_id=?1
            AND json_type(payload_json, '$.createdAt') IS NOT NULL
            AND COALESCE(json_extract(payload_json, '$.isDeleted'), 0) != 1
          ORDER BY CAST(requested.key AS INTEGER)",
@@ -777,8 +777,8 @@ pub(crate) async fn commit_native_message_page(
         .map_err(|e| format!("replace message ranges: {e}"))?;
         tx.execute(
             "INSERT INTO message_ranges(thread_id, left_exclusive, right_inclusive, state
-             ) SELECT ?1, ?2, json_extract(value, '$.left'), json_extract(value, '$.right'),
-                      json_extract(value, '$.state') FROM json_each(?3)",
+             ) SELECT ?1, json_extract(value, '$.left'), json_extract(value, '$.right'),
+                      json_extract(value, '$.state') FROM json_each(?2)",
             params![
                 thread_id,
                 serde_json::to_string(&ranges).map_err(|e| e.to_string())?

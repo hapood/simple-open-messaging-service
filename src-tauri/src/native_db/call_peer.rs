@@ -109,13 +109,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn call_peer_is_scoped_to_thread_owner_and_exact_address() {
+    fn call_peer_requires_local_thread_and_exact_address() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE profile_namespaces(user_id INTEGER,publisher_namespace_id INTEGER,
+            "CREATE TABLE profile_namespaces(publisher_namespace_id INTEGER,
                profile_namespace_id INTEGER,domain TEXT,
-               PRIMARY KEY(user_id,publisher_namespace_id,profile_namespace_id));
-             INSERT INTO profile_namespaces VALUES(41,1,1,'remote.test');",
+               PRIMARY KEY(publisher_namespace_id,profile_namespace_id));
+             INSERT INTO profile_namespaces VALUES(1,1,'remote.test');",
         )
         .unwrap();
         conn.execute_batch(super::super::thread_store::SCHEMA)
@@ -131,8 +131,9 @@ mod tests {
             &serde_json::from_value::<super::super::attention::ThreadFeedSnapshot>(json!({
                 "type":"P2P","threadId":7,"publisherNamespaceId":1,"profileAccount":"bob",
                 "selfMentionNamespaceId":null,"role":null,
-                "threadFeedId":1,"conversationState":"ACTIVE","blocked":false,"alias":null,
-                "profileRev":0,"messageEndSeq":0,                "joinRequestEndFeedId":0,"joinRequestReadFeedId":0,
+                "threadFeedId":1,"threadOrderId":1,"muted":false,"pinned":false,"pinnedAt":null,
+                "conversationState":"ACTIVE","blocked":false,"alias":null,
+                "profileRev":0,"messageEndSeq":0,"joinRequestEndFeedId":0,"joinRequestReadFeedId":0,
                 "groupInviteEndFeedId":0,"lastReadSeq":0,"announcementReadFeedId":0,
                 "unreadCount":0,"previews":[],"notificationPreviews":[]
             }))
@@ -155,13 +156,13 @@ mod tests {
         assert!(read_call_peer_from_connection(&conn, 7, "alice", -1)
             .unwrap()
             .is_none());
-        assert!(read_call_peer_from_connection(&conn, 7, "", -1)
+        assert!(read_call_peer_from_connection(&conn, 8, "", -1)
             .unwrap()
             .is_none());
         assert!(read_call_peer_from_connection(&conn, 7, "bob", 2)
             .unwrap()
             .is_none());
-        assert!(read_call_peer_from_connection(&conn, 7, "bob", 1)
+        assert!(read_call_peer_from_connection(&conn, 8, "bob", 1)
             .unwrap()
             .is_none());
     }
@@ -170,9 +171,9 @@ mod tests {
     fn call_peer_name_prefers_alias_over_profile_and_account() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE profile_namespaces(user_id INTEGER,publisher_namespace_id INTEGER,
+            "CREATE TABLE profile_namespaces(publisher_namespace_id INTEGER,
                profile_namespace_id INTEGER,domain TEXT,
-               PRIMARY KEY(user_id,publisher_namespace_id,profile_namespace_id));",
+               PRIMARY KEY(publisher_namespace_id,profile_namespace_id));",
         )
         .unwrap();
         conn.execute_batch(super::super::thread_store::SCHEMA)
@@ -186,8 +187,9 @@ mod tests {
         let thread = serde_json::from_value::<super::super::attention::ThreadFeedSnapshot>(json!({
             "type":"P2P","threadId":7,"publisherNamespaceId":1,"profileAccount":"bob",
             "selfMentionNamespaceId":null,"role":null,
-            "threadFeedId":1,"conversationState":"ACTIVE","blocked":false,"alias":null,
-            "profileRev":0,"messageEndSeq":0,            "joinRequestEndFeedId":0,"joinRequestReadFeedId":0,
+            "threadFeedId":1,"threadOrderId":1,"muted":false,"pinned":false,"pinnedAt":null,
+            "conversationState":"ACTIVE","blocked":false,"alias":null,
+            "profileRev":0,"messageEndSeq":0,"joinRequestEndFeedId":0,"joinRequestReadFeedId":0,
             "groupInviteEndFeedId":0,"lastReadSeq":0,"announcementReadFeedId":0,
             "unreadCount":0,"previews":[],"notificationPreviews":[]
         }))
@@ -202,7 +204,7 @@ mod tests {
         );
         // Alias is an account preference committed by the thread-feed owner.
         conn.execute(
-            "UPDATE threads SET alias='Best Friend' WHERE user_id=41 AND thread_id=7",
+            "UPDATE threads SET alias='Best Friend' WHERE thread_id=7",
             [],
         )
         .unwrap();
@@ -213,13 +215,13 @@ mod tests {
             "Best Friend"
         );
         conn.execute_batch(
-            "CREATE TABLE profiles(user_id INTEGER,publisher_namespace_id INTEGER,
+            "CREATE TABLE profiles(publisher_namespace_id INTEGER,
                profile_namespace_id INTEGER,account TEXT,profile_rev INTEGER,
                name TEXT,avatar_digest TEXT,bio TEXT);
-             INSERT INTO profiles VALUES(41,1,0,'bob',2,'Selected Bob',NULL,'Selected bio');
-             INSERT INTO profiles VALUES(41,1,1,'bob',2,'Wrong namespace',NULL,'');
-             INSERT INTO profiles VALUES(41,1,0,'bob',3,'Newer revision',NULL,'');
-             UPDATE threads SET thread_profile_rev=2,alias=NULL WHERE user_id=41 AND thread_id=7;",
+             INSERT INTO profiles VALUES(1,0,'bob',2,'Selected Bob',NULL,'Selected bio');
+             INSERT INTO profiles VALUES(1,1,'bob',2,'Wrong namespace',NULL,'');
+             INSERT INTO profiles VALUES(1,0,'bob',3,'Newer revision',NULL,'');
+             UPDATE threads SET thread_profile_rev=2,alias=NULL WHERE thread_id=7;",
         )
         .unwrap();
         assert_eq!(
@@ -236,7 +238,7 @@ mod tests {
         assert_eq!(presentation["profile"]["name"], "Selected Bob");
         assert_eq!(presentation["profile"]["bio"], "Selected bio");
         conn.execute(
-            "UPDATE threads SET thread_profile_rev=4 WHERE user_id=41 AND thread_id=7",
+            "UPDATE threads SET thread_profile_rev=4 WHERE thread_id=7",
             [],
         )
         .unwrap();

@@ -105,9 +105,9 @@ async fn drain_applies_pages_advances_the_cursor_and_warms_bindings() {
     spawn_owned_database(Ok(work.clone()), |conn| {
         conn.execute(
             "INSERT INTO profile_namespaces(
-               user_id,publisher_namespace_id,profile_namespace_id,domain,root_public_key,
+               publisher_namespace_id,profile_namespace_id,domain,root_public_key,
                update_feed_id,change_seq,expired,status,refreshed_at
-             ) VALUES(42,7,2,'stale.test','key',2,3,0,'ACTIVE',0)",
+             ) VALUES(7,2,'stale.test','key',2,3,0,'ACTIVE',0)",
             [],
         )
         .map_err(|e| e.to_string())?;
@@ -144,7 +144,7 @@ async fn drain_applies_pages_advances_the_cursor_and_warms_bindings() {
     let cursor: i64 = spawn_owned_database(Ok(work.clone()), move |conn| {
         conn.query_row(
             "SELECT COALESCE(profile_namespace_change_end_id,0)
-             FROM account_state WHERE user_id=42",
+             FROM account_state WHERE singleton=1",
             [],
             |row| row.get(0),
         )

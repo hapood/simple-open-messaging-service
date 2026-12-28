@@ -89,10 +89,40 @@ export type MessageWindowStatus =
         </div>
       }
       @case ('load-failed') {
-        <div class="msg-load-failed-overlay">
+        <div class="msg-load-failed-overlay" role="status">
+          <svg
+            class="msg-load-failed-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 8v4.5" />
+            <circle cx="12" cy="15.8" r="0.6" fill="currentColor" />
+          </svg>
+          <p class="msg-load-failed-title">
+            {{ 'common.historyLoadFailed' | transloco }}
+          </p>
           <button type="button" class="msg-load-retry" (click)="retry.emit()">
-            <span class="msg-load-retry-ring" aria-hidden="true"></span>
-            <span>{{ 'common.historyLoadFailed' | transloco }}</span>
+            <svg
+              class="msg-load-retry-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path
+                d="M21 12a9 9 0 1 1-2.64-6.36L21 8.28M21 3.5v4.78h-4.78"
+              />
+            </svg>
+            <span>{{ 'common.retry' | transloco }}</span>
           </button>
         </div>
       }
@@ -111,7 +141,7 @@ export type MessageWindowStatus =
     }
     .msg-empty-overlay {
       position: absolute;
-      inset: 0;
+      inset: 0 0 var(--soms-content-bottom-reserve, 0px);
       z-index: 1;
       pointer-events: none;
       transform: translateY(var(--kbd-lift-effective, 0px));
@@ -120,7 +150,7 @@ export type MessageWindowStatus =
     }
     .msg-window-result {
       position: absolute;
-      inset: 0;
+      inset: 0 0 var(--soms-content-bottom-reserve, 0px);
       z-index: 2;
       display: flex;
       flex-direction: column;
@@ -128,7 +158,8 @@ export type MessageWindowStatus =
       justify-content: center;
       gap: 16px;
       padding: 24px;
-      background: var(--app-surface);
+      box-sizing: border-box;
+      background: transparent;
       color: var(--app-text);
       line-height: 24px;
       text-align: center;
@@ -150,41 +181,71 @@ export type MessageWindowStatus =
     }
     .msg-load-failed-overlay {
       position: absolute;
-      inset: 0;
+      inset: 0 0 var(--soms-content-bottom-reserve, 0px);
       z-index: 2;
-      display: grid;
-      place-items: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 24px;
+      box-sizing: border-box;
+      text-align: center;
+    }
+    .msg-load-failed-icon {
+      display: block;
+      flex: 0 0 32px;
+      width: 32px;
+      height: 32px;
+      color: var(--app-text-faint);
+    }
+    .msg-load-failed-title {
+      margin: 0;
+      color: var(--app-text);
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 22px;
     }
     .msg-load-retry {
+      box-sizing: border-box;
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      min-height: 40px;
-      padding: 0 14px;
-      border: 0;
-      border-radius: 20px;
-      color: var(--app-warning);
-      background: color-mix(
-        in srgb,
-        var(--app-warning) 16%,
-        var(--app-surface)
-      );
+      justify-content: center;
+      gap: 6px;
+      height: 36px;
+      margin-top: 4px;
+      padding: 0 16px;
+      border: 1px solid var(--app-border-strong);
+      border-radius: 8px;
+      background: var(--app-surface-elevated);
+      box-shadow: var(--app-shadow-1);
+      color: var(--app-text);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 20px;
       cursor: pointer;
+      transition:
+        background var(--app-motion-instant) var(--app-ease-standard),
+        border-color var(--app-motion-instant) var(--app-ease-standard);
     }
-    .msg-load-retry-ring {
-      width: 20px;
-      height: 20px;
-      box-sizing: border-box;
-      border: 2.5px solid
-        color-mix(in srgb, var(--app-warning) 24%, transparent);
-      border-top-color: var(--app-warning);
-      border-radius: 50%;
-      animation: msg-load-retry-spin 0.9s linear infinite;
+    .msg-load-retry:active {
+      background: var(--app-pressed);
     }
-    @keyframes msg-load-retry-spin {
-      to {
-        transform: rotate(360deg);
+    .msg-load-retry:focus-visible {
+      outline: 2px solid var(--app-focus-ring);
+      outline-offset: 2px;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .msg-load-retry:hover {
+        background: var(--app-hover);
       }
+    }
+    .msg-load-retry-icon {
+      display: block;
+      flex: 0 0 14px;
+      width: 14px;
+      height: 14px;
     }
     @keyframes msg-empty-fade {
       from {
@@ -197,6 +258,9 @@ export type MessageWindowStatus =
     @media (prefers-reduced-motion: reduce) {
       .msg-empty-overlay {
         animation: none;
+      }
+      .msg-load-retry {
+        transition: none;
       }
     }
   `,

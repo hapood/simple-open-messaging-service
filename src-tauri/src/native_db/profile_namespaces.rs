@@ -375,22 +375,23 @@ mod tests {
                expired INTEGER NOT NULL CHECK(expired IN (0,1)),
                status TEXT NOT NULL CHECK(status IN ('ACTIVE','ARCHIVED')),
                refreshed_at INTEGER NOT NULL,
-               PRIMARY KEY(user_id,publisher_namespace_id,profile_namespace_id)
+               PRIMARY KEY(publisher_namespace_id,profile_namespace_id)
              );
              CREATE TABLE profile_namespace_tombs (
                publisher_namespace_id INTEGER NOT NULL,
                profile_namespace_id INTEGER NOT NULL,
                created_at INTEGER NOT NULL,
-               PRIMARY KEY(user_id,publisher_namespace_id,profile_namespace_id)
+               PRIMARY KEY(publisher_namespace_id,profile_namespace_id)
              );
              CREATE TABLE profile_tombs (
                publisher_namespace_id INTEGER NOT NULL,
                profile_namespace_id INTEGER NOT NULL,
                account TEXT NOT NULL,
                created_at INTEGER NOT NULL,
-               PRIMARY KEY(user_id,publisher_namespace_id,profile_namespace_id,account)
+               PRIMARY KEY(publisher_namespace_id,profile_namespace_id,account)
              );
              CREATE TABLE account_state (
+               singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                profile_namespace_change_end_id INTEGER CHECK(profile_namespace_change_end_id >= 0)
              );
              CREATE TABLE profiles (
@@ -401,7 +402,7 @@ mod tests {
                name TEXT NOT NULL,
                avatar_digest TEXT,
                bio TEXT NOT NULL,
-               PRIMARY KEY(user_id,publisher_namespace_id,profile_namespace_id,account,profile_rev)
+               PRIMARY KEY(publisher_namespace_id,profile_namespace_id,account,profile_rev)
              );",
         )
         .unwrap();
@@ -562,7 +563,7 @@ mod tests {
         let mut conn = database();
         commit_bindings(&mut conn, &[entry(7, 2, "current.test", 8)], 10, 100).unwrap();
         conn.execute(
-            "INSERT INTO profiles VALUES(1,7,2,'alice',3,'Alice',NULL,'bio')",
+            "INSERT INTO profiles VALUES(7,2,'alice',3,'Alice',NULL,'bio')",
             [],
         )
         .unwrap();
@@ -620,17 +621,18 @@ mod tests {
         assert!(replayed.is_empty());
         let cursor: i64 = conn
             .query_row(
-                "SELECT profile_namespace_change_end_id FROM account_state WHERE user_id=1",
+                "SELECT profile_namespace_change_end_id FROM account_state WHERE singleton=1",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
         assert_eq!(cursor, 5);
         // The cursor materializes the account row when it does not exist yet.
-        apply_changes_with_checkpoint(&mut conn, &[change(6)], Some(6)).unwrap();
-        let other: i64 = conn
+        let mut other_conn = database();
+        apply_changes_with_checkpoint(&mut other_conn, &[change(6)], Some(6)).unwrap();
+        let other: i64 = other_conn
             .query_row(
-                "SELECT profile_namespace_change_end_id FROM account_state WHERE user_id=2",
+                "SELECT profile_namespace_change_end_id FROM account_state WHERE singleton=1",
                 [],
                 |row| row.get(0),
             )

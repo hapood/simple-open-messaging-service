@@ -140,7 +140,7 @@ async fn body_clear_preserves_cursor_and_stub_without_cancelling_parallel_work()
             assert_eq!(read_deleted_hwm(conn, 7)?, Some(18));
             let raw: String = conn
                 .query_row(
-                    "SELECT payload_json FROM messages WHERE user_id=42 AND thread_id=7 AND seq=2",
+                    "SELECT payload_json FROM messages WHERE thread_id=7 AND seq=2",
                     [],
                     |r| r.get(0),
                 )

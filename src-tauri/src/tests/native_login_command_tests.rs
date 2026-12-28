@@ -7,7 +7,7 @@ fn assert_retraction_slot(owner: &crate::login_connection::LoginConnection) {
         .with_database(|conn| {
             let payload: String = conn
                 .query_row(
-                    "SELECT payload_json FROM messages WHERE user_id=42 AND thread_id=7 AND seq=8",
+                    "SELECT payload_json FROM messages WHERE thread_id=7 AND seq=8",
                     [],
                     |row| row.get(0),
                 )
@@ -329,7 +329,7 @@ async fn verify_state_feed_pages_on_captured_connection(
     serving.await.unwrap();
     owner.with_database(|conn| {
         let coordinates: (i64, Option<i64>, i64) = conn.query_row(
-            "SELECT state_feed_id,state_feed_full_through,intent_request_end_id FROM account_state WHERE user_id=42",
+            "SELECT state_feed_id,state_feed_full_through,intent_request_end_id FROM account_state WHERE singleton=1",
             [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).map_err(|e| e.to_string())?;
         assert_eq!(coordinates, (2, Some(2), 2));

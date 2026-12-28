@@ -26,8 +26,6 @@ import { conversationAvatarProfile } from '../../services/avatar-profile-ref';
 import { ConversationService } from '../../services/conversation.service';
 import { ConversationLoadStatus } from '../../services/conversation-load-status';
 import { ChatboxActivationService } from '../../services/chatbox-activation.service';
-import { PopupType } from '../../services/dialog-contracts';
-import { DialogService } from '../../services/dialog.service';
 import { LanguageService } from '../../services/language.service';
 import { ConversationItem, displayThreadName } from '../../services/model';
 import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
@@ -74,7 +72,6 @@ export class ThreadListComponent implements OnInit {
   /** local name search; '' = no filter. */
   readonly searchText = input('');
 
-  private readonly routeService = inject(DialogService);
   private readonly convList = inject(ConversationService);
 
   private readonly transloco = inject(TranslocoService);
@@ -430,13 +427,6 @@ export class ThreadListComponent implements OnInit {
     // Initialization is idempotent; later changes arrive through committed feeds.
     // The domain ends the data lifetime and reports initialization failures.
     void this.convList.load().catch(() => {});
-  }
-
-  /** True-empty-state CTA: open the friend-requests popup (same path as the icon rail). */
-  openFriendRequests() {
-    this.routeService.popupDlg(PopupType.FRIEND_REQUESTS, {
-      initialTab: 'add',
-    });
   }
 
   onUsrTrdClick(userMsgTrd: ConversationItem) {

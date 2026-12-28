@@ -353,7 +353,7 @@ mod tests {
                 serde_json::json!({"threadId":7,"seq":seq,"contentType":"TEXT",
                     "isDeleted":false,"creator":{"account":account,"namespaceId":0}})
             };
-            conn.execute("INSERT INTO messages(thread_id,seq,created_at,payload_json) VALUES(1,7,?1,0,?2)",
+            conn.execute("INSERT INTO messages(thread_id,seq,created_at,payload_json) VALUES(7,?1,0,?2)",
                 params![seq, payload.to_string()]).unwrap();
         }
         let owner = MessageCountOwner {
@@ -408,7 +408,7 @@ mod tests {
         .unwrap()
         .unwrap();
         conn.execute(
-            "INSERT INTO profiles(publisher_namespace_id,profile_namespace_id,account,profile_rev,name,avatar_digest,bio) VALUES(1,0,0,'peer',1,'Peer',?1,'')",
+            "INSERT INTO profiles(publisher_namespace_id,profile_namespace_id,account,profile_rev,name,avatar_digest,bio) VALUES(0,0,'peer',1,'Peer',?1,'')",
             [digest.clone()],
         )
         .unwrap();
@@ -471,12 +471,12 @@ mod tests {
         .unwrap()
         .unwrap();
         conn.execute(
-            "INSERT INTO profiles(publisher_namespace_id,profile_namespace_id,account,profile_rev,name,avatar_digest,bio) VALUES(1,0,0,'peer',1,'Old peer',NULL,'')",
+            "INSERT INTO profiles(publisher_namespace_id,profile_namespace_id,account,profile_rev,name,avatar_digest,bio) VALUES(0,0,'peer',1,'Old peer',NULL,'')",
             [],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO profiles(publisher_namespace_id,profile_namespace_id,account,profile_rev,name,avatar_digest,bio) VALUES(1,0,0,'peer',2,'New peer',?1,'')",
+            "INSERT INTO profiles(publisher_namespace_id,profile_namespace_id,account,profile_rev,name,avatar_digest,bio) VALUES(0,0,'peer',2,'New peer',?1,'')",
             [digest.clone()],
         )
         .unwrap();
@@ -574,7 +574,7 @@ mod tests {
         let mut blocked = state(2);
         blocked.server.as_mut().unwrap().blocked = true;
         save(&conn, &blocked);
-        conn.execute("UPDATE threads SET server_unread_count=8 WHERE user_id=1", []).unwrap();
+        conn.execute("UPDATE threads SET server_unread_count=8 WHERE thread_id=7", []).unwrap();
         let batch = assemble(&mut conn, &notification_test_work(), vec![blocked], None).unwrap();
         assert_eq!(batch.unread_total, 8);
         assert_eq!(batch.threads.len(), 1);
@@ -590,7 +590,7 @@ mod tests {
     fn no_consumed_states_means_no_notification_even_if_database_has_unread() {
         let mut conn = db();
         save(&conn, &state(2));
-        conn.execute("UPDATE threads SET server_unread_count=17 WHERE user_id=1", []).unwrap();
+        conn.execute("UPDATE threads SET server_unread_count=17 WHERE thread_id=7", []).unwrap();
         let batch = assemble(&mut conn, &notification_test_work(), vec![], None).unwrap();
         assert_eq!(batch.unread_total, 17);
         assert_eq!(batch.login_session_id, "");

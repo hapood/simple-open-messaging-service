@@ -19,8 +19,6 @@ import type { Mock } from 'vitest';
 import { CspSafeIcuTranspiler } from '../../i18n/csp-safe-icu.transpiler';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { ConversationService } from '../../services/conversation.service';
-import { PopupType } from '../../services/dialog-contracts';
-import { DialogService } from '../../services/dialog.service';
 import { ForegroundPresentation } from '../../services/foreground-presentation.service';
 import {
   ConversationItem,
@@ -46,7 +44,7 @@ import { ThreadListComponent } from './thread-list.component';
 /**
  * ThreadListComponent is a thin view over the shared ConversationService. This spec covers the
  * component's OWN logic only: the ngOnInit load-trigger guard, manual retry, local search filtering,
- * and the empty-state CTA. The list state machine itself (boot success / non-zero-code / network error
+ * and the empty-state hint. The list state machine itself (boot success / non-zero-code / network error
  * → status transitions, retry-clears-error) lives in ThreadRepository and is covered by
  * thread-store.service.spec.ts — driving it through the component would couple this spec to the repo's
  * boot choreography (IDB cache read + multiple HTTP requests).
@@ -60,7 +58,6 @@ import { ThreadListComponent } from './thread-list.component';
 describe('ThreadListComponent', () => {
   let fixture: ComponentFixture<ThreadListComponent>;
   let comp: ThreadListComponent;
-  let popupSpy: Mock;
   let loadSpy: Mock;
   let items: ReturnType<typeof signal<ConversationItem[]>>;
   let status: ReturnType<typeof signal<ConversationLoadStatus>>;
@@ -72,7 +69,6 @@ describe('ThreadListComponent', () => {
     sendingId.set(0);
     activeThreadId.set(undefined);
     focused.set(true);
-    popupSpy = vi.fn().mockName('popupDlg');
     loadSpy = vi.fn().mockName('load').mockResolvedValue(undefined);
     items = signal<ConversationItem[]>([]);
     status = signal<ConversationLoadStatus>(ConversationLoadStatus.LOADING);
@@ -138,7 +134,6 @@ describe('ThreadListComponent', () => {
               TestBed.inject(SessionLifecycleService),
             ) as ClientStorage,
         },
-        { provide: DialogService, useValue: { popupDlg: popupSpy } },
       ],
     });
     TestBed.inject(LanguageService).setLang('en');
@@ -1005,11 +1000,20 @@ describe('ThreadListComponent', () => {
     ).toBe(expected);
   });
 
-  it('openFriendRequests opens the friend-requests popup', () => {
-    comp.openFriendRequests();
-    expect(popupSpy).toHaveBeenCalledWith(PopupType.FRIEND_REQUESTS, {
-      initialTab: 'add',
-    });
+  it('renders a quiet empty hint without logo or CTA button when there are no chats', async () => {
+    items.set([]);
+    status.set(ConversationLoadStatus.READY);
+    fixture.detectChanges();
+    await settleViewport();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const hint = host.querySelector('.thread-empty-hint');
+    expect(hint?.textContent?.trim()).toBe(
+      TestBed.inject(TranslocoService).translate('threadList.emptyTitle'),
+    );
+    expect(host.querySelector('app-empty-state')).toBeNull();
+    expect(host.querySelector('img[src="logo.svg"]')).toBeNull();
+    expect(host.querySelector('button')).toBeNull();
   });
 
   it('renders each conversation as a native button with current and accessible state', async () => {

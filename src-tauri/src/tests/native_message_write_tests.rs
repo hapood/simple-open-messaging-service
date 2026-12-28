@@ -238,7 +238,7 @@ fn tomb_stub_prevents_live_body_insertion() {
     let mut conn = Connection::open_in_memory().unwrap();
     crate::native_db::create_cache_schema(&conn).unwrap();
     conn.execute(
-        "INSERT INTO messages VALUES(1,42,4,0,?1)",
+        "INSERT INTO messages VALUES(42,4,0,?1)",
         [message_tomb(42, 4, "USER_RETRACTION").unwrap().to_string()],
     )
     .unwrap();
@@ -274,9 +274,10 @@ async fn arrival_orders_never_hydrate_and_deletions_are_not_timeline_messages() 
                 assert_eq!(raw(conn, 4), expected);
                 assert_eq!(
                     quote::read_quote_target(conn, 42, &quote::HistoryAnchor::Local { seq: 4 })?,
-                    Some(quote::QuoteOutcome::Missing {
-                        target: quote::HistoryAnchor::Local { seq: 4 },
-                    }),
+                    Some(json!({
+                        "kind": "missing",
+                        "target": quote::HistoryAnchor::Local { seq: 4 },
+                    })),
                 );
                 assert_eq!(
                     count_unread_message_slots(
@@ -377,6 +378,23 @@ async fn current_coverage_protects_existing_rows_and_absences_and_raw_page_is_va
 }
 
 #[tokio::test]
+async fn page_persists_bodies_and_coverage_in_the_same_single_owner_cache() {
+    let owner = owner();
+    page(&owner, vec![body(4), body(6)]).await.unwrap();
+    owner.with_database(|conn| {
+        assert_eq!(raw(conn, 4), body(4));
+        assert_eq!(raw(conn, 6), body(6));
+        let covered: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM message_ranges WHERE thread_id=42
+             AND left_exclusive=0 AND right_inclusive=10 AND state='LOCAL_COVERED'",
+            [], |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        assert_eq!(covered, 1);
+        Ok(())
+    }).unwrap();
+}
+
+#[tokio::test]
 async fn page_returns_only_stored_live_values_for_response_coordinates() {
     let owner = owner();
     page(&owner, vec![body(4), body(6)]).await.unwrap();
@@ -403,9 +421,9 @@ async fn cached_batches_filter_current_coverage_and_tombs_but_allow_both_server_
     owner
         .with_database(|conn| {
             conn.execute_batch(
-                "INSERT INTO message_ranges VALUES(1,42,0,2,'LOCAL_COVERED');
-            INSERT INTO message_ranges VALUES(1,42,2,3,'SERVER_PENDING');
-            INSERT INTO message_ranges VALUES(1,42,4,5,'SERVER_UNAVAILABLE');",
+                "INSERT INTO message_ranges VALUES(42,0,2,'LOCAL_COVERED');
+            INSERT INTO message_ranges VALUES(42,2,3,'SERVER_PENDING');
+            INSERT INTO message_ranges VALUES(42,4,5,'SERVER_UNAVAILABLE');",
             )
             .unwrap();
             let tx = conn.transaction().unwrap();
