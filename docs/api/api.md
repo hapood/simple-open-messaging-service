@@ -557,7 +557,7 @@ See the [Android calls client contract](../platform/android/calls.md).
 
 > Controllers: [device.controller.ts](../../src/controller/device.controller.ts) · [notification.controller.ts](../../src/controller/notification.controller.ts)
 
-- `POST /devices/register` — register a push subscription directly on the authenticated session. Required fields: `sessionId`, `pushSubscriptionRev` (integer, at least 1), `platform`, and `token` (FCM token for ANDROID, endpoint for WEB). WEB also requires `p256dh` and `auth`; `deviceId` is optional diagnostic metadata. The supplied session ID must match authentication. Logout/revocation clears the subscription atomically; there is no separate unregister endpoint.
+- `POST /devices/register` — register a push subscription directly on the authenticated session. Required fields: `sessionId`, `platform`, and `token` (FCM token for ANDROID, endpoint for WEB). WEB also requires `p256dh` and `auth`; `deviceId` is optional diagnostic metadata. The supplied session ID must match authentication. The server is a passive per-session store: it never mutates the registration on its own (delivery failures are logged, not cleared); clients reconcile through the HELLO handshake. Logout/revocation clears the subscription atomically; there is no separate unregister endpoint.
 - `POST /devices/push-probes`, `GET /devices/push-probes/:probeId`, and `POST /devices/push-probes/:probeId/ack` — run and observe a one-off Web Push or Android FCM delivery probe for the authenticated session. No token or target session is accepted in the request body; the server selects the session's stored subscription.
 - `GET /notifications/vapid-key` (`@Public`) — Web Push VAPID public key.
 - `GET /user/state-feed` — account and relationship metadata.
@@ -582,41 +582,31 @@ A timeout can mean either failed delivery or a failed receipt request. There is 
 per-session send cooldown; provider TTL is 30 seconds. Status and cooldown are process-local,
 expire after 60 seconds, and do not survive a server restart; multi-instance deployments need
 sticky routing or a shared probe store. Missing registrations and disabled transports are
-reported as failures. Permanent provider failures use normal revision recovery; the user can
-retry after recovery and cooldown. Leaving settings or changing sessions cancels UI polling.
+reported as failures. Permanent provider failures are reported as probe failures; the user can
+retry after cooldown. Leaving settings or changing sessions cancels UI polling.
 This replaces the former Android-only FCM probe endpoints without compatibility aliases.
 
-### Session push recovery
+### Session push registration
 
-New sessions start at `pushSubscriptionRev: 1`; clients start with completed revision 0.
-HELLO includes `sessionId` and `pushSubscriptionRev`. A confirmed permanent send failure
-(Web Push 404/410 or FCM `registration-token-not-registered`) atomically increments the
-revision and clears the session's token, platform, encryption keys, and registration time.
-The update matches the exact session, token, and revision captured before sending, so a
-late or duplicate failure cannot clear a replacement subscription.
+The registration is a passive per-session slot: the server stores what the
+client submits and never clears it on delivery failure. Reconciliation is
+client-owned and happens at platform level, not in the page application.
 
-Only connections belonging to the affected session receive:
+- `HELLO` carries the session's current slot as `push: { platform, token } | null`
+  (null when unregistered, transferred to a newer session, or removed by an operator).
+- **Web**: the push Service Worker owns the subscription. It reads or creates it,
+  compares it with the HELLO slot (forwarded from the page), and POSTs
+  `/devices/register` itself using the same-origin session cookie — including on
+  `pushsubscriptionchange` rotation, with no page required. The page only hosts
+  the permission prompt.
+- **Android**: Kotlin reports FCM token facts (`onNewToken`/token fetch) to Rust;
+  Rust owns the session credential and the cached HELLO slot and registers
+  directly, with no WebView involvement.
+- A newer login owning the same installation token is answered with
+  `ALREADY_EXISTS`; that session stops pushing and a session change resets it.
+- There is no periodic registration or subscription polling; failed operations
+  have bounded retries and the next HELLO retries.
 
-```text
-event: PUSH_SUBSCRIPTION_CHANGED
-data: {"sessionId":42,"pushSubscriptionRev":2}
-```
-
-Disconnected clients recover the same revision through their next HELLO. Web and Android
-share the registration coordinator: revision 1 reuses or creates a local subscription;
-a later unprepared revision replaces it. Preparation is persisted separately from upload
-completion, so a failed upload or page restart does not repeatedly replace the subscription.
-Web uses `unsubscribe()`/`subscribe()`; Android uses Firebase `deleteToken()`/`getToken()`.
-Platform token changes also trigger registration. There is no periodic registration or
-subscription polling; failed operations have bounded retries and later HELLO retries.
-Android merges push revision events into its native HELLO cache while the WebView is
-suspended, so the shared coordinator sees the latest revision when the WebView resumes.
-
-Registration returns `{ sessionId, pushSubscriptionRev, registered }` in the API envelope's
-`data`. `registered: true` confirms the submitted revision without incrementing it. If the
-revision is stale, `registered: false` returns the current revision and leaves the database
-unchanged. Clients then reconcile that revision. Only successful registration advances the
-client's completed revision. Denied browser permission never triggers an automatic prompt.
 
 An installation token is unique across sessions. A newer login may take it over from an
 older session; a delayed older login cannot take it back. Session push data replaces the
@@ -820,7 +810,7 @@ probe-result shape is not supported.
 
 The browser opens the stream via a fetch-backed SSE client inside a Web Worker (the native EventSource API cannot set headers). The credential travels as the **httpOnly cookie** (browser) or `Authorization: Bearer` (native) — never in the URL. Authentication failure → HTTP 401 (no frame); the client reconnects.
 
-On connect the server pushes a **`HELLO`** frame with `userId`, `sessionId`, `pushSubscriptionRev`, `stateFeedEndId`, `threadFeedEndId`, `profileRev`, and `activeCall`.
+On connect the server pushes a **`HELLO`** frame with `userId`, `sessionId`, `push: { platform, token } | null`, `stateFeedEndId`, `threadFeedEndId`, `profileRev`, and `activeCall`.
 `stateFeedEndId` bounds relationship/request metadata catch-up. `threadFeedEndId` independently bounds conversation snapshots, settings/read state, unread counts, and content ends. Profile namespace and Group Meta invalidations use their own synchronization coordinates. The stream is push-only. A transport-only `heartbeat` event with `{}` data is sent immediately after subscription and every 10 seconds, independently of business activity. Browser and native long-lived SSE consumers reconnect after 30 seconds without receiving non-empty bytes; heartbeats and comments count as bytes but never trigger feed synchronization. Opening the stream has a separate 15-second deadline, and the HELLO handshake remains independently required.
 
 ### Frame format
@@ -836,7 +826,6 @@ data: <json>
 | Event                                       | Purpose                                                                                                       | Recovery source                              |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
 | `HELLO`                                     | connection handshake and current high-water marks                                                             | sent on every connection                     |
-| `PUSH_SUBSCRIPTION_CHANGED`                 | session-specific push recovery `{ sessionId, pushSubscriptionRev }`                                           | `HELLO.pushSubscriptionRev`                  |
 | `STATE_FEED_UPDATED`                        | identity-only Client State Feed wake `{ feedId }`                                                             | `HELLO.stateFeedEndId` + ranged state pull   |
 | `THREAD_FEED_UPDATED`                       | one-second thread-feed hint `{ threadFeedEndId, sseUuid? }`                                                   | `HELLO.threadFeedEndId` + ranged thread pull |
 | `MEDIA_FILE_DOWNLOAD_PROGRESS`              | temporary single-file server progress `{ threadId, seq, file, loaded, total, status, bytesPerSecond }`; only `ready` adds required `preview: 'original' \| 'thumbnail' \| null`                          | terminal frame closes the temporary stream   |

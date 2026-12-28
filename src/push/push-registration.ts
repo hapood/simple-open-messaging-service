@@ -5,7 +5,6 @@ export const pushRegistrationFields = {
   id: sessionToken.id,
   sessionId: sessionToken.id,
   userId: sessionToken.userId,
-  pushSubscriptionRev: sessionToken.pushSubscriptionRev,
   token: sessionToken.pushToken,
   platform: sessionToken.pushPlatform,
   deviceId: sessionToken.pushDeviceId,

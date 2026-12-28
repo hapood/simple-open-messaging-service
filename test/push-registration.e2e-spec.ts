@@ -5,7 +5,6 @@ import {
   describe,
   expect,
   it,
-  vi,
 } from 'vitest';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { eq } from 'drizzle-orm';
@@ -13,12 +12,12 @@ import { createHash } from 'node:crypto';
 import request from 'supertest';
 import { DatabaseService } from '../src/database/database.service.js';
 import { sessionToken } from '../src/database/schema.js';
+import { BusinessCode } from '../src/common/business-code.js';
 import { PushService } from '../src/push/push.service.js';
-import { SseService } from '../src/gateway/sse.service.js';
 import { seedUser, seedSession } from './seed.js';
 import { createTestApp } from './support/app.js';
 
-describe('Session push registration generations', () => {
+describe('Session push registration', () => {
   let app: NestFastifyApplication;
   let database: DatabaseService;
   let push: PushService;
@@ -52,9 +51,8 @@ describe('Session push registration generations', () => {
     await app.close();
   });
 
-  const dto = (id: number, rev: number, token: string) => ({
+  const dto = (id: number, token: string) => ({
     sessionId: id,
-    pushSubscriptionRev: rev,
     token,
     platform: 'ANDROID' as const,
   });
@@ -66,85 +64,35 @@ describe('Session push registration generations', () => {
         .where(eq(sessionToken.id, sessionId))
     )[0];
 
-  it('starts at 1, rejects the old protocol and accepts only the authenticated session', async () => {
-    expect((await row()).pushSubscriptionRev).toBe(1);
-    const old = await request(app.getHttpServer())
-      .post('/api/v1/devices/register')
-      .set('Authorization', `Bearer ${credential}`)
-      .send({ token: 'old', platform: 'ANDROID' });
-    expect(old.body.code).not.toBe(0);
+  it('stores the registration on the authenticated session only', async () => {
     await expect(
-      push.registerToken(userId, sessionId, dto(sessionId + 1, 1, 'wrong')),
+      push.registerToken(userId, sessionId + 1, dto(sessionId + 1, 'wrong')),
     ).rejects.toThrow();
     expect(
       await push.registerToken(
         userId,
         sessionId,
-        dto(sessionId, 1, `token-${sessionId}`),
+        dto(sessionId, `token-${sessionId}`),
       ),
-    ).toMatchObject({ registered: true, pushSubscriptionRev: 1 });
-    expect((await row()).pushToken).toBe(`token-${sessionId}`);
-  });
-
-  it('concurrent permanent failures increment once and notify only the changed session', async () => {
-    const token = `dead-${sessionId}`;
-    await push.registerToken(userId, sessionId, dto(sessionId, 1, token));
-    const changed = vi.spyOn(app.get(SseService), 'onPushSubscriptionChanged');
-    try {
-      const snapshot = { userId, sessionId, token, pushSubscriptionRev: 1 };
-      await Promise.all([
-        push.invalidateSubscription(snapshot),
-        push.invalidateSubscription(snapshot),
-      ]);
-      expect(await row()).toMatchObject({
-        pushSubscriptionRev: 2,
-        pushToken: null,
-        pushPlatform: null,
-        pushP256dh: null,
-        pushAuth: null,
-      });
-      expect(changed).toHaveBeenCalledExactlyOnceWith(userId, sessionId, 2);
-      expect(
-        await push.registerToken(userId, sessionId, dto(sessionId, 1, token)),
-      ).toMatchObject({ registered: false, pushSubscriptionRev: 2 });
-      await push.registerToken(
-        userId,
-        sessionId,
-        dto(sessionId, 2, `new-${sessionId}`),
-      );
-      await push.invalidateSubscription(snapshot);
-      expect(await row()).toMatchObject({
-        pushSubscriptionRev: 2,
-        pushToken: `new-${sessionId}`,
-      });
-    } finally {
-      changed.mockRestore();
-    }
-  });
-
-  it('a late old-token failure cannot clear an SDK token rotation at the same revision', async () => {
-    const token = `before-${sessionId}`;
-    await push.registerToken(userId, sessionId, dto(sessionId, 1, token));
-    await push.registerToken(
-      userId,
-      sessionId,
-      dto(sessionId, 1, `after-${sessionId}`),
-    );
-    await push.invalidateSubscription({
-      userId,
-      sessionId,
-      token,
-      pushSubscriptionRev: 1,
-    });
+    ).toMatchObject({ sessionId });
     expect(await row()).toMatchObject({
-      pushSubscriptionRev: 1,
-      pushToken: `after-${sessionId}`,
+      pushToken: `token-${sessionId}`,
+      pushPlatform: 'ANDROID',
+    });
+  });
+
+  it('re-registers over the same session slot (the client is the source of truth)', async () => {
+    await push.registerToken(userId, sessionId, dto(sessionId, 'first'));
+    await push.registerToken(userId, sessionId, dto(sessionId, 'second'));
+    expect(await row()).toMatchObject({
+      pushToken: 'second',
+      pushPlatform: 'ANDROID',
     });
   });
 
   it('transfers an installation token to a newer login and blocks the old login from stealing it back', async () => {
     const token = `shared-${sessionId}`;
-    await push.registerToken(userId, sessionId, dto(sessionId, 1, token));
+    await push.registerToken(userId, sessionId, dto(sessionId, token));
     const nextCredential = await seedSession(app, userId, 'web');
     const [next] = await database.db
       .select()
@@ -155,10 +103,19 @@ describe('Session push registration generations', () => {
           createHash('sha256').update(nextCredential).digest('hex'),
         ),
       );
-    await push.registerToken(userId, next.id, dto(next.id, 1, token));
+    await push.registerToken(userId, next.id, dto(next.id, token));
     expect((await row()).pushToken).toBeNull();
     await expect(
-      push.registerToken(userId, sessionId, dto(sessionId, 1, token)),
-    ).rejects.toThrow();
+      push.registerToken(userId, sessionId, dto(sessionId, token)),
+    ).rejects.toMatchObject({ bizCode: BusinessCode.ALREADY_EXISTS });
+  });
+
+  it('rejects an HTTP registration for another session', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/api/v1/devices/register')
+      .set('Authorization', `Bearer ${credential}`)
+      .send(dto(sessionId + 1, 'other-session-token'));
+    expect(response.body.code).toBe(BusinessCode.FORBIDDEN);
+    expect((await row()).pushToken).toBeNull();
   });
 });

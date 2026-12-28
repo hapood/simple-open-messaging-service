@@ -38,7 +38,7 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_offerNotificationC
 pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_queryNotifications(
     mut env: JNIEnv,
     _receiver: JObject,
-    user_id: jni::sys::jint,
+    _user_id: jni::sys::jint,
     request: JString,
     allow_alert: jni::sys::jboolean,
 ) {
@@ -48,7 +48,7 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_queryNotifications
         let request = serde_json::from_str::<crate::native_db::notifications::FeedSyncRequest>(&raw)
             .map_err(|e| e.to_string())?;
         let batch = tauri::async_runtime::block_on(crate::native_db::notifications::synchronize_request(
-            proxy, i64::from(user_id), request,
+            proxy, request,
         ))?;
         if let Some(batch) = batch {
             tauri::async_runtime::block_on(crate::android_notifications::deliver_batch(batch, allow_alert != 0))?;
@@ -70,7 +70,7 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_syncStateFeed(
     let result = (|| -> Result<String, String> {
         let proxy = proxy_state()?;
         let cursor = tauri::async_runtime::block_on(
-            crate::native_db::state_feed_sync::synchronize(proxy, i64::from(user_id), crate::native_db::attention::FeedBoundary::Through(target)),
+            crate::native_db::state_feed_sync::synchronize(proxy, crate::native_db::attention::FeedBoundary::Through(target)),
         )?;
         Ok(serde_json::json!({ "userId": user_id, "cursor": cursor }).to_string())
     })();
@@ -130,7 +130,7 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_setNotificationPre
 pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_queryCallPeer(
     mut env: JNIEnv,
     _receiver: JObject,
-    user_id: jni::sys::jint,
+    _user_id: jni::sys::jint,
     thread_id: jni::sys::jint,
     account: JString,
     namespace_id: jni::sys::jint,
@@ -138,7 +138,6 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_queryCallPeer(
     let result = (|| -> Result<Option<String>, String> {
         let account: String = env.get_string(&account).map_err(|e| e.to_string())?.into();
         crate::native_db::call_peer::read_call_peer(
-            i64::from(user_id),
             i64::from(thread_id),
             &account,
             i64::from(namespace_id),
@@ -283,6 +282,53 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_persistSessionToke
                 crate::credential_storage::clear(store)
             }
         }
+    })();
+    if let Err(error) = result {
+        if !env.exception_check().unwrap_or(true) {
+            let _ = env.throw_new("java/lang/IllegalStateException", error);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_pushTokenRotated(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    token: JString,
+) {
+    let result = (|| -> Result<(), String> {
+        if token.is_null() {
+            return Err("push token is required".into());
+        }
+        let token: String = env.get_string(&token).map_err(|e| e.to_string())?.into();
+        if token.is_empty() {
+            return Err("push token must not be empty".into());
+        }
+        crate::push_registration::on_fcm_token(token);
+        // The token may arrive before any login or HELLO; reconcile returns
+        // early until both facts exist, and the next HELLO retries.
+        tauri::async_runtime::spawn(async move {
+            let proxy = match proxy_state() {
+                Ok(proxy) => proxy,
+                Err(error) => {
+                    log::warn!("push registration skipped: {error}");
+                    return;
+                }
+            };
+            let Ok(work) = crate::native_db::capture_database_work() else {
+                return; // no admitted login; HELLO reconciliation retries later.
+            };
+            let Ok(mut request) = crate::login_request::LoginRequest::capture(
+                proxy,
+                work.owner().clone(),
+            ) else {
+                return;
+            };
+            if let Err(error) = crate::push_registration::reconcile(work, request).await {
+                log::warn!("push registration failed; next HELLO retries: {error}");
+            }
+        });
+        Ok(())
     })();
     if let Err(error) = result {
         if !env.exception_check().unwrap_or(true) {

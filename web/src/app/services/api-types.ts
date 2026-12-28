@@ -5158,13 +5158,8 @@ export interface components {
         };
         RegisterDeviceResultDto: {
             sessionId: number;
-            pushSubscriptionRev: number;
-            /** @description False means the submitted revision was stale; reconcile the returned revision. */
-            registered: boolean;
         };
         RegisterDeviceDto: {
-            /** @description Session push generation received through HELLO or SSE. */
-            pushSubscriptionRev: number;
             /** @description Authenticated session ID received in HELLO. */
             sessionId: number;
             /**

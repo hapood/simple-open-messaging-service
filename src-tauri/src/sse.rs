@@ -13,8 +13,6 @@ use crate::ServerSessionState;
 use crate::http_stream::{ReceiveDeadline, IDLE_TIMEOUT as SSE_IDLE_TIMEOUT};
 const SSE_HEARTBEAT_EVENT: &str = "heartbeat";
 
-// Shared Rust /events protocol. Desktop commands below are transport control adapters;
-// Android's headless JNI adapter uses the same run_loop and typed publication sink.
 
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -34,12 +32,6 @@ struct SseEventPayload {
     data: serde_json::Value, // Null when the frame carried no `data:`
 }
 
-#[derive(Clone, serde::Serialize)]
-struct SseForceLogout {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-}
-
 /// One parsed SSE frame: the `event:` name + the joined `data:` lines as parsed JSON (Null when empty).
 pub(crate) struct ParsedFrame {
     pub(crate) event: String,
@@ -52,30 +44,9 @@ pub(crate) struct ParsedFrame {
 enum StreamOutcome {
     ForcedReconnect, // explicit control: reopen immediately, without failure backoff
     StreamClosed,    // server ended the stream cleanly → reconnect
-    Cancelled,       // sse_stop / logout → exit the loop
+    Cancelled,       // host stop / logout → exit the loop
     ForceLogout(Option<String>), // 401 or a `FORCE_LOGOUT` frame → exit (no retry, no 401-loop)
     Err,             // network / non-2xx → reconnect
-}
-
-/// Supervisor state: the spawned connect-loop task + its cancellation token, a synchronous state mirror
-/// (`sse_get_state` seeds a freshly-booted renderer the way `SomsFcm.getConnState()` does on Android), the
-/// backoff/online `wake` Notify, the offline flag the webview's navigator online/offline drives, and the
-/// cached HELLO — the last HELLO frame merged with every incremental revision frame
-/// (for example, STATE_FEED_UPDATED) so a re-attached
-/// webview can be handed a FRESH handshake via `sse_replay_hello` without a reconnect (a retained open
-/// stream does not re-push HELLO on its own).
-#[cfg(desktop)]
-pub(crate) struct SseSupervisor {
-    runtime: &'static crate::realtime::Supervisor,
-}
-
-#[cfg(desktop)]
-impl SseSupervisor {
-    pub(crate) fn new() -> Self {
-        Self {
-            runtime: crate::realtime::runtime(),
-        }
-    }
 }
 
 fn conn_state_str(s: ConnectionState) -> &'static str {
@@ -88,8 +59,6 @@ fn conn_state_str(s: ConnectionState) -> &'static str {
     }
 }
 
-/// Mirror `s` into the synchronous state field (so `sse_get_state` reflects it) AND emit it to the
-/// webview (`soms-sse-state`) so the connection banner updates on every transition.
 fn emit_state(
     app: &Arc<crate::realtime::Run>,
     state: &Arc<Mutex<ConnectionState>>,
@@ -99,101 +68,6 @@ fn emit_state(
         *g = s;
     }
     app.set_state(conn_state_str(s));
-}
-
-/// Idempotently spawn the connect-loop (no-op if one is already running). The facade's origin-swap path
-/// is stop→start, and a renderer-reclaim re-boot calls start again — a duplicate would open a second
-/// stream. We rely on `sse_stop` clearing `handle` (the task only exits via cancel or force-logout, both
-/// of which the facade follows with stop).
-#[cfg(desktop)]
-#[tauri::command]
-pub(crate) fn sse_start(
-    app: tauri::AppHandle,
-    proxy: tauri::State<'_, ServerSessionState>,
-    sse: tauri::State<'_, SseSupervisor>,
-) -> Result<u64, String> {
-    Ok(sse.runtime.start(
-        proxy.inner().clone(),
-        Arc::new(crate::realtime::DesktopSink::new(app)),
-    ))
-}
-
-/// Stop the supervisor: emit `closed` synchronously, wake any backoff sleep, cancel the task. Every await
-/// in the loop selects against `cancel.cancelled()`, so cancel propagates promptly (the reqwest future is
-/// dropped — cancel-safe in reqwest 0.12). The handle is detached (dropped, not awaited) so the IPC
-/// returns at once; the task unwinds on its own.
-#[cfg(desktop)]
-#[tauri::command]
-pub(crate) fn sse_stop(instance: u64, sse: tauri::State<'_, SseSupervisor>) -> Result<(), String> {
-    sse.runtime.stop(instance);
-    Ok(())
-}
-
-/// Synchronous read of the current connection state — seeds a freshly-booted renderer the way Android's
-/// `SomsFcm.getConnState()` does. Rust only pushes state on *transitions*, so without this a reclaimed
-/// webview's banner would be stale until the next transition.
-#[cfg(desktop)]
-#[tauri::command]
-pub(crate) fn sse_get_state(instance: u64, sse: tauri::State<'_, SseSupervisor>) -> String {
-    if sse.runtime.current().is_some_and(|r| r.owner() == instance) {
-        sse.runtime.state()
-    } else {
-        "closed".into()
-    }
-}
-
-/// The webview's `navigator` online/offline is the one source that knows the network dropped before the
-/// transport could (dropped wifi → half-open TCP → reqwest blocks near-forever). The JS transport
-/// forwards both transitions here (and reuses `online=true` for user-initiated retry). `wake` releases
-/// the supervisor's current await — an open-stream read OR a backoff sleep — and the loop re-checks
-/// `offline` to decide immediate-retry vs. drop-the-stream.
-#[cfg(desktop)]
-#[tauri::command]
-pub(crate) fn sse_net(
-    instance: u64,
-    online: bool,
-    sse: tauri::State<'_, SseSupervisor>,
-) -> Result<(), String> {
-    sse.runtime.net(instance, online, false);
-    Ok(())
-}
-
-#[cfg(desktop)]
-#[tauri::command]
-pub(crate) fn sse_retry(instance: u64, force: bool, sse: tauri::State<'_, SseSupervisor>) -> u64 {
-    sse.runtime.retry(instance, force)
-}
-
-/// Hand a freshly-attached webview the cached HELLO. A retained open stream does NOT re-push HELLO (it is
-/// sent once per `register`), yet a re-attached webview (renderer reclaim, or an Android cold start where the
-/// FGS opened `/events` before the webview mounted) needs one to bootstrap (userId / stateFeedEndId /
-/// profileRev). The supervisor caches the last HELLO and merges every
-/// incremental revision frame into it (see `open_one_stream`), so this replays the CURRENT merged HELLO down
-/// the same `soms-sse-event` channel the original used — no reconnect, no connection churn, no event gap.
-/// `app.emit` broadcasts to all webviews (a live webview receiving a second HELLO just re-runs its idempotent
-/// onHello). No-op when the cache is empty (the facade's HELLO-timeout backstop then force-reconnects for a
-/// fresh one). Mirrors Android's `SomsFcm.replayHello`.
-#[cfg(desktop)]
-#[tauri::command]
-pub(crate) fn sse_replay_hello(
-    instance: u64,
-    sse: tauri::State<'_, SseSupervisor>,
-) -> Result<(), String> {
-    if let Some(run) = sse.runtime.current().filter(|r| r.owner() == instance) {
-        let Some(data) = run.replay() else {
-            return Ok(());
-        };
-        let _ = run.emit(
-            "soms-sse-event",
-            SseEventPayload {
-                event: "HELLO".to_string(),
-                status: 0,
-                message: "new message".to_string(),
-                data,
-            },
-        );
-    }
-    Ok(())
 }
 
 fn control_wake_outcome(offline: &AtomicBool, force: &AtomicBool) -> Option<StreamOutcome> {
@@ -315,6 +189,7 @@ async fn sse_supervisor_loop(
     if !app.authenticated() {
         return;
     }
+    #[cfg(target_os = "android")]
     app.publish_origin();
 
     let mut opened_once = false;
@@ -343,7 +218,7 @@ async fn sse_supervisor_loop(
         }
         match outcome {
             StreamOutcome::ForceLogout(reason) => {
-                let _ = app.emit("soms-sse-force-logout", SseForceLogout { reason });
+                app.force_logout(reason);
                 break; // no retry — a stale/revoked token would 401-loop
             }
             StreamOutcome::Cancelled => break,
@@ -361,6 +236,7 @@ async fn sse_supervisor_loop(
                         break;
                     }
                     if picked.is_some() {
+                        #[cfg(target_os = "android")]
                         app.publish_origin();
                         warn!("sse: origin race after Err succeeded → reopen at once (no backoff)");
                         attempt = 0;
@@ -374,9 +250,9 @@ async fn sse_supervisor_loop(
                 let delay = Duration::from_millis(jitter(ceil));
                 // Announce the scheduled delay so the renderer's countdown chip can tick (the JS side owns
                 // the live clock). Backend→frontend events need no capability; same channel as the other
-                // soms-sse-* events. An early wake (`sse_net` retry / online) resolves the select before
+                // realtime events. An early wake (retry / online) resolves the select before
                 // `delay` elapses; the next failure re-emits, the next open clears it via the state event.
-                let _ = app.emit("soms-sse-reconnect-in", delay.as_millis() as u64);
+                app.reconnect_in(delay.as_millis() as u64);
                 tokio::select! {
                     _ = cancel.cancelled() => break,
                     _ = wake.notified() => {
@@ -393,6 +269,7 @@ async fn sse_supervisor_loop(
                 // one before reopening. This + login init are the only two places the concurrent race runs.
                 // If both are still down, the active is unchanged → the next open fails → backoff again.
                 app.pick_origin().await;
+                #[cfg(target_os = "android")]
                 if app.authenticated() {
                     app.publish_origin();
                 }
@@ -402,7 +279,7 @@ async fn sse_supervisor_loop(
     emit_state(&app, &state, ConnectionState::Closed);
 }
 
-/// Merge one inbound SSE frame into the cached HELLO so a later `sse_replay_hello` hands a re-attached
+/// Merge one inbound SSE frame into the cached HELLO so a later attachment hands a re-attached
 /// webview a FRESH handshake (a retained open stream does not re-push HELLO on its own). `HELLO` replaces
 /// the cache wholesale; each incremental revision frame patches its matching field. Additive — the caller
 /// still emits the frame to the live webview. Best-effort: a missing/malformed field is skipped (never
@@ -457,17 +334,14 @@ mod cached_hello_merge_tests;
 
 #[derive(Default)]
 struct StateFeedHead {
-    user_id: Option<i64>,
+    hello: bool,
     target: i64,
 }
 
 impl StateFeedHead {
-    fn accept(&mut self, event: &str, data: &serde_json::Value) -> Option<(i64, i64)> {
+    fn accept(&mut self, event: &str, data: &serde_json::Value) -> Option<i64> {
         if event == "HELLO" {
-            self.user_id = data
-                .get("userId")
-                .and_then(|value| value.as_i64())
-                .filter(|id| *id > 0);
+            self.hello = true;
         } else if event != "STATE_FEED_UPDATED" && event != "REQUEST_ATTENTION" {
             return None;
         }
@@ -481,7 +355,7 @@ impl StateFeedHead {
             .and_then(|value| value.as_i64())
             .filter(|id| *id >= 0)?;
         self.target = self.target.max(target);
-        self.user_id.map(|user_id| (user_id, self.target))
+        self.hello.then_some(self.target)
     }
 }
 
@@ -495,30 +369,27 @@ mod request_wake_tests {
         let hello = serde_json::json!({"userId":1,"stateFeedEndId":2,"threadFeedEndId":3});
         state.accept("HELLO",&hello); thread.accept("HELLO",&hello);
         let personal = serde_json::json!({"stateFeedEndId":4});
-        assert_eq!(state.accept("REQUEST_ATTENTION",&personal),Some((1,4)));
+        assert_eq!(state.accept("REQUEST_ATTENTION",&personal),Some(4));
         assert_eq!(thread.accept("REQUEST_ATTENTION",&personal),None);
         let group = serde_json::json!({"threadFeedEndId":5});
         assert_eq!(state.accept("REQUEST_ATTENTION",&group),None);
-        assert_eq!(thread.accept("REQUEST_ATTENTION",&group),Some((1,5)));
+        assert_eq!(thread.accept("REQUEST_ATTENTION",&group),Some(5));
     }
 }
 
 #[derive(Default)]
 struct ThreadFeedHead {
-    user_id: Option<i64>,
+    hello: bool,
     target: i32,
 }
 
 impl ThreadFeedHead {
-    fn accept(&mut self, event: &str, data: &serde_json::Value) -> Option<(i64, i32)> {
+    fn accept(&mut self, event: &str, data: &serde_json::Value) -> Option<i32> {
         if event != "HELLO" && event != "THREAD_FEED_UPDATED" && event != "REQUEST_ATTENTION" {
             return None;
         }
         if event == "HELLO" {
-            self.user_id = data
-                .get("userId")
-                .and_then(|value| value.as_i64())
-                .filter(|id| *id > 0);
+            self.hello = true;
         }
         let target = data
             .get("threadFeedEndId")
@@ -526,7 +397,36 @@ impl ThreadFeedHead {
             .and_then(|value| i32::try_from(value).ok())
             .filter(|value| *value >= 0)?;
         self.target = self.target.max(target);
-        self.user_id.map(|user_id| (user_id, self.target))
+        self.hello.then_some(self.target)
+    }
+}
+
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+// The run owns the login lease. HELLO carries server identifiers, not the local login UUID.
+fn valid_hello(data: &serde_json::Value) -> Option<(i32, i64)> {
+    let user = data["userId"].as_i64()?;
+    let session = data["sessionId"].as_i64()?;
+    let state = data["stateFeedEndId"].as_i64()?;
+    let thread = i32::try_from(data["threadFeedEndId"].as_i64()?).ok()?;
+    if user <= 0 || session <= 0 || state < 0 || thread < 0 {
+        return None;
+    }
+    Some((i32::try_from(user).ok()?, session))
+}
+
+#[test]
+fn hello_validates_wire_fields_without_a_cache_lookup() {
+    let hello = serde_json::json!({
+        "userId": 42, "sessionId": 17, "stateFeedEndId": 0, "threadFeedEndId": 0
+    });
+    assert_eq!(valid_hello(&hello), Some((42, 17)));
+    for key in ["userId", "sessionId", "stateFeedEndId", "threadFeedEndId"] {
+        let mut invalid = hello.clone();
+        invalid[key] = serde_json::json!(-1);
+        assert_eq!(valid_hello(&invalid), None);
+        invalid[key] = serde_json::Value::Null;
+        assert_eq!(valid_hello(&invalid), None);
     }
 }
 
@@ -553,7 +453,7 @@ async fn open_one_stream(
     let client = endpoint.client;
     let feed_cancel = cancel.child_token();
     let _feed_guard = feed_cancel.clone().drop_guard();
-    let (feed_wakes, mut feed_receiver) = tokio::sync::watch::channel::<Option<(i64, i32)>>(None);
+    let (feed_wakes, mut feed_receiver) = tokio::sync::watch::channel::<Option<i32>>(None);
     let receipt_cancel = cancel.child_token();
     let _receipt_guard = receipt_cancel.clone().drop_guard();
     let (receipt_wakes, mut receipt_receiver) =
@@ -628,7 +528,7 @@ async fn open_one_stream(
                 _ = feed_cancel.cancelled() => break,
                 changed = feed_receiver.changed() => if changed.is_err() { break; },
             }
-            let Some((user_id, target)) = *feed_receiver.borrow_and_update() else {
+            let Some(target) = *feed_receiver.borrow_and_update() else {
                 continue;
             };
             if !feed_app.authenticated() {
@@ -639,7 +539,6 @@ async fn open_one_stream(
             let intent = match crate::native_db::attention::NativeThreadFeedIntent::capture(
                 feed_app.app(),
                 &feed_proxy,
-                user_id,
                 crate::native_db::attention::FeedBoundary::Through(target),
             ) {
                 Ok(intent) => intent,
@@ -671,7 +570,7 @@ async fn open_one_stream(
                     #[cfg(target_os = "macos")]
                     if let Some(handle) = feed_app.app() {
                         if let Err(error) = crate::desktop_badge::refresh_owned(
-                            handle.clone(), feed_work.clone(), user_id,
+                            handle.clone(), feed_work.clone(),
                         ).await {
                             warn!("native unread badge refresh failed: {error}");
                         }
@@ -681,17 +580,22 @@ async fn open_one_stream(
                         // Assembly shares the exact cache view captured before the structural barrier.
                         let batch = tokio::select! { biased;
                             _ = feed_cancel.cancelled() => break,
-                            result = crate::native_db::notifications::from_result(feed_work, user_id, &result) => result,
+                            result = crate::native_db::notifications::from_result(feed_work, &result) => result,
                         };
                         if let Ok(batch) = batch {
-                            feed_app.publish(crate::realtime::Output::Notifications(batch));
+                            let source = feed_app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if source.authenticated() && crate::android_notifications::deliver_batch(batch, true).await.is_err() {
+                                    warn!("Android notification delivery failed");
+                                }
+                            });
                         }
                     }
                     #[cfg(desktop)]
                     if let Some(handle) = feed_app.app() {
                         let batch = tokio::select! { biased;
                             _ = feed_cancel.cancelled() => break,
-                            result = crate::native_db::notifications::from_result(feed_work.clone(), user_id, &result) => result,
+                            result = crate::native_db::notifications::from_result(feed_work.clone(), &result) => result,
                         };
                         match batch {
                             Ok(batch) => {
@@ -714,7 +618,7 @@ async fn open_one_stream(
             }
         }
     });
-    let (state_wakes, mut state_receiver) = tokio::sync::watch::channel::<Option<(i64, i64)>>(None);
+    let (state_wakes, mut state_receiver) = tokio::sync::watch::channel::<Option<i64>>(None);
     let state_app = app.clone();
     let state_events = crate::realtime::NativeEvents::capture(app.app());
     let state_proxy = proxy.clone();
@@ -726,7 +630,7 @@ async fn open_one_stream(
                 _ = state_cancel.cancelled() => break,
                 changed = state_receiver.changed() => if changed.is_err() { break; },
             }
-            let Some((user_id, target)) = *state_receiver.borrow_and_update() else {
+            let Some(target) = *state_receiver.borrow_and_update() else {
                 continue;
             };
             if !state_app.authenticated() {
@@ -734,7 +638,7 @@ async fn open_one_stream(
             }
             let result = tokio::select! {
                 _ = state_cancel.cancelled() => break,
-                result = crate::native_db::state_feed_sync::synchronize(&state_proxy, user_id, crate::native_db::attention::FeedBoundary::Through(target)) => result,
+                result = crate::native_db::state_feed_sync::synchronize(&state_proxy, crate::native_db::attention::FeedBoundary::Through(target)) => result,
             };
             if !state_app.authenticated() || state_cancel.is_cancelled() {
                 break;
@@ -754,7 +658,6 @@ async fn open_one_stream(
                         crate::native_db::resource_scheduler::schedule_pending(
                             work,
                             request,
-                            user_id,
                             state_events.clone(),
                         );
                     }
@@ -808,17 +711,20 @@ async fn open_one_stream(
     // Headers received → open. Emit the backfill pulse BEFORE `open` on every open after the first (the
     // `openedOnce` rule, mirrors sse.worker.ts) so a reconnect drives the same downstream catch-up.
     if *opened_once {
-        let _ = app.emit("soms-sse-reconnect", ());
+        app.reconnect();
     }
     *opened_once = true;
     emit_state(app, state, ConnectionState::Open);
 
+    let hello_deadline = tokio::time::sleep(HELLO_TIMEOUT);
+    tokio::pin!(hello_deadline);
     let mut framer = sse_framer::SseFramer::new();
     let mut stream = crate::http_stream::Body::new(resp);
     loop {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return StreamOutcome::Cancelled,
+            _ = &mut hello_deadline, if !feed_head.hello => return StreamOutcome::StreamClosed,
             // Global routing observations may prompt a new probe, but this run can select only its
             // captured candidates. A changed configuration requires explicit lifecycle replacement.
             _ = proxy.origin_notify.notified() => return StreamOutcome::StreamClosed,
@@ -881,46 +787,56 @@ async fn open_one_stream(
                                 // — the borrows (as_str / &data) end at the call's `)`, so the move into the
                                 // payload below is unaffected (same scoping rule the FORCE_LOGOUT branch uses).
                                 if parsed.event == "HELLO" {
-                                    if let (Some(user), Some(session)) = (parsed.data["userId"].as_i64().and_then(|v| i32::try_from(v).ok()), parsed.data["sessionId"].as_i64()) {
-                                        app.publish(crate::realtime::Output::Identity(user, session));
-                                    }
-                                    if let Some(call) = parsed.data.get("activeCall") {
-                                        if call["state"].as_str() == Some("ringing") && call["isCaller"].as_bool() == Some(false) {
-                                            // Establish the call immediately, before forwarding later SDP/ICE.
-                                            // Optional presentation lookup must never gate call initialization.
-                                            app.publish(crate::realtime::Output::IncomingCall(call.clone()));
+                                    let Some(_identity) = valid_hello(&parsed.data) else {
+                                        warn!("Invalid SSE HELLO; dropping the stream");
+                                        return StreamOutcome::StreamClosed;
+                                    };
+                                    #[cfg(target_os = "android")]
+                                    if let Some(host) = &app.host {
+                                        let (user, session) = _identity;
+                                        host.identity(app, user, session);
+                                        if let Some(call) = parsed.data.get("activeCall") {
+                                            if call["state"].as_str() == Some("ringing") && call["isCaller"].as_bool() == Some(false) {
+                                                // Establish the call before forwarding later SDP/ICE.
+                                                host.incoming_call(app, call.clone());
+                                            }
                                         }
                                     }
                                     // Catch up the namespace change feed on every (re)connect. The
                                     // drain reads the durable cursor first, so an up-to-date login
                                     // costs one empty page; the browser shell instead compares the
                                     // HELLO anchor before pulling.
-                                    if let Some(user_id) = parsed.data["userId"]
-                                        .as_i64()
-                                        .filter(|value| *value > 0)
+                                    // Android: record the session's server push slot and reconcile
+                                    // native FCM registration (Rust owns the credential; the
+                                    // WebView is not involved).
+                                    #[cfg(target_os = "android")]
                                     {
-                                        if let Ok((work, request)) = crate::realtime::WORK_RUN
-                                            .try_with(|run| run.login_request())
-                                            .unwrap_or_else(|_| {
-                                                let work = crate::native_db::capture_database_work()?;
-                                                let request = crate::login_request::LoginRequest::capture(&proxy, work.owner().clone())?;
-                                                Ok((work, request))
-                                            })
-                                        {
-                                            crate::native_db::resource_scheduler::schedule_pending(
-                                                work.clone(),
-                                                request,
-                                                user_id,
-                                                crate::realtime::NativeEvents::for_database_work(app.app(), work.clone()),
-                                            );
-                                        }
+                                        let push_data = parsed.data.clone();
+                                        let push_cancel = cancel.child_token();
+                                        let push_app = app.clone();
+                                        crate::realtime::spawn(app.clone(), async move {
+                                            if push_cancel.is_cancelled() || !push_app.authenticated() { return; }
+                                            crate::push_registration::on_hello(&push_data);
+                                            if let Ok((work, request)) = push_app.login_request() {
+                                                if let Err(error) = crate::push_registration::reconcile(work, request).await {
+                                                    warn!("push registration failed; next HELLO retries: {error}");
+                                                }
+                                            }
+                                        });
+                                    }
+                                    if let Ok((work, request)) = app.login_request() {
+                                        crate::native_db::resource_scheduler::schedule_pending(
+                                            work.clone(),
+                                            request,
+                                            crate::realtime::NativeEvents::for_database_work(app.app(), work),
+                                        );
                                         let ns_proxy = proxy.clone();
                                         let ns_cancel = cancel.child_token();
                                         crate::realtime::spawn(app.clone(), async move {
                                             let result = tokio::select! { biased;
                                                 _ = ns_cancel.cancelled() => return,
                                                 result = crate::native_db::namespace_feed::synchronize(
-                                                    &ns_proxy, user_id,
+                                                    &ns_proxy,
                                                 ) => result,
                                             };
                                             if let Err(error) = result {
@@ -931,9 +847,12 @@ async fn open_one_stream(
                                         });
                                     }
                                 }
-                                merge_cached_hello(cached_hello, parsed.event.as_str(), &parsed.data);
+                                // HELLO is cached atomically with delivery by the renderer port.
+                                if parsed.event != "HELLO" {
+                                    merge_cached_hello(cached_hello, parsed.event.as_str(), &parsed.data);
+                                }
                                 if let Some(head) = state_head.accept(&parsed.event, &parsed.data) {
-                                    state_target_for_feed.store(head.1, Ordering::Release);
+                                    state_target_for_feed.store(head, Ordering::Release);
                                     state_wakes.send_replace(Some(head));
                                 }
                                 if let Some(head) = feed_head.accept(&parsed.event, &parsed.data) {
@@ -941,7 +860,7 @@ async fn open_one_stream(
                                 }
                                 if parsed.event == "THREAD_FEED_UPDATED" || parsed.event == "STATE_FEED_UPDATED" { continue; }
                                 if parsed.event == "PROFILE_AVAILABLE" {
-                                    if let Some(user_id) = feed_head.user_id {
+                                    if feed_head.hello {
                                         let profile_app = app.clone();
                                         let profile_proxy = proxy.clone();
                                         let profile_data = parsed.data;
@@ -951,16 +870,14 @@ async fn open_one_stream(
                                                 _ = profile_cancel.cancelled() => return,
                                                 result = crate::native_db::attention::materialize_profile_event(
                                                 &profile_proxy,
-                                                user_id,
                                                 &profile_data,
                                                 ) => result,
                                             };
                                             if !profile_app.authenticated() || profile_cancel.is_cancelled() { return; }
                                             match result {
                                                 Ok(()) => {
-                                                    crate::native_db::profile_subscriptions::wake(user_id, "PROFILE_AVAILABLE", &profile_data);
+                                                    crate::native_db::profile_subscriptions::wake("PROFILE_AVAILABLE", &profile_data);
                                                     let _ = profile_app.emit(
-                                                        "soms-sse-event",
                                                         SseEventPayload {
                                                             event: "PROFILE_AVAILABLE".into(),
                                                             status: 0,
@@ -976,22 +893,22 @@ async fn open_one_stream(
                                     }
                                 }
                                 if parsed.event == "PROFILE_UNAVAILABLE" {
-                                    if let Some(user_id) = feed_head.user_id {
-                                        crate::native_db::profile_subscriptions::wake(user_id, &parsed.event, &parsed.data);
+                                    if feed_head.hello {
+                                        crate::native_db::profile_subscriptions::wake(&parsed.event, &parsed.data);
                                     }
                                 }
                                 if parsed.event == "PROFILE_NAMESPACE_UPDATED" {
                                     // Rust owns the native namespace change-feed drain: converged
                                     // pairs wake the subscription flights and warm undemanded
                                     // bindings, so the event needs no renderer round trip.
-                                    if let Some(user_id) = feed_head.user_id {
+                                    if feed_head.hello {
                                         let ns_proxy = proxy.clone();
                                         let ns_cancel = cancel.child_token();
                                         crate::realtime::spawn(app.clone(), async move {
                                             let result = tokio::select! { biased;
                                                 _ = ns_cancel.cancelled() => return,
                                                 result = crate::native_db::namespace_feed::synchronize(
-                                                    &ns_proxy, user_id,
+                                                    &ns_proxy,
                                                 ) => result,
                                             };
                                             if let Err(error) = result {
@@ -1004,7 +921,6 @@ async fn open_one_stream(
                                     continue;
                                 }
                                 let _ = app.emit(
-                                    "soms-sse-event",
                                     SseEventPayload {
                                         event: parsed.event,
                                         status: 0,

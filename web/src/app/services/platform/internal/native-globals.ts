@@ -1,6 +1,5 @@
 /** Low-level native host declarations, detection and IPC. Business origin and media
  * behavior is supplied by the injected platform capabilities, not this module. */
-import type { StandardMessage } from '../../realtime-transport';
 import type { CallSnapshotUpdate } from '../../call-adapter';
 
 /** The ports used from Tauri's global API. withGlobalTauri installs every member
@@ -43,20 +42,13 @@ declare global {
     /** Installed by Tauri v2 with app.withGlobalTauri enabled. Native adapters
      * validate the port they use; browser hosts do not install a substitute. */
     __TAURI__?: NativeTauri;
-    /** Android registration completion callback. Page callbacks remain optional
-     * until their owning service installs them. Rust owns notification opening;
-     * the Android adapter only delivers OS notification clicks. */
-    __SOMS_FCM_REGISTRATION__?: (result: {
-      requestId: string;
-      token?: string;
-      error?: string;
-    }) => void;
+    /** Android FCM token registration is native (Rust owns it via
+     * RustRuntimeBridge.pushTokenRotated); the WebView is not part of that
+     * chain. Rust owns notification opening; the Android adapter only
+     * delivers OS notification clicks. */
     SomsFcm?: {
-      preparePushRegistration: (requestId: string, replace: boolean) => void;
-      getToken: () => string | null;
       clearMessageNotifications: () => void;
-      requestToken: () => void;
-      requestNotificationPermission: () => void;
+      requestNotificationPermission(): () => void;
       /** System notification status as a JSON string `{"enabled":boolean,"canRequest":boolean}`.
        *  `enabled` = the master app-level toggle (areNotificationsEnabled); `canRequest` = requesting now
        *  would surface the prompt (Android 13+, not yet enabled, not permanently denied). Android-only. */
@@ -83,24 +75,8 @@ declare global {
       /** Synchronous read of the login UUID saved beside the session token. Rust admits a restored
        *  login only while this UUID still matches its lifecycle record. Android-only. */
       getLoginSessionId: () => string | null;
-      /** Read the Rust runtime's connection state through the Android adapter
-       * ('connecting'|'open'|'reconnecting'|'closed') before its next transition. */
-      getConnState: () => string;
       /** Delegate configured-origin reachability to the shared Rust selector. */
       pickActiveOrigin: () => string | null;
-      /** User tapped the disconnected chip: request immediate retry in Rust (the JS→native
-       *  retry channel — parity with the worker's retry-now and Rust's sse_net(online:true)). Delivered as
-       *  an ACTION_RETRY Intent; a no-op if the stream is already open. Android-only. */
-      retryNow: () => void;
-      /** Ask Rust to replace even an open /events stream after a missing HELLO.
-       * Unlike retryNow, this also replaces an already-open connection. Android-only. */
-      forceReconnect: () => void;
-      /** Replay the cached+merged HELLO to a freshly-attached webview (renderer reclaim / FGS-pre-connected
-       *  cold start). A retained open stream does NOT re-push HELLO on its own (it is sent once per
-       *  register); Rust caches HELLO + merges every revision frame, and this hands the current
-       *  merged value to the just-installed __SOMS_EVENT__ hook — no reconnect. No-op when the cache is
-       *  empty. Android-only. */
-      replayHello: () => void;
       /** Read the persisted 6-hour background-sync preference. Defaults to true.
        * Android-only; the selected platform rejects this operation on other hosts. */
       getPollingEnabled: () => boolean;
@@ -121,14 +97,13 @@ declare global {
       /** Hand the server's Firebase client config (the 4 fields, folded into GET /client/compat) to
        *  native so it persists it in EncryptedSharedPreferences and (re)initializes FirebaseApp. Pass a
        *  JSON string `{apiKey,projectId,appId,gcmSenderId}` to configure/reconfigure (a different project →
-       *  deleteToken + deleteApp + re-init + new token, routed through __SOMS_FCM_TOKEN__), or null to clear
+       *  deleteToken + deleteApp + re-init + new token, handed to Rust natively), or null to clear
        *  (server has no FCM config → native tears down Firebase). Android-only. */
       setFirebaseConfig: (config: string | null) => void;
       /** Synchronous read of the currently-persisted Firebase client config JSON string (or null). Used to
        *  detect whether a freshly-fetched server config differs before reconfiguring native. Android-only. */
       getFirebaseConfig: () => string | null;
     };
-    __SOMS_FCM_TOKEN__?: (token: string) => void;
     __SOMS_NOTIFICATION_OPEN__?: (raw: string) => void;
     /** Android share-sheet notification. Pull from SomsShare so the payload remains recoverable until ack. */
     __SOMS_SHARE_AVAILABLE__?: () => void;
@@ -182,7 +157,7 @@ declare global {
     ) => void;
     /** Kotlin `@JavascriptInterface` (MainActivity.SomsCallInterface): commands enter the Rust-owned
      *  call lifecycle through this bridge. Kotlin adapts platform media and OS capabilities; Angular
-     *  renders the call controls. Events arrive through {@link __SOMS_EVENT__} for server frames and
+     *  renders the call controls. Events arrive through the Rust renderer channel for server frames and
      *  {@link __SOMS_CALL_EVENT__} for Rust-owned snapshots.
      *  Android-only. Business code calls the injected platform bridge, which throws if this object is missing. */
     SomsCall?: {
@@ -275,21 +250,5 @@ declare global {
     __SOMS_VIEWPORT__?: (
       observation: import('../../keyboard-observation').NativeKeyboardObservation,
     ) => void;
-    /** Android adapter→JS push: one `/events` frame forwarded from the Rust-owned
-     *  SSE, so the Android WebView consumes realtime without opening its own worker. Installed by the
-     *  NativeEventTransport; browser uses a worker and desktop uses Tauri events.
-     *  Kotlin guards the call (`window.__SOMS_EVENT__ && …`), so frames arriving before the transport
-     *  installs the hook are silently dropped and recovered by the app-open HWM catch-up. */
-    __SOMS_EVENT__?: (envelope: StandardMessage) => void;
-    /** Android adapter→JS push: a connection-state transition
-     *  ('connecting'|'open'|'reconnecting'|'closed') of the native /events stream, so the ConnectionBanner
-     *  reflects the Rust-owned connection through the Android adapter. Installed by the NativeEventTransport; the current value is
-     *  also readable synchronously via `SomsFcm.getConnState()` (Kotlin only pushes on transitions). */
-    __SOMS_CONN_STATE__?: (state: string) => void;
-    /** Android adapter→JS push: the scheduled ms until the native stream's next
-     *  reconnect attempt, so the ConnectionBanner can render a live countdown (the facade owns the clock;
-     *  this just delivers the one-shot deadline computed by the shared Rust runtime). Installed
-     *  by the NativeEventTransport; a no-op until then (Kotlin guards the call). */
-    __SOMS_RECONNECT_IN__?: (ms: number) => void;
   }
 }

@@ -240,7 +240,8 @@ export class SseService implements OnModuleDestroy {
             stateFeedEndId: account.clientStateFeedEndId,
             threadFeedEndId: account.threadFeedEndId,
             profileRev: userTable.defaultProfileRev,
-            pushSubscriptionRev: sessionToken.pushSubscriptionRev,
+            pushToken: sessionToken.pushToken,
+            pushPlatform: sessionToken.pushPlatform,
           })
           .from(account)
           .innerJoin(sessionToken, eq(sessionToken.userId, account.id))
@@ -264,7 +265,13 @@ export class SseService implements OnModuleDestroy {
         // of the profile fetch.
         userId,
         sessionId: entry.sessionId,
-        pushSubscriptionRev: user?.pushSubscriptionRev,
+        // The session's current push registration, so the client can compare it
+        // with its local subscription and re-register on mismatch. Null when this
+        // session holds no registration (never registered, token transferred to a
+        // newer session, or removed by an operator).
+        push: user?.pushToken
+          ? { platform: user.pushPlatform, token: user.pushToken }
+          : null,
         // The state delta cursor. The client delta-replays (0, this] on first HELLO, then
         // The client pulls (cursor, stateFeedEndId] after this handshake and later feed signals.
         stateFeedEndId: user?.stateFeedEndId ?? 0,
@@ -405,22 +412,6 @@ export class SseService implements OnModuleDestroy {
     digest: string,
   ): string {
     return `${threadId}:${seq}:${digest}`;
-  }
-
-  /** Publish to subscribed streams; Nest serializes events and handles stream backpressure. */
-  onPushSubscriptionChanged(
-    userId: number,
-    sessionId: number,
-    pushSubscriptionRev: number,
-  ): void {
-    for (const client of this.clients[userId] ?? []) {
-      if (client.sessionId === sessionId) {
-        this.emit(client.sink, 'PUSH_SUBSCRIPTION_CHANGED', {
-          sessionId,
-          pushSubscriptionRev,
-        });
-      }
-    }
   }
 
   private pushToUser(userId: number, eventName: string, data: unknown): void {

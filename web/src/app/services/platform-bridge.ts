@@ -59,16 +59,9 @@ export interface PlatformFcm {
   setSessionToken(token: string | null, sessionUuid: string): void;
   getSessionToken(): string | null;
   getLoginSessionId(): string | null;
-  getToken(): string | null;
-  requestToken(): void;
   getFirebaseConfig(): string | null;
   setFirebaseConfig(config: string | null): void;
   clearMessageNotifications(): void;
-  getConnState(): string;
-  replayHello(): void;
-  retryNow(): void;
-  forceReconnect(): void;
-  preparePushRegistration(requestId: string, replace: boolean): void;
 }
 
 export interface PlatformShare {

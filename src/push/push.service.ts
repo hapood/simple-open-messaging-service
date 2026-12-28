@@ -76,7 +76,6 @@ type SessionPushRegistration = {
   platform: string;
   userId: number;
   sessionId: number;
-  pushSubscriptionRev: number;
   expiresAt: Date;
   revokedAt: Date | null;
 };
@@ -361,17 +360,14 @@ export class PushService implements OnModuleDestroy {
     // VAPID credentials are loaded from the managed file at boot and passed per send.
   }
 
-  /** The authenticated session owns one registration. A stale generation never
-   * replaces current state, including requests that crossed a logout/login. */
+  /** The authenticated session owns one registration. The client is the source of
+   * truth for its subscription and reconciles through the HELLO handshake; the
+   * server never mutates the registration on its own. */
   async registerToken(
     userId: number,
     sessionId: number,
     dto: RegisterDeviceDto,
-  ): Promise<{
-    sessionId: number;
-    pushSubscriptionRev: number;
-    registered: boolean;
-  }> {
+  ): Promise<{ sessionId: number }> {
     if (dto.sessionId !== sessionId)
       throw new BusinessException(
         BusinessCode.FORBIDDEN,
@@ -407,12 +403,6 @@ export class PushService implements OnModuleDestroy {
           BusinessCode.SESSION_REVOKED,
           'session is no longer active',
         );
-      if (current.pushSubscriptionRev !== dto.pushSubscriptionRev)
-        return {
-          sessionId,
-          pushSubscriptionRev: current.pushSubscriptionRev,
-          registered: false,
-        };
       // A delayed request from an older login must not steal a newer login's token.
       if (rows.some((row) => row.id > sessionId && row.pushToken === dto.token))
         throw new BusinessException(
@@ -437,44 +427,8 @@ export class PushService implements OnModuleDestroy {
           pushRegisteredAt: new Date(),
         })
         .where(eq(sessionToken.id, sessionId));
-      return {
-        sessionId,
-        pushSubscriptionRev: current.pushSubscriptionRev,
-        registered: true,
-      };
+      return { sessionId };
     });
-  }
-
-  /** Compare the exact send snapshot so a late failure cannot invalidate a
-   * replacement. Concurrent failures increment the generation only once. */
-  async invalidateSubscription(
-    snapshot: Pick<
-      SessionPushRegistration,
-      'sessionId' | 'userId' | 'token' | 'pushSubscriptionRev'
-    >,
-  ): Promise<void> {
-    const [changed] = await this.database.db
-      .update(sessionToken)
-      .set({
-        ...clearPushRegistration,
-        pushSubscriptionRev: sql`${sessionToken.pushSubscriptionRev} + 1`,
-      })
-      .where(
-        and(
-          eq(sessionToken.id, snapshot.sessionId),
-          eq(sessionToken.userId, snapshot.userId),
-          eq(sessionToken.pushToken, snapshot.token),
-          eq(sessionToken.pushSubscriptionRev, snapshot.pushSubscriptionRev),
-          isNull(sessionToken.revokedAt),
-        ),
-      )
-      .returning({ pushSubscriptionRev: sessionToken.pushSubscriptionRev });
-    if (changed)
-      this.sse.onPushSubscriptionChanged(
-        snapshot.userId,
-        snapshot.sessionId,
-        changed.pushSubscriptionRev,
-      );
   }
 
   private async registrations(where?: SQL) {
@@ -567,17 +521,12 @@ export class PushService implements OnModuleDestroy {
       if (entry.stage !== 'device_received') entry.stage = 'provider_accepted';
       entry.acceptedAt = Date.now();
     } catch (e) {
+      // Failure is reported through the probe status; registration state is never
+      // changed server-side — the client reconciles via the HELLO handshake.
       entry.errorCode =
         (e as { code?: string }).code ??
         (e as Error).message ??
         'PUSH_SEND_FAILED';
-      const statusCode = (e as { statusCode?: number }).statusCode;
-      if (
-        entry.errorCode === 'messaging/registration-token-not-registered' ||
-        statusCode === 404 ||
-        statusCode === 410
-      )
-        await this.invalidateSubscription(row);
     } finally {
       entry.sending = false;
     }
@@ -699,8 +648,8 @@ export class PushService implements OnModuleDestroy {
    * for live sessions before FCM; offline sessions keep the existing wake semantics
    * (including previews). Other devices receive the same payload
    * `{ type:'NEW_MESSAGE', threadFeedEndId }`, branched by platform: ANDROID/IOS → FCM,
-   * WEB → Web Push `sendNotification`. Per-token errors that indicate a definitively-dead subscription
-   * (FCM UNREGISTERED / Web Push 404/410) are cleared and advance the session revision; other errors preserve registration.
+   * WEB → Web Push `sendNotification`. Per-token provider failures are logged only; the
+   * server never clears a registration on its own — the client reconciles via the HELLO handshake.
    */
   async dispatchForMessage(
     targets: { userId: number; threadFeedEndId: number }[],
@@ -763,11 +712,11 @@ export class PushService implements OnModuleDestroy {
   }
 
   /** Shared identity-only transport retains exact-registration invalidation. */
+  /** Shared identity-only transport; provider failures are logged, never state-changing. */
   private async sendFeedWakes(
     deliverableTokens: Awaited<ReturnType<PushService['registrations']>>,
     dataFor: (userId: number) => FeedWakePayload,
   ): Promise<void> {
-    const dead: SessionPushRegistration[] = [];
     // Branch by SUBSCRIPTION SHAPE, not the platform label: a Web Push subscription is identified by
     // having p256dh+auth keys — true for every browser/PWA context (desktop Chrome/Firefox/Safari,
     // Android webview PWA, AND iOS-Safari-installed-as-PWA). The platform enum is transport-oriented
@@ -792,28 +741,21 @@ export class PushService implements OnModuleDestroy {
         messages,
         this.fcmUsesHttpProxy,
       );
-      res.responses.forEach((r, i) => {
-        if (
-          !r.success &&
-          r.error?.code === 'messaging/registration-token-not-registered'
-        ) {
-          dead.push(fcmTokens[i]);
-        }
-      });
-      this.logger.debug(
-        `FCM message handoff accepted=${res.successCount}, failed=${res.failureCount}`,
-      );
-      const failed = res.failureCount - dead.length;
-      if (failed > 0) {
+      if (res.failureCount > 0) {
+        const unregistered = res.responses.filter(
+          (r) =>
+            !r.success &&
+            r.error?.code === 'messaging/registration-token-not-registered',
+        ).length;
         this.logger.warn(
-          `FCM sendEach: ${failed} transient failure(s) (not pruned)`,
+          `FCM sendEach: ${res.failureCount} failure(s), ${unregistered} unregistered (kept; client reconciles)`,
         );
       }
     }
 
     // Web Push path (browser/PWA). VAPID is read per send from SettingsService (file-backed,
-    // admin-managed), so the gate is whether a keypair is configured. sendWebPush throws on failure →
-    // 404/410 = subscription expired/gone (prune), anything else is transient.
+    // admin-managed), so the gate is whether a keypair is configured. sendWebPush throws on failure;
+    // failures are logged — the registration is kept and the client reconciles via HELLO.
     if (webSubs.length > 0 && this.settings.isWebPushConfigured) {
       await Promise.all(
         webSubs.map(async (s) => {
@@ -826,20 +768,13 @@ export class PushService implements OnModuleDestroy {
               JSON.stringify(dataFor(s.userId)),
             );
           } catch (e) {
-            const code = (e as { statusCode?: number }).statusCode;
-            if (code === 404 || code === 410) {
-              dead.push(s);
-            } else {
-              this.logger.warn(
-                `Web Push transient failure (${code}): ${(e as Error).message}`,
-              );
-            }
+            this.logger.warn(
+              `Web Push failure (${(e as { statusCode?: number }).statusCode}): ${(e as Error).message}`,
+            );
           }
         }),
       );
     }
-
-    for (const snapshot of dead) await this.invalidateSubscription(snapshot);
   }
 
   /**
@@ -850,8 +785,9 @@ export class PushService implements OnModuleDestroy {
    *  (2) type = 'CALL_INCOMING' carrying { ts, callSid, callerUserId, threadId, callType } so the
    *      client's call-handling layer (NOT the message-pull pipeline) wakes and surfaces the incoming-
    *      call UI. FCM ttl is short (30s) — a ring is ephemeral, so a stale wake-up must not outlive it.
-   * Same FCM (data-only, high priority) + Web Push branch by subscription shape, same dead-token
-   * pruning. Fire-and-forget from CallsService; never throws (a push failure must not break ringing).
+   * Same FCM (data-only, high priority) + Web Push by subscription shape, same
+   * log-only failure handling. Fire-and-forget from CallsService; never throws (a push
+   * failure must not break ringing).
    */
   async dispatchForCall(
     calleeUserId: number,
@@ -890,7 +826,6 @@ export class PushService implements OnModuleDestroy {
         callType: payload.callType,
       };
 
-      const dead: SessionPushRegistration[] = [];
       // Same subscription-shape branch as dispatchForMessage.
       const webSubs = deliverableTokens.filter(
         (t) => !!t.webP256dh && !!t.webAuth,
@@ -911,20 +846,10 @@ export class PushService implements OnModuleDestroy {
           messages,
           this.fcmUsesHttpProxy,
         );
-        res.responses.forEach((r, i) => {
-          if (
-            !r.success &&
-            r.error?.code === 'messaging/registration-token-not-registered'
-          ) {
-            dead.push(fcmTokens[i]);
-          }
-        });
-        const failed = res.failureCount - dead.length;
-        if (failed > 0) {
+        if (res.failureCount > 0)
           this.logger.warn(
-            `FCM sendEach (call): ${failed} transient failure(s) (not pruned)`,
+            `FCM sendEach (call): ${res.failureCount} failure(s) (kept; client reconciles)`,
           );
-        }
       }
 
       // Web Push path (browser/PWA).
@@ -945,20 +870,13 @@ export class PushService implements OnModuleDestroy {
                 body,
               );
             } catch (e) {
-              const code = (e as { statusCode?: number }).statusCode;
-              if (code === 404 || code === 410) {
-                dead.push(s);
-              } else {
-                this.logger.warn(
-                  `Web Push transient failure (call, ${code}): ${(e as Error).message}`,
-                );
-              }
+              this.logger.warn(
+                `Web Push failure (call, ${(e as { statusCode?: number }).statusCode}): ${(e as Error).message}`,
+              );
             }
           }),
         );
       }
-
-      for (const snapshot of dead) await this.invalidateSubscription(snapshot);
     } catch (e) {
       // Fire-and-forget: a push failure must never break the call path.
       this.logger.error(`push dispatchForCall failed: ${(e as Error).message}`);
@@ -1131,14 +1049,8 @@ export class PushService implements OnModuleDestroy {
       });
       return { ok: true };
     } catch (e) {
-      // Both transports use the same conditional invalidation and SSE recovery path.
-      if (
-        (e as { code?: string }).code ===
-          'messaging/registration-token-not-registered' ||
-        (isWeb && [404, 410].includes((e as { statusCode: number }).statusCode))
-      ) {
-        await this.invalidateSubscription(row);
-      }
+      // Both transports report failure without changing registration state; the
+      // client reconciles through the HELLO handshake.
       return { ok: false, error: (e as Error).message };
     }
   }

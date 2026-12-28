@@ -18,20 +18,12 @@ import {
 
 export class RegisterDeviceDto {
   @ApiProperty({
-    description: 'Session push generation received through HELLO or SSE.',
     minimum: 1,
+    description: 'Authenticated session ID received in HELLO.',
   })
   @IsInt()
   @Min(1)
   @Max(2147483647)
-  pushSubscriptionRev!: number;
-
-  @ApiProperty({
-    description: 'Authenticated session ID received in HELLO.',
-    minimum: 1,
-  })
-  @IsInt()
-  @Min(1)
   sessionId!: number;
   @ApiProperty({
     example: 'dGhpcyBpcyBhIGZjbSB0b2tlbi4u',
@@ -84,15 +76,6 @@ export class RegisterDeviceDto {
 export class RegisterDeviceResultDto {
   @ApiProperty()
   sessionId!: number;
-
-  @ApiProperty({ minimum: 1 })
-  pushSubscriptionRev!: number;
-
-  @ApiProperty({
-    description:
-      'False means the submitted revision was stale; reconcile the returned revision.',
-  })
-  registered!: boolean;
 }
 
 export class PushProbeStatusDto {

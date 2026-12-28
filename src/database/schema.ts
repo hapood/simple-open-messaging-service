@@ -2970,7 +2970,6 @@ export const sessionToken = pgTable(
     client: varchar({ length: 16 }).notNull(),
     lastSeenIp: varchar({ length: 64 }),
     autoTerminateDays: integer().default(30).notNull(),
-    pushSubscriptionRev: integer().default(1).notNull(),
     pushToken: varchar({ length: 512 }),
     pushPlatform: pushPlatform(),
     pushDeviceId: varchar({ length: 127 }),
@@ -2992,10 +2991,6 @@ export const sessionToken = pgTable(
     uniqueIndex('SessionToken_pushToken_key')
       .on(table.pushToken)
       .where(sql`${table.pushToken} IS NOT NULL`),
-    check(
-      'SessionToken_pushSubscriptionRev_check',
-      sql`${table.pushSubscriptionRev} > 0`,
-    ),
     check(
       'SessionToken_push_shape_check',
       sql`(

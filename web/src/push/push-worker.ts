@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 import type { PushWakePayload } from '../../../shared/push-wake';
+import type { NotificationDescriptor } from '../app/services/notification-descriptor.model';
 import { threadNotificationCopy } from '../app/services/thread-notification-copy';
 import { parseNotificationIntent } from '../../../shared/notification-opening';
 import { BrowserNotificationCards } from './notification-cards';
@@ -29,11 +30,198 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
     return saved.lifecycleState === 'active' ? saved.session : null;
   }
 
+  // ── push registration (platform capability; independent of any page) ──────────
+  // The worker is the source of truth for the browser's subscription: it reads or
+  // creates it, compares it with the session's server-side slot (reported through
+  // HELLO, forwarded as PUSH_STATE), and POSTs /devices/register itself using the
+  // same-origin session cookie. No Angular service participates.
+  const pushState = {
+    serverToken: null as string | null,
+    blocked: false,
+    attempts: 0,
+    retry: undefined as ReturnType<typeof setTimeout> | undefined,
+  };
+
+  function urlBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
+    const raw = atob(
+      (base64 + '='.repeat((4 - (base64.length % 4)) % 4))
+        .replace(/-/g, '+')
+        .replace(/_/g, '/'),
+    );
+    return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  }
+
+  function base64UrlEncode(buffer: ArrayBuffer): string {
+    const bytes = new Uint8Array(buffer);
+    let raw = '';
+    for (const byte of bytes) raw += String.fromCharCode(byte);
+    return btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  /** Stable client installation id for diagnostics, persisted in app-state. */
+  async function clientDeviceId(): Promise<string> {
+    const storage = new BrowserAppStateStorage();
+    const stored = await storage.get<unknown>('pushDeviceId');
+    if (typeof stored === 'string' && stored.length > 0 && stored.length <= 127)
+      return stored;
+    const created = crypto.randomUUID();
+    await storage.set('pushDeviceId', created);
+    return created;
+  }
+
+  async function ensureSubscription(): Promise<PushSubscription | null> {
+    const existing = await scope.registration.pushManager.getSubscription();
+    if (existing) return existing;
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted')
+      return null;
+    const response = await fetch(API_PREFIX + '/notifications/vapid-key', {
+      credentials: 'same-origin',
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) throw new Error('VAPID key unavailable');
+    const publicKey = (await response.json())?.data?.publicKey;
+    if (typeof publicKey !== 'string' || !publicKey) return null;
+    return scope.registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(publicKey),
+    });
+  }
+
+  async function pushRegister(): Promise<void> {
+    const saved = await sessionStore.read();
+    const active = saved.lifecycleState === 'active' ? saved.session : null;
+    if (!active) {
+      pushState.serverToken = null;
+      pushState.blocked = false;
+      return;
+    }
+    const identity = saved.identity;
+    if (!identity) return; // HELLO identity not yet bound; a PUSH_STATE event retries.
+    if (pushState.blocked) return;
+    const subscription = await ensureSubscription();
+    // Denied permission or unavailable platform waits for a new external event.
+    if (!subscription) return;
+    if (pushState.serverToken === subscription.endpoint) return;
+    const p256dh = subscription.getKey('p256dh');
+    const auth = subscription.getKey('auth');
+    if (!p256dh || !auth) throw new Error('Missing push encryption keys');
+    const response = await fetch(API_PREFIX + '/devices/register', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: identity.serverSessionId,
+        platform: 'WEB',
+        token: subscription.endpoint,
+        p256dh: base64UrlEncode(p256dh),
+        auth: base64UrlEncode(auth),
+        deviceId: await clientDeviceId(),
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const body = (await response.json().catch(() => null)) as {
+      code?: number;
+      message?: string;
+      data?: { sessionId?: number };
+    } | null;
+    if (body?.code === 10002) {
+      // A newer login owns this installation token; stop until the session changes.
+      pushState.blocked = true;
+      return;
+    }
+    if (
+      !response.ok ||
+      body?.code !== 0 ||
+      body.data?.sessionId !== identity.serverSessionId
+    )
+      throw new Error(body?.message || 'Push registration failed');
+    pushState.serverToken = subscription.endpoint;
+  }
+
+  async function attemptPushRegister(): Promise<void> {
+    const run = () => pushRegister();
+    try {
+      if (scope.navigator.locks)
+        await scope.navigator.locks.request('soms-push-registration', run);
+      else await run();
+      pushState.attempts = 0;
+    } catch (error) {
+      console.warn('[push] registration failed; next event retries', error);
+      // Bounded retry of this failed operation; the worker may be terminated
+      // before the timer fires, in which case the next trigger retries.
+      if (++pushState.attempts <= 5) {
+        clearTimeout(pushState.retry);
+        pushState.retry = setTimeout(
+          () => void attemptPushRegister(),
+          Math.min(30000, 1000 * 2 ** pushState.attempts),
+        );
+      }
+    }
+  }
+
+  // null means no focused chat; undefined means the foreground page could not answer.
+  async function focusedThread(loginSessionId: string): Promise<number | null | undefined> {
+    const id = await activePageClientId(scope.navigator.locks);
+    if (!id) return null;
+    const pages = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const page = pages.find(p => p.id === id && p.focused && p.visibilityState === 'visible');
+    if (!page) return null;
+    const { port1, port2 } = new MessageChannel();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<number | null | undefined>(resolve => {
+        timeout = setTimeout(() => resolve(undefined), 500);
+        port1.onmessage = ({ data }) => {
+          if (data?.loginSessionId !== loginSessionId) return resolve(undefined);
+          const threadId = data.threadId;
+          resolve(threadId === null || (Number.isSafeInteger(threadId) && threadId > 0)
+            ? threadId : undefined);
+        };
+        page.postMessage({ type: SOMS_NOTIF_MSG.FOCUSED_THREAD, loginSessionId }, [port2]);
+      });
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timeout);
+      port1.close();
+      port2.close();
+    }
+  }
+
+  async function present(batch: NotificationDescriptor[], serverSessionId: number, loginSessionId: string) {
+    const focus = batch.some(d => d.data.target.kind === 'thread' && d.count > 0)
+      ? await focusedThread(loginSessionId) : null;
+    if ((await activeCache())?.id !== loginSessionId) return;
+    const eligible = batch.flatMap(d => {
+      const target = d.data.target;
+      if (target.kind !== 'thread' || d.count === 0) return [d];
+      if (focus === undefined) return [];
+      return [target.threadId === focus ? { ...d, count: 0 } : d];
+    });
+    for (const descriptor of await cards.limit(loginSessionId, eligible)) {
+      if (descriptor.count === 0) await cards.remove(descriptor.data.target, loginSessionId);
+      else await cards.show(descriptor, serverSessionId, loginSessionId);
+    }
+  }
+
   let homeReady: ((client: WindowClient, loginSessionId: string) => void) | undefined;
 
   scope.addEventListener('message', (event) => {
     const data = parseNotificationCommand(event.data);
     if (!data) return;
+    if (data.type === SOMS_NOTIF_MSG.PUSH_STATE) {
+      // HELLO forwarded from the page: the server's current registration for
+      // this session. The worker reconciles its own subscription against it.
+      pushState.serverToken = data.push?.token ?? null;
+      event.waitUntil(attemptPushRegister());
+      return;
+    }
+    if (data.type === SOMS_NOTIF_MSG.PUSH_ENABLE) {
+      // Permission was granted (or re-enabled) in a page context; the only
+      // subscription-creating gesture that requires a window.
+      event.waitUntil(attemptPushRegister());
+      return;
+    }
     if (data.type === SOMS_NOTIF_MSG.SYNC) {
       event.waitUntil(synchronizeTargets(data.targets, data.loginSessionId).catch(error =>
         console.warn('[feed] SSE sync failed; next wake retries', error)));
@@ -84,13 +272,12 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
             const storage = new BrowserClientStorage();
             storage.bindSessionCache(cache);
             try {
-              await storage.openExistingForUser(String(login.identity.userId));
+              await storage.openExistingForUser();
               const language = (await preferences.get<string>('language')) ?? scope.navigator.language;
-              const descriptor = await projectNotificationTarget(storage, login.identity.userId,
+              const descriptor = await projectNotificationTarget(storage,
                 target, preferences, threadNotificationCopy(language));
-              const [capped] = descriptor ? await cards.limit(cache.id, [descriptor]) : [];
-              if (!capped || capped.count === 0) await cards.remove(target, cache.id);
-              else await cards.show(capped, login.identity.serverSessionId, cache.id);
+              if (!descriptor) await cards.remove(target, cache.id);
+              else await present([descriptor], login.identity.serverSessionId, cache.id);
             } finally {
               await storage.close();
             }
@@ -104,12 +291,12 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
   scope.addEventListener('pushsubscriptionchange', (event) => {
     (event as ExtendableEvent).waitUntil(
       (async () => {
-        for (const client of await scope.clients.matchAll({
-          type: 'window',
-          includeUncontrolled: true,
-        }))
-          client.postMessage({ type: 'soms-push-subscription-changed' });
-        // With no open page, the next HELLO registers the browser's current subscription.
+        // The browser rotated or dropped the subscription. Forget the known
+        // server slot so the worker re-registers whatever the push manager now
+        // offers, subscribing fresh when it offers nothing — no page required.
+        pushState.serverToken = null;
+        pushState.attempts = 0;
+        await attemptPushRegister();
       })(),
     );
   });
@@ -118,8 +305,16 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
     | { type: 'PUSH_HEALTH_PROBE'; probeId: string }
     | { type: 'NEW_MESSAGE' | 'REQUEST_ATTENTION'; targets: [FeedTarget, ...FeedTarget[]] };
 
-  function decodeFeedWake(data: PushWakePayload): FeedWake {
-    if (data.type === 'PUSH_HEALTH_PROBE') return data;
+  function decodeFeedWake(data: PushWakePayload): FeedWake | null {
+    if (data.type === 'PUSH_HEALTH_PROBE') {
+      // The probe ID must occupy exactly one path segment in the ACK URL.
+      const { probeId } = data;
+      if (
+        typeof probeId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(probeId)
+      ) return null;
+      return data;
+    }
     // Web Push carries the shared numeric business payload without FCM encoding.
     if ('stateFeedEndId' in data) {
       const state: FeedTarget = { stream: 'state', feedId: data.stateFeedEndId };
@@ -186,12 +381,7 @@ export function installPushWorker(scope: ServiceWorkerGlobalScope): void {
         });
       },
       async publish(notifications, serverSessionId) {
-        // TODO: Apply suppression from the unified session-owned focused-thread facts.
-        for (const descriptor of await cards.limit(loginSessionId, notifications)) {
-          if (descriptor.count === 0)
-            await cards.remove(descriptor.data.target, loginSessionId);
-          else await cards.show(descriptor, serverSessionId, loginSessionId);
-        }
+        await present(notifications, serverSessionId, loginSessionId);
       },
     });
   }

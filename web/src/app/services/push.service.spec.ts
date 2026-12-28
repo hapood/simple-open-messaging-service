@@ -1,7 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import { PushService } from './push.service';
-import { PushRegistrationService } from './push-registration.service';
 import { ThreadNavigationIntentService } from './thread-navigation-intent.service';
 
 const invoke = vi.fn().mockResolvedValue(undefined);
@@ -34,10 +33,6 @@ describe('PushService native click delivery', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: ThreadNavigationIntentService, useValue: { offer } },
-        {
-          provide: PushRegistrationService,
-          useValue: { setAdapter: vi.fn(), refresh: vi.fn() },
-        },
       ],
     });
     service = TestBed.inject(PushService);
@@ -50,7 +45,6 @@ describe('PushService native click delivery', () => {
     delete window.__TAURI__;
     delete window.SomsFcm;
     delete window.__SOMS_NOTIFICATION_OPEN__;
-    delete window.__SOMS_FCM_TOKEN__;
   });
 
   it('attaches without polling and consumes the injected OS card identity', async () => {

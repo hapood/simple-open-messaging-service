@@ -22,9 +22,10 @@ import org.json.JSONObject
  * FirebaseApp is up before `onMessageReceived`. MainActivity only triggers token *fetch*; init itself is
  * process-start.
  *
- * New tokens always flow back through the existing pipe: [requestToken] / [SomsMessagingService.onNewToken]
- * write `SomsBridge.FcmToken.current` and emit `window.__SOMS_FCM_TOKEN__(...)`, which the web's PushService
- * turns into a `POST /devices/register`. No new web-side registration logic.
+ * New tokens always flow to Rust: [requestToken] / [SomsMessagingService.onNewToken] write
+ * `SomsBridge.FcmToken.current` (status mirror) and call
+ * `RustRuntimeBridge.pushTokenRotated(token)`; Rust owns the session credential and performs the
+ * `POST /devices/register` natively. No web-side registration logic.
  *
  * On a server/project switch [reconfigure] tears the old app down (deleteToken + deleteApp) before
  * re-initializing with the new options — a same-named second `initializeApp` would throw `IllegalStateException`
@@ -108,8 +109,9 @@ object SomsFirebase {
         }
     }
 
-    /** Fetch the current FCM registration token asynchronously and push it to the web layer via the shared
-     *  `window.__SOMS_FCM_TOKEN__` hook (the web's PushService turns it into a register POST). A no-op when
+    /** Fetch the current FCM registration token asynchronously and hand it to Rust
+     *  ([RustRuntimeBridge.pushTokenRotated]), which owns the session credential and
+     *  registers with the server directly — the WebView is not involved. A no-op when
      *  FirebaseApp isn't initialized. */
     fun requestToken(ctx: Context) {
         if (FirebaseApp.getApps(ctx).isEmpty()) return
@@ -118,62 +120,12 @@ object SomsFirebase {
                 val token = task.result
                 SomsBridge.FcmToken.current = token
                 SomsBridge.FcmToken.lastError = null
-                SomsBridge.eval("window.__SOMS_FCM_TOKEN__ && window.__SOMS_FCM_TOKEN__(${SomsBridge.jsonStr(token)});")
+                RustRuntimeBridge.pushTokenRotated(token)
             } else {
                 SomsBridge.FcmToken.lastError =
                     task.exception?.javaClass?.simpleName ?: "TOKEN_FETCH_FAILED"
                 Log.w(TAG, "token fetch failed: ${task.exception?.message}")
             }
-        }
-    }
-
-    /** Explicit recovery differs from getToken: discard the rejected token first. */
-    fun preparePushRegistration(ctx: Context, requestId: String, replace: Boolean) {
-        fun complete(token: String?, error: String?) {
-            val payload = JSONObject().put("requestId", requestId)
-            if (token != null) payload.put("token", token)
-            if (error != null) payload.put("error", error)
-            SomsBridge.eval("window.__SOMS_FCM_REGISTRATION__ && window.__SOMS_FCM_REGISTRATION__($payload);")
-        }
-        try {
-            val app = ensureInitialized(ctx)
-            if (app == null) {
-                complete(null, "FCM_NOT_CONFIGURED")
-                return
-            }
-            val session = SomsSecureStore.getSessionToken(ctx)
-            fun current(): Boolean = session != null && SomsSecureStore.getSessionToken(ctx) == session &&
-                runCatching { FirebaseApp.getInstance() === app }.getOrDefault(false)
-            if (!current()) {
-                complete(null, "SESSION_CHANGED")
-                return
-            }
-            val messaging = FirebaseMessaging.getInstance()
-            fun fetch() {
-                if (!current()) {
-                    complete(null, "SESSION_CHANGED")
-                    return
-                }
-                messaging.token.addOnCompleteListener { task ->
-                    if (!current()) complete(null, "SESSION_CHANGED")
-                    else if (task.isSuccessful) {
-                        SomsBridge.FcmToken.current = task.result
-                        SomsBridge.FcmToken.lastError = null
-                        complete(task.result, null)
-                    } else complete(null, task.exception?.javaClass?.simpleName ?: "TOKEN_FETCH_FAILED")
-                }
-            }
-            if (replace) {
-                messaging.deleteToken().addOnCompleteListener { task ->
-                    if (!current()) complete(null, "SESSION_CHANGED")
-                    else if (task.isSuccessful) {
-                        SomsBridge.FcmToken.current = null
-                        fetch()
-                    } else complete(null, task.exception?.javaClass?.simpleName ?: "TOKEN_DELETE_FAILED")
-                }
-            } else fetch()
-        } catch (e: Exception) {
-            complete(null, e.javaClass.simpleName)
         }
     }
 

@@ -40,6 +40,8 @@ object RustRuntimeBridge {
     external fun getNotificationPreference(key: String): String?
     external fun setNotificationPreference(key: String, value: String)
     external fun queryCallPeer(userId: Int, threadId: Int, account: String, namespaceId: Int): String?
+    /** FCM token fact (rotation or first fetch). Rust owns registration with the server. */
+    external fun pushTokenRotated(token: String)
 
     fun storeSessionToken(token: String?, sessionUuid: String, storage: Runnable) {
         require(sessionUuid.isNotBlank()) { "sessionUuid must not be blank" }
@@ -59,11 +61,6 @@ object RustRuntimeBridge {
     external fun realtimeIsCurrent(generation: Long): Boolean
     external fun realtimeStop(instance: Long)
     external fun realtimeNet(instance: Long, online: Boolean)
-    external fun realtimeRetryNow(instance: Long): Long
-    external fun realtimeForceReconnect(instance: Long): Long
-    external fun realtimeGetState(): String
-
-    external fun realtimeReplayHello(): String?
     external fun realtimePickOrigin(): String?
 
     private external fun persistSessionToken(token: String?, sessionUuid: String, storage: Runnable)

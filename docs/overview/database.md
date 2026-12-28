@@ -101,12 +101,12 @@ are not present. See [session-token.service.ts](../../src/auth/session-token.ser
 and [session-policy.ts](../../src/auth/session-policy.ts).
 
 Revocation records `revokedAt` and `revokeReason` and clears push subscription
-fields atomically. `pushSubscriptionRev` starts at 1; `pushToken` is nullable
-and unique across sessions. `pushPlatform`, `pushDeviceId`, `pushP256dh`,
-`pushAuth`, and `pushRegisteredAt` describe the current registration. A check
-constraint prevents a partial subscription shape. Confirmed permanent provider
-failures clear the exact captured token/revision and increment the revision;
-HELLO and session-targeted SSE let clients recover it.
+fields atomically. `pushToken` is nullable and unique across sessions.
+`pushPlatform`, `pushDeviceId`, `pushP256dh`, `pushAuth`, and `pushRegisteredAt`
+describe the current registration. A check constraint prevents a partial
+subscription shape. The registration is a passive per-session slot: the server
+never mutates it on delivery failure; clients reconcile it through the HELLO
+handshake (`push: { platform, token } | null`).
 
 `LoginCode` stores hashed, expiring, single-use administrator-issued login codes.
 `UserPreference` stores account-owned JSON preferences and their revisions.

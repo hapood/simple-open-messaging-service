@@ -1,29 +1,25 @@
 import { injectPlatform } from './platform-bridge';
 import { Injectable, inject, signal } from '@angular/core';
 import { TranslocoService } from '@jsverse/transloco';
-import { apiPrefix } from './constants';
 import { ToastService } from './toast.service';
 import { BrowserAppStateStorage } from './browser-app-state-storage';
 import { SessionStore } from './session/session-store';
 import { SessionLifecycleService } from './session-lifecycle.service';
-import { uuid } from '../lib/uuid';
-import { getPushWorkerRegistration } from './push-worker-registration';
-import {
-  PushRegistrationService,
-  type PushRegistration,
-} from './push-registration.service';
+import { getPushWorkerRegistration, activePushWorker } from './push-worker-registration';
+import { SOMS_NOTIF_MSG } from './sw-notif-protocol';
 
-/** Browser adapter. The shared session coordinator owns registration and recovery. */
+/** Browser push surface: permission and worker lifecycle only. Subscription
+ * creation, rotation and server registration are platform capabilities owned
+ * by the push Service Worker itself. */
 @Injectable({ providedIn: 'root' })
 export class WebPushService {
   private readonly platform = injectPlatform();
   private readonly transloco = inject(TranslocoService);
   private readonly toast = inject(ToastService);
-  private readonly appState = new BrowserAppStateStorage();
-  private readonly registration = inject(PushRegistrationService);
   private readonly lifecycle = inject(SessionLifecycleService);
-  private readonly sessionStore = new SessionStore(this.appState);
-  private deviceIdPromise: Promise<string> | null = null;
+  private readonly sessionStore = new SessionStore(
+    new BrowserAppStateStorage(),
+  );
   private initialized = false;
 
   readonly permission = signal<NotificationPermission | 'unsupported'>(
@@ -38,15 +34,6 @@ export class WebPushService {
     this.refreshPermission();
     window.addEventListener('focus', () => this.refreshPermission(), {
       passive: true,
-    });
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
-    navigator.serviceWorker.addEventListener('message', (event) => {
-      if (event.data?.type === 'soms-push-subscription-changed')
-        this.registration.refresh();
-    });
-    this.registration.setAdapter({
-      read: () => this.read(),
-      create: (replace) => this.create(replace),
     });
   }
 
@@ -68,7 +55,10 @@ export class WebPushService {
       return perm;
     }
     await this.init();
-    this.registration.refresh();
+    // The permission gesture is the only step that needs a window; the worker
+    // owns subscription creation and registration from here.
+    await this.worker();
+    await this.requestWorkerRegistration();
     return perm;
   }
 
@@ -77,7 +67,14 @@ export class WebPushService {
     const before = this.permission();
     this.permission.set(Notification.permission);
     if (before !== 'granted' && this.permission() === 'granted')
-      this.registration.refresh();
+      void this.requestWorkerRegistration();
+  }
+
+  /** Ask the push worker to reconcile its subscription now (granted permission). */
+  private async requestWorkerRegistration(): Promise<void> {
+    if (this.platform.kind !== 'browser') return;
+    const worker = await activePushWorker();
+    worker?.postMessage({ type: SOMS_NOTIF_MSG.PUSH_ENABLE });
   }
 
   /** Ensure the notification renderer is active before forwarding a projected worker batch. */
@@ -140,89 +137,9 @@ export class WebPushService {
         throw new Error('Could not cancel push subscription');
       }
     };
-    // Serialize with registration recovery so an older subscribe cannot finish after logout.
+    // Serialize with worker registration so an older subscribe cannot finish after logout.
     if (navigator.locks)
       await navigator.locks.request('soms-push-registration', release);
     else await release();
   }
-
-  private async read(): Promise<PushRegistration | null> {
-    const reg = await this.worker();
-    const sub = await reg?.pushManager.getSubscription();
-    return sub ? this.serialize(sub) : null;
-  }
-
-  private async create(replace: boolean): Promise<PushRegistration | null> {
-    const scope = this.lifecycle.capture();
-    const reg = await this.worker();
-    if (!reg || !this.lifecycle.isCurrent(scope)) return null;
-    const response = await fetch(`${apiPrefix()}/notifications/vapid-key`, {
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!response.ok) throw new Error('VAPID key unavailable');
-    if (!this.lifecycle.isCurrent(scope)) return null;
-    const publicKey = (await response.json())?.data?.publicKey;
-    if (typeof publicKey !== 'string' || !publicKey) return null;
-    let sub = await reg.pushManager.getSubscription();
-    if (sub && replace) {
-      if (!this.lifecycle.isCurrent(scope)) return null;
-      if (!(await sub.unsubscribe()))
-        throw new Error('Could not remove expired subscription');
-      sub = null;
-    }
-    if (!this.lifecycle.isCurrent(scope)) return null;
-    sub ??= await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(publicKey),
-    });
-    if (!this.lifecycle.isCurrent(scope)) {
-      // A subscription created by a cancelled login must not survive as an orphan.
-      if (!(await sub.unsubscribe()))
-        throw new Error('Could not remove cancelled push subscription');
-      return null;
-    }
-    return this.serialize(sub);
-  }
-
-  private async serialize(sub: PushSubscription): Promise<PushRegistration> {
-    const p256dh = sub.getKey('p256dh');
-    const auth = sub.getKey('auth');
-    if (!p256dh || !auth) throw new Error('Missing push encryption keys');
-    return {
-      platform: 'WEB',
-      token: sub.endpoint,
-      deviceId: await this.clientDeviceId(),
-      p256dh: base64UrlEncode(p256dh),
-      auth: base64UrlEncode(auth),
-    };
-  }
-
-  private clientDeviceId(): Promise<string> {
-    return (this.deviceIdPromise ??= this.loadClientDeviceId());
-  }
-
-  private async loadClientDeviceId(): Promise<string> {
-    const stored = await this.appState.get<unknown>('pushDeviceId');
-    if (typeof stored === 'string' && stored.length > 0 && stored.length <= 127)
-      return stored;
-    const created = uuid();
-    await this.appState.set('pushDeviceId', created);
-    return created;
-  }
-}
-
-function urlBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
-  const raw = atob(
-    (base64 + '='.repeat((4 - (base64.length % 4)) % 4))
-      .replace(/-/g, '+')
-      .replace(/_/g, '/'),
-  );
-  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
-}
-
-function base64UrlEncode(bytes: ArrayBuffer): string {
-  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
 }

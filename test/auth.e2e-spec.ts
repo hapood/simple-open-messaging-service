@@ -72,7 +72,6 @@ describe('Session management + login-policy e2e', () => {
       .send({
         token: 'fcm-token-a',
         platform: 'ANDROID',
-        pushSubscriptionRev: 1,
         sessionId: (
           await database.db
             .select({ id: sessionToken.id })
@@ -92,7 +91,6 @@ describe('Session management + login-policy e2e', () => {
       .send({
         token: 'fcm-token-b',
         platform: 'ANDROID',
-        pushSubscriptionRev: 1,
         sessionId: (
           await database.db
             .select({ id: sessionToken.id })
@@ -181,7 +179,6 @@ describe('Session management + login-policy e2e', () => {
       .send({
         token: 'logout-all-token-a',
         platform: 'ANDROID',
-        pushSubscriptionRev: 1,
         sessionId: (
           await database.db
             .select({ id: sessionToken.id })
@@ -201,7 +198,6 @@ describe('Session management + login-policy e2e', () => {
       .send({
         token: 'logout-all-token-b',
         platform: 'ANDROID',
-        pushSubscriptionRev: 1,
         sessionId: (
           await database.db
             .select({ id: sessionToken.id })

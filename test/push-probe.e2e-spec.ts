@@ -51,7 +51,6 @@ describe('Session-scoped push probe HTTP flow', () => {
       );
     await app.get(PushService).registerToken(user.id, session.id, {
       sessionId: session.id,
-      pushSubscriptionRev: 1,
       platform: 'WEB',
       token: 'https://push.test/' + session.id,
       p256dh: 'key',

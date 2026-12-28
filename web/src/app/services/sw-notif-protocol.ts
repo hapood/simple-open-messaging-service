@@ -10,8 +10,11 @@ export const SOMS_NOTIF_MSG = {
   HOME_INITIALIZE: 'soms-notification-home-initialize',
   RESET: 'soms-notification-reset',
   OPEN: 'soms-notif-open',
+  FOCUSED_THREAD: 'soms-focused-thread',
   THREAD_COMMITTED: 'soms-thread-feed-committed',
   STATE_COMMITTED: 'soms-state-feed-committed',
+  PUSH_STATE: 'soms-push-state',
+  PUSH_ENABLE: 'soms-push-enable',
 } as const;
 
 export type FeedTarget =
@@ -23,7 +26,10 @@ export type NotificationCommand =
   | { type: typeof SOMS_NOTIF_MSG.HOME_INITIALIZE; loginSessionId: string }
   | { type: typeof SOMS_NOTIF_MSG.TARGET_CHANGED; loginSessionId: string; target: NotificationTarget }
   | { type: typeof SOMS_NOTIF_MSG.SYNC; loginSessionId: string;
-      targets: FeedTarget[] };
+      targets: FeedTarget[] }
+  | { type: typeof SOMS_NOTIF_MSG.PUSH_STATE; sessionId: number;
+      push: { token: string } | null }
+  | { type: typeof SOMS_NOTIF_MSG.PUSH_ENABLE };
 
 /** Validate external messages once; business branches consume required fields. */
 export function parseNotificationCommand(value: unknown): NotificationCommand | null {
@@ -31,6 +37,25 @@ export function parseNotificationCommand(value: unknown): NotificationCommand | 
   const message = value as Record<string, unknown>;
   const type = message['type'];
   if (type === SOMS_NOTIF_MSG.RESET) return { type };
+  if (type === SOMS_NOTIF_MSG.PUSH_ENABLE) return { type };
+  if (type === SOMS_NOTIF_MSG.PUSH_STATE) {
+    const rawSessionId = message['sessionId'];
+    if (
+      !Number.isSafeInteger(rawSessionId) ||
+      (rawSessionId as number) <= 0
+    )
+      return null;
+    const sessionId = rawSessionId as number;
+    const push = message['push'] as Record<string, unknown> | null | undefined;
+    if (push === null || push === undefined) return { type, sessionId, push: null };
+    if (
+      typeof push !== 'object' ||
+      Array.isArray(push) ||
+      typeof push['token'] !== 'string'
+    )
+      return null;
+    return { type, sessionId, push: { token: push['token'] as string } };
+  }
   const loginSessionId = message['loginSessionId'];
   if (typeof loginSessionId !== 'string' || !loginSessionId) return null;
   if (type === SOMS_NOTIF_MSG.HOME_INITIALIZE) return { type, loginSessionId };
@@ -54,13 +79,13 @@ export function parseNotificationCommand(value: unknown): NotificationCommand | 
 }
 
 export type SwNotifMessage =
+  | { type: typeof SOMS_NOTIF_MSG.FOCUSED_THREAD; loginSessionId: string }
   | (NotificationIntent & {
       type: typeof SOMS_NOTIF_MSG.OPEN;
     })
   | {
       type: typeof SOMS_NOTIF_MSG.THREAD_COMMITTED | typeof SOMS_NOTIF_MSG.STATE_COMMITTED;
       loginSessionId: string;
-      userId: number;
       feedId: number;
       heads?: readonly CommittedHead[];
     };
@@ -74,6 +99,11 @@ const coordinate = (value: unknown, minimum: number): value is number =>
 export function parseSwNotifMessage(value: unknown): SwNotifMessage | null {
   if (!value || typeof value !== 'object') return null;
   const message = value as Record<string, unknown>;
+  if (message['type'] === SOMS_NOTIF_MSG.FOCUSED_THREAD) {
+    const loginSessionId = message['loginSessionId'];
+    return typeof loginSessionId === 'string' && loginSessionId.length > 0
+      ? { type: SOMS_NOTIF_MSG.FOCUSED_THREAD, loginSessionId } : null;
+  }
   if (message['type'] === SOMS_NOTIF_MSG.OPEN) {
     const intent = parseNotificationIntent(message);
     return intent ? { type: SOMS_NOTIF_MSG.OPEN, ...intent } : null;
@@ -82,7 +112,6 @@ export function parseSwNotifMessage(value: unknown): SwNotifMessage | null {
     (message['type'] === SOMS_NOTIF_MSG.THREAD_COMMITTED ||
       message['type'] === SOMS_NOTIF_MSG.STATE_COMMITTED) &&
     typeof message['loginSessionId'] === 'string' &&
-    coordinate(message['userId'], 1) &&
     coordinate(message['feedId'], 0)
   ) {
     const heads = message['heads'];
@@ -100,7 +129,6 @@ export function parseSwNotifMessage(value: unknown): SwNotifMessage | null {
       ...(heads && { heads }),
       type: message['type'],
       loginSessionId: message['loginSessionId'],
-      userId: message['userId'],
       feedId: message['feedId'],
     };
   }

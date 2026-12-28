@@ -192,7 +192,7 @@ describe('PushService — identity-only payloads', () => {
     }
   });
 
-  it('revalidates request session authorization and invalidates exact dead registrations', async () => {
+  it('revalidates request session authorization per device session', async () => {
     const valid = requestSession();
     registrations.mockResolvedValue([
       valid,
@@ -200,14 +200,10 @@ describe('PushService — identity-only payloads', () => {
       { ...requestSession(30), expiresAt: new Date(Date.now() - 1) },
     ]);
     sendNotification.mockRejectedValue({ statusCode: 410 });
-    const invalidate = vi
-      .spyOn(svc, 'invalidateSubscription')
-      .mockResolvedValue();
     await svc.dispatchForRequestAttention([
       { userId: 1, stateFeedEndId: 3, convergence: true },
     ]);
     expect(sendNotification).toHaveBeenCalledOnce();
-    expect(invalidate).toHaveBeenCalledExactlyOnceWith(valid);
   });
 
   it('reports the expected FCM credential path even when no file exists', () => {
@@ -254,12 +250,11 @@ describe('PushService — identity-only payloads', () => {
   });
 
   it.each([404, 410])(
-    'requests session recovery on Web Push HTTP %s',
+    'logs Web Push HTTP %s without touching the registration',
     async (statusCode) => {
       const snapshot = {
         userId: 1,
         sessionId: 10,
-        pushSubscriptionRev: 3,
         token: 'https://push/dead',
         platform: 'WEB',
         webP256dh: 'key',
@@ -269,19 +264,18 @@ describe('PushService — identity-only payloads', () => {
       };
       registrations.mockResolvedValue([snapshot]);
       sendNotification.mockRejectedValue({ statusCode });
-      const invalidate = vi
-        .spyOn(svc, 'invalidateSubscription')
-        .mockResolvedValue();
-      await svc.dispatchForMessage([{ userId: 1, threadFeedEndId: 9 }]);
-      expect(invalidate).toHaveBeenCalledExactlyOnceWith(snapshot);
+      // The server never clears a registration; the client reconciles via HELLO.
+      await expect(
+        svc.dispatchForMessage([{ userId: 1, threadFeedEndId: 9 }]),
+      ).resolves.toBeUndefined();
+      expect(sendNotification).toHaveBeenCalledOnce();
     },
   );
 
-  it('uses the same recovery for an unregistered Android token', async () => {
+  it('logs an unregistered Android token without touching the registration', async () => {
     const snapshot = {
       userId: 1,
       sessionId: 10,
-      pushSubscriptionRev: 3,
       token: 'android-dead',
       platform: 'ANDROID',
       webP256dh: null,
@@ -301,11 +295,9 @@ describe('PushService — identity-only payloads', () => {
         ],
       }),
     };
-    const invalidate = vi
-      .spyOn(svc, 'invalidateSubscription')
-      .mockResolvedValue();
-    await svc.dispatchForMessage([{ userId: 1, threadFeedEndId: 9 }]);
-    expect(invalidate).toHaveBeenCalledExactlyOnceWith(snapshot);
+    await expect(
+      svc.dispatchForMessage([{ userId: 1, threadFeedEndId: 9 }]),
+    ).resolves.toBeUndefined();
   });
 
   it('rechecks each device session when its in-memory round becomes due', async () => {
@@ -744,12 +736,11 @@ describe('PushService — identity-only payloads', () => {
   });
 
   it.each([404, 410, 503])(
-    'handles Web probe HTTP %s through existing recovery',
+    'reports Web probe HTTP %s as a failed probe without changing registration state',
     async (statusCode) => {
       const row = {
         userId: 5,
         sessionId: 9,
-        pushSubscriptionRev: 1,
         token: 'https://push/web',
         platform: 'WEB',
         webP256dh: 'key',
@@ -757,13 +748,8 @@ describe('PushService — identity-only payloads', () => {
       };
       registrations.mockResolvedValue([row]);
       sendNotification.mockRejectedValue({ statusCode });
-      const invalidate = vi
-        .spyOn(svc, 'invalidateSubscription')
-        .mockResolvedValue();
       const result = await svc.createPushProbe(5, 9);
       expect(result.stage).toBe('failed');
-      if (statusCode === 503) expect(invalidate).not.toHaveBeenCalled();
-      else expect(invalidate).toHaveBeenCalledExactlyOnceWith(row);
     },
   );
 

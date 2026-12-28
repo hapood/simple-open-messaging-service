@@ -205,7 +205,7 @@ Authentication reuses the same credential as HTTP — the global `SessionAuthGua
 
 ### HELLO handshake
 
-On connect, `SseService` pushes a `HELLO` frame carrying `stateFeedEndId`, `threadFeedEndId`, `activeCall`, `sessionId`, and `pushSubscriptionRev`. Metadata and relationship updates use the state feed; content, unread, mention, and preview snapshots use the thread feed. Each feed advances its own durable local cursor after a complete page commit. Session push registrations live directly in `SessionToken`; confirmed permanent delivery failures increment `pushSubscriptionRev` and notify only that session through `PUSH_SUBSCRIPTION_CHANGED`. The shared Web/Android coordinator recovers via live events or HELLO, without periodic synchronization.
+On connect, `SseService` pushes a `HELLO` frame carrying `stateFeedEndId`, `threadFeedEndId`, `activeCall`, `sessionId`, and `push: { platform, token } | null` (the session's current push registration slot). Metadata and relationship updates use the state feed; content, unread, mention, and preview snapshots use the thread feed. Each feed advances its own durable local cursor after a complete page commit. Session push registrations live directly in `SessionToken`. The slot is passive: the server never clears it on delivery failure, and reconciliation is client-owned. On the browser the push Service Worker compares its subscription with the HELLO slot and registers itself (same-origin cookie); on Android Kotlin reports token facts to Rust, which owns the session credential and registers directly. There is no server-initiated registration event and no periodic synchronization.
 
 ### Stream lifecycle and receipts
 
@@ -223,7 +223,6 @@ data: <json>
 | `HELLO`                           | connection handshake and current high-water marks                     | sent on every connection                     |
 | `STATE_FEED_UPDATED`              | relationship/request Client State Feed wake `{ feedId }`              | `HELLO.stateFeedEndId` + ranged state pull   |
 | `THREAD_FEED_UPDATED`             | conversation/content/read/unread wake `{ threadFeedEndId, sseUuid? }` | `HELLO.threadFeedEndId` + ranged thread pull |
-| `PUSH_SUBSCRIPTION_CHANGED`       | this session's push registration revision                             | HELLO session revision                       |
 | `PROFILE_NAMESPACE_UPDATED`       | profile namespace invalidation head                                   | profile namespace change feed                |
 | `SSE_REPLACED`                    | another stream took ownership of this session                         | explicit stream ownership recovery           |
 | `MEDIA_FILE_DOWNLOAD_PROGRESS`    | temporary file-level media byte progress                              | terminal frame closes the temporary stream   |

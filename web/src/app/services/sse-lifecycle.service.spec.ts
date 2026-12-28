@@ -3,7 +3,6 @@ import { SessionStateService } from './session-state.service';
 import { TestBed } from '@angular/core/testing';
 import { Subject } from 'rxjs';
 import { AuthService } from './auth.service';
-import { PushRegistrationService } from './push-registration.service';
 import { SseLifecycleService } from './sse-lifecycle.service';
 import { WebsocketService } from './websocket.service';
 import { UserService } from './user.service';
@@ -31,7 +30,6 @@ describe('SseLifecycleService application orchestration', () => {
       data?: { userId: number; sessionId: number; profileRev?: number };
     }>;
   };
-  let onEvent: ReturnType<typeof vi.fn>;
   let browserOwner: {
     currentSession: ReturnType<typeof createSessionCacheDescriptor> | null;
     bindIdentity: ReturnType<typeof vi.fn>;
@@ -61,7 +59,6 @@ describe('SseLifecycleService application orchestration', () => {
       forcedLogout$: new Subject(),
       eventSubject: new Subject(),
     };
-    onEvent = vi.fn();
     browserOwner = {
       currentSession: null,
       bindIdentity: vi.fn().mockResolvedValue(undefined),
@@ -76,7 +73,6 @@ describe('SseLifecycleService application orchestration', () => {
         { provide: ThreadRepository, useValue: {} },
         { provide: UserService, useValue: { establishSession: vi.fn().mockResolvedValue(undefined) } },
         { provide: WebsocketService, useValue: ws },
-        { provide: PushRegistrationService, useValue: { onEvent } },
       ],
     });
     TestBed.inject(SseLifecycleService);
@@ -124,21 +120,21 @@ describe('SseLifecycleService application orchestration', () => {
       ws.forcedLogout$.next('device_revoke');
     });
     await TestBed.inject(SseLifecycleService).restoreSession();
-    expect(browserOwner.bindIdentity).toHaveBeenCalledWith({
-      userId: 42,
-      serverSessionId: 11,
-    });
+    // The HELLO identity chain is asynchronous: cross-check, bind, dispatch.
+    await vi.waitFor(() =>
+      expect(browserOwner.bindIdentity).toHaveBeenCalledWith({
+        userId: 42,
+        serverSessionId: 11,
+      }),
+    );
     expect(TestBed.inject(UserService).establishSession).toHaveBeenCalledExactlyOnceWith(42, 0, 11);
-    expect(onEvent).toHaveBeenCalledWith('HELLO', {
-      userId: 42,
-      sessionId: 11,
-    });
+    // HELLO dispatch now feeds only the browser push worker forward (a no-op on
+    // the native platform this fixture uses); identity binding is the observable.
     expect(auth.redoLoginAuth).toHaveBeenCalledExactlyOnceWith();
     TestBed.resetTestingModule();
     ws.forcedLogout$.next('late');
     ws.eventSubject.next({ event: 'HELLO' });
     expect(auth.redoLoginAuth).toHaveBeenCalledOnce();
-    expect(onEvent).toHaveBeenCalledOnce();
   });
 
   it('removes the browser foreground listener on teardown', () => {

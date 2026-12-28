@@ -34,6 +34,7 @@ mod download_history;
 mod download_history_commands;
 mod launch;
 mod login_connection;
+mod push_registration;
 mod login_request;
 mod http_request;
 mod login_session_store;
@@ -412,13 +413,6 @@ pub fn run() {
             },
         )
         .manage(proxy_state.clone());
-    // SseSupervisor is #[cfg(desktop)] (the desktop-only reqwest/tokio SSE supervisor — mobile owns the
-    // /events stream natively via Kotlin RealtimeService, so there is no Rust supervisor to manage), so
-    // .manage() it on desktop only. Mirrors the #[cfg(desktop)] single-instance + #[cfg(mobile)] barcode
-    // plugin rebinds just above; without this guard the Android build references a configured-out type
-    // (E0433 cannot find type `SseSupervisor`).
-    #[cfg(desktop)]
-    let builder = builder.manage(sse::SseSupervisor::new());
     builder
         .invoke_handler({
             #[cfg(desktop)]
@@ -448,6 +442,7 @@ pub fn run() {
                     native_db::profile_namespaces::native_db_write_profile_namespace_tomb,
                     native_db::profile_namespaces::native_db_write_profile_tomb,
                     desktop_notifications::desktop_notifications_clear,
+                    notification_platform::focus::notification_focus_reply,
                     notification_click::notification_click_attached,
                     notification_click::notification_click_consumed,
                     notification_click::notification_home_ready,
@@ -476,12 +471,10 @@ pub fn run() {
                     client_compat::init_check_compat,
                     client_compat::init_validate_cert,
                     client_compat::init_compat_status,
-                    sse::sse_start,
-                    sse::sse_stop,
-                    sse::sse_get_state,
-                    sse::sse_net,
-                    sse::sse_retry,
-                    sse::sse_replay_hello,
+                    realtime::renderer::realtime_attach,
+                    realtime::renderer::realtime_detach,
+                    realtime::renderer::realtime_retry,
+                    realtime::renderer::realtime_network,
                     upload::upload_stream_file,
                     upload::prepare_native_upload_sources,
                     upload::release_native_upload_sources,
@@ -557,6 +550,7 @@ pub fn run() {
             {
                 tauri::generate_handler![
                     launch::launch_update,
+                    notification_platform::focus::notification_focus_reply,
                     notification_click::notification_click_attached,
                     notification_click::notification_click_consumed,
                     notification_click::notification_home_ready,
@@ -594,6 +588,9 @@ pub fn run() {
                     client_compat::init_check_compat,
                     client_compat::init_validate_cert,
                     client_compat::init_compat_status,
+                    realtime::renderer::realtime_attach,
+                    realtime::renderer::realtime_detach,
+                    realtime::renderer::realtime_retry,
                     upload::upload_stream_file,
                     upload::prepare_native_upload_sources,
                     upload::release_native_upload_sources,
@@ -721,6 +718,9 @@ pub fn run() {
                     };
                     match result {
                         Ok(Ok(())) => {
+                            // The host admits a worker even before login. It waits for activation,
+                            // then follows native login/cache generations independently of WebViews.
+                            realtime::runtime().start(proxy_state_for_retry.clone(), Some(handle.clone()));
                             let attaching = launch_window.clone();
                             if let Err(error) = handle.run_on_main_thread(move || {
                                 if let Err(error) = launch::attach_webview(&attaching) {

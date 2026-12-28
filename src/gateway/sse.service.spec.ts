@@ -40,7 +40,8 @@ function makeService() {
                     stateFeedEndId: 4,
                     threadFeedEndId: 3,
                     profileRev: 2,
-                    pushSubscriptionRev: 3,
+                    pushToken: 'https://push/11',
+                    pushPlatform: 'WEB',
                   },
                 ],
         };
@@ -104,7 +105,7 @@ describe('framework SSE streams', () => {
       userId: 7,
       sessionId: 11,
       stateFeedEndId: 4,
-      pushSubscriptionRev: 3,
+      push: { platform: 'WEB', token: 'https://push/11' },
       profileNamespaceChangeEndId: 5,
     });
     await vi.waitFor(() => expect(eventsOf(b, 'HELLO')).toHaveLength(1));
@@ -198,22 +199,19 @@ describe('framework SSE streams', () => {
     expect(svc.hasMediaFileProgressSubscriber(3, 9, digest)).toBe(false);
   });
 
-  it('sends push revision only to matching sessions and thread wake-up only to its user', () => {
+  it('sends thread wake-up only to its user', () => {
     const { svc } = makeService();
     const a = connect(svc, 7, 11);
     const tab = connect(svc, 7, 11);
     const b = connect(svc, 7, 22);
     const other = connect(svc, 8, 33);
-    svc.onPushSubscriptionChanged(7, 11, 5);
     svc.onThreadFeedUpdated(7, { threadFeedEndId: 9 });
     expect(a.subscription.closed).toBe(true);
     expect(eventsOf(a, 'SSE_REPLACED')).toHaveLength(1);
-    expect(eventsOf(a, 'PUSH_SUBSCRIPTION_CHANGED')).toHaveLength(0);
-    expect(eventsOf(tab, 'PUSH_SUBSCRIPTION_CHANGED')).toHaveLength(1);
-    expect(eventsOf(b, 'PUSH_SUBSCRIPTION_CHANGED')).toHaveLength(0);
     expect(eventsOf(tab, 'THREAD_FEED_UPDATED')[0].data).toEqual({
       threadFeedEndId: 9,
     });
+    expect(eventsOf(b, 'THREAD_FEED_UPDATED')).toHaveLength(1);
     expect(eventsOf(other, 'THREAD_FEED_UPDATED')).toHaveLength(0);
     svc.onModuleDestroy();
   });

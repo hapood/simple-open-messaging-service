@@ -60,8 +60,9 @@ import java.io.InterruptedIOException
  *    suppresses system notifications while the user is already looking at the chat (SSE has it).
  *  - Notification taps: cold and warm starts forward OS extras to the Rust click owner, which
  *    validates the input and delivers it when the page and Home are ready.
- *  - Token bridge: kicks off the Firebase token task in onCreate and exposes the result to JS via the
- *    SomsFcm @JavascriptInterface (added in onWebViewCreate) and the window.__SOMS_FCM_TOKEN__ hook.
+ *  - Token facts: onCreate kicks off the Firebase token task; the result is handed to Rust
+ *    (RustRuntimeBridge.pushTokenRotated), which registers with the server natively. The
+ *    WebView is not part of the push-registration chain.
  *  - Back button: system commits enter the renderer through window.__SOMS_BACK__.
  *    TauriActivity disables automatic WebView history handling. Kotlin does not own the business stack.
  *    TODO: Shared scheduling and Rust root policy must replace the legacy direct dispatch.
@@ -124,12 +125,10 @@ class MainActivity : TauriActivity() {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = input.mimeType
                 putExtra(Intent.EXTRA_TITLE, input.filename)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    putExtra(
-                        android.provider.DocumentsContract.EXTRA_INITIAL_URI,
-                        android.provider.DocumentsContract.buildRootUri("com.android.providers.downloads.documents", "downloads"),
-                    )
-                }
+                putExtra(
+                    android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                    android.provider.DocumentsContract.buildRootUri("com.android.providers.downloads.documents", "downloads"),
+                )
             }
         }
 
@@ -872,11 +871,8 @@ class MainActivity : TauriActivity() {
         val v = SomsBridge.webView ?: return
         // Framework WebView.setRendererPriorityPolicy (API 26/Oreo+): keep the renderer at IMPORTANT
         // priority even while backgrounded (waivedWhenNotVisible=false) so it isn't reclaimed for memory
-        // while the app is backgrounded — app resumes are seamless. A no-op on API < 26 (the guard).
-        // androidx.webkit does NOT expose this; it's the framework method.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            v.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-        }
+        // while the app is backgrounded.
+        v.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
     }
 
     override fun onWebViewCreate(webView: WebView) {
@@ -911,7 +907,7 @@ class MainActivity : TauriActivity() {
         webView.addJavascriptInterface(SomsSecureStoreInterface(this), "SomsSecureStore")
         // window.SomsCall.* — the command direction of the native call bridge (initiate / accept / … /
         // getSnapshot); the Angular CallAdapter facade calls these. The EVENT direction rides the existing
-        // window.__SOMS_EVENT__ (CALL_EVENT/CALL_SIGNAL) + CallController's window.__SOMS_CALL_EVENT__
+        // Rust realtime channel (CALL_EVENT/CALL_SIGNAL) + CallController's window.__SOMS_CALL_EVENT__
         // snapshot push. Added before the page boots like the other bridges.
         webView.addJavascriptInterface(SomsCallInterface(this), "SomsCall")
         // Privacy-scoped system picker + native streaming uploads. File bytes never cross into the
@@ -930,8 +926,8 @@ class MainActivity : TauriActivity() {
         // Pin the renderer at IMPORTANT priority even while the app is backgrounded (app-wide, on every
         // WebView (re)creation — see applyCallRendererPolicy).
         applyCallRendererPolicy()
-        // Deliver anything that arrived before the webview was ready.
-        SomsBridge.FcmToken.current?.let { emitToken(it) }
+        // Deliver anything that arrived before the webview was ready — Rust already
+        // holds any rotated FCM token; the webview is no longer part of that chain.
         notifyShareAvailable()
         // This (re)created WebView replaces any prior one — release its orphaned video surfaces so the next
         // rect report re-creates them here (ensureRenderers's guard would otherwise skip).
@@ -1182,7 +1178,6 @@ class MainActivity : TauriActivity() {
     /** Build + enter the PiP params for the active video call. The aspect ratio follows the current window
      *  (clamped to the PiP range). PiP params are API 26+; older devices simply skip it. */
     private fun enterVideoPiP() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         try {
             updateVideoPipParams()
             val entered = currentPipParams?.let { enterPictureInPictureMode(it) } ?: false
@@ -1196,7 +1191,6 @@ class MainActivity : TauriActivity() {
     /** Preconfigure the system transition while the video is steady. Android 12+ auto-enter starts at the
      *  Home gesture's first frame; sourceRectHint anchors the animation to the actual native remote Surface. */
     private fun updateVideoPipParams() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val phase = CallController.phase
         val eligible = CallController.callType == "VIDEO" &&
             (phase == "connected" || phase == "reconnecting")
@@ -1381,11 +1375,15 @@ class MainActivity : TauriActivity() {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun startNativeVoiceRecorder(contextId: String, threadId: Long) {
         val directory = File(cacheDir, "pending-uploads")
         val file = File(directory, "voice-${UUID.randomUUID()}.m4a")
-        val recorder = MediaRecorder()
+        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(this)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
         try {
             if (!directory.isDirectory && !directory.mkdirs()) {
                 throw java.io.IOException("Cannot create recording directory")
@@ -1513,12 +1511,6 @@ class MainActivity : TauriActivity() {
                 SomsLog.w("Ui") { "call media permission denied" }
             }
         }
-    }
-
-    /** Push the token to the web app's rotation hook. Safe to call whether or not the webview is
-     *  attached — SomsBridge.eval no-ops when it isn't, and onWebViewCreate re-emits the current token. */
-    private fun emitToken(token: String) {
-        SomsBridge.eval("window.__SOMS_FCM_TOKEN__ && window.__SOMS_FCM_TOKEN__(${SomsBridge.jsonStr(token)});")
     }
 
     /** Forward notification extras to the shared Rust click owner on cold and warm starts. */
@@ -1717,23 +1709,6 @@ class MainActivity : TauriActivity() {
     private class SomsFcmInterface(activity: MainActivity) {
         private val activityRef = java.lang.ref.WeakReference(activity)
 
-        /** Synchronous read of the current FCM token (or null). The web app polls this at boot/login. */
-        @JavascriptInterface
-        fun getToken(): String? = SomsBridge.FcmToken.current
-
-        @JavascriptInterface
-        fun preparePushRegistration(requestId: String, replace: Boolean) {
-            val a = activityRef.get() ?: return
-            a.runOnUiThread { SomsFirebase.preparePushRegistration(a, requestId, replace) }
-        }
-
-        /** Trigger an async token refresh (Firebase re-issues via the token task + onNewToken). */
-        @JavascriptInterface
-        fun requestToken() {
-            val a = activityRef.get() ?: return
-            a.runOnUiThread { a.fetchFcmToken() }
-        }
-
         /** Request the system POST_NOTIFICATIONS permission (Android 13+). */
         @JavascriptInterface
         fun requestNotificationPermission() {
@@ -1789,62 +1764,11 @@ class MainActivity : TauriActivity() {
             return SomsSecureStore.getLoginSessionId(a)
         }
 
-        /** Synchronous read of the RealtimeService's last-pushed connection state
-         *  ('connecting'|'open'|'reconnecting'|'closed'), so a freshly-booted WebView can seed its
-         *  connection-state signal before the next transition (Kotlin only pushes on transitions). */
-        @JavascriptInterface
-        fun getConnState(): String = RustRuntimeBridge.realtimeGetState()
-
         /** Delegate login reachability to the same Rust origin selector used by the realtime runtime. */
         @JavascriptInterface
         fun pickActiveOrigin(): String? {
             if (activityRef.get() == null) return null
             return RustRuntimeBridge.realtimePickOrigin()
-        }
-
-        /** User tapped the disconnected chip: tell RealtimeService to cancel its pending backoff and
-         *  reconnect immediately (parity with the worker's retry-now and Rust's sse_net(online:true)).
-         *  Delivered as an Intent action the same way ACTION_FOREGROUND/BACKGROUND are; a no-op if the
-         *  stream is already open. */
-        @JavascriptInterface
-        fun retryNow() {
-            val a = activityRef.get() ?: return
-            a.startService(Intent(a, RealtimeService::class.java).setAction(RealtimeService.ACTION_RETRY))
-        }
-
-        /** HELLO-timeout path (the client's 10s HELLO watchdog fired): the open stream is unusable — no
-         *  HELLO within the deadline — so the WebView asks Kotlin to CANCEL the open EventSource + reopen it
-         *  (JS cannot close the native socket). The fresh connection re-pushes HELLO. Distinct from
-         *  [retryNow] (ACTION_RETRY), which only cancels pending backoff and is a no-op against an already-
-         *  open stream — useless for the dead-open case the HELLO-timeout detects. */
-        @JavascriptInterface
-        fun forceReconnect() {
-            val a = activityRef.get() ?: return
-            a.startService(Intent(a, RealtimeService::class.java).setAction(RealtimeService.ACTION_FORCE_RECONNECT))
-        }
-
-        /** Re-attached-WebView (renderer reclaim / FGS-pre-connected cold start) handshake replay: hand the
-         *  freshly-booted WebView the cached+merged HELLO. A retained open `/events` stream does NOT re-push
-         *  HELLO on its own (it is sent once per register), so this cache (kept fresh by
-         *  the Rust runtime) is how the WebView bootstraps (userId / threadRevision /
-         *  profileRev / latestMessage) without a reconnect. No-op when the cache is empty
-         *  (the facade's HELLO-timeout backstop then force-reconnects for a fresh one). */
-        @JavascriptInterface
-        fun replayHello() {
-            val activity = activityRef.get() ?: return
-            val token = synchronized(SomsSecureStore) { SomsSecureStore.getSessionToken(activity) }
-            val raw = RustRuntimeBridge.realtimeReplayHello() ?: return
-            val snapshot = org.json.JSONObject(raw)
-            val generation = snapshot.getLong("generation")
-            val hello = snapshot.getJSONObject("hello")
-            val loginSessionId = hello.getString("loginSessionId")
-            activity.runOnUiThread {
-                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                if (token != SomsSecureStore.getSessionToken(activity) ||
-                    !RustRuntimeBridge.realtimeIsCurrent(generation) ||
-                    !RustRuntimeBridge.isLoginSessionCurrent(loginSessionId)) return@runOnUiThread
-                SomsBridge.eval("window.__SOMS_EVENT__ && window.__SOMS_EVENT__($hello);")
-            }
         }
 
         /** Whether the 6-hour background-sync poller is enabled (default true). Read by the Settings page
@@ -1970,13 +1894,8 @@ class MainActivity : TauriActivity() {
         fun openNotificationSettings() {
             val a = activityRef.get() ?: return
             a.runOnUiThread {
-                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, a.packageName)
-                } else {
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                        .setData(android.net.Uri.fromParts("package", a.packageName, null))
-                }
+                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, a.packageName)
                 try {
                     a.startActivity(intent)
                 } catch (e: Exception) {
@@ -1999,7 +1918,7 @@ class MainActivity : TauriActivity() {
         /** Hand the server's Firebase client config (the 4 fields from the web's `/client/compat` payload)
          *  to native. Persists it in EncryptedSharedPreferences and
          *  (re)initializes FirebaseApp via [SomsFirebase.reconfigure]: a different project → deleteToken +
-         *  deleteApp + re-init + a fresh token that flows back through `window.__SOMS_FCM_TOKEN__`. Pass
+         *  deleteApp + re-init + a fresh token handed to Rust natively. Pass
          *  null/empty to clear (server returned `{configured:false}`). Hops to the UI thread — Firebase's
          *  token Task listeners fire on main, and reconfigure must run there for a consistent app instance. */
         @JavascriptInterface
@@ -2296,7 +2215,7 @@ class MainActivity : TauriActivity() {
         }
 
         /** Synchronous JSON snapshot of the live call (or `{phase:"idle"}`) — the web call UI re-derives its
-         *  state from this on boot / WebView re-attach with no SSE wait. Mirrors SomsFcm.getConnState. */
+         *  state from this on boot / WebView re-attach with no SSE wait. */
         @JavascriptInterface
         fun getSnapshot(): String = CallController.snapshotJson()
     }

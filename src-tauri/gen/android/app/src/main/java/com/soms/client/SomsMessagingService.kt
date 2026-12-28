@@ -79,11 +79,11 @@ class SomsMessagingService : FirebaseMessagingService() {
     }
 
     override fun onNewToken(token: String) {
-        // Token rotation. Stash it for the SomsFcm @JavascriptInterface and, if the webview is alive,
-        // tell the web app to re-register with the backend. If the app is dead, the new token sits in
-        // the holder; MainActivity re-fetches and emits it on the next launch.
+        // Token rotation. Stash it for the status holder and hand it to Rust, which owns
+        // the session credential and registers with the server directly — no webview
+        // required, so rotation while the app is dead still reaches the server.
         SomsBridge.FcmToken.current = token
-        SomsBridge.eval("window.__SOMS_FCM_TOKEN__ && window.__SOMS_FCM_TOKEN__(${jsonString(token)});")
+        RustRuntimeBridge.pushTokenRotated(token)
     }
 
     companion object {
@@ -199,7 +199,7 @@ class SomsMessagingService : FirebaseMessagingService() {
             val cards = JSONArray()
             for (sbn in nm.activeNotifications) {
                 val notification = sbn.notification
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notification.channelId != CHANNEL_MESSAGES) continue
+                if (notification.channelId != CHANNEL_MESSAGES) continue
                 val target = notification.extras.getString(EXTRA_TARGET) ?: continue
                 val postedAt = if (notification.extras.containsKey("postedAt"))
                     notification.extras.getLong("postedAt") else sbn.postTime
@@ -233,8 +233,7 @@ class SomsMessagingService : FirebaseMessagingService() {
                     val nm = ContextCompat.getSystemService(ctx, NotificationManager::class.java)
                         ?: return result.put("status", "notExecuted").toString()
                     if (!descriptor.remove && (!NotificationManagerCompat.from(ctx).areNotificationsEnabled() ||
-                            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                                nm.getNotificationChannel(CHANNEL_MESSAGES)?.importance == NotificationManager.IMPORTANCE_NONE))) {
+                            nm.getNotificationChannel(CHANNEL_MESSAGES)?.importance == NotificationManager.IMPORTANCE_NONE)) {
                         return result.put("status", "rejected").toString()
                     }
                     if (descriptor.remove) {
@@ -424,7 +423,6 @@ class SomsMessagingService : FirebaseMessagingService() {
          *  vibration take effect on a fresh install — if a prior build ever created "messages_v1" lower, a
          *  delete-and-reinstall of the app (or a channel-id bump) is the only reset. */
         internal fun ensureChannel(ctx: Context) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val nm = ContextCompat.getSystemService(ctx, NotificationManager::class.java) ?: return
             if (nm.getNotificationChannel(CHANNEL_MESSAGES) == null) {
                 nm.createNotificationChannel(
