@@ -363,16 +363,17 @@ async function registerStaticServing(
         // embeds the digest, so a logged-in user could otherwise read any other user's/group's media by
         // guessing/leaking the URL. Require an active thread membership for the digest. Avatars
         // (/uploads/avatars/*) match neither the shard shape nor any MediaMessage
-        // row → they stay auth-n-only (avatars must render cross-thread).
+        // row → they stay auth-n-only (avatars must render cross-thread). Link-card previews are
+        // gated separately on the /uploads/link-staging route (a live generation reference), so they
+        // carry no query parameters here.
         const shard = SHARD_DIGEST_GATE_RE.exec(request.url);
         if (shard) {
           const parsed = new URL(request.url, 'http://localhost');
           const threadValues = parsed.searchParams.getAll('threadId');
           const seqValues = parsed.searchParams.getAll('seq');
-          const generationValues = parsed.searchParams.getAll('generationId');
           const threadId = parseStrictNonNegativeInt(threadValues[0]);
           const seq = parseStrictNonNegativeInt(seqValues[0]);
-          const messageAllowed =
+          const allowed =
             threadValues.length === 1 &&
             seqValues.length === 1 &&
             threadId !== null &&
@@ -384,17 +385,6 @@ async function registerStaticServing(
               seq,
               shard[1],
             ));
-          const generationAllowed =
-            !parsed.pathname.startsWith('/uploads/thumbnails/') &&
-            generationValues.length === 1 &&
-            threadValues.length === 0 &&
-            seqValues.length === 0 &&
-            linkPreview.canReadGenerationAsset(
-              principal.userId,
-              generationValues[0],
-              shard[1],
-            );
-          const allowed = messageAllowed || generationAllowed;
           if (!allowed) {
             return reply.code(404).type('application/json').send({
               statusCode: 404,
@@ -406,6 +396,45 @@ async function registerStaticServing(
         }
       },
     );
+
+  // Link-card preview artifacts before their send-time CAS landing. The /uploads/* preHandler has
+  // already authenticated the session; this route adds the per-object gate — a live generation of
+  // the requesting user must reference the staged artifact. Bytes are WebP thumbnails the server
+  // itself produced, hence the fixed content type; no-cache because the URL outlives the artifact
+  // (after landing the rendered card switches to its /uploads/msg-assets URL).
+  adapter
+    .getInstance()
+    .get('/uploads/link-staging/:tmpKey', async (request, reply) => {
+      const { tmpKey } = request.params as { tmpKey: string };
+      if (
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+          tmpKey,
+        )
+      ) {
+        return reply.code(404).send();
+      }
+      const userId = (request as FastifyRequest & { user?: { userId: number } })
+        .user?.userId;
+      if (
+        userId === undefined ||
+        !linkPreview.canReadStagedAsset(userId, tmpKey)
+      ) {
+        return reply.code(404).send();
+      }
+      const path = join(dataDirectory('cas', 'tmp'), `${tmpKey}.part`);
+      const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!info?.isFile()) return reply.code(404).send();
+      return reply
+        .type('image/webp')
+        .header('Content-Length', info.size)
+        .header('Cache-Control', 'private, no-cache')
+        .header('Vary', 'Cookie, Authorization')
+        .header('X-Content-Type-Options', 'nosniff')
+        .send(createReadStream(path));
+    });
 
   // The URL identifies the authorized original; only its verified metadata selects derivative bytes.
   adapter

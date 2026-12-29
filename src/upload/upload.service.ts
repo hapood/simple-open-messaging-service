@@ -18,7 +18,7 @@ import {
   truncate,
 } from 'fs';
 import { basename, dirname, join } from 'path';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { promisify } from 'util';
 import sharp from 'sharp';
 import type { FastifyRequest } from 'fastify';
@@ -368,28 +368,6 @@ export class UploadService {
     };
   }
 
-  private async saveCas(
-    ext: string,
-    buf: Buffer,
-  ): Promise<{ url: string; digest: string; ext: string; size: number }> {
-    const digest = createHash('sha256').update(buf).digest('hex');
-    return this.withCasDigestLock(digest, async () => {
-      await this.mediaAsset.publishReady(
-        digest,
-        BigInt(buf.length),
-        async () => {
-          await saveContentAddressedBuffer(
-            buf,
-            (hash) => this.casShardPath(hash).abs,
-            this.casTmpDir,
-          );
-        },
-      );
-      const { url } = this.casShardPath(digest);
-      return { url, digest, ext, size: buf.length };
-    });
-  }
-
   /**
    * Resolve a completed resumable-upload temporary file WITHOUT publishing it (batch-commit model).
    * Streams the tmp file once to SHA-256 it + capture the leading magic bytes, resolves the outbound
@@ -522,7 +500,8 @@ export class UploadService {
       if (isStoredMediaMetadata(prepared)) {
         const media = prepared;
         if (
-          !('thumbnail' in media) || media.thumbnail === null ||
+          !('thumbnail' in media) ||
+          media.thumbnail === null ||
           existsSync(
             join(
               this.thumbnailDir,
@@ -599,12 +578,58 @@ export class UploadService {
     );
   }
 
-  /** Store a server-generated WebP in the shared CAS and expose its digest to non-message owners. */
-  async saveGeneratedWebp(
+  /** Stage a server-generated buffer outside the CAS: cas/tmp/<uuid>.part. The artifact lands
+   *  into the shard tree at message-send time via landStagedGenerated; landing is idempotent by
+   *  digest, so duplicate staging across users costs only the duplicate temp file. */
+  async stageGeneratedBuffer(
     buf: Buffer,
-  ): Promise<{ url: string; digest: string; size: number }> {
-    const saved = await this.saveCas('webp', buf);
-    return { url: saved.url, digest: saved.digest, size: saved.size };
+  ): Promise<{ tmpKey: string; digest: string; bytes: number }> {
+    const digest = createHash('sha256').update(buf).digest('hex');
+    const tmpKey = randomUUID();
+    await mkdirAsync(this.casTmpDir, { recursive: true });
+    await writeFileAsync(join(this.casTmpDir, `${tmpKey}.part`), buf, {
+      flag: 'wx',
+    });
+    return { tmpKey, digest, bytes: buf.length };
+  }
+
+  /** Land a staged server-generated artifact into the CAS and register its MediaAsset row.
+   *  Idempotent: re-landing the same digest dedups at the shard tree. The staging source is
+   *  retained (removal is a later database-driven cleanup), matching the upload batch
+   *  barrier's retain-until-commit policy. */
+  async landStagedGenerated(
+    tmpKey: string,
+    digest: string,
+    bytes: number,
+  ): Promise<'landed' | 'dedup'> {
+    if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error('invalid CAS digest');
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+        tmpKey,
+      )
+    )
+      throw new Error('invalid staging key');
+    const tmpPath = join(this.casTmpDir, `${tmpKey}.part`);
+    let outcome: 'landed' | 'dedup' = 'landed';
+    await this.mediaAsset.publishReady(digest, BigInt(bytes), async () => {
+      outcome = await publishContentAddressedFile(
+        tmpPath,
+        this.casShardPath(digest).abs,
+        this.casTmpDir,
+      );
+    });
+    return outcome;
+  }
+
+  /** Path of a staged artifact's file for authenticated preview serving. */
+  stagedAssetPath(tmpKey: string): string {
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+        tmpKey,
+      )
+    )
+      throw new Error('invalid staging key');
+    return join(this.casTmpDir, `${tmpKey}.part`);
   }
 
   /** Serialize maintenance with physical ingest; callers must separately protect database references. */

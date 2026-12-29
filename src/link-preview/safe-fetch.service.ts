@@ -33,6 +33,17 @@ import ipaddr from 'ipaddr.js';
  * Ordinary fetch failures return null; shutdown rejects admission and propagates cancellation.
  * The caller decides whether unavailable HTML or an optional asset permits a fallback card.
  */
+/** Byte-level progress for an in-flight body transfer. `total` is the final hop's Content-Length
+ *  when the server declared one, else null. Fired per received chunk; the caller owns throttling. */
+export type SafeFetchProgress = (
+  received: number,
+  total: number | null,
+) => void;
+
+/** Thrown for transport-level failures worth one bounded retry (connect failure, timeout, or a
+ *  body truncated below its declared Content-Length). Permanent rejections never retry. */
+class RetryableFetchError extends Error {}
+
 @Injectable()
 export class SafeFetchService
   implements OnModuleDestroy, BeforeApplicationShutdown
@@ -63,11 +74,13 @@ export class SafeFetchService
   /** Fetch a text/html document. Returns the body + the final (post-redirect) URL, or null. */
   async fetchHtml(
     rawUrl: string,
+    onProgress?: SafeFetchProgress,
   ): Promise<{ body: string; finalUrl: string } | null> {
     const r = await this.safeGet(
       rawUrl,
       'text/html,application/xhtml+xml',
       MAX_HTML_BYTES,
+      onProgress,
     );
     if (!r) return null;
     if (!r.contentType.startsWith('text/html')) {
@@ -82,22 +95,30 @@ export class SafeFetchService
   /** Fetch an image. Returns the raw bytes + content-type, or null. */
   async fetchImage(
     rawUrl: string,
+    onProgress?: SafeFetchProgress,
   ): Promise<{ buf: Buffer; contentType: string } | null> {
-    const r = await this.safeGet(rawUrl, 'image/*', MAX_IMAGE_BYTES);
+    const r = await this.safeGet(
+      rawUrl,
+      'image/*',
+      MAX_IMAGE_BYTES,
+      onProgress,
+    );
     if (!r) return null;
     if (!r.contentType.startsWith('image/')) return null;
     return { buf: r.body, contentType: r.contentType };
   }
 
-  /** Core SSRF-safe GET: manual redirect loop, connect-time IP pin (per hop), streaming size cap. */
+  /** Core SSRF-safe GET with bounded retry on transport-level failures. Permanent rejections
+   *  (SSRF shape/DNS classification, HTTP status, content-type) return null immediately. */
   private async safeGet(
     rawUrl: string,
     accept: string,
     maxBytes: number,
+    onProgress?: SafeFetchProgress,
   ): Promise<{ body: Buffer; finalUrl: string; contentType: string } | null> {
     this.shutdown.signal.throwIfAborted();
     const request = Promise.resolve().then(() =>
-      this.safeGetWithSignal(rawUrl, accept, maxBytes, this.shutdown.signal),
+      this.safeGetWithRetry(rawUrl, accept, maxBytes, onProgress),
     );
     this.requests.add(request);
     try {
@@ -107,11 +128,45 @@ export class SafeFetchService
     }
   }
 
+  /** One attempt = the full redirect chain. Transport-level failures (connect, timeout, truncation)
+   *  are retried up to FETCH_ATTEMPTS times with a short backoff; the retry mirrors the federation
+   *  media client's bounded-retry discipline so a flaky hop does not immediately degrade the card. */
+  private async safeGetWithRetry(
+    rawUrl: string,
+    accept: string,
+    maxBytes: number,
+    onProgress?: SafeFetchProgress,
+  ): Promise<{ body: Buffer; finalUrl: string; contentType: string } | null> {
+    for (let attempt = 1; ; attempt++) {
+      let retryable: RetryableFetchError | undefined;
+      try {
+        return await this.safeGetWithSignal(
+          rawUrl,
+          accept,
+          maxBytes,
+          this.shutdown.signal,
+          onProgress,
+        );
+      } catch (error) {
+        if (error instanceof RetryableFetchError) retryable = error;
+        else throw error;
+      }
+      if (attempt >= FETCH_ATTEMPTS || this.shutdown.signal.aborted) {
+        this.logger.warn(
+          `link-preview fetch rejected host=${safeHostname(rawUrl)} reason=${retryable!.message}`,
+        );
+        return null;
+      }
+      await delay(RETRY_BACKOFF_MS, this.shutdown.signal);
+    }
+  }
+
   private async safeGetWithSignal(
     rawUrl: string,
     accept: string,
     maxBytes: number,
     signal: AbortSignal,
+    onProgress?: SafeFetchProgress,
   ): Promise<{ body: Buffer; finalUrl: string; contentType: string } | null> {
     signal.throwIfAborted();
     let url: URL;
@@ -128,11 +183,19 @@ export class SafeFetchService
         signal.throwIfAborted();
         const ips = await this.resolveAndClassify(url.hostname);
         signal.throwIfAborted();
-        const r = await this.fetchHop(url, ips, accept, maxBytes, signal);
+        const r = await this.fetchHop(
+          url,
+          ips,
+          accept,
+          maxBytes,
+          signal,
+          onProgress,
+        );
         signal.throwIfAborted();
         if (!r) return null;
         if (r.kind === 'redirect') {
           url = r.url;
+          onProgress?.(0, null); // a redirect resets the progress baseline
           continue;
         }
         return { body: r.body, finalUrl: url.href, contentType: r.contentType };
@@ -140,6 +203,7 @@ export class SafeFetchService
       return null; // too many redirects
     } catch (error) {
       if (signal.aborted) throw error;
+      if (error instanceof RetryableFetchError) throw error;
       this.logger.warn(
         `link-preview fetch rejected host=${url.hostname} reason=${errorMessage(error)}`,
       );
@@ -156,6 +220,7 @@ export class SafeFetchService
     accept: string,
     maxBytes: number,
     shutdownSignal: AbortSignal,
+    onProgress?: SafeFetchProgress,
   ): Promise<
     | { kind: 'redirect'; url: URL }
     | { kind: 'ok'; body: Buffer; contentType: string }
@@ -179,10 +244,14 @@ export class SafeFetchService
         });
       } catch (e) {
         if (shutdownSignal.aborted) throw e;
+        // Connect-level failures (DNS stall, refused socket, timeout) are worth one bounded retry;
+        // the per-attempt warn stays so operators see each hop's failure.
         this.logger.warn(
           `link-preview connect failed host=${url.hostname} reason=${errorMessage(e)}`,
         );
-        return null;
+        throw new RetryableFetchError(
+          `connect failed host=${safeHostname(url.href)} reason=${errorMessage(e)}`,
+        );
       }
       // 3xx: drain + follow the Location as a freshly re-validated target.
       if (res.status >= 300 && res.status < 400) {
@@ -214,7 +283,21 @@ export class SafeFetchService
         return null;
       }
       const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-      const body = await this.readCapped(res.body, maxBytes);
+      const declared = parseContentLength(res.headers.get('content-length'));
+      const body = await this.readCapped(
+        res.body,
+        maxBytes,
+        declared,
+        onProgress,
+      );
+      // Truncation guard: a stream that ends below its declared Content-Length is a transport
+      // failure, not a format problem — classify it for the bounded retry instead of letting the
+      // truncated bytes flow into the decode stage with a misleading error.
+      if (declared !== null && body.length < declared) {
+        throw new RetryableFetchError(
+          `body truncated host=${safeHostname(url.href)} received=${body.length} declared=${declared}`,
+        );
+      }
       return { kind: 'ok', body, contentType };
     } finally {
       await dispatcher.close().catch((error: unknown) => {
@@ -225,12 +308,20 @@ export class SafeFetchService
   }
 
   /** Stream a response body into a Buffer, aborting (and throwing) once `maxBytes` is exceeded — a
-   *  streaming cap so an attacker cannot exhaust memory with an endless body. */
+   *  streaming cap so an attacker cannot exhaust memory with an endless body. Reports byte-level
+   *  progress to the caller (per chunk; the caller owns throttling). */
   private async readCapped(
     body: UndiciResponse['body'],
     maxBytes: number,
+    declaredBytes: number | null,
+    onProgress?: SafeFetchProgress,
   ): Promise<Buffer> {
-    if (!body) return Buffer.alloc(0);
+    if (!body) {
+      if (onProgress && declaredBytes !== null && declaredBytes > 0) {
+        onProgress(0, declaredBytes);
+      }
+      return Buffer.alloc(0);
+    }
     const stream = body as unknown as ReadableStream<Uint8Array>;
     const reader = stream.getReader();
     const chunks: Buffer[] = [];
@@ -245,6 +336,7 @@ export class SafeFetchService
           throw new Error(`body exceeds ${maxBytes} bytes`);
         }
         chunks.push(Buffer.from(value));
+        onProgress?.(received, declaredBytes);
       }
       return Buffer.concat(chunks);
     } finally {
@@ -378,6 +470,29 @@ const REQUEST_TIMEOUT_MS = 8000;
 const MAX_HTML_BYTES = 1024 * 1024; // 1 MB
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB og:image download cap
 const MAX_REDIRECTS = 5;
+const FETCH_ATTEMPTS = 3; // initial attempt plus two bounded retries
+const RETRY_BACKOFF_MS = 250;
+
+/** Content-Length as a non-negative safe integer, else null (chunked / malformed). */
+function parseContentLength(value: string | null): number | null {
+  if (value === null || !/^\d+$/.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function delay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new Error('aborted'));
+    };
+    signal.addEventListener('abort', abort, { once: true });
+  });
+}
 const MAX_URL_LEN = 2048;
 
 /** ipaddr.js `range()` values that must never be an outbound target. */

@@ -358,10 +358,12 @@ export class MessageController {
       throw new BusinessException(BusinessCode.MESSAGE_EMPTY, 'no content');
     }
     // LINK content is an owned, completed in-memory generationId. Persist exactly the card the user
-    // reviewed; never accept client-authored metadata or fetch the page again during send.
+    // reviewed; never accept client-authored metadata or fetch the page again during send. Landing
+    // the staged artwork here is the send barrier: the MediaAsset row must exist before
+    // writeMsgToThread's transaction reads it for the wire payload digest.
     if (contentType === ContentType.LINK) {
       generationId = dto.content;
-      const content = this.linkPreview.consumeGeneration(
+      const content = await this.linkPreview.consumeGeneration(
         req.user.userId,
         generationId,
       );
@@ -811,7 +813,9 @@ export class MessageController {
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @Post('message/quote-chain')
-  @ApiOperation({ summary: 'Follow visible message references in traversal order' })
+  @ApiOperation({
+    summary: 'Follow visible message references in traversal order',
+  })
   queryQuoteChain(
     @Request() req: FastifyRequest,
     @Body() dto: QuoteChainRequestDto,

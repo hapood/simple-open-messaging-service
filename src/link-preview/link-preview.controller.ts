@@ -64,6 +64,16 @@ class LinkCardGenerationStartDto {
   @ApiProperty({ enum: ['pending', 'succeeded', 'failed'] })
   status!: 'pending' | 'succeeded' | 'failed';
   @ApiProperty() expiresAt!: number;
+  @ApiProperty({
+    required: false,
+    description:
+      'Byte progress of the download currently driving a pending generation',
+  })
+  progress?: {
+    received: number;
+    total: number | null;
+    bytesPerSecond: number;
+  };
 }
 
 /**

@@ -1,23 +1,80 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Mock } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { LinkPreviewService } from './link-preview.service.js';
+
+/** In-memory AssetDownloadService stand-in: runs the task, records the row, serves find/markLanded. */
+function downloadsMock() {
+  const rows = new Map<
+    string,
+    {
+      requestKey: string;
+      status: 'STAGED' | 'LANDED';
+      digest: string | null;
+      tmpKey: string;
+      bytes: number | null;
+    }
+  >();
+  return {
+    rows,
+    run: vi.fn(
+      async (
+        requestKey: string,
+        _kind: string,
+        _sourceUrl: string,
+        task: (report: unknown) => Promise<unknown>,
+      ) => {
+        const artifact = (await task(() => {})) as {
+          digest: string | null;
+          tmpKey?: string;
+          bytes?: number;
+        };
+        rows.set(requestKey, {
+          requestKey,
+          status: 'STAGED',
+          digest: artifact.digest,
+          tmpKey: artifact.tmpKey ?? randomUUID(),
+          bytes: artifact.bytes ?? null,
+        });
+        return artifact;
+      },
+    ),
+    find: vi.fn(async (requestKey: string) => rows.get(requestKey)),
+    markLanded: vi.fn(async (digest: string) => {
+      for (const row of rows.values()) {
+        if (row.digest === digest) row.status = 'LANDED';
+      }
+    }),
+    progress: vi.fn(() => undefined),
+  };
+}
+
+function uploadsMock(stageGeneratedBuffer = vi.fn()) {
+  return {
+    stageGeneratedBuffer,
+    landStagedGenerated: vi.fn(async () => 'landed' as const),
+  };
+}
 
 function serviceWith(
   safeFetch: Record<string, unknown>,
   meta: Record<string, unknown>,
-  saveGeneratedWebp = vi.fn(),
-): LinkPreviewService {
-  return new LinkPreviewService(
+  stageGeneratedBuffer = vi.fn(),
+  downloads = downloadsMock(),
+): {
+  service: LinkPreviewService;
+  downloads: ReturnType<typeof downloadsMock>;
+} {
+  const service = new LinkPreviewService(
     safeFetch as never,
     { parse: vi.fn().mockReturnValue(meta) } as never,
-    { saveGeneratedWebp } as never,
+    uploadsMock(stageGeneratedBuffer) as never,
+    downloads as never,
   );
+  return { service, downloads };
 }
 
 /** Spy on the private thumbnail step; the cast keeps the service's public surface untouched. */
-function spyThumbnail(
-  service: LinkPreviewService,
-): Mock<(buf: Buffer, asset?: 'image' | 'favicon') => Promise<Buffer>> {
+function spyThumbnail(service: LinkPreviewService): ReturnType<typeof vi.fn> {
   return vi.spyOn(
     service as unknown as {
       thumbnail: (buf: Buffer, asset?: 'image' | 'favicon') => Promise<Buffer>;
@@ -28,7 +85,7 @@ function spyThumbnail(
 
 describe('LinkPreviewService card generation', () => {
   it('uses page metadata and ignores surrounding text when description exists', async () => {
-    const service = serviceWith(
+    const { service } = serviceWith(
       {
         fetchHtml: vi.fn().mockResolvedValue({
           body: '<html>',
@@ -52,16 +109,20 @@ describe('LinkPreviewService card generation', () => {
     });
   });
 
-  it('stores image and favicon in the shared CAS and returns their URLs', async () => {
-    const saveGeneratedWebp = vi
+  it('stages image and favicon outside the CAS and returns preview URLs', async () => {
+    const stageGeneratedBuffer = vi
       .fn()
       .mockResolvedValueOnce({
-        url: '/uploads/msg-assets/aa/aa/' + 'a'.repeat(64),
+        tmpKey: randomUUID(),
+        digest: 'a'.repeat(64),
+        bytes: 4,
       })
       .mockResolvedValueOnce({
-        url: '/uploads/msg-assets/bb/bb/' + 'b'.repeat(64),
+        tmpKey: randomUUID(),
+        digest: 'b'.repeat(64),
+        bytes: 5,
       });
-    const service = serviceWith(
+    const { service } = serviceWith(
       {
         fetchHtml: vi.fn().mockResolvedValue({
           body: '<html>',
@@ -73,19 +134,20 @@ describe('LinkPreviewService card generation', () => {
         image: 'https://example.com/image',
         favicon: 'https://example.com/icon',
       },
-      saveGeneratedWebp,
+      stageGeneratedBuffer,
     );
     spyThumbnail(service).mockResolvedValue(Buffer.from('webp'));
 
     const card = await service.buildCardContent('https://example.com');
 
-    expect(card.image).toContain('/uploads/msg-assets/');
-    expect(card.favicon).toContain('/uploads/msg-assets/');
-    expect(saveGeneratedWebp).toHaveBeenCalledTimes(2);
+    expect(card.image).toMatch(/^\/uploads\/link-staging\//);
+    expect(card.favicon).toMatch(/^\/uploads\/link-staging\//);
+    expect(card.image).not.toBe(card.favicon);
+    expect(stageGeneratedBuffer).toHaveBeenCalledTimes(2);
   });
 
   it('logs the optional asset type and failure stage without failing the card', async () => {
-    const service = serviceWith(
+    const { service } = serviceWith(
       {
         fetchHtml: vi.fn().mockResolvedValue({
           body: '<html>',
@@ -108,20 +170,20 @@ describe('LinkPreviewService card generation', () => {
       'warn',
     );
 
-    await expect(
-      service.buildCardContent('https://example.com'),
-    ).resolves.toMatchObject({ image: undefined, favicon: undefined });
-    expect(warn).toHaveBeenCalledWith(
-      'link-preview optional asset omitted asset=image stage=fetch host=cdn.example.com',
+    const card = await service.buildCardContent('https://example.com');
+    expect(card.image).toBeUndefined();
+    expect(card.favicon).toBeUndefined();
+    expect(warn.mock.calls.flat().join(' ')).toContain(
+      'asset=link-image stage=download',
     );
-    expect(warn).toHaveBeenCalledWith(
-      'link-preview optional asset omitted asset=favicon stage=decode host=static.example.com format=unknown contentType=unknown bytes=6 reason=unsupported image',
+    expect(warn.mock.calls.flat().join(' ')).toContain(
+      'asset=link-favicon stage=decode',
     );
     expect(warn.mock.calls.flat().join(' ')).not.toContain('token=secret');
   });
 
-  it('logs CAS failures separately for optional assets', async () => {
-    const service = serviceWith(
+  it('logs staging failures separately for optional assets', async () => {
+    const { service } = serviceWith(
       {
         fetchHtml: vi.fn().mockResolvedValue({
           body: '<html>',
@@ -139,19 +201,21 @@ describe('LinkPreviewService card generation', () => {
       'warn',
     );
 
-    await expect(
-      service.buildCardContent('https://example.com'),
-    ).resolves.toMatchObject({ favicon: undefined });
-    expect(warn).toHaveBeenCalledWith(
-      'link-preview optional asset omitted asset=favicon stage=cas host=example.com reason=disk unavailable',
+    const card = await service.buildCardContent('https://example.com');
+    expect(card.favicon).toBeUndefined();
+    expect(warn.mock.calls.flat().join(' ')).toContain(
+      'asset=link-favicon stage=stage host=example.com reason=disk unavailable',
     );
   });
 
   it('decodes a traditional BMP/DIB ICO favicon before converting it to WebP', async () => {
-    const saveGeneratedWebp = vi.fn().mockResolvedValue({
-      url: '/uploads/msg-assets/aa/aa/' + 'a'.repeat(64),
+    const tmpKey = randomUUID();
+    const stageGeneratedBuffer = vi.fn().mockResolvedValue({
+      tmpKey,
+      digest: 'a'.repeat(64),
+      bytes: 70,
     });
-    const service = serviceWith(
+    const { service } = serviceWith(
       {
         fetchHtml: vi.fn().mockResolvedValue({
           body: '<html>',
@@ -163,22 +227,22 @@ describe('LinkPreviewService card generation', () => {
         }),
       },
       { favicon: 'https://example.com/favicon.ico' },
-      saveGeneratedWebp,
+      stageGeneratedBuffer,
     );
 
     await expect(
       service.buildCardContent('https://example.com'),
     ).resolves.toMatchObject({
-      favicon: '/uploads/msg-assets/aa/aa/' + 'a'.repeat(64),
+      favicon: `/uploads/link-staging/${tmpKey}`,
     });
-    const saved = saveGeneratedWebp.mock.calls[0][0] as Buffer;
+    const saved = stageGeneratedBuffer.mock.calls[0][0] as Buffer;
     await expect(
       import('sharp').then(({ default: sharp }) => sharp(saved).metadata()),
     ).resolves.toMatchObject({ format: 'webp', width: 96, height: 96 });
   });
 
   it('fills only description from normalized user text and keeps title required', async () => {
-    const service = serviceWith(
+    const { service } = serviceWith(
       {
         fetchHtml: vi.fn().mockResolvedValue({
           body: '<html>',
@@ -197,7 +261,7 @@ describe('LinkPreviewService card generation', () => {
   });
 
   it('builds a domain card when the page cannot be fetched', async () => {
-    const service = serviceWith(
+    const { service } = serviceWith(
       { fetchHtml: vi.fn().mockResolvedValue(null) },
       {},
     );
@@ -213,9 +277,10 @@ describe('LinkPreviewService card generation', () => {
     });
   });
 
-  it('keeps an async generation private and grants its owner temporary CAS access', async () => {
+  it('keeps an async generation private, gates its staged assets and lands them at consume', async () => {
     const digest = 'a'.repeat(64);
-    const service = serviceWith(
+    const tmpKey = randomUUID();
+    const { service, downloads } = serviceWith(
       {
         fetchHtml: vi.fn().mockResolvedValue({
           body: '<html>',
@@ -224,9 +289,7 @@ describe('LinkPreviewService card generation', () => {
         fetchImage: vi.fn().mockResolvedValue({ buf: Buffer.from('image') }),
       },
       { image: 'https://example.com/image' },
-      vi.fn().mockResolvedValue({
-        url: `/uploads/msg-assets/aa/aa/${digest}`,
-      }),
+      vi.fn().mockResolvedValue({ tmpKey, digest, bytes: 5 }),
     );
     spyThumbnail(service).mockResolvedValue(Buffer.from('webp'));
 
@@ -242,22 +305,25 @@ describe('LinkPreviewService card generation', () => {
       );
     });
     const result = service.getGeneration(7, started.generationId);
-    expect(result?.content?.image).toBe(
-      `/uploads/msg-assets/aa/aa/${digest}?generationId=${started.generationId}`,
-    );
-    expect(
-      service.canReadGenerationAsset(7, started.generationId, digest),
-    ).toBe(true);
-    expect(
-      service.canReadGenerationAsset(8, started.generationId, digest),
-    ).toBe(false);
-    expect(service.consumeGeneration(7, started.generationId)?.image).toBe(
-      `/uploads/msg-assets/aa/aa/${digest}`,
-    );
+    expect(result?.content?.image).toBe(`/uploads/link-staging/${tmpKey}`);
+    // Staged reads are authorized per-user through a live generation reference.
+    expect(service.canReadStagedAsset(7, tmpKey)).toBe(true);
+    expect(service.canReadStagedAsset(8, tmpKey)).toBe(false);
+    expect(service.canReadStagedAsset(7, randomUUID())).toBe(false);
+
+    // Consume is the send barrier: land into the CAS, rewrite to the CAS URL.
+    await expect(
+      service.consumeGeneration(7, started.generationId),
+    ).resolves.toMatchObject({
+      image: `/uploads/msg-assets/aa/aa/${digest}`,
+    });
+    expect(downloads.markLanded).toHaveBeenCalledWith(digest);
+    // A consumed generation keeps serving its preview until finished.
+    expect(service.canReadStagedAsset(7, tmpKey)).toBe(true);
   });
 
   it('completes generation with a default card when metadata cannot be fetched', async () => {
-    const service = serviceWith(
+    const { service } = serviceWith(
       { fetchHtml: vi.fn().mockResolvedValue(null) },
       {},
     );
@@ -273,7 +339,9 @@ describe('LinkPreviewService card generation', () => {
       title: 'example.com',
       description: 'https://example.com/',
     });
-    expect(service.consumeGeneration(7, started.generationId)).toEqual({
+    await expect(
+      service.consumeGeneration(7, started.generationId),
+    ).resolves.toEqual({
       url: 'https://example.com/',
       title: 'example.com',
       description: 'https://example.com/',
@@ -287,7 +355,7 @@ describe('LinkPreviewService card generation', () => {
         resolveHtml = resolve;
       },
     );
-    const service = serviceWith(
+    const { service } = serviceWith(
       {
         fetchHtml: vi
           .fn()
@@ -324,6 +392,32 @@ describe('LinkPreviewService card generation', () => {
     expect(replaced.status).toBe('pending');
 
     resolveHtml({ body: '<html>', finalUrl: 'https://example.com' });
+  });
+
+  it('serves a cached card without re-fetching or re-staging', async () => {
+    const fetchHtml = vi.fn().mockResolvedValue({
+      body: '<html>',
+      finalUrl: 'https://example.com/',
+    });
+    const fetchImage = vi.fn().mockResolvedValue({ buf: Buffer.from('image') });
+    const stageGeneratedBuffer = vi.fn().mockResolvedValue({
+      tmpKey: randomUUID(),
+      digest: 'a'.repeat(64),
+      bytes: 5,
+    });
+    const { service } = serviceWith(
+      { fetchHtml, fetchImage },
+      { image: 'https://example.com/image' },
+      stageGeneratedBuffer,
+    );
+    spyThumbnail(service).mockResolvedValue(Buffer.from('webp'));
+
+    await service.buildCardContent('https://example.com', '');
+    await service.buildCardContent('https://example.com', '');
+
+    expect(fetchHtml).toHaveBeenCalledTimes(1);
+    expect(fetchImage).toHaveBeenCalledTimes(1);
+    expect(stageGeneratedBuffer).toHaveBeenCalledTimes(1);
   });
 });
 

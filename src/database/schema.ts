@@ -2823,30 +2823,41 @@ export const federationThreadHistoryRange = pgTable(
     /** Fixed translation into local Message.seq; retained even for covered ranges. */
     messageSeqOffset: integer().default(0).notNull(),
     createdAt: timestamp({ precision: 3, withTimezone: true, mode: 'date' })
-      .default(sql`CURRENT_TIMESTAMP`).notNull(),
+      .default(sql`CURRENT_TIMESTAMP`)
+      .notNull(),
     updatedAt: timestamp({ precision: 3, withTimezone: true, mode: 'date' })
-      .default(sql`CURRENT_TIMESTAMP`).notNull().$onUpdate(() => new Date()),
+      .default(sql`CURRENT_TIMESTAMP`)
+      .notNull()
+      .$onUpdate(() => new Date()),
   },
   (table) => [
     uniqueIndex('FederationThreadHistoryRange_left_key').on(
-      table.threadId, table.namespaceId, table.leftExclusive,
+      table.threadId,
+      table.namespaceId,
+      table.leftExclusive,
     ),
     index('FederationThreadHistoryRange_pending_idx')
       .on(table.threadId, table.namespaceId, table.rightInclusive)
       .where(sql`${table.state} = 'PENDING'`),
     foreignKey({
-      columns: [table.threadId], foreignColumns: [messageThread.id],
+      columns: [table.threadId],
+      foreignColumns: [messageThread.id],
       name: 'FederationThreadHistoryRange_threadId_fkey',
     }).onDelete('cascade'),
     foreignKey({
-      columns: [table.namespaceId], foreignColumns: [identityNamespace.id],
+      columns: [table.namespaceId],
+      foreignColumns: [identityNamespace.id],
       name: 'FederationThreadHistoryRange_namespaceId_fkey',
     }).onDelete('restrict'),
-    check('FederationThreadHistoryRange_interval_check',
+    check(
+      'FederationThreadHistoryRange_interval_check',
       sql`${table.leftExclusive} >= 0 AND ${table.rightInclusive} > ${table.leftExclusive}
-        AND ${table.messageSeqOffset} >= 0`),
-    check('FederationThreadHistoryRange_state_check',
-      sql`${table.state} IN ('COVERED', 'PENDING', 'UNAVAILABLE')`),
+        AND ${table.messageSeqOffset} >= 0`,
+    ),
+    check(
+      'FederationThreadHistoryRange_state_check',
+      sql`${table.state} IN ('COVERED', 'PENDING', 'UNAVAILABLE')`,
+    ),
   ],
 );
 
@@ -3396,5 +3407,53 @@ export const callHistory = pgTable(
     index('CallHistory_pending_idx')
       .on(table.terminal)
       .where(sql`${table.messageSeq} IS NULL`),
+  ],
+);
+
+export const assetDownloadStatus = pgEnum('AssetDownloadStatus', [
+  'PENDING',
+  'DOWNLOADING',
+  'STAGED',
+  'LANDED',
+  'FAILED',
+]);
+
+/** Server-side downloads of external resources that stage outside the CAS and land at send time.
+ *  The row is the durable coordination point: the request_key unique index makes INSERT the atomic
+ *  claim (no in-memory lock), so concurrent generations of the same source share one physical
+ *  download. Federated transfers do not use this table; the peer advertises the digest up front and
+ *  streams through saveCasFromStream instead. */
+export const assetDownload = pgTable(
+  'AssetDownload',
+  {
+    id: bigserial({ mode: 'bigint' }).primaryKey().notNull(),
+    /** Claim key: normalized source URL plus transform kind. Known before the digest exists. */
+    requestKey: varchar({ length: 2048 }).notNull(),
+    /** What kind of fetch produced the row ('link-page' | 'link-image' | 'link-favicon'). */
+    kind: varchar({ length: 32 }).notNull(),
+    /** The original (non-normalized) source URL, retained for audit. */
+    sourceUrl: varchar({ length: 2048 }).notNull(),
+    /** Completed artifact identity; null until staging finishes. Page fetches stay null. */
+    digest: varchar({ length: 64 }),
+    /** Staging file name: cas/tmp/<tmpKey>.part. Rotated when a stale row is taken over. */
+    tmpKey: uuid().defaultRandom().notNull(),
+    bytes: bigint({ mode: 'bigint' }),
+    status: assetDownloadStatus().default('PENDING').notNull(),
+    errorReason: varchar({ length: 255 }),
+    createdAt: timestamp({ precision: 3, withTimezone: true, mode: 'date' })
+      .default(sql`CURRENT_TIMESTAMP`)
+      .notNull(),
+    updatedAt: timestamp({ precision: 3, withTimezone: true, mode: 'date' })
+      .default(sql`CURRENT_TIMESTAMP`)
+      .notNull()
+      .$onUpdate(() => sql`CURRENT_TIMESTAMP`),
+    completedAt: timestamp({ precision: 3, withTimezone: true, mode: 'date' }),
+  },
+  (table) => [
+    uniqueIndex('AssetDownload_requestKey_key').on(table.requestKey),
+    index('AssetDownload_status_createdAt_idx').on(
+      table.status,
+      table.createdAt,
+    ),
   ],
 );
