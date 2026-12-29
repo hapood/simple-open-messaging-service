@@ -1,1 +1,50 @@
 <div #editor class="cb-editor"></div>
+@if (mentions.open()) {
+  <div
+    #mentionPopup
+    class="cb-mention-popup"
+    [class.cb-mention-popup--empty]="mentions.rows().length === 0"
+    [style.left.px]="mentionPosition().left"
+    [style.top.px]="mentionPosition().top"
+    role="listbox"
+  >
+    @if (mentions.rows().length === 0) {
+      {{ 'chat.noMentionMatches' | transloco }}
+    } @else {
+      @for (row of mentions.rows(); track row.member.id; let i = $index) {
+        <div
+          class="cb-mention-item"
+          role="option"
+          [attr.aria-selected]="i === mentions.selectedIndex()"
+          [class.cb-mention-item--all]="row.isAll"
+          [class.cb-mention-item--active]="i === mentions.selectedIndex()"
+          (mousedown)="mentions.selectRow(i, $event)"
+        >
+          @if (row.isAll) {
+            <span class="cb-mention-all-icon" aria-hidden="true"></span>
+            <span class="cb-mention-label">{{ row.label }}</span>
+          } @else {
+            <span
+              class="cb-mention-avatar"
+              aria-hidden="true"
+              [style.background]="row.background || null"
+            >
+              @if (row.imageUrl) {
+                <img
+                  [src]="row.imageUrl"
+                  alt=""
+                  width="32"
+                  height="32"
+                  (error)="mentions.markAvatarBroken(i)"
+                />
+              } @else {
+                {{ row.initial }}
+              }
+            </span>
+            <span class="cb-mention-label">{{ row.label }}</span>
+          }
+        </div>
+      }
+    }
+  </div>
+}

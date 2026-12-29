@@ -9,7 +9,7 @@ import { UserService } from '../../services/user.service';
 import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
 import { AvatarComponent } from './avatar.component';
 import { avatarPresentation } from './avatar-presentation';
-import { UserAvatarType, type AvatarDomainSource } from './model';
+import { UserAvatarType, type AvatarIdentity } from './model';
 import type { AvatarSource } from './avatar-source';
 
 /** Profile-backed avatar. Session selection belongs here, never in the paint layer. */
@@ -26,7 +26,8 @@ export class DemandAvatarComponent {
   readonly name = input<string | null | undefined>();
   readonly account = input<string | null | undefined>();
   readonly type = input(UserAvatarType.OTHER);
-  readonly domainSource = input<AvatarDomainSource | undefined>();
+  readonly identity = input<AvatarIdentity | null | undefined>();
+  readonly domainBadge = input<string | null | undefined>();
   readonly loading = input(false);
   private readonly source = computed<AvatarSource>(() => {
     const self =
@@ -47,7 +48,8 @@ export class DemandAvatarComponent {
     const appearance = {
       type: this.type(),
       account: this.account() ?? self?.account,
-      domainSource: this.domainSource(),
+      identity: this.identity() ?? undefined,
+      domainBadge: this.domainBadge() ?? undefined,
       loading: this.loading(),
     };
     const name = this.name() || self?.name || appearance.account || '';

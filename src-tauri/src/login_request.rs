@@ -110,7 +110,7 @@ impl LoginRequest {
     }
 
     pub(crate) async fn get(&mut self, path: String) -> Result<LoginRequestResult, String> {
-        self.send(reqwest::Method::GET, path, None).await
+        self.send(reqwest::Method::GET, path, None, true).await
     }
 
     /// Read-only JSON queries may use POST because their filters do not fit URL parameters.
@@ -120,15 +120,25 @@ impl LoginRequest {
         path: String,
         body: Vec<u8>,
     ) -> Result<LoginRequestResult, String> {
-        self.send(reqwest::Method::POST, path, Some(body)).await
+        self.send(reqwest::Method::POST, path, Some(body), true).await
     }
 
-    /// Match ordinary API deadlines and one reachability replay while keeping failover local.
+    /// Mutations share login cancellation and deadlines, but never replay after an ambiguous send.
+    pub(crate) async fn post_command(
+        &mut self,
+        path: String,
+        body: Vec<u8>,
+    ) -> Result<LoginRequestResult, String> {
+        self.send(reqwest::Method::POST, path, Some(body), false).await
+    }
+
+    /// Match ordinary API deadlines and allow one reachability replay for queries only.
     async fn send(
         &mut self,
         method: reqwest::Method,
         path: String,
         body: Option<Vec<u8>>,
+        replay_safe: bool,
     ) -> Result<LoginRequestResult, String> {
         self.owner.assert_active().map_err(|e| e.to_string())?;
         let cancellation = self.owner.cancellation();
@@ -142,7 +152,7 @@ impl LoginRequest {
         let result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err("native login superseded".into()),
-            response = self.send_inner(method, path, body) => response,
+            response = self.send_inner(method, path, body, replay_safe) => response,
         };
         self.owner.assert_active().map_err(|e| e.to_string())?;
         result
@@ -153,6 +163,7 @@ impl LoginRequest {
         method: reqwest::Method,
         path: String,
         body: Option<Vec<u8>>,
+        replay_safe: bool,
     ) -> Result<LoginRequestResult, String> {
         for attempt in 0..=1 {
             let mut request = self
@@ -175,7 +186,7 @@ impl LoginRequest {
                         Ok(Err(error)) => is_network_failure(error),
                         Ok(Ok(_)) => unreachable!(),
                     };
-                    if reachability_failure && attempt == 0 {
+                    if replay_safe && reachability_failure && attempt == 0 {
                         if let Some(secondary) = &self.secondary {
                             if let Some((origin, _)) =
                                 race_origin_candidates(&self.primary.0, &secondary.0).await

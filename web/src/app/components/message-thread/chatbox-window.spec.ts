@@ -301,13 +301,38 @@ describe('mounted conversation window', () => {
     expect(host.entries().some(row => row.kind === 'unread')).toBe(true);
   });
 
+  it('centers the lower edge of the last read message on initial render', async () => {
+    const { host, viewport } = setup(32);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    const index = host.entries().findIndex(entry => entry.kind === 'message' && entry.message.seq === 32);
+    const row = viewport.querySelector<HTMLElement>(`[data-entry-index="${index}"]`)!;
+    expect(viewport.scrollTop).toBe(Math.round(row.offsetTop + row.offsetHeight - viewport.clientHeight / 2));
+  });
+
+  it('smoothly centers the lower edge on reopen and the upper edge on search', async () => {
+    const { host, viewport } = setup(32);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    const travel = vi.spyOn(host['player'], 'travel');
+    const load = vi.spyOn(HttpItemSource.prototype, 'loadWindow');
+    host.reopen(35);
+    host.finishAnimation();
+    const index = host.entries().findIndex(e => e.kind === 'message' && e.message.seq === 35);
+    const row = viewport.querySelector<HTMLElement>(`[data-entry-index="${index}"]`)!;
+    expect(viewport.scrollTop).toBe(Math.round(row.offsetTop + row.offsetHeight - viewport.clientHeight / 2));
+    host.onSearchJump(35);
+    host.finishAnimation();
+    expect(viewport.scrollTop).toBe(Math.round(row.offsetTop - viewport.clientHeight / 2));
+    expect(travel).toHaveBeenCalledTimes(2);
+    expect(load).not.toHaveBeenCalled();
+  });
+
   it('positions an unmounted message directly when replacing the window', async () => {
     const { host, viewport } = setup(null);
     await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
     const target = () => host.entries().findIndex(row => row.kind === 'message' && row.message.seq === 52);
     expect(target()).toBe(-1);
     const travel = vi.spyOn(host['player'], 'travel');
-    host.jumpTo({ kind: 'local', seq: 52 });
+    host.jumpTo({ kind: 'local', seq: 52 }, 'top');
     await vi.waitFor(() => expect(target()).toBeGreaterThanOrEqual(0));
     const row = viewport.querySelectorAll<HTMLElement>('.msg-entry')[target()];
     expect(viewport.scrollTop).toBe(Math.round(row.offsetTop - viewport.clientHeight / 2));
@@ -336,7 +361,7 @@ describe('mounted conversation window', () => {
     viewport.scrollTop = before - 100;
     host.onViewportScroll();
     host.onViewportScrollEnd();
-    const composer = host.composerHeight();
+    const composer = host.currentComposerHeight();
     host.enqueueChange({ kind: 'composer-height', heightPx: composer + 40 });
     resize(298);
     expect(viewport.scrollTop).toBe(before - 100 + 338);
@@ -384,7 +409,7 @@ describe('mounted conversation window', () => {
     const firstMsg = host.entries().find(row => row.kind === 'message')!;
     expect(firstMsg.kind).toBe('message');
     const completeTop = vi.fn();
-    host.scrollToMessage(firstMsg.kind === 'message' ? firstMsg.message.seq : 1, completeTop);
+    host.scrollToMessage(firstMsg.kind === 'message' ? firstMsg.message.seq : 1, 'top', completeTop);
     expect(travel).toHaveBeenCalledOnce();
     expect(Math.abs(travel.mock.calls[0][0])).toBeCloseTo(expectedReveal);
     host.finishAnimation();
@@ -491,14 +516,19 @@ describe('mounted conversation window', () => {
     expect(host.initialLoading()).toBe(true);
     expect(host.showWindowSkeleton()).toBe(true);
 
+    expect(host.currentComposerHeight()).toBe(64);
+    expect(host['padding'].current.bottom).toBe(64);
+    expect(host['bottomPaddingRef']()!.nativeElement.style.height).toBe('64px');
+    const schedule = vi.spyOn(host['changeSchedule']!, 'request');
     host.enqueueChange({ kind: 'composer-height', heightPx: 64 });
-    host['checkPadding']();
+    expect(schedule).not.toHaveBeenCalled();
+    expect(host['pending'].targetComposerHeight).toBeUndefined();
     fixture.detectChanges();
 
     const root: HTMLElement = fixture.nativeElement;
     const container = root.querySelector<HTMLElement>('.msg-container')!;
     const content = viewport.querySelector<HTMLElement>('.msg-content')!;
-    expect(host.composerHeight()).toBe(64);
+    expect(host.currentComposerHeight()).toBe(64);
     expect(container.style.getPropertyValue('--soms-content-bottom-reserve')).toBe('64px');
     expect(content.style.visibility).toBe('hidden');
 

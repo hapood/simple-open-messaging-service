@@ -1,0 +1,175 @@
+{
+  "policy": {
+    "emptyDraftHoldMs": 320,
+    "nonEmptyDraftHoldMs": 500,
+    "minVoiceRecordMs": 500,
+    "maxVoiceRecordSecs": 60,
+    "linkDebounceMs": 500
+  },
+  "segmentRoundTrips": [
+    {
+      "name": "plain text",
+      "segments": [{ "kind": "text", "text": "hello world" }],
+      "canonical": "hello world",
+      "display": "hello world"
+    },
+    {
+      "name": "user and audience mentions",
+      "segments": [
+        { "kind": "text", "text": "你好 " },
+        { "kind": "mention", "id": "12/zhangsan", "label": "张三" },
+        { "kind": "text", "text": " 和 " },
+        { "kind": "mention", "id": "somfp:audience:all", "label": "所有人" }
+      ],
+      "canonical": "你好 [@张三](somfp://user/12/zhangsan) 和 [@所有人](somfp://audience/all)",
+      "display": "你好 @张三 和 @所有人"
+    },
+    {
+      "name": "mention label with brackets and backslash",
+      "segments": [
+        { "kind": "mention", "id": "0/alice_1", "label": "A[li\\ce]" }
+      ],
+      "canonical": "[@A\\[li\\\\ce\\]](somfp://user/0/alice_1)",
+      "display": "@A[li\\ce]"
+    },
+    {
+      "name": "manually typed protocol text stays literal text",
+      "segments": [
+        { "kind": "text", "text": "[@张三](somfp://user/12/zhangsan)" }
+      ],
+      "canonical": "\\[@张三](somfp://user/12/zhangsan)",
+      "display": "[@张三](somfp://user/12/zhangsan)"
+    },
+    {
+      "name": "backslashes and paths round-trip losslessly",
+      "segments": [
+        { "kind": "text", "text": "C:\\Users\\张三\\[@a](somfp://user/0/a)" }
+      ],
+      "canonical": "C:\\\\Users\\\\张三\\\\\\[@a](somfp://user/0/a)",
+      "display": "C:\\Users\\张三\\[@a](somfp://user/0/a)"
+    },
+    {
+      "name": "account needing percent-encoding",
+      "segments": [
+        { "kind": "mention", "id": "3/user:name", "label": "User" }
+      ],
+      "canonical": "[@User](somfp://user/3/user%3Aname)",
+      "display": "@User"
+    },
+    {
+      "name": "multiline text with emoji",
+      "segments": [
+        { "kind": "text", "text": "第一行 😀\n" },
+        { "kind": "mention", "id": "0/bob", "label": "Bob" },
+        { "kind": "text", "text": "\n第三行" }
+      ],
+      "canonical": "第一行 😀\n[@Bob](somfp://user/0/bob)\n第三行",
+      "display": "第一行 😀\n@Bob\n第三行"
+    }
+  ],
+  "malformedCanonicalToText": [
+    "[@张三](somfp://user/alice)",
+    "[@张三](somfp://USER/0/alice)",
+    "[@张三](somfp://user/0/alice?extra=1)",
+    "[@张三](somfp://user/0/%61lice)",
+    "[@发布](somfp://topic/release)",
+    "[@](somfp://audience/all)",
+    "普通 [@张三] 不是实体"
+  ],
+  "previews": [
+    {
+      "name": "pure text with mention",
+      "contentType": "PURE_TEXT",
+      "content": "{\"text\":\"你好 [@张三](somfp://user/12/zhangsan)   \\n 换行\"}",
+      "expected": { "kind": "text", "text": "你好 @张三 换行" }
+    },
+    {
+      "name": "pure text resembling media marker",
+      "contentType": "PURE_TEXT",
+      "content": "{\"text\":\"[Photo]\"}",
+      "expected": { "kind": "text", "text": "[Photo]" }
+    },
+    {
+      "name": "image",
+      "contentType": "IMAGE",
+      "content": "{}",
+      "expected": { "kind": "photo" }
+    },
+    {
+      "name": "video",
+      "contentType": "VIDEO",
+      "content": "{}",
+      "expected": { "kind": "video" }
+    },
+    {
+      "name": "file",
+      "contentType": "FILE",
+      "content": "{}",
+      "expected": { "kind": "file" }
+    },
+    {
+      "name": "voice",
+      "contentType": "AUDIO",
+      "content": "{}",
+      "expected": { "kind": "voice" }
+    },
+    {
+      "name": "gallery with count",
+      "contentType": "GALLERY",
+      "content": "{\"items\":[{},{}]}",
+      "expected": { "kind": "file-set", "count": 2 }
+    },
+    {
+      "name": "gallery malformed",
+      "contentType": "GALLERY",
+      "content": "invalid",
+      "expected": { "kind": "file-set" }
+    },
+    {
+      "name": "contact card with name",
+      "contentType": "CONTACT_CARD",
+      "content": "{\"displayName\":\" Alice \"}",
+      "expected": { "kind": "contact", "text": "Alice" }
+    },
+    {
+      "name": "contact card without name",
+      "contentType": "CONTACT_CARD",
+      "content": "[]",
+      "expected": { "kind": "contact" }
+    },
+    {
+      "name": "forward history with summary",
+      "contentType": "FORWARD",
+      "content": "{\"summaryLines\":[\"hello\\nworld\"]}",
+      "expected": { "kind": "history", "text": "hello world" }
+    },
+    {
+      "name": "link card prefers title",
+      "contentType": "LINK",
+      "content": "{\"url\":\"https://example.com\",\"title\":\" Example  Title \",\"description\":\"desc\"}",
+      "expected": { "kind": "text", "text": "Example Title" }
+    },
+    {
+      "name": "system non-call",
+      "contentType": "SYSTEM",
+      "content": "{\"type\":\"FRIEND_ADDED\"}",
+      "expected": { "kind": "system" }
+    },
+    {
+      "name": "system missed call",
+      "contentType": "SYSTEM",
+      "content": "{\"type\":\"CALL_ENDED\",\"callId\":\"c1\",\"caller\":{\"account\":\"alice\",\"publisherNamespaceId\":0,\"profileNamespaceId\":0,\"profileRev\":0},\"callee\":{\"account\":\"bob\",\"publisherNamespaceId\":0,\"profileNamespaceId\":0,\"profileRev\":0},\"mediaType\":\"AUDIO\",\"outcome\":\"missed\",\"initiatedAt\":100,\"endedAt\":200}",
+      "expected": { "kind": "call-missed" }
+    },
+    {
+      "name": "system completed call",
+      "contentType": "SYSTEM",
+      "content": "{\"type\":\"CALL_ENDED\",\"callId\":\"c2\",\"caller\":{\"account\":\"alice\",\"publisherNamespaceId\":0,\"profileNamespaceId\":0,\"profileRev\":0},\"callee\":{\"account\":\"bob\",\"publisherNamespaceId\":0,\"profileNamespaceId\":0,\"profileRev\":0},\"mediaType\":\"VIDEO\",\"outcome\":\"completed\",\"initiatedAt\":100,\"connectedAt\":120,\"endedAt\":200}",
+      "expected": { "kind": "call" }
+    }
+  ],
+  "voiceDecisions": [
+    { "hasDraft": false, "holdThresholdMs": 320 },
+    { "hasDraft": true, "holdThresholdMs": 500 }
+  ]
+}

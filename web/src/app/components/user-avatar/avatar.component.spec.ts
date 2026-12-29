@@ -145,12 +145,14 @@ describe('AvatarComponent: pure presentation', () => {
     expect(
       avatarColorKey({ account: 'same', type: UserAvatarType.GROUP }),
     ).not.toBe(user);
+    // Snapshot domains are display metadata: the frozen form has no local namespace,
+    // so it degrades to the same account-only key as an uncoordinated reference.
     expect(
       avatarColorKey({
         account: 'same',
-        domainSource: { type: 'snapshot', domain: 'remote.test' },
+        domainBadge: 'remote.test',
       }),
-    ).not.toBe(user);
+    ).toBe(user);
     expect(avatarColorKey({})).toBeUndefined();
   });
 });

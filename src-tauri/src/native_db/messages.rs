@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 #[path = "quote.rs"]
-mod quote;
+pub(crate) mod quote;
 
 #[tauri::command]
 pub(crate) async fn native_db_read_quote_target(
@@ -819,7 +819,7 @@ pub(crate) struct SparseCommit {
     target: Option<Value>,
 }
 
-fn put_cached_messages(
+pub(crate) fn put_cached_messages(
     tx: &rusqlite::Transaction<'_>,
     messages: Vec<Value>,
     evidence: Option<quote::QuoteEvidence>,
@@ -999,6 +999,7 @@ pub(super) async fn apply_deleted_messages(
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("begin deleted-message write: {e}"))?;
+        let mut deleted_seqs = Vec::with_capacity(items.len());
         for item in items {
             let item_thread_id = item
                 .get("threadId")
@@ -1024,6 +1025,7 @@ pub(super) async fn apply_deleted_messages(
                 .and_then(Value::as_str)
                 .ok_or_else(|| "deleted message has no deletion type".to_string())?;
             store_message_deletion(&tx, thread_id, message_seq, reason)?;
+            deleted_seqs.push(message_seq);
         }
         let updated = tx
             .execute(
@@ -1036,7 +1038,9 @@ pub(super) async fn apply_deleted_messages(
             return Err("thread deletion progress is not initialized".to_string());
         }
         tx.commit()
-            .map_err(|e| format!("commit deleted-message write: {e}"))
+            .map_err(|e| format!("commit deleted-message write: {e}"))?;
+        crate::composer_session::publish_committed_tombs(thread_id, deleted_seqs);
+        Ok(())
     })
     .await
     .map_err(|e| format!("join deleted-message write: {e}"))?

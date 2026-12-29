@@ -6,7 +6,7 @@ import {
 } from '@angular/core';
 import { AvatarComponent } from './avatar.component';
 import { avatarPresentation } from './avatar-presentation';
-import { UserAvatarType, type AvatarDomainSource } from './model';
+import { UserAvatarType, type AvatarIdentity } from './model';
 import type { AvatarSource } from './avatar-source';
 
 /** Fixed display data and local previews. No profile fallback or profile demand. */
@@ -22,7 +22,8 @@ export class SnapshotAvatarComponent {
   readonly src = input<string | null | undefined>();
   readonly account = input<string | null | undefined>();
   readonly type = input(UserAvatarType.OTHER);
-  readonly domainSource = input<AvatarDomainSource | undefined>();
+  readonly identity = input<AvatarIdentity | null | undefined>();
+  readonly domainBadge = input<string | null | undefined>();
   readonly loading = input(false);
   private readonly source = computed<AvatarSource>(() => ({
     kind: 'snapshot',
@@ -30,7 +31,8 @@ export class SnapshotAvatarComponent {
     imageUrl: this.src() || null,
     account: this.account(),
     type: this.type(),
-    domainSource: this.domainSource(),
+    identity: this.identity() ?? undefined,
+    domainBadge: this.domainBadge() ?? undefined,
     loading: this.loading(),
   }));
   readonly view = avatarPresentation(this.source);

@@ -11,7 +11,10 @@ import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { TranslocoService } from '@jsverse/transloco';
 import { filter, firstValueFrom, take } from 'rxjs';
 import { stringifyTextMessageContent } from '../../../shared/text-message-content';
-import { AppLaunchOverlayComponent } from './components/app-launch-overlay/app-launch-overlay.component';
+import {
+  AppLaunchOverlayComponent,
+  LAUNCH_BRAND_INTRO_MS,
+} from './components/app-launch-overlay/app-launch-overlay.component';
 import { ConnectionBannerComponent } from './components/connection-banner/connection-banner.component';
 import { DebugLogFabComponent } from './components/debug-log/debug-log-fab.component';
 import { IndicatorSlotComponent } from './components/indicator-slot/indicator-slot.component';
@@ -26,6 +29,7 @@ import { CallPresentationService } from './services/call-presentation.service';
 import { ChatAppearanceService } from './services/chat-appearance.service';
 import { ClientCompatService } from './services/client-compat.service';
 import { ConfigService } from './services/config.service';
+import { ConversationService } from './services/conversation.service';
 import { PopupType } from './services/dialog-contracts';
 import { DialogService } from './services/dialog.service';
 import { LanguageService } from './services/language.service';
@@ -107,6 +111,7 @@ export class AppComponent {
   private readonly router = inject(Router);
   private readonly auth = inject(AuthService);
   private readonly config = inject(ConfigService);
+  private readonly conversations = inject(ConversationService);
   private readonly notificationPermission = inject(
     NotificationPermissionService,
   );
@@ -253,6 +258,8 @@ export class AppComponent {
     // Recovery is interactive before the router can start. Never await global stability here.
     await waitForLaunchPaint(null);
     await notifyLaunchReady(this.platform.launch);
+    const introStartedAt = performance.now();
+    this.startup.setLaunchMode('brand-intro');
     if (!this.router.navigated) {
       await firstValueFrom(
         this.router.events.pipe(
@@ -262,23 +269,31 @@ export class AppComponent {
       );
     }
     if (this.startup.failed()) return;
-    const loggedIn = this.auth.isLoggedIn();
-    if (loggedIn) {
-      this.startup.setLaunchMode('skeleton');
-      this.startup.setStage('interface');
-      await waitForLaunchPaint(() => this.applicationRef.whenStable());
-    } else {
-      const introStartedAt = performance.now();
-      this.startup.setLaunchMode('brand-intro');
-      if (this.router.url.startsWith('/auth/')) {
-        this.startup.setStage('config');
-        await this.config.ensureLoaded();
+    if (
+      this.auth.isLoggedIn() &&
+      !this.router.url.startsWith('/auth/') &&
+      !this.router.url.startsWith('/config')
+    ) {
+      this.startup.setStage('threads');
+      try {
+        await this.conversations.load();
+      } catch {
+        // Projection failures remain surfaced by the conversation list's own error state.
       }
-      this.startup.setStage('interface');
-      await waitForLaunchPaint(() => this.applicationRef.whenStable());
+    } else if (this.router.url.startsWith('/auth/')) {
+      this.startup.setStage('config');
+      await this.config.ensureLoaded();
+    }
+    if (this.startup.failed()) return;
+    this.startup.setStage('interface');
+    await waitForLaunchPaint(() => this.applicationRef.whenStable());
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    if (!reducedMotion) {
       const remainingIntroMs = Math.max(
         0,
-        420 - (performance.now() - introStartedAt),
+        LAUNCH_BRAND_INTRO_MS - (performance.now() - introStartedAt),
       );
       if (remainingIntroMs > 0) {
         await new Promise<void>((resolve) =>

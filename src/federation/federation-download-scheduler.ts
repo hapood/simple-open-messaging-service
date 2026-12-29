@@ -18,7 +18,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { BusinessCode } from '../common/business-code.js';
 import { BusinessException } from '../common/business.exception.js';
 
-import { DownloadSpeed } from './download-speed.js';
+import { DownloadSpeed } from '../common/download-speed.js';
 
 const GLOBAL_LIMIT_KEY = 'federation:download:globalLimit';
 const PEER_LIMIT_KEY = 'federation:download:peerLimit';

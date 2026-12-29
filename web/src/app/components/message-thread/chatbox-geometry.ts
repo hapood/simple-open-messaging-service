@@ -94,23 +94,34 @@ export function motionGeometry(
 }
 
 /** Compensation is purely geometric: never change the player's integration state.
- * Keep style.transform empty whenever residual === 0 so normal scrolling neither
+ * Keep style.transform empty for every in-bounds target so normal scrolling neither
  * promotes the full message list into an oversized GPU layer nor dirties styles. */
 export function positionGeometry(
   viewport: HTMLElement,
   content: HTMLElement,
   position: number,
 ) {
+  // Clear before reading geometry: a downward (top-overscroll) compensation
+  // translate inflates the scrollable overflow Chromium reports, so maximum
+  // must be measured with the transform absent.
   if (content.style.transform) content.style.transform = '';
   const maximum = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
   const clamped = Math.max(0, Math.min(maximum, position));
   if (viewport.scrollTop !== clamped) viewport.scrollTop = clamped;
-  const residual = position - viewport.scrollTop;
-  const nextTransform = residual === 0 ? '' : `translateY(${-residual}px)`;
+  // scrollTop is snapped to the device-pixel grid when the device pixel ratio is
+  // fractional, so an in-bounds write can land a sub-pixel away from the requested
+  // position. Compensation is therefore keyed to the boundary check itself — only
+  // a target beyond [0, maximum] is overscroll — never to the landing scrollTop,
+  // which would fold quantization noise into a permanently active sub-pixel
+  // transform and force every metrics read through the clear/restore slow path.
+  const overscroll = position < 0 || position > maximum;
+  const nextTransform = overscroll
+    ? `translateY(${clamped - position}px)`
+    : '';
   if (content.style.transform !== nextTransform) {
     content.style.transform = nextTransform;
   }
-  return residual;
+  return overscroll ? position - clamped : 0;
 }
 
 export interface RowBoundary {

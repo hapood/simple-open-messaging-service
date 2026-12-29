@@ -35,6 +35,7 @@ import { TranslocoPipe } from '@jsverse/transloco';
         viewBox="0 0 24 24"
         aria-hidden="true"
         [class.unavailable]="showError()"
+        [class.idle]="!active()"
       >
         <circle class="ring" cx="12" cy="12" r="9" />
         <g class="spinner"><circle cx="12" cy="12" r="9" /></g>

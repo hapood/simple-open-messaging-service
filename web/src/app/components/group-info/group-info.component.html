@@ -28,10 +28,7 @@
               [type]="UserAvatarType.GROUP"
               [name]="thread.profile.name"
               [account]="thread.account"
-              [domainSource]="{
-                type: 'namespace',
-                namespaceId: thread.publisherNamespaceId,
-              }"
+              [identity]="{ publisherNamespaceId: 0, profileNamespaceId: thread.publisherNamespaceId }"
               [profile]="groupProfileRef()"
             />
           }
@@ -209,11 +206,7 @@
                 [type]="UserAvatarType.OTHER"
                 [name]="m.name"
                 [account]="m.account"
-                [domainSource]="{
-                  type: 'profile-namespace',
-                  publisherNamespaceId: m.publisherNamespaceId,
-                  profileNamespaceId: m.namespaceId,
-                }"
+                [identity]="{ publisherNamespaceId: m.publisherNamespaceId, profileNamespaceId: m.namespaceId }"
                 [profile]="memberProfileRef(m)"
                 [title]="m.name"
               />
@@ -352,20 +345,14 @@
                 [name]="nameEdit()"
                 [account]="thread.account"
                 [src]="preview"
-                [domainSource]="{
-                  type: 'namespace',
-                  namespaceId: thread.publisherNamespaceId,
-                }"
+                [identity]="{ publisherNamespaceId: 0, profileNamespaceId: thread.publisherNamespaceId }"
               />
             } @else {
               <app-demand-avatar
                 [type]="UserAvatarType.GROUP"
                 [name]="nameEdit()"
                 [account]="thread.account"
-                [domainSource]="{
-                  type: 'namespace',
-                  namespaceId: thread.publisherNamespaceId,
-                }"
+                [identity]="{ publisherNamespaceId: 0, profileNamespaceId: thread.publisherNamespaceId }"
                 [profile]="groupProfileRef()"
               />
             }
@@ -432,11 +419,7 @@
                 [type]="UserAvatarType.OTHER"
                 [name]="m.name"
                 [account]="m.account"
-                [domainSource]="{
-                  type: 'profile-namespace',
-                  publisherNamespaceId: m.publisherNamespaceId,
-                  profileNamespaceId: m.namespaceId,
-                }"
+                [identity]="{ publisherNamespaceId: m.publisherNamespaceId, profileNamespaceId: m.namespaceId }"
                 [profile]="memberProfileRef(m)"
               />
               <div class="member-info">

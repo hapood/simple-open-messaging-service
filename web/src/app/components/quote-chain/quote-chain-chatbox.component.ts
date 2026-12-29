@@ -261,6 +261,7 @@ export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
       this.content().nativeElement,
       p,
     );
+    return this.viewport().nativeElement.scrollTop + this.residual;
   }
   bind(page: QuoteChainTabContent) {
     this.lifetime.throwIfAborted();

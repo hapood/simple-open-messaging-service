@@ -25,9 +25,15 @@ following rules were confirmed before implementation:
   A mention in an older unread message still marks the latest-summary card.
 - Group summaries include the selected message's sender name; direct messages do
   not add it. Group identity comes from the existing `GROUP` feed kind.
-- Private-preview mode preserves the count and mention prefix, while hiding
-  message text, sender identity, timestamps, and avatars. Conversation title
-  behavior remains unchanged.
+- Private-preview mode preserves the count, mention prefix, and conversation
+  title, while hiding message text, sender identity, timestamps, and group
+  sender avatars. Conversation title behavior remains unchanged.
+- The notification avatar is a conversation-level card field (one
+  `avatarIndex` on the content, not per-message). Its visibility follows the
+  identity the card already shows: a P2P card's title is the peer's name, so
+  the peer's image shares the title's visibility and survives private preview;
+  a group card's image is the selected sender's, so private preview strips it
+  together with the sender-name prefix.
 
 ## Body contract
 
@@ -59,10 +65,10 @@ unknown, removed, or retracted. Existing preview text is used as the summary;
 this change does not re-parse rich messages or invent a new truncation policy.
 
 The sanitized `messages` payload now contains at most the selected message, or
-none in private mode. Its avatar metadata is the only sender-image input forwarded
-to Android. No old preview list is retained for an alternate expanded rendering.
-`latestSeq` remains the authoritative refresh ceiling, not the selected preview
-sequence.
+none in private mode. The card-level avatar metadata is the only sender-image
+input forwarded to Android and the desktop notification adapters. No old
+preview list is retained for an alternate expanded rendering. `latestSeq`
+remains the authoritative refresh ceiling, not the selected preview sequence.
 
 ## Language ownership
 
@@ -91,9 +97,18 @@ implemented by this work and must not cause privacy preferences to be reset.
   count copy, mention marker, latest selection, sender prefix, and placeholders.
 - Android decodes the final body without rebuilding it. Both collapsed content
   and `BigTextStyle` use that exact body. `MessagingStyle` and historical message
-  expansion are removed. The forwarded selected avatar is mapped to a large icon;
-  private mode forwards none. Badge number, channel, sound, alert timing, target,
+  expansion are removed. The forwarded card avatar (conversation-level) is mapped
+  to a large icon; private preview forwards the peer image for P2P cards and none
+  for group cards. Badge number, channel, sound, alert timing, target,
   PendingIntent, and click-refresh ceiling are unchanged.
+- Desktop (macOS, Windows, Linux) forwards the same selected avatar bytes,
+  persisted by [desktop_notifications.rs](../../src-tauri/src/desktop_notifications.rs)
+  into the app cache and referenced per platform: a UNNotificationAttachment on
+  macOS, an `appLogoOverride` image in the Windows toast XML, and the freedesktop
+  `image-path` hint on Linux. A missing or malformed avatar keeps each OS's app
+  icon — the same fallback Android uses. No image failure ever fails the text
+  card. Private preview keeps the P2P peer image and strips the group sender
+  image, exactly like Android and the shared Rust projection.
 - Android's public lock-screen version remains more restrictive than app-level
   private preview: app title and a generic body only, with no count, mention,
   sender, or conversation metadata. Rust supplies this localized `publicBody`;
@@ -101,8 +116,9 @@ implemented by this work and must not cause privacy preferences to be reset.
   supply this generic public copy; their main request text/count rules are unchanged.
 - Obsolete Android message-placeholder and retired group-summary resources are
   removed; there is no fallback to those strings or old formatting.
-- macOS, Windows, and Linux continue forwarding the shared body through their
-  existing adapters. No new desktop or negated-platform branch is introduced.
+- macOS, Windows, and Linux forward the shared body plus the selected sender
+  avatar through their existing adapters as described above. No other new
+  platform branch is introduced.
 
 ## Read changes and boundaries
 
@@ -114,20 +130,17 @@ policy, alert policy, delivery state, or restoration.
 
 The existing read-update path is reused, not replaced:
 
-1. [ConversationListService.markReadStable](../../web/src/app/services/conversation-list.service.ts)
-   calls `commitLocalRead` to advance local read state and submits the read position
-   through [UserService.markRead](../../web/src/app/services/user.service.ts).
+1. Chatbox reports a visible message coordinate to `ConversationService.reportVisibleRead`.
+   Native clients invoke `native_mark_thread_read` with the captured login UUID.
+   Rust admits the request against the matching active owner and cancels it on logout.
 2. `POST /thread/mark-read` advances the server read position. SSE wakes the client
    to synchronize the compacted ThreadFeed.
 3. The resulting Rust notification projection uses the updated read state to
    regenerate the count, mention marker, and latest summary, or remove the card
    when no unread messages remain.
 
-`native_db_advance_thread_read` itself persists local state without directly
-invoking OS notification delivery; the renderer applies this local result with
-`emitLive=false`. This does **not** mean read updates lack a notification path:
-normal notification updates use the server submission and feed synchronization
-above. The currently visible conversation also has the existing foreground
+The command acknowledgement does not patch SQLite or deliver notifications.
+The currently visible conversation also has the independent foreground
 suppression/removal path.
 
 Local persistence alone does not guarantee an immediate OS-card update while

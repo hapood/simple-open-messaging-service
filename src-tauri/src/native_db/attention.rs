@@ -15,13 +15,13 @@ use crate::ServerSessionState;
 /// request context and completion port. Constructed at the entry point before any
 /// scheduling or lane wait; later awaits never resolve the current login again.
 #[derive(Clone)]
-pub(super) struct FeedIntent {
-    pub(super) work: DatabaseWork,
-    pub(super) request: LoginRequest,
+pub(crate) struct FeedIntent {
+    pub(crate) work: DatabaseWork,
+    pub(crate) request: LoginRequest,
 }
 
 impl FeedIntent {
-    pub(super) fn from_parts(
+    pub(crate) fn from_parts(
         work: DatabaseWork,
         request: LoginRequest,
     ) -> Result<Self, String> {
@@ -33,7 +33,7 @@ impl FeedIntent {
         })
     }
 
-    pub(super) fn capture(proxy: &ServerSessionState) -> Result<Self, String> {
+    pub(crate) fn capture(proxy: &ServerSessionState) -> Result<Self, String> {
         let work = super::capture_database_work()?;
         let request = LoginRequest::capture(proxy, work.owner().clone())?;
         Self::from_parts(work, request)
@@ -93,7 +93,7 @@ impl FeedIntent {
         self.query(false, path, None).await
     }
 
-    pub(super) async fn post_query(
+    pub(crate) async fn post_query(
         &mut self,
         path: String,
         body: Vec<u8>,
@@ -109,8 +109,8 @@ impl FeedIntent {
     ) -> Result<Vec<LocalThreadAttention>, String> {
         let work = self.work.clone();
         super::spawn_owned_work(work.clone(), move || {
-            let merged = super::with_owned_database(&work, move |conn| {
-                merge_states(conn, items, Some(scanned))
+            let (merged, heads) = super::with_owned_database(&work, move |conn| {
+                merge_page(conn, items, Some(scanned))
             })?;
             work.assert_current().map_err(|e| e.to_string())?;
             // SQL and maintenance locks are released before events are emitted.
@@ -134,7 +134,7 @@ impl FeedIntent {
                     event: "LOCAL_THREAD_FEED_COMMITTED".into(),
                     status: 0,
                     message: "local data committed".into(),
-                    data: serde_json::json!({ "feedId": scanned }),
+                    data: serde_json::json!({ "feedId": scanned, "heads": heads }),
                 },
             );
             Ok(merged)
@@ -143,7 +143,7 @@ impl FeedIntent {
         .map_err(|e| format!("join thread page commit: {e}"))?
     }
 
-    pub(super) async fn db<T, F>(&self, operation: F) -> Result<T, String>
+    pub(crate) async fn db<T, F>(&self, operation: F) -> Result<T, String>
     where
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
@@ -1738,11 +1738,29 @@ fn write_preview(
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommittedHead {
+    thread_id: i32,
+    thread_feed_id: i32,
+    seq: i32,
+    author: ThreadAuthor,
+}
+
+#[cfg(test)]
 fn merge_states(
     conn: &mut Connection,
     states: Vec<ThreadFeedSnapshot>,
     cursor: Option<i32>,
 ) -> Result<Vec<LocalThreadAttention>, String> {
+    merge_page(conn, states, cursor).map(|(merged, _)| merged)
+}
+
+fn merge_page(
+    conn: &mut Connection,
+    states: Vec<ThreadFeedSnapshot>,
+    cursor: Option<i32>,
+) -> Result<(Vec<LocalThreadAttention>, Vec<CommittedHead>), String> {
     for state in &states {
         validate_snapshot(state)?;
     }
@@ -1754,6 +1772,7 @@ fn merge_states(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("begin attention merge: {e}"))?;
     let mut merged = BTreeMap::new();
+    let mut heads = Vec::new();
     for snapshot in states {
         let mut state = read_state(&tx, snapshot.thread_id)?;
         if state
@@ -1761,6 +1780,16 @@ fn merge_states(
             .as_ref()
             .is_none_or(|old| snapshot.thread_feed_id > old.thread_feed_id)
         {
+            // Capture each advance before per-thread notification state is coalesced.
+            let previous_end = state.server.as_ref().map_or(0, |old| old.message_end_seq);
+            if snapshot.message_end_seq > previous_end {
+                heads.push(CommittedHead {
+                    thread_id: snapshot.thread_id,
+                    thread_feed_id: snapshot.thread_feed_id,
+                    seq: snapshot.message_end_seq,
+                    author: snapshot.author.clone().ok_or("missing thread head author")?,
+                });
+            }
             // Only an accepted feed snapshot can advance the local viewport from another device.
             state.local_read_seq = Some(match state.local_read_seq {
                 Some(local) => local.max(snapshot.last_read_seq),
@@ -1810,9 +1839,10 @@ fn merge_states(
     }
     tx.commit()
         .map_err(|e| format!("commit attention merge: {e}"))?;
-    Ok(merged.into_values().collect())
+    Ok((merged.into_values().collect(), heads))
 }
 
+#[cfg(test)]
 fn advance_read(
     conn: &mut Connection,
     thread_id: i32,
@@ -1923,13 +1953,35 @@ pub(crate) async fn native_db_thread_states(
 }
 
 #[tauri::command]
-pub(crate) async fn native_db_advance_thread_read(
+pub(crate) async fn native_mark_thread_read(
+    proxy: tauri::State<'_, ServerSessionState>,
+    session_uuid: crate::login_session_store::LoginSessionId,
     thread_id: i32,
-    seq: i32,
-) -> Result<LocalThreadAttention, String> {
-    super::spawn_login_database(move |conn| advance_read(conn, thread_id, seq))
-        .await
-        .map_err(|e| format!("join attention read: {e}"))?
+    local_read_hwm: i32,
+) -> Result<Value, String> {
+    if thread_id <= 0 || local_read_hwm <= 0 {
+        return Err("invalid visible read position".into());
+    }
+    let owner = super::active_login()?;
+    if owner.id() != &session_uuid {
+        return Err("SESSION_SUPERSEDED".into());
+    }
+    let mut request = LoginRequest::capture(&proxy, owner)?;
+    let body = serde_json::to_vec(&serde_json::json!({
+        "threadId": thread_id, "localReadHwm": local_read_hwm,
+    })).map_err(|e| e.to_string())?;
+    let response = request.post_command("/api/v1/thread/mark-read".into(), body).await?;
+    if !(200..300).contains(&response.status) {
+        return Err(format!("mark thread read: HTTP {}", response.status));
+    }
+    // Only a committed ThreadFeed snapshot changes the local cursor and badge.
+    let envelope: Value = serde_json::from_str(&response.body)
+        .map_err(|e| format!("decode thread read result: {e}"))?;
+    match (envelope["code"].as_i64(), envelope["data"]["status"].as_str()) {
+        (Some(0), Some("APPLIED")) if envelope["data"]["lastReadSeq"].as_u64().is_some() => Ok(envelope),
+        (Some(code), Some("REJECTED")) if code != 0 && envelope["data"]["reason"].is_string() => Ok(envelope),
+        _ => Err("invalid thread read result".into()),
+    }
 }
 
 #[cfg(test)]
@@ -2939,6 +2991,27 @@ mod tests {
         let mut encoded = serde_json::to_value(snapshot(3, 0)).unwrap();
         encoded.as_object_mut().unwrap().remove("alias");
         assert!(serde_json::from_value::<ThreadFeedSnapshot>(encoded).is_err());
+    }
+
+    #[test]
+    fn committed_heads_preserve_each_advance_and_skip_stale_or_read_updates() {
+        let mut conn = db();
+        let mut second = snapshot(2, 0);
+        second.message_end_seq = 201;
+        second.author.as_mut().unwrap().account = "self".into();
+        let mut stale = snapshot(1, 0);
+        stale.message_end_seq = 202;
+        let (_, heads) = merge_page(&mut conn, vec![snapshot(1, 0), second.clone(), stale], Some(2)).unwrap();
+        assert_eq!(serde_json::json!(heads), serde_json::json!([
+            {"threadId":7,"threadFeedId":1,"seq":200,"author":{"account":"peer","namespaceId":0}},
+            {"threadId":7,"threadFeedId":2,"seq":201,"author":{"account":"self","namespaceId":0}}
+        ]));
+        second.thread_feed_id = 3;
+        second.last_read_seq = 201;
+        second.unread_count = 0;
+        let (_, heads) = merge_page(&mut conn, vec![second], Some(3)).unwrap();
+        assert!(heads.is_empty());
+        assert!(read_state(&conn, 7).unwrap().server.unwrap().author.is_none());
     }
 
     #[test]

@@ -1,5 +1,9 @@
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { LogoutService } from '../../services/logout.service';
+import { HomeHistory } from '../../services/home-history.service';
+import { NavStateMachineService } from '../../services/nav-state.service';
+import { AppBackDispatcherService } from '../../services/app-back-dispatcher.service';
+import { ActivatedRoute } from '@angular/router';
 import { HomeLifetime } from '../../services/home-lifetime.service';
 import { RootPopupComponent } from '../../components/root-popup/root-popup.component';
 import { PageDialogScopeDirective } from '../../services/page-dialog-scope.directive';
@@ -35,6 +39,10 @@ export class HomeComponent {
   private readonly home = inject(HomeLifetime);
 
   constructor() {
+    const back = inject(AppBackDispatcherService);
+    const history = inject(HomeHistory);
+    inject(DestroyRef).onDestroy(history.mount(() => back.handleBack()));
+    inject(NavStateMachineService).openHomeEntry(inject(ActivatedRoute).snapshot.paramMap.get('threadId'));
     this.home.admit().pipe(takeUntilDestroyed()).subscribe({
       error: error => console.error('[notification] Home admission failed', error),
     });

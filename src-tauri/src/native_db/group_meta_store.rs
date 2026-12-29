@@ -68,7 +68,6 @@ pub(super) fn commit(
            announcement_created_at=?5,announcement_origin_created_at=?6,recovery_through=?7
          WHERE thread_id=?8",
             params![
-                thread_id,
                 state.member_count,
                 state.feed_id,
                 state.announcement_feed_id,
@@ -76,6 +75,7 @@ pub(super) fn commit(
                 state.announcement_created_at,
                 state.announcement_origin_created_at,
                 state.recovery_through,
+                thread_id,
             ],
         )
         .map_err(|e| format!("commit group meta: {e}"))?;

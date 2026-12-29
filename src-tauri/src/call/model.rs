@@ -25,6 +25,9 @@ pub struct Snapshot {
     pub peer_user_id: i64,
     pub peer_name: String,
     pub peer_avatar: String,
+    /// Rust letter_avatar fallback tile color for notification rendering when
+    /// `peer_avatar` is empty. Kotlin renders it; only Rust computes it.
+    pub peer_avatar_tile: String,
     pub peer_account: String,
     pub peer_namespace_id: i64,
     pub call_type: String,
@@ -49,6 +52,7 @@ impl Default for Snapshot {
             peer_user_id: 0,
             peer_name: String::new(),
             peer_avatar: String::new(),
+            peer_avatar_tile: String::new(),
             peer_account: String::new(),
             peer_namespace_id: -1,
             call_type: "AUDIO".into(),
@@ -262,6 +266,7 @@ impl Machine {
             peer_user_id: number(data, "peerUserId"),
             peer_name: string(data, "peerName").into(),
             peer_avatar: string(data, "peerAvatar").into(),
+            peer_avatar_tile: string(data, "peerAvatarTile").into(),
             peer_account: string(data, "peerAccount").into(),
             peer_namespace_id: data["peerNamespaceId"].as_i64().unwrap_or(-1),
             call_type: if data["callType"] == "VIDEO" {

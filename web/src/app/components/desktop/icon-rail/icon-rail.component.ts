@@ -44,7 +44,7 @@ import { UserAvatarType } from '../../user-avatar/model';
           @if (sessionProfile(); as self) {
             <app-demand-avatar
               [type]="UserAvatarType.SELF"
-              [domainSource]="{ type: 'namespace', namespaceId: 0 }"
+              [identity]="{ publisherNamespaceId: 0, profileNamespaceId: 0 }"
               [name]="self.name"
               [account]="self.account"
             />

@@ -86,8 +86,8 @@ describe('PushService — identity-only payloads', () => {
     ]);
     expect(JSON.parse(sendNotification.mock.calls[0][1])).toEqual({
       type: 'REQUEST_ATTENTION',
-      stateFeedEndId: '3',
-      threadFeedEndId: '8',
+      stateFeedEndId: 3,
+      threadFeedEndId: 8,
     });
     expect(svc['requestAttention'].hasUnread).toHaveBeenCalledExactlyOnceWith(
       1,
@@ -143,7 +143,7 @@ describe('PushService — identity-only payloads', () => {
     expect(unread).toHaveBeenCalledOnce();
     expect(JSON.parse(sendNotification.mock.calls[0][1])).toEqual({
       type: 'REQUEST_ATTENTION',
-      stateFeedEndId: '4',
+      stateFeedEndId: 4,
     });
   });
 
@@ -158,7 +158,7 @@ describe('PushService — identity-only payloads', () => {
     expect(sendNotification.mock.calls[0][0].endpoint).toBe('https://push/20');
     expect(JSON.parse(sendNotification.mock.calls[0][1])).toEqual({
       type: 'REQUEST_ATTENTION',
-      threadFeedEndId: '9',
+      threadFeedEndId: 9,
     });
   });
 
@@ -326,7 +326,7 @@ describe('PushService — identity-only payloads', () => {
     expect(sendNotification).toHaveBeenCalledOnce();
     expect(sendNotification).toHaveBeenLastCalledWith(
       expect.objectContaining({ endpoint: 'https://push/20' }),
-      JSON.stringify({ type: 'NEW_MESSAGE', threadFeedEndId: '3' }),
+      JSON.stringify({ type: 'NEW_MESSAGE', threadFeedEndId: 3 }),
       expect.anything(),
     );
   });
@@ -351,7 +351,7 @@ describe('PushService — identity-only payloads', () => {
     expect(Object.keys(data).sort()).toEqual(['threadFeedEndId', 'type']);
     expect(data).toMatchObject({
       type: 'NEW_MESSAGE',
-      threadFeedEndId: '7',
+      threadFeedEndId: 7,
     });
   });
 
@@ -389,8 +389,8 @@ describe('PushService — identity-only payloads', () => {
         JSON.parse(payload),
       ]),
     ).toEqual([
-      ['https://push/1', { type: 'NEW_MESSAGE', threadFeedEndId: '9' }],
-      ['https://push/2', { type: 'NEW_MESSAGE', threadFeedEndId: '3' }],
+      ['https://push/1', { type: 'NEW_MESSAGE', threadFeedEndId: 9 }],
+      ['https://push/2', { type: 'NEW_MESSAGE', threadFeedEndId: 3 }],
     ]);
   });
 
@@ -500,7 +500,7 @@ describe('PushService — identity-only payloads', () => {
     await svc.dispatchForMessage([{ userId: 1, threadFeedEndId: 7 }]);
     expect(sendNotification).toHaveBeenCalledOnce();
     expect(JSON.parse(sendNotification.mock.calls[0][1]).threadFeedEndId).toBe(
-      '7',
+      7,
     );
   });
 
@@ -522,7 +522,7 @@ describe('PushService — identity-only payloads', () => {
     expect(sendNotification).toHaveBeenCalledOnce();
     expect(JSON.parse(sendNotification.mock.calls[0][1])).toEqual({
       type: 'NEW_MESSAGE',
-      threadFeedEndId: '7',
+      threadFeedEndId: 7,
     });
     // Zero removes stale cards; syncing reconciles their presentation. Neither
     // may be suppressed by a server-side unread-count lookup after admission.

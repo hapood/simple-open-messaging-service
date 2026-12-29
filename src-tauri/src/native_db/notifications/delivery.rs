@@ -62,7 +62,7 @@ mod tests {
     fn show() -> NotificationCommand {
         NotificationCommand::Show(NotificationContent {
             target: NotificationTarget::Thread { thread_id: 7 }, latest_seq: Some(42), title: "Peer".into(), body: "Message".into(), count: 1,
-            public_body: "New message".into(), silent: false, messages: vec![],
+            public_body: "New message".into(), silent: false, avatar_index: None, messages: vec![],
         })
     }
     fn policy() -> AlertPolicy { AlertPolicy::Cooldown(Duration::from_secs(5)) }

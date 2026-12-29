@@ -31,7 +31,8 @@ export class DialogService {
       popupType === PopupType.GROUP_INFO ||
       popupType === PopupType.GROUP_MEMBERS ||
       popupType === PopupType.PEER_PROFILE ||
-      popupType === PopupType.GROUP_JOIN_REQUESTS
+      popupType === PopupType.GROUP_JOIN_REQUESTS ||
+      popupType === PopupType.PASTE_CONFIRM
     )) {
       throw new Error('This dialog requires a Chatbox owner');
     }

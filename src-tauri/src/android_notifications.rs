@@ -101,7 +101,7 @@ pub(crate) fn current_cards() -> Result<Vec<delivery::ObservedCard>, String> {
     })
 }
 
-fn facts() -> Result<PresentationFacts, String> {
+pub(crate) fn facts() -> Result<PresentationFacts, String> {
     with_env(|env, class| {
         let visible = env
             .call_static_method(class, "notificationVisible", "()Z", &[])

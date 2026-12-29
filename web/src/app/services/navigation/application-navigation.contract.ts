@@ -12,10 +12,7 @@ export type ApplicationPage =
   | { readonly kind: 'forbidden'; readonly attemptedUrl: string }
   | { readonly kind: 'not-found'; readonly attemptedUrl: string };
 
-/** Target API only: the legacy Router adapter has not implemented this contract.
- * One application admission owner selects pages and coordinates history. Each
- * mounted page owns its popup stack; page destruction, not this API, releases
- * dialogs and submits their remaining depth decrement exactly once. */
+/** Page operations delegate to Router. Each mounted page owns its popup stack. */
 export interface ApplicationNavigation extends WorkspaceNavigation {
   /** Null until initial URL parsing and admission select a page. */
   readonly page: Signal<ApplicationPage | null>;
@@ -27,17 +24,13 @@ export interface ApplicationNavigation extends WorkspaceNavigation {
   /** Establish login as predecessor. Platform capability/admission still applies. */
   openConfig(): Observable<void>;
 
-  /** Queue one Back request, never directly dismiss a UI layer. JS exclusively
-   * executes programmatic history traversal; browser events dispatch business Back.
-   * Unready or busy is not root, and absence of a reply never permits exit. */
+  /** Dispatch one Back to current business owners, independent of history length. */
   back(): void;
 }
 
 /** Restricted to startup/session orchestration, not arbitrary UI callers. */
 export interface ApplicationNavigationLifecycle {
-  /** Install navigation handling and the single application stub before user
-   * interaction. Preserve validated cold thread/notification intent separately.
-   * TODO: Refresh/remount detection, URL codecs, unsupported-browser policy. */
+  /** Preserve validated cold thread/notification intent separately from page admission. */
   initialize(url: URL): Observable<void>;
 
   /** Called after authoritative login admission, not mere credential discovery.

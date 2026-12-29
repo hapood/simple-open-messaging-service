@@ -54,6 +54,15 @@ svg {
     animation: spin 900ms linear infinite;
   }
 }
+// Opacity-based hiding (text-face flip layers, header slots) does not stop CSS
+// animations: an idle indicator keeps spinning at full frame rate while
+// invisible, burning main-thread layout on the SVG subtree. Pause the infinite
+// animation whenever there is no outbox activity.
+svg.idle {
+  .spinner circle {
+    animation-play-state: paused;
+  }
+}
 .cross {
   opacity: 0;
   transform: scale(0.6);

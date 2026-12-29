@@ -1,5 +1,5 @@
 import { KeyboardInsetService } from '../../services/keyboard-inset.service';
-import { NativeComposerService } from '../../services/native-composer.service';
+import { NativeComposerGeometryService } from '../../services/composer/native-composer-geometry.service';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -44,10 +44,7 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
                 [type]="UserAvatarType.OTHER"
                 [name]="peerName() || '?'"
                 [account]="identity.account"
-                [domainSource]="{
-                  type: 'namespace',
-                  namespaceId: identity.namespaceId,
-                }"
+                [identity]="{ publisherNamespaceId: 0, profileNamespaceId: identity.namespaceId }"
                 [profile]="peerProfile()"
               />
             } @else {
@@ -186,7 +183,7 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
 })
 export class CallBannerComponent {
   readonly panelGeometry = inject(KeyboardInsetService);
-  readonly composerGeometry = inject(NativeComposerService);
+  readonly composerGeometry = inject(NativeComposerGeometryService);
   readonly floatingBottom = computed(() => {
     const composer = this.composerGeometry.active()
       ? this.composerGeometry.composerHeight()

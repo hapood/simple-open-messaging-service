@@ -265,7 +265,7 @@ class SomsMessagingService : FirebaseMessagingService() {
             d: NotifDescriptor,
             beforeSubmit: () -> Unit,
         ) {
-            val avatarImages = NotificationAvatars.resolve(ctx, d.messages)
+            val avatarImage = NotificationAvatars.resolve(d.avatar)
             val intent = Intent(ctx, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(EXTRA_TARGET, d.target)
@@ -304,8 +304,11 @@ class SomsMessagingService : FirebaseMessagingService() {
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPublicVersion(buildPublicVersion(ctx, pendingIntent, d.publicBody))
             applyNotificationBody(builder, d.body)
-            // Rust forwards only the selected summary's sanitized avatar metadata.
-            avatarImages.values.singleOrNull()?.let { builder.setLargeIcon(it) }
+            // Rust forwards the card image with its visibility already decided:
+            // the P2P peer's avatar (kept in private preview alongside the title) or
+            // the group's selected sender avatar (stripped with the name). No image
+            // keeps the OS app icon.
+            avatarImage?.let { builder.setLargeIcon(it) }
             if (d.silent == true) builder.setSilent(true)
             val notification = builder.build()
             beforeSubmit()

@@ -92,7 +92,6 @@ describe('unified runtime capabilities', () => {
     host('android');
     expect(platform.sessionClient()).toBe('app');
     expect(browserClient()).toBe('web');
-    expect(window.__SOMS_VIEWPORT__).toBeTypeOf('function');
     expect(window.__SOMS_MEDIA_SAVE_RESULT__).toBeTypeOf('function');
   });
 
@@ -180,7 +179,7 @@ describe('unified runtime capabilities', () => {
       const platform = TestBed.inject(PLATFORM);
       for (const operation of [
         () => platform.shell.backgroundTask(),
-        () => platform.fcm.retryNow(),
+        () => platform.fcm.requestFcmCheck(),
         () => platform.share.getPending(),
         () => platform.media.save('id', '/media', 'file', '', 'task'),
         () => platform.upload.pickFile('id'),
@@ -208,7 +207,7 @@ describe('unified runtime capabilities', () => {
     const platform = TestBed.inject(PLATFORM);
     const operations: Array<[string, () => unknown]> = [
       ['SomsShell', () => platform.shell.backgroundTask()],
-      ['SomsFcm', () => platform.fcm.retryNow()],
+      ['SomsFcm', () => platform.fcm.requestFcmCheck()],
       ['SomsShare', () => platform.share.getPending()],
       [
         'SomsMedia',

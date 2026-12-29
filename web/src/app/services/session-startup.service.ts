@@ -1,11 +1,12 @@
 import { computed, Injectable, OnDestroy, signal } from '@angular/core';
 import type { DatabaseInitFailureKind } from './session/database-init-failure';
 
-export type LaunchMode = 'pending' | 'skeleton' | 'brand-intro' | 'ready';
+export type LaunchMode = 'pending' | 'brand-intro' | 'ready';
 export type StartupStage =
   | 'preparing'
   | 'session'
   | 'config'
+  | 'threads'
   | 'interface'
   | 'failed';
 

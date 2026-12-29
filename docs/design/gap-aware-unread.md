@@ -144,6 +144,8 @@ Notification admission is triggered by an actual preview update or synchronizati
 
 ### Live consumption versus reconstruction
 
+Chatbox reads use the platform foreground observation. Browser pages require document visibility and focus. Native renderers require visibility and a visible, focused host window, not DOM focus. A focus loss invalidates outstanding window samples; focus recovery schedules a new visible-row check. The foreground observation alone never advances the read cursor.
+
 Message notification delivery queries the active Chatbox for the current login at presentation time. The browser worker asks the visible, focused active page via a one-shot MessageChannel. Native Rust owns host focus and requests the active Chatbox identity from the renderer, not WebView DOM focus. Neither host persists the selected thread. A focused match removes the corresponding message card without changing unread counts or acknowledging reads. Other threads and request cards remain eligible. If a foreground query cannot be resolved within 500 ms, skip positive message presentations for that batch; removals and request updates still run. Discard late or superseded replies.
 
 Notification consumers pass an explicit live/reconstruction context. Live delivery may alert for a genuinely new incoming thread even when no prior local row exists. Reconstruction is silent and updates existing cards only. A missing previous row is not by itself evidence of reconstruction. UI mount-animation suppression is independent of notification admission.

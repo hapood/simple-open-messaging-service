@@ -101,7 +101,14 @@ pub(crate) fn read_call_peer_from_connection(
                 base64::engine::general_purpose::STANDARD.encode(bytes)
             ))
         });
-    Ok(Some(json!({ "name": name, "avatarDataUrl": avatar })))
+    Ok(Some(json!({
+        "name": name,
+        "avatarDataUrl": avatar,
+        // Resolved identity facts (the thread record's values, which supplied-or-validated
+        // the caller's input). The call domain derives the notification tile color from these.
+        "account": account,
+        "namespaceId": namespace_id,
+    })))
 }
 
 #[cfg(test)]

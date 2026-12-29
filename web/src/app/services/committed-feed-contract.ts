@@ -10,5 +10,5 @@ export interface CommittedHead {
 /** Executor completion coordinates, never uncommitted server targets. */
 export interface CommittedThreadFeed {
   feedId: number;
-  heads?: readonly CommittedHead[];
+  heads: readonly CommittedHead[];
 }

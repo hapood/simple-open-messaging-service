@@ -782,7 +782,7 @@ export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
     this.runtime.appended
       .pipe(takeUntilDestroyed())
       .subscribe((seq) =>
-        this.productionThread()?.jumpTo({ kind: 'local', seq }),
+        this.productionThread()?.jumpTo({ kind: 'local', seq }, 'top'),
       );
     effect(() => {
       const contact = this.confirmBridge.selectedContact();

@@ -42,6 +42,7 @@ object RustRuntimeBridge {
     external fun queryCallPeer(userId: Int, threadId: Int, account: String, namespaceId: Int): String?
     /** FCM token fact (rotation or first fetch). Rust owns registration with the server. */
     external fun pushTokenRotated(token: String)
+    external fun publishViewportObservation(observationJson: String)
 
     fun storeSessionToken(token: String?, sessionUuid: String, storage: Runnable) {
         require(sessionUuid.isNotBlank()) { "sessionUuid must not be blank" }

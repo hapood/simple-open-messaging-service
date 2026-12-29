@@ -15,9 +15,11 @@ import { BrowserClientStorage } from './browser-client-storage';
 import { createSessionCacheDescriptor } from './session/session-identity';
 
 class BrowserSendHarness extends BrowserClientStorage {
-  admit(): void {
-    this.bindSessionCache(createSessionCacheDescriptor());
-    this.activateBinding();
+  private readonly session = createSessionCacheDescriptor();
+  /** Honest browser admission: bind the login identity, then open its cache. */
+  async admit(): Promise<void> {
+    this.bindSessionCache(this.session);
+    await this.openForUser();
   }
   retire(): void {
     this.retireBinding();
@@ -25,9 +27,10 @@ class BrowserSendHarness extends BrowserClientStorage {
 }
 
 class NativeSendHarness extends NativeClientStorage {
-  admit(): void {
-    this.bindSessionCache(createSessionCacheDescriptor());
-    this.activateBinding();
+  readonly session = createSessionCacheDescriptor();
+  /** Honest native admission: openSession verifies the Rust account-state owner over IPC. */
+  admit(): Promise<void> {
+    return this.openSession(this.session.id);
   }
   retire(): void {
     this.retireBinding();
@@ -96,24 +99,36 @@ describe('platform-owned pending-send persistence', () => {
     vi.restoreAllMocks();
   });
 
-  function make(platform: 'browser' | 'native', admitted = true) {
-    const storage =
-      platform === 'native'
-        ? TestBed.runInInjectionContext(
-            () =>
-              new NativeSendHarness(TestBed.inject(SessionLifecycleService)),
-          )
-        : new BrowserSendHarness(() => null);
-    storage.bindSessionCache(createSessionCacheDescriptor());
-    if (admitted) storage.admit();
+  async function make(
+    platform: 'browser' | 'native',
+    admitted = true,
+  ): Promise<BrowserSendHarness | NativeSendHarness> {
+    if (platform === 'native') {
+      const storage = TestBed.runInInjectionContext(
+        () => new NativeSendHarness(TestBed.inject(SessionLifecycleService)),
+      );
+      // Rust owns admission; the mock answers the account-state owner check.
+      invoke.mockImplementation((command: string) =>
+        command === 'native_db_initialize_account_state'
+          ? Promise.resolve(storage.session.id)
+          : Promise.resolve(undefined),
+      );
+      if (admitted) await storage.admit();
+      // Decouple admission setup from behavior assertions below.
+      invoke.mockClear();
+      stores.push(storage);
+      return storage;
+    }
+    const storage = new BrowserSendHarness(() => null);
+    if (admitted) await storage.admit();
     stores.push(storage);
     return storage;
   }
 
-  it('keeps browser CRUD and durable metadata browser-only with native globals present', async () => {
+  it('round-trips browser sends with key uniqueness, browser-only despite native globals', async () => {
     window.__TAURI_INTERNALS__ = {};
     const worker = vi.spyOn(window, 'Worker');
-    const storage = make('browser');
+    const storage = await make('browser');
     const gallery: StoredSendTask = {
       ...task,
       item: { type: 'GALLERY', files: [{ ...file, intent: 'IMAGE' }] },
@@ -126,49 +141,72 @@ describe('platform-owned pending-send persistence', () => {
     await expect(storage.enqueuePendingSend(gallery)).rejects.toMatchObject({
       name: 'ConstraintError',
     });
-    await storage.close();
-    storage.admit();
-    expect(await storage.pendingSends()).toEqual([gallery]);
-    await storage.removePendingSend(task.clientMessageId);
-    expect(await storage.pendingSends()).toEqual([]);
-    await storage.enqueuePendingSend(task);
-    await storage.clearPendingSends();
-    expect(await storage.pendingSends()).toEqual([]);
     expect(invoke).not.toHaveBeenCalled();
     expect(worker).not.toHaveBeenCalled();
   });
 
-  it('uses exact native IPC arguments and results without browser storage or workers', async () => {
+  it('keeps browser pending sends durable across close and re-admission', async () => {
+    const storage = await make('browser');
+    await storage.clearPendingSends();
+    await storage.enqueuePendingSend(task);
+    await storage.close();
+    await storage.admit();
+    expect(await storage.pendingSends()).toEqual([task]);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('removes and clears browser sends', async () => {
+    const storage = await make('browser');
+    await storage.clearPendingSends();
+    await storage.enqueuePendingSend(task);
+    await storage.removePendingSend(task.clientMessageId);
+    expect(await storage.pendingSends()).toEqual([]);
+    await storage.enqueuePendingSend(task);
+    await storage.clearPendingSends();
+    expect(await storage.pendingSends()).toEqual([]);
+  });
+
+  it('routes each native operation through its send command without browser storage or workers', async () => {
     delete window.__TAURI_INTERNALS__;
     const open = vi.spyOn(indexedDB, 'open');
     const outbox = vi.spyOn(BrowserSendOutboxStorage, 'open');
     const worker = vi.spyOn(window, 'Worker');
-    const storage = make('native');
+    const storage = await make('native');
+
     await storage.enqueuePendingSend(task);
-    invoke
-      .mockResolvedValueOnce(task)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce([task]);
+    expect(invoke).toHaveBeenLastCalledWith('native_send_enqueue', { task });
+
+    invoke.mockResolvedValueOnce(task);
     expect(await storage.pendingSend(task.clientMessageId)).toBe(task);
+    expect(invoke).toHaveBeenLastCalledWith('native_send_get', {
+      clientMessageId: task.clientMessageId,
+    });
+
+    invoke.mockResolvedValueOnce(null);
     expect(await storage.pendingSend('missing')).toBeNull();
+    expect(invoke).toHaveBeenLastCalledWith('native_send_get', {
+      clientMessageId: 'missing',
+    });
+
+    invoke.mockResolvedValueOnce([task]);
     expect(await storage.pendingSends()).toEqual([task]);
+    expect(invoke).toHaveBeenLastCalledWith('native_send_list', undefined);
+
     await storage.removePendingSend(task.clientMessageId);
+    expect(invoke).toHaveBeenLastCalledWith('native_send_remove', {
+      clientMessageId: task.clientMessageId,
+    });
+
     await storage.clearPendingSends();
-    expect(invoke.mock.calls).toEqual([
-      ['native_send_enqueue', { task }],
-      ['native_send_get', { clientMessageId: task.clientMessageId }],
-      ['native_send_get', { clientMessageId: 'missing' }],
-      ['native_send_list', undefined],
-      ['native_send_remove', { clientMessageId: task.clientMessageId }],
-      ['native_send_clear', undefined],
-    ]);
+    expect(invoke).toHaveBeenLastCalledWith('native_send_clear', undefined);
+
     expect(open).not.toHaveBeenCalled();
     expect(outbox).not.toHaveBeenCalled();
     expect(worker).not.toHaveBeenCalled();
   });
 
   it('propagates every native operation error without browser fallback', async () => {
-    const storage = make('native');
+    const storage = await make('native');
     const open = vi.spyOn(indexedDB, 'open');
     const error = new Error('native cache work superseded');
     invoke.mockRejectedValue(error);
@@ -180,7 +218,7 @@ describe('platform-owned pending-send persistence', () => {
   it.each(['browser', 'native'] as const)(
     'validates %s attachments before persistence',
     async (platform) => {
-      const storage = make(platform);
+      const storage = await make(platform);
       const open = vi.spyOn(BrowserSendOutboxStorage, 'open');
       for (const invalid of invalidTasks) {
         await expect(storage.enqueuePendingSend(invalid)).rejects.toThrow(
@@ -195,7 +233,7 @@ describe('platform-owned pending-send persistence', () => {
   it.each(['browser', 'native'] as const)(
     'rejects unadmitted %s operations before validation or persistence',
     async (platform) => {
-      const storage = make(platform, false);
+      const storage = await make(platform, false);
       const open = vi.spyOn(indexedDB, 'open');
       for (const operation of operations(storage))
         await expect(operation()).rejects.toBeInstanceOf(
@@ -212,7 +250,7 @@ describe('platform-owned pending-send persistence', () => {
   it.each(['close', 'renderer', 'binding'] as const)(
     'preserves admission-only native completion when %s ends',
     async (end) => {
-      const storage = make('native');
+      const storage = await make('native');
       const lifetime = new AbortController();
       storage.bindAppDataLifetime(lifetime.signal);
       let resolve!: (rows: StoredSendTask[]) => void;
@@ -237,7 +275,7 @@ describe('platform-owned pending-send persistence', () => {
   );
 
   it('preserves an in-flight native rejection across binding replacement', async () => {
-    const storage = make('native');
+    const storage = await make('native');
     const error = new Error('Rust cancelled admitted work');
     let reject!: (error: Error) => void;
     invoke.mockImplementationOnce(
@@ -249,10 +287,18 @@ describe('platform-owned pending-send persistence', () => {
     const pending = storage.enqueuePendingSend(task);
     const assertion = expect(pending).rejects.toBe(error);
     storage.retire();
-    storage.admit();
+    await storage.admit();
     reject(error);
     await assertion;
     await storage.clearPendingSends();
-    expect(invoke).toHaveBeenCalledTimes(2);
+    // The rejected enqueue is never retried; only re-admission identity and the
+    // later clear cross IPC after the binding replacement.
+    const sendCommands = invoke.mock.calls.filter(
+      ([command]) => command !== 'native_db_initialize_account_state',
+    );
+    expect(sendCommands).toEqual([
+      ['native_send_enqueue', { task }],
+      ['native_send_clear', undefined],
+    ]);
   });
 });

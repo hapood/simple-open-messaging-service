@@ -1,5 +1,9 @@
-import { Observable, throwError } from 'rxjs';
-import { Injectable } from '@angular/core';
+import { defer, Observable, throwError } from 'rxjs';
+import { inject, Injectable } from '@angular/core';
+import { tauriInvoke } from '../platform/internal/native-ipc';
+import { SessionLifecycleService } from '../session-lifecycle.service';
+import { abortWork } from '../session/abort-work';
+import { SessionSupersededError } from '../session/session-identity';
 import type { ThreadAliasApplied } from '../../../../../shared/thread-attention';
 import type { StandardResponse } from '../model';
 import type { AliasParams, BlockParams, ConversationCommands, MuteParams, PinParams, ReadParams, ReadResult } from './commands';
@@ -12,8 +16,16 @@ export class NativeConversationCommands implements ConversationCommands {
   setAlias(_params: AliasParams): Observable<StandardResponse<ThreadAliasApplied>> {
     return throwError(() => new Error('TODO: connect Rust conversation setAlias'));
   }
-  markRead(_params: ReadParams): Observable<StandardResponse<ReadResult>> {
-    return throwError(() => new Error('TODO: connect Rust conversation markRead'));
+  private readonly lifecycle = inject(SessionLifecycleService);
+
+  markRead({ threadId, localReadHwm }: ReadParams): Observable<StandardResponse<ReadResult>> {
+    return defer(() => {
+      const { sessionId, signal } = this.lifecycle.capture();
+      if (!sessionId) throw new SessionSupersededError();
+      return defer(() => tauriInvoke<StandardResponse<ReadResult>>('native_mark_thread_read', {
+        sessionUuid: sessionId, threadId, localReadHwm,
+      })).pipe(abortWork(signal));
+    });
   }
   setBlocked(_params: BlockParams): Observable<StandardResponse> {
     return throwError(() => new Error('TODO: connect Rust conversation setBlocked'));

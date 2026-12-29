@@ -178,7 +178,10 @@ function integrateSpringMotion(
 export class ChatboxRelativePlayer {
   private operation?: {
     kind: 'target' | 'recovery';
-    remaining: number;
+    startPosition: number;
+    lastLanding: number;
+    totalDistance: number;
+    springRemaining: number;
     velocity: number;
     time: number;
     complete?: (result: ScrollCompletion) => void;
@@ -190,7 +193,8 @@ export class ChatboxRelativePlayer {
   constructor(
     private readonly host: {
       read: () => ScrollGeometry;
-      write: (position: number) => void;
+      /** Return the actual landing before any subsequent layout compensation. */
+      write: (position: number) => number;
       settled: () => void;
       reducedMotion: () => boolean;
     },
@@ -203,7 +207,11 @@ export class ChatboxRelativePlayer {
     return this.operation?.velocity ?? 0;
   }
   get remaining(): number {
-    return this.operation?.remaining ?? 0;
+    const op = this.operation;
+    if (!op) return 0;
+    return op.kind === 'target'
+      ? op.totalDistance - (op.lastLanding - op.startPosition)
+      : op.springRemaining;
   }
 
   travel(distance: number, complete: (result: ScrollCompletion) => void): void {
@@ -230,7 +238,10 @@ export class ChatboxRelativePlayer {
     }
     const operation = (this.operation = {
       kind,
-      remaining: distance,
+      startPosition: 0,
+      lastLanding: 0,
+      totalDistance: distance,
+      springRemaining: distance,
       velocity,
       time: performance.now(),
       complete,
@@ -241,7 +252,8 @@ export class ChatboxRelativePlayer {
       this.settle(operation, 'cancelled');
       return;
     }
-    if (kind === 'recovery') operation.remaining = this.recovery(geometry);
+    operation.startPosition = operation.lastLanding = geometry.position;
+    if (kind === 'recovery') operation.springRemaining = this.recovery(geometry);
     const reducedMotion = this.host.reducedMotion();
     if (this.operation !== operation) return;
     if (reducedMotion) this.finishAnimation();
@@ -263,7 +275,7 @@ export class ChatboxRelativePlayer {
     if (!geometry) return;
     const position =
       operation.kind === 'target'
-        ? geometry.position + operation.remaining
+        ? operation.startPosition + operation.totalDistance
         : geometry.position + this.recovery(geometry);
     this.write(operation, Math.max(0, Math.min(geometry.maximum, position)));
     this.settle(operation, 'completed');
@@ -295,6 +307,12 @@ export class ChatboxRelativePlayer {
       this.settle(operation, 'cancelled');
       return;
     }
+    // Rebase only by actual movement between writes (e.g. a top inset or
+    // prepended history). A changed maximum alone never moves the origin.
+    if (operation.kind === 'target') {
+      operation.startPosition += geometry.position - operation.lastLanding;
+      operation.lastLanding = geometry.position;
+    }
     return geometry;
   }
 
@@ -304,7 +322,8 @@ export class ChatboxRelativePlayer {
   ): void {
     if (this.operation !== operation) return;
     try {
-      this.host.write(position);
+      const landed = this.host.write(position);
+      operation.lastLanding = landed;
     } catch {
       this.settle(operation, 'cancelled');
     }
@@ -326,7 +345,7 @@ export class ChatboxRelativePlayer {
       const dt = Math.max(0, Math.min(32, time - operation.time)) / 1000;
       operation.time = Math.max(operation.time, time);
       const distance =
-        operation.kind === 'recovery' ? recovery : operation.remaining;
+        operation.kind === 'recovery' ? recovery : operation.springRemaining;
       const step = integrateSpringMotion(
         distance,
         operation.velocity,
@@ -336,7 +355,11 @@ export class ChatboxRelativePlayer {
       operation.velocity = step.velocity;
       const displacement = step.displacement;
       const arrived = step.arrived;
-      let position = geometry.position + displacement;
+      // Integrate continuously even when a frame moves less than one device pixel.
+      operation.springRemaining = arrived ? 0 : distance - displacement;
+      let position = operation.kind === 'target'
+        ? operation.startPosition + (operation.totalDistance - operation.springRemaining)
+        : geometry.position + displacement;
       // Target travel cannot create new overscroll. A moved boundary explicitly
       // skips invisible travel, rather than treating compensation as progress.
       const boundary =
@@ -345,10 +368,8 @@ export class ChatboxRelativePlayer {
         (position < 0 || position > geometry.maximum);
       if (boundary)
         position = Math.max(0, Math.min(geometry.maximum, position));
-      const actualDisplacement = position - geometry.position;
       this.write(operation, position);
       if (this.operation !== operation) return;
-      operation.remaining -= actualDisplacement;
       if (arrived || boundary) this.settle(operation, 'completed');
       else this.schedule(operation);
     });

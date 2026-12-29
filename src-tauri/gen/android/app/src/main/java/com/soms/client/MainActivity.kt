@@ -71,8 +71,8 @@ import java.io.InterruptedIOException
  *    is edge-to-edge but env(safe-area-inset-*) returns 0, so this is the only way the web layer learns
  *    the per-device inset to pad content below the status bar (see --soms-safe-top in _tokens.scss).
  *  - Visible viewport: the same edge-to-edge gap blinds window.visualViewport to the soft keyboard, so
- *    the visible viewport height is derived from WindowInsets (Type.ime) and published as one
- *    window.__SOMS_VIEWPORT__ stream (per-frame via WindowInsetsAnimation on API 30+; snapshot-readable).
+ *    the visible viewport height is derived from WindowInsets (Type.ime) and published via Rust as the
+ *    native-viewport-observation stream (per-frame via WindowInsetsAnimation on API 30+; snapshot-readable).
  *    It is the same fact a browser exposes as VisualViewport.height: the page derives keyboard occlusion
  *    from it with the one formula every host shares.
  *
@@ -212,7 +212,6 @@ class MainActivity : TauriActivity() {
     @Volatile private var imeHeightCss = 0
     @Volatile private var imeAnimationPrepared = false
     // The show/hide request an in-flight IME animation answers, captured in onPrepare.
-    @Volatile private var imeAnimationRequestId: Long? = null
     // Visibility is independent of bottom coverage: a floating IME is visible while covering nothing. It
     // stays native: the page only learns the visible viewport height.
     @Volatile private var imeVisible = false
@@ -222,29 +221,10 @@ class MainActivity : TauriActivity() {
     private var imeAnimationSequence = 0L
     private var imeTargetDevicePx: Int? = null
     private var imeObservationPhase = "unknown"
-    @Volatile private var imeRequestId: Long? = null
-    @Volatile private var imeRequestVisible: Boolean? = null
     private var composerSlot: NativeComposerController? = null
-    private var outgoingComposer: NativeComposerController? = null
 
     internal fun composer(): NativeComposerController =
         composerSlot ?: NativeComposerController(this).also { composerSlot = it }
-
-    /** The visible composer becomes the outgoing face. A new composer takes the next thread. */
-    internal fun openComposer(contextJson: String) {
-        val context = runCatching { JSONObject(contextJson) }.getOrNull() ?: return
-        val id = composerUuid(context.opt("contextId")) ?: return
-        val nextThread = context.optString("threadId").toLongOrNull() ?: 0L
-        cancelComposerVoice()
-        val current = composer()
-        if (current.isShowingThreadOtherThan(nextThread)) {
-            outgoingComposer?.destroy()
-            composerSlot = NativeComposerController(this)
-            outgoingComposer = current
-            current.holdAsOutgoing()
-        }
-        composer().show(context, id)
-    }
     private val callFloat by lazy { CallInAppFloat(this) }
     private var nativeVoiceRecorder: MediaRecorder? = null
     private var nativeVoiceFile: File? = null
@@ -307,6 +287,9 @@ class MainActivity : TauriActivity() {
         // Seed SomsLog's file sink path before any subsystem logs. Release keeps writes disabled until the
         // persisted/hidden runtime debug gate is enabled by the web layer.
         SomsLog.init(this)
+        // Eagerly initialize the native composer controller so its RustComposerBridge JNI lease is active
+        // before the WebView calls native_composer_attach.
+        composer()
         // System Back → the native composer first, otherwise the WebView. The predictive event stream is
         // optional: cached/current web bundles without it keep receiving the legacy __SOMS_BACK__ commit.
         // TauriActivity sets handleBackNavigation=false (WryActivity's web-history default is off), so this
@@ -537,7 +520,6 @@ class MainActivity : TauriActivity() {
                 imeHeightDevicePx = derived
                 imeHeightCss = css
                 imeVisible = visible
-                settleImeRequest(imeRequestId)
             }
             // Also publishes an unchanged IME with a new WebView height (a rotation).
             pushViewport()
@@ -587,7 +569,6 @@ class MainActivity : TauriActivity() {
                     // Insets are dispatched before layout, so the WebView can still have its previous size
                     // here (a rotation). Publish once layout has applied the final one.
                     SomsBridge.webView?.post { pushViewport() }
-                    settleImeRequest(imeRequestId)
                 }
                 composer().updateInsets(ime.bottom, navBottomDevicePx)
             } else {
@@ -623,7 +604,6 @@ class MainActivity : TauriActivity() {
                             imeObservationPhase = "prepare"
                             composer().onImeAnimationPrepare()
                             imeAnimationPrepared = true
-                            imeAnimationRequestId = imeRequestId
                             pushViewport()
                         }
                     }
@@ -669,8 +649,6 @@ class MainActivity : TauriActivity() {
                             activeImeAnimation = null
                             imeTargetDevicePx = null
                             imeObservationPhase = "unknown"
-                            settleImeRequest(imeAnimationRequestId)
-                            imeAnimationRequestId = null
                         }
                     }
                 })
@@ -807,53 +785,7 @@ class MainActivity : TauriActivity() {
         lastPanelObservation = signature
         observation.put("timestamp", android.os.SystemClock.uptimeMillis())
         viewportSnapshot = observation.toString()
-        v.evaluateJavascript(
-            "window.__SOMS_VIEWPORT__&&window.__SOMS_VIEWPORT__($viewportSnapshot);", null,
-        )
-    }
-
-    /** A settled transition answers the pending show/hide request once the IME reached its visibility. */
-    private fun settleImeRequest(requestId: Long?) {
-        if (requestId != null && imeRequestId == requestId && imeRequestVisible == imeVisible) {
-            imeRequestId = null
-            imeRequestVisible = null
-        }
-    }
-
-    /** Atomic visibility request. DOM focus and keyboard-mode policy remain entirely in Angular. */
-    private fun setImeVisible(visible: Boolean, requestId: Long) {
-        val v = SomsBridge.webView ?: return
-        imeRequestId = requestId
-        imeRequestVisible = visible
-        runOnUiThread {
-            v.post {
-                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
-                val controller = WindowInsetsControllerCompat(window, v)
-                if (imeVisible == visible) {
-                    pushViewport()
-                    settleImeRequest(requestId)
-                    return@post
-                }
-                if (visible) {
-                    // Re-establish the WebView/InputConnection for the explicit emoji → system-keyboard
-                    // handoff. Normal editor taps use Chromium's automatic keyboard policy.
-                    v.requestFocusFromTouch()
-                    imm.restartInput(v)
-                    controller.show(WindowInsetsCompat.Type.ime())
-                    // WindowInsetsController is the primary API. Some older OEM WebViews ignore it even
-                    // with a live InputConnection; only then issue the InputMethodManager fallback.
-                    v.postDelayed({
-                        if (imeRequestId == requestId && !imeVisible) {
-                            imm.restartInput(v)
-                            imm.showSoftInput(v, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
-                        }
-                    }, 120L)
-                } else {
-                    controller.hide(WindowInsetsCompat.Type.ime())
-                    imm.hideSoftInputFromWindow(v.windowToken, 0)
-                }
-            }
-        }
+        RustRuntimeBridge.publishViewportObservation(viewportSnapshot)
     }
 
     /** Pin the WebView renderer at the highest app-requestable priority (IMPORTANT) and keep it there even
@@ -1304,6 +1236,7 @@ class MainActivity : TauriActivity() {
         super.onStop()
         SomsMessagingService.appInForeground = false
         SomsMessagingService.windowFocused = false
+        SomsMessagingService.presentationChanged()
         SomsLog.i("Ui") {
             "onStop → appInForeground=false fgsEnabled=${SomsSecureStore.getForegroundServiceEnabled(this)} tokenPresent=${SomsSecureStore.getSessionToken(this) != null}"
         }
@@ -1328,8 +1261,8 @@ class MainActivity : TauriActivity() {
         pendingNotificationPermissionRequest = false
         if (activeLaunchActivity?.get() === this) activeLaunchActivity = null
         cancelComposerVoice()
-        composer().destroy()
-        outgoingComposer?.destroy()
+        composerSlot?.destroy()
+        composerSlot = null
         // Drop the webview reference so a destroyed activity can be GC'd; the FCM service may keep
         // running in the process but its eval() becomes a no-op until the next activity attaches.
         SomsBridge.webView = null
@@ -1987,44 +1920,10 @@ class MainActivity : TauriActivity() {
         }
 
         /** Atomic boot/reload snapshot of the visible viewport height and the layout height it was derived
-         *  from, both in CSS px; runtime changes arrive through window.__SOMS_VIEWPORT__. */
+         *  from, both in CSS px; runtime changes arrive through the native-viewport-observation event. */
         @JavascriptInterface
         fun getViewportSnapshot(): String {
             return activityRef.get()?.viewportSnapshot ?: "null"
-        }
-
-        /** Atomic capability only; Angular owns focus, timing, and keyboard-mode policy. */
-        @JavascriptInterface
-        fun setImeVisible(visible: Boolean, requestId: Long) {
-            activityRef.get()?.setImeVisible(visible, requestId)
-        }
-
-        @JavascriptInterface
-        fun showComposer(contextJson: String) {
-            activityRef.get()?.runOnUiThread {
-                activityRef.get()?.openComposer(contextJson)
-            }
-        }
-
-        @JavascriptInterface
-        fun setComposerBounds(boundsJson: String) {
-            activityRef.get()?.runOnUiThread {
-                activityRef.get()?.composer()?.setBounds(boundsJson)
-            }
-        }
-
-        @JavascriptInterface
-        fun updateComposer(patchJson: String) {
-            activityRef.get()?.runOnUiThread {
-                activityRef.get()?.composer()?.update(patchJson)
-            }
-        }
-
-        @JavascriptInterface
-        fun hideComposer(contextId: String) {
-            activityRef.get()?.runOnUiThread {
-                activityRef.get()?.composer()?.hide(contextId)
-            }
         }
 
         /** Clear HTTP memory/disk cache only. Cookies, DOM storage, IndexedDB, and login state survive. */

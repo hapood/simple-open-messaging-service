@@ -226,6 +226,13 @@ against advancing the cursor after a complete notification-consumed feed page.
 - The browser database worker and Rust source executor own thread-feed HTTP
   pagination, validation, and atomic server-snapshot/cursor commits. The Angular
   `UserService.queryThreadFeed` HTTP method has been removed.
+- Each local thread page completion carries `{ feedId, heads }` after commit.
+  `heads` contains one `{ threadId, threadFeedId, seq, author }` per accepted
+  `messageEndSeq` advance in page order, before coalescing thread projections.
+  The author belongs to that exact wire coordinate, never a preview or a stored
+  row. Stale or metadata-only updates contribute nothing; an empty array is
+  required when no head advanced. Chatbox uses these facts to request history,
+  not as evidence that a message has been seen.
 - A later request failure returns already-committed snapshots and the durable
   cursor to the renderer. No immediate retry is scheduled; a subsequent wake
   resumes from the database cursor.
@@ -335,9 +342,9 @@ against advancing the cursor after a complete notification-consumed feed page.
   explicitly rather than counting the account's own messages as unread.
 - The shared Web/Rust server snapshot type is `ThreadFeedSnapshot`. Local attention
   reconciliation remains a separate concept and reuses the existing interval-count
-  algorithms. Web storage uses `getThreadStates`, `mergeThreadStates`, and
-  `advanceThreadRead`; native commands use `native_db_thread_states`,
-  `native_db_merge_thread_states`, and `native_db_advance_thread_read`.
+  algorithms. Visible reads go through the browser business command or Rust
+  `native_mark_thread_read`. Neither command patches the local badge or frozen
+  divider; a committed feed row advances the displayed read position.
 - `ThreadFeedHeadWriter` publishes the account-thread head columns. Client content
   heads no longer have a second state-feed writer. The backend delta route and SSE
   wake use thread-feed names without old API aliases.

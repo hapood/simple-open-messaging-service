@@ -21,6 +21,7 @@ import { ProfileNamespaceRepository } from '../../services/profile-namespace-sto
 import { ProfileWatchService } from '../../services/profile-watch.service';
 import { UserService } from '../../services/user.service';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
+import { homeIdentity } from '../user-avatar/model';
 import { TailActivityRowComponent } from './tail-activity-row.component';
 import { SendingTaskPresentation } from '../../services/sending-task-presentation.service';
 import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
@@ -554,7 +555,7 @@ describe('TailActivityRowComponent', () => {
         account: 'bob',
         namespaceId: 0,
         profile: profile('bob'),
-        domainSource: { type: 'namespace', namespaceId: 0 },
+        identity: homeIdentity(0),
       },
     ]);
     fixture.detectChanges();

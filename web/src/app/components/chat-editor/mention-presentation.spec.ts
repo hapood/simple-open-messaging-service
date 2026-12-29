@@ -1,21 +1,16 @@
-import { createMediaUrl } from '../../services/media-url';
 import { Subject } from 'rxjs';
-import { ChatMember, suggestionPopup } from './chat-editor.component';
+import { createMediaUrl } from '../../services/media-url';
 import {
   AvatarPresentationService,
   initialAvatarView,
 } from '../user-avatar/avatar-presentation.service';
+import {
+  MentionSuggestionController,
+  type ChatMember,
+} from './chat-editor.component';
 
-// The popup consumes the common presentation pipeline without waiting for a
-// whole page. These subjects stand in for independently pending item demands.
-function labels(): string {
-  return Array.from(document.querySelectorAll('.cb-mention-label'))
-    .map((label) => label.textContent)
-    .join('');
-}
-
-describe('mention item presentation', () => {
-  it('shows the local page immediately, updates one item, and releases old consumers', () => {
+describe('MentionSuggestionController presentation', () => {
+  it('shows the local page immediately, updates one item on arrival, and releases old consumers on update/close', () => {
     const alice = new Subject<ReturnType<typeof initialAvatarView>>();
     const bob = new Subject<ReturnType<typeof initialAvatarView>>();
     const resolve = vi.fn<AvatarPresentationService['resolve']>((source) =>
@@ -23,12 +18,12 @@ describe('mention item presentation', () => {
         ? alice
         : bob,
     );
-    const popup = suggestionPopup({
+    const controller = new MentionSuggestionController({
       resolve,
       initialView: (source) => initialAvatarView(source, createMediaUrl('')),
     });
     const member = (account: string): ChatMember => ({
-      id: account,
+      id: `12/${account}`,
       label: account,
       profile: {
         publisherNamespaceId: 0,
@@ -41,10 +36,12 @@ describe('mention item presentation', () => {
     });
     const items = [member('alice'), member('bob')];
     const command = vi.fn();
-    popup.onStart({ items, command });
+
+    controller.start({ items, command });
     try {
-      expect(labels()).toBe('alicebob');
-      expect(document.querySelectorAll('.cb-mention-avatar')).toHaveLength(2);
+      expect(controller.open()).toBe(true);
+      expect(controller.rows().map((r) => r.label)).toEqual(['alice', 'bob']);
+
       const view = initialAvatarView(
         {
           kind: 'snapshot',
@@ -54,19 +51,25 @@ describe('mention item presentation', () => {
         createMediaUrl(''),
       );
       alice.next(view);
-      expect(labels()).toBe('Alice readybob');
-      popup.onKeyDown({
-        event: new KeyboardEvent('keydown', { key: 'ArrowDown' }),
-      });
+      expect(controller.rows().map((r) => r.label)).toEqual([
+        'Alice ready',
+        'bob',
+      ]);
+
+      controller.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+      expect(controller.selectedIndex()).toBe(1);
       expect(resolve).toHaveBeenCalledTimes(2);
-      popup.onUpdate({ items: [member('bob')], command });
+
+      controller.update({ items: [member('bob')], command });
       expect(alice.observed).toBe(false);
       alice.next(view);
-      expect(labels()).toBe('bob');
+      expect(controller.rows().map((r) => r.label)).toEqual(['bob']);
     } finally {
-      popup.onExit();
+      controller.close();
     }
+
     expect(bob.observed).toBe(false);
-    expect(document.querySelector('.cb-mention-popup')).toBeNull();
+    expect(controller.open()).toBe(false);
+    expect(controller.rows()).toEqual([]);
   });
 });

@@ -22,7 +22,8 @@ class DemandAvatarStub {
   readonly type = input<unknown>();
   readonly name = input<unknown>();
   readonly account = input<unknown>();
-  readonly domainSource = input<unknown>();
+  readonly identity = input<unknown>();
+  readonly domainBadge = input<unknown>();
   readonly profile = input<unknown>();
 }
 @Component({ selector: 'app-snapshot-avatar', template: '' })
@@ -30,7 +31,8 @@ class SnapshotAvatarStub {
   readonly type = input<unknown>();
   readonly name = input<unknown>();
   readonly account = input<unknown>();
-  readonly domainSource = input<unknown>();
+  readonly identity = input<unknown>();
+  readonly domainBadge = input<unknown>();
   readonly src = input<unknown>();
 }
 const user: ProfileUserRef = {

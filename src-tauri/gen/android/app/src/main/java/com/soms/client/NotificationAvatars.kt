@@ -1,6 +1,5 @@
 package com.soms.client
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
@@ -8,21 +7,18 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Shader
-import androidx.core.content.ContextCompat
-import androidx.core.graphics.drawable.toBitmap
 import kotlin.math.max
 
-/** Decode each sender once. Missing cache bytes use the transparent logo without the adaptive launcher background. */
+/** Decode the card avatar once. Missing cache bytes yield null: the OS app icon
+ *  is the fallback, never a failure. */
 object NotificationAvatars {
     private const val SIZE = 64
     private const val CORNER_RADIUS = 12f
 
-    fun resolve(ctx: Context, messages: List<NotifMessage>): Map<String, Bitmap> {
-        val fallback by lazy { ContextCompat.getDrawable(ctx, R.mipmap.ic_launcher_foreground)!!.toBitmap(SIZE, SIZE) }
-        return messages.distinctBy { it.senderKey }.associate { message ->
-            val image = message.avatar?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-            message.senderKey to (image?.let(::roundedSquare) ?: fallback)
-        }
+    fun resolve(avatar: ByteArray?): Bitmap? {
+        val image = avatar?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            ?: return null
+        return roundedSquare(image)
     }
 
     /** Keep the sender photo centered and give every OEM the same transparent rounded-square silhouette. */

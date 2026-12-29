@@ -5,7 +5,11 @@ import {
   readViewportMetrics,
 } from './chatbox-geometry';
 
-function createScrollDom(scrollHeight = 1000, clientHeight = 300) {
+function createScrollDom(
+  scrollHeight = 1000,
+  clientHeight = 300,
+  options?: { quantizeScrollTopTo?: number },
+) {
   const viewport = document.createElement('div');
   const content = document.createElement('div');
   viewport.append(content);
@@ -26,7 +30,10 @@ function createScrollDom(scrollHeight = 1000, clientHeight = 300) {
     get: () => currentScrollTop,
     set: (v: number) => {
       const max = Math.max(0, scrollHeight - clientHeight);
-      currentScrollTop = Math.max(0, Math.min(max, v));
+      const quantized = options?.quantizeScrollTopTo
+        ? Math.round(v / options.quantizeScrollTopTo) * options.quantizeScrollTopTo
+        : v;
+      currentScrollTop = Math.max(0, Math.min(max, quantized));
     },
     configurable: true,
   });
@@ -105,5 +112,41 @@ describe('chatbox-geometry', () => {
       maximum: 700,
     });
     expect(dom.transformWrites).toBe(0);
+  });
+
+  it('keeps transform empty when scrollTop lands sub-pixel away from an in-bounds target', () => {
+    // Fractional device pixel ratios snap scrollTop to the device grid, so an
+    // in-bounds write can land below the requested position. The quantization
+    // delta must not leak into residual: a permanently active sub-pixel
+    // transform would route every metrics read through the clear/restore path.
+    const dom = createScrollDom(1000, 300, { quantizeScrollTopTo: 0.3 });
+
+    // Requesting the exact boundary (700) lands near 699.9 on the quantized grid.
+    const settled = positionGeometry(dom.viewport, dom.content, 700);
+    expect(settled).toBe(0);
+    expect(dom.viewport.scrollTop).toBeCloseTo(699.9, 5);
+    expect(dom.content.style.transform).toBe('');
+
+    // Reads stay on the zero-write fast path even though the landing point
+    // differs from the requested position.
+    const metrics = readViewportMetrics(dom.viewport, dom.content, 0);
+    expect(metrics.position).toBeCloseTo(699.9, 5);
+    expect(dom.transformWrites).toBe(0);
+
+    // In-bounds travel with fractional positions (spring integration) also
+    // never sets the transform.
+    const midTravel = positionGeometry(dom.viewport, dom.content, 345.67);
+    expect(midTravel).toBe(0);
+    expect(dom.content.style.transform).toBe('');
+  });
+
+  it('measures overscroll from the boundary, not from the quantized landing point', () => {
+    const dom = createScrollDom(1000, 300, { quantizeScrollTopTo: 0.3 });
+
+    // Overscroll past bottom: the compensation is measured against the
+    // boundary (700), not against the quantized landing (699.9).
+    const overBottom = positionGeometry(dom.viewport, dom.content, 745);
+    expect(overBottom).toBe(45);
+    expect(dom.content.style.transform).toBe('translateY(-45px)');
   });
 });

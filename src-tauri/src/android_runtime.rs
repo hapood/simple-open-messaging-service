@@ -10,11 +10,9 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_notificationPresen
     visible: jni::sys::jboolean,
     focused: jni::sys::jboolean,
 ) {
-    // TODO: Publish these app-focus facts to Web with a lifecycle revision. Web
-    // combines them with active Chatbox identity and returns focusedThread. Reject
-    // outdated results after focus loss/session reset before suppressing delivery.
-    // No thread selection is owned by the Kotlin lifecycle adapter.
-    let _app_focused = visible != 0 && focused != 0;
+    if let Some(app) = crate::notification_platform::APP.get() {
+        crate::window_lifecycle::report_focus(app, visible != 0 && focused != 0);
+    }
     crate::android_notifications::presentation_changed();
 }
 
@@ -359,6 +357,28 @@ pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_readFirebaseConfig
             }
             std::ptr::null_mut()
         }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_soms_client_RustRuntimeBridge_publishViewportObservation(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    observation_json: JString,
+) {
+    use tauri::Emitter;
+    if observation_json.is_null() {
+        return;
+    }
+    let Ok(raw) = env.get_string(&observation_json) else {
+        return;
+    };
+    let text: String = raw.into();
+    let Ok(payload) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    if let Some(app) = crate::ANDROID_APP.get() {
+        let _ = app.emit("native-viewport-observation", payload);
     }
 }
 

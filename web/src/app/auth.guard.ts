@@ -7,8 +7,6 @@ import { PLATFORM } from './services/platform-bridge';
 // Ordinary application routes and guard corrections replace the current entry.
 // Replace does not erase earlier history: guards must still reject stale protected
 // entries after logout. Android system Back is not itself a popstate event.
-// TODO: Coordinate Home admission and departure with the history scheduler before
-// enabling interaction. Guards do not own the prevention stub or dialog depth.
 
 // require auth — bounce to login if no refresh token
 export const authGuard: CanActivateFn = () => {

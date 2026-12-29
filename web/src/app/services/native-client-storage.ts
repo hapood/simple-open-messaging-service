@@ -166,27 +166,6 @@ export class NativeClientStorage
     });
   }
 
-  async advanceThreadRead(
-    threadId: number,
-    seq: number,
-  ): Promise<LocalThreadAttention> {
-    return this.runAccountOperation(async () => {
-      if (
-        !Number.isSafeInteger(threadId) ||
-        threadId < 1 ||
-        !Number.isSafeInteger(seq) ||
-        seq < 0
-      )
-        throw new Error('invalid local read position');
-      return tauriInvoke<LocalThreadAttention>(
-        'native_db_advance_thread_read',
-        {
-          threadId,
-          seq,
-        },
-      );
-    });
-  }
 
   /** Read the fixed account record, without generic key access. */
   async readAccountState(): Promise<AccountState> {

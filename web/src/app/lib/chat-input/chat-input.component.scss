@@ -321,7 +321,7 @@ app-chat-input {
   }
 }
 
-// Native-aligned row: standalone attachment, input capsule (editor + emoji), round action.
+// Native-aligned row: standalone attachment, input capsule (quote bar + editor + emoji), round action.
 .ci-input-wrap {
   flex: 1 1 auto;
   min-width: 0;
@@ -329,6 +329,7 @@ app-chat-input {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: flex-end;
   column-gap: 2px;
+  row-gap: 4px;
   min-height: 48px;
   box-sizing: border-box;
   padding: 4px 4px 4px 10px;
@@ -341,6 +342,97 @@ app-chat-input {
   &:focus-within {
     background: var(--im-composer-input-focus-bg);
     box-shadow: 0 3px 12px color-mix(in srgb, #000 10%, transparent);
+  }
+}
+
+// Isomorphic text-only quote preview bar above the editor inside the input capsule.
+// All height-contributing values are integer CSS pixels (32px height, 20px line-height).
+.ci-quote-bar {
+  grid-column: 1 / -1;
+  height: 32px;
+  min-height: 32px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 0 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--app-brand) 8%, transparent);
+  color: var(--app-text);
+
+  &--missing {
+    background: color-mix(in srgb, var(--app-danger, #c94242) 10%, transparent);
+    color: var(--app-danger, #c94242);
+  }
+
+  &--loading {
+    color: var(--app-text-muted);
+  }
+}
+
+.ci-quote-target {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+
+  &:hover {
+    background: color-mix(in srgb, currentColor 6%, transparent);
+  }
+}
+
+.ci-quote-accent {
+  flex: 0 0 3px;
+  width: 3px;
+  height: 18px;
+  border-radius: 2px;
+  background: var(--app-brand);
+}
+
+.ci-quote-bar--missing .ci-quote-accent {
+  background: var(--app-danger, #c94242);
+}
+
+.ci-quote-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.ci-quote-close {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--app-text-muted);
+  font-size: 16px;
+  line-height: 24px;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-hover);
+    color: var(--app-text);
   }
 }
 

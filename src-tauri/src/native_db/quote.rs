@@ -46,13 +46,24 @@ enum Outcome {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct QuoteEvidence {
-    pub(super) thread_id: i64,
+    pub(crate) thread_id: i64,
     outcome: Outcome,
+}
+
+impl QuoteEvidence {
+    pub(crate) fn missing_local(thread_id: i64, seq: i64) -> Self {
+        Self {
+            thread_id,
+            outcome: Outcome::Missing {
+                target: HistoryAnchor::Local { seq },
+            },
+        }
+    }
 }
 
 // One snapshot. A visibility denial hides a stale body for quote reads only;
 // syncing never hides a live body or downgrades a terminal result.
-pub(super) fn read_quote_target(
+pub(crate) fn read_quote_target(
     conn: &Connection,
     thread: i64,
     anchor: &HistoryAnchor,

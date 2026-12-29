@@ -1,7 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { AppBackDispatcherService } from './app-back-dispatcher.service';
 import { HomeLifetime } from './home-lifetime.service';
-import { NavigationDepth } from './navigation-depth.service';
 import { PLATFORM } from './platform-bridge';
 
 describe('AppBackDispatcherService', () => {
@@ -9,7 +8,6 @@ describe('AppBackDispatcherService', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({ providers: [
       { provide: HomeLifetime, useValue: { isReady: () => true } },
-      { provide: NavigationDepth, useValue: { install: vi.fn() } },
       { provide: PLATFORM, useValue: { rootBack: vi.fn() } },
     ] });
     service = TestBed.inject(AppBackDispatcherService);

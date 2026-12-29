@@ -28,15 +28,15 @@ describe('composer height changes', () => {
     report(88);
     pending.capture(new Set(['highlight'])).consume();
     const batch = pending.capture(new Set(['padding']));
-    expect(batch.composer?.heightPx).toBe(88);
+    expect(batch.targetComposerHeight?.heightPx).toBe(88);
     expect(batch.structural).toBe(false);
     report(88);
     batch.consume();
     expect(pending.hasPending).toBe(true);
-    expect(pending.composer).not.toBe(batch.composer);
+    expect(pending.targetComposerHeight).not.toBe(batch.targetComposerHeight);
     report(0);
     const dismissal = pending.capture(new Set(['padding']));
-    expect(dismissal.composer?.heightPx).toBe(0);
+    expect(dismissal.targetComposerHeight?.heightPx).toBe(0);
     dismissal.consume();
     expect(pending.hasPending).toBe(false);
   });

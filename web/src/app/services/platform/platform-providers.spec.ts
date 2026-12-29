@@ -21,6 +21,9 @@ import { NativeClientStorage } from '../native-client-storage';
 import { NativeCommitEventsService } from '../native-commit-events.service';
 import { AppDataLifetime } from '../app-data-lifetime.service';
 import { ConversationFeedCompletions } from '../conversation/feed-completions.service';
+import { COMPOSER_ADAPTER } from '../composer/composer-adapter.provider';
+import { BrowserComposerAdapter } from '../composer/browser-composer.adapter';
+import { NativeComposerAdapter } from '../composer/native-composer.adapter';
 import { DOWNLOAD_ADAPTER } from '../download/download-adapter.provider';
 import { BrowserDownloadAdapter } from '../download/browser-download.adapter';
 import { NativeDownloadAdapter } from '../download/native-download.adapter';
@@ -152,12 +155,41 @@ describe('platform provider assembly', () => {
       TestBed.inject(AppDataLifetime).signal,
     );
     expect(bindSink).toHaveBeenCalledTimes(1);
-    const commit = { userId: 1, feedId: 2 };
+    const commit = { userId: 1, feedId: 2, heads: [] };
     bindSink.mock.calls[0][0](commit);
     expect(completions.deliver).toHaveBeenCalledWith(commit);
     bindLifetime.mockRestore();
     bindSink.mockRestore();
   });
+
+  it.each(['browser', 'desktop', 'android'] as const)(
+    'resolves the platform composer adapter lazily for %s',
+    (kind) => {
+      const browserComposer = {};
+      const nativeComposer = {};
+      const createBrowser = vi.fn(() => browserComposer);
+      const createNative = vi.fn(() => nativeComposer);
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: PLATFORM, useValue: platform(kind) },
+          { provide: BrowserComposerAdapter, useFactory: createBrowser },
+          { provide: NativeComposerAdapter, useFactory: createNative },
+        ],
+      });
+      expect(createBrowser).not.toHaveBeenCalled();
+      expect(createNative).not.toHaveBeenCalled();
+      const resolved = TestBed.inject(COMPOSER_ADAPTER);
+      if (kind === 'browser') {
+        expect(resolved).toBe(browserComposer);
+        expect(createBrowser).toHaveBeenCalledTimes(1);
+        expect(createNative).not.toHaveBeenCalled();
+      } else {
+        expect(resolved).toBe(nativeComposer);
+        expect(createNative).toHaveBeenCalledTimes(1);
+        expect(createBrowser).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('retains consumer token overrides without resolving the assembly', () => {
     const commands = {};

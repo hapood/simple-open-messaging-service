@@ -339,6 +339,38 @@ internal class MentionEditText @JvmOverloads constructor(
         setSelection(queryStart + label.length + 2)
     }
 
+    /** Append a restored MentionSpan during session snapshot replacement without injecting synthetic whitespace. */
+    fun appendRestoredMention(
+        kind: String,
+        id: String,
+        label: String,
+        foreground: Int,
+        background: Int,
+        horizontalPadding: Int,
+        cornerRadius: Float,
+    ) {
+        val editable = text ?: return
+        val start = editable.length
+        editable.append("@$label")
+        editable.setSpan(
+            MentionSpan(
+                kind,
+                id,
+                label,
+                foreground,
+                background,
+                horizontalPadding,
+                cornerRadius,
+            ),
+            start,
+            start + label.length + 1,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
+        urlColor?.let { color ->
+            refreshAffected(editable, start, start + label.length + 1, true, color)
+        }
+    }
+
     fun mentionRanges(): List<MentionRange> {
         val editable = text ?: return emptyList()
         return editable.getSpans(0, editable.length, MentionSpan::class.java)

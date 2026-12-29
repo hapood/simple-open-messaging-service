@@ -171,9 +171,7 @@ export class SettingsDialogComponent implements DialogLifecycle, OnInit {
     this.detailOpen.set(true);
   }
 
-  /** Single-column detail consumes Back locally; otherwise close this ref.
-   * TODO: The history scheduler must reconcile a consumed browser placeholder
-   * when this local transition leaves the popup stack depth unchanged. */
+  /** Single-column detail consumes Back locally; otherwise close this ref. */
   goBack(): void {
     if (this.singleColumn() && this.detailOpen()) {
       this.detailOpen.set(false);

@@ -111,10 +111,11 @@ class CallService : Service() {
             // and never re-resolves identity itself.
             incomingCallerName = intent?.getStringExtra(EXTRA_CALLER_NAME)?.takeIf { it.isNotEmpty() } ?: callerAccount
             val avatarDataUrl = intent?.getStringExtra(EXTRA_CALLER_AVATAR)?.takeIf { it.isNotEmpty() }
+            val avatarTileColor = intent?.getStringExtra(EXTRA_CALLER_AVATAR_TILE).orEmpty()
             avatarBitmap = runCatching {
                 avatarDataUrl?.let { decodeAvatarDataUrl(it) }
                     ?.let { BitmapFactory.decodeByteArray(it.second, 0, it.second.size) }
-                    ?: LetterAvatar.render(this, incomingCallerName)
+                    ?: LetterAvatar.render(this, incomingCallerName, avatarTileColor)
             }.getOrNull()
             try {
                 startIncomingForeground(sid)
@@ -128,7 +129,7 @@ class CallService : Service() {
         } else if (!isIncoming) {
             // Rust admitted this media lifetime; only notification/audio mechanics remain here.
             acquireAudio()
-            loadAvatar(CallController.peerAvatar, CallController.peerName)
+            loadAvatar(CallController.peerAvatar, CallController.peerName, CallController.peerAvatarTile)
         } else {
             // An incoming start with no sid (shouldn't happen) — promoted + now stop.
             stopSelf()
@@ -372,11 +373,12 @@ class CallService : Service() {
     }
 
     /** Decode a native-SQLite avatar data URL for an outgoing-call notification. */
-    internal fun loadAvatar(src: String, name: String) {
+    internal fun loadAvatar(src: String, name: String, tileColor: String) {
         if (src.isEmpty()) {
-            // No avatar image → render an initial-letter tile (matches the in-app avatar color exactly — the
-            // same palette + name hash as UserAvatarComponent) instead of the app-logo fallback.
-            avatarBitmap = LetterAvatar.render(this, name)
+            // No avatar image → render an initial-letter tile with the Rust-decided fallback color
+            // (peerAvatarTile from the call snapshot; keyed off the resolved identity coordinate like the
+            // in-app avatar) instead of the app-logo fallback.
+            avatarBitmap = LetterAvatar.render(this, name, tileColor)
             mainHandler.post { refreshNotification() }
             SomsLog.d("SomsCall") { "loadAvatar: empty src → letter avatar ($name)" }
             return
@@ -477,6 +479,7 @@ class CallService : Service() {
         private const val EXTRA_CALLER_NAMESPACE_ID = "soms_call_caller_namespace_id"
         private const val EXTRA_CALLER_NAME = "soms_call_caller_name"
         private const val EXTRA_CALLER_AVATAR = "soms_call_caller_avatar"
+        private const val EXTRA_CALLER_AVATAR_TILE = "soms_call_caller_avatar_tile"
         private const val EXTRA_THREAD_ID = "soms_call_thread_id"
         private const val EXTRA_CALL_TYPE = "soms_call_type"
         private const val REQ_ANSWER = 7001
@@ -514,6 +517,7 @@ class CallService : Service() {
             callType: String,
             callerName: String,
             callerAvatarDataUrl: String,
+            callerAvatarTileColor: String,
             lease: Long,
         ) {
             val binding = NotificationSessionBinding.capture(ctx) ?: run {
@@ -529,6 +533,7 @@ class CallService : Service() {
                 putExtra(EXTRA_CALLER_NAMESPACE_ID, callerNamespaceId)
                 putExtra(EXTRA_CALLER_NAME, callerName)
                 putExtra(EXTRA_CALLER_AVATAR, callerAvatarDataUrl)
+                putExtra(EXTRA_CALLER_AVATAR_TILE, callerAvatarTileColor)
                 putExtra(EXTRA_THREAD_ID, threadId)
                 putExtra(EXTRA_CALL_TYPE, callType)
             }

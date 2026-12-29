@@ -49,7 +49,12 @@ function storage() {
     mergeThreadStates: vi.fn(
       async (states: ThreadFeedSnapshot[], next: number) => {
         cursor = next;
-        return states.map((snapshot) => ({ ...snapshot, localReadSeq: 0 }));
+        return {
+          states: states.map((snapshot) => ({ ...snapshot, localReadSeq: 0 })),
+          heads: states.map(({ threadId, threadFeedId, messageEndSeq, author }) => ({
+            threadId, threadFeedId, seq: messageEndSeq, author: author!,
+          })),
+        };
       },
     ),
   };
@@ -127,7 +132,7 @@ describe('thread feed executor', () => {
       cursor: 0,
       states: [],
     });
-    expect(completed).toHaveBeenCalledExactlyOnceWith(0);
+    expect(completed).toHaveBeenCalledExactlyOnceWith(0, []);
     expect(request).not.toHaveBeenCalled();
     expect(db.mergeThreadStates).not.toHaveBeenCalled();
   });
@@ -156,7 +161,7 @@ describe('thread feed executor', () => {
     });
     db.mergeThreadStates.mockImplementation(async (states) => {
       expect(locked).toBe(true);
-      return states.map((state) => ({ ...state, localReadSeq: 0 }));
+      return { states: states.map((state) => ({ ...state, localReadSeq: 0 })), heads: [] };
     });
     const request = vi.fn(
       async ({ after, through }: { after: number; through: number }) => {
@@ -210,7 +215,7 @@ describe('thread feed executor', () => {
         cursor: 5,
         states: [],
       });
-      expect(completed).toHaveBeenCalledExactlyOnceWith(5);
+      expect(completed).toHaveBeenCalledExactlyOnceWith(5, []);
       expect(db.mergeThreadStates).not.toHaveBeenCalled();
     }
     expect(repeated).not.toHaveBeenCalled();

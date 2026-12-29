@@ -1,5 +1,6 @@
 import {
   Component,
+  computed,
   provideZonelessChangeDetection,
   signal,
 } from '@angular/core';
@@ -19,9 +20,11 @@ describe('HomeShell presentation lifecycle', () => {
   afterEach(() => vi.restoreAllMocks());
   it('selects the thread without moving the list or the chat placeholder', async () => {
     const mode = signal<LayoutMode>('compact');
-    const chatThreadId = signal<number | undefined>(undefined);
-    const activeThreadId = signal<number | undefined>(undefined);
-    const aside = signal([]);
+    const workspacePage = signal<import('../../services/workspace-page').WorkspacePage | undefined>(undefined);
+    const chatThreadId = computed(() => {
+      const page = workspacePage();
+      return page?.kind === 'chat' ? page.threadId : undefined;
+    });
     TestBed.configureTestingModule({
       imports: [HomeShellComponent],
       providers: [
@@ -37,18 +40,14 @@ describe('HomeShell presentation lifecycle', () => {
         {
           provide: ConversationService,
           useValue: {
-            activeThreadId,
             navigationReady: () => false,
-            open: (tid: number) => activeThreadId.set(tid),
-            close: () => activeThreadId.set(undefined),
           },
         },
         {
           provide: NavStateMachineService,
           useValue: {
             chatThreadId,
-            aside,
-            asideTop: () => undefined,
+            workspacePage,
             resetAdaptiveTopSection: vi.fn(),
           },
         },
@@ -72,14 +71,21 @@ describe('HomeShell presentation lifecycle', () => {
       .children[1] as HTMLElement;
     const drawer = (fixture.nativeElement as HTMLElement)
       .children[0] as HTMLElement;
-    chatThreadId.set(42);
+    workspacePage.set({ kind: 'chat', threadId: 42 });
     await fixture.whenStable();
-    expect(activeThreadId()).toBe(42);
+    expect(fixture.componentInstance.chatActive()).toBe(true);
+    expect(fixture.nativeElement.children[0]).toBe(drawer);
     expect(chat.style.transform).toBe('');
     expect(drawer.style.transform).toBe('');
-    chatThreadId.set(undefined);
+    workspacePage.set({ kind: 'forward', bundleId: 'nested', rootBundleId: 'root',
+      accessContext: { threadId: 42, seq: 7 } });
     await fixture.whenStable();
-    expect(activeThreadId()).toBeUndefined();
+    expect(chatThreadId()).toBeUndefined();
+    expect(fixture.componentInstance.chatActive()).toBe(true);
+    workspacePage.set(undefined);
+    await fixture.whenStable();
+    expect(fixture.componentInstance.chatActive()).toBe(false);
+    expect(fixture.nativeElement.children[0]).toBe(drawer);
     expect(drawer.style.opacity).toBe('');
     fixture.destroy();
   });

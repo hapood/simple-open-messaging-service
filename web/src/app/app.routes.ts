@@ -13,16 +13,13 @@ import {
 import { injectPlatform } from './services/platform-bridge';
 
 export const routes: Routes = [
-  // TODO: Replace this transitional Router table with application-owned URL
-  // parsing and page mounting. Preserve auth, configuration and forced-password
-  // admission; each mounted page supplies its own popup scope and host.
-  // Router currently owns top-level admission only; Workspace tabs are not routes.
-  // `/chat/:threadId` is a guarded cold-load/deep-link entry adapter to the same Home shell.
-  // Workspace navigation reads that entry once and mirrors selections with replaceState;
-  // dialogs and internal tab selection never navigate through Angular Router.
-  { path: '', component: HomeComponent, canActivate: [authGuard] },
+  // One route identity keeps Home mounted across list and chat URLs.
   {
-    path: 'chat/:threadId',
+    matcher: segments => {
+      if (!segments.length) return { consumed: [] };
+      if (segments.length !== 2 || segments[0].path !== 'chat') return null;
+      return { consumed: segments, posParams: { threadId: segments[1] } };
+    },
     component: HomeComponent,
     canActivate: [authGuard],
   },

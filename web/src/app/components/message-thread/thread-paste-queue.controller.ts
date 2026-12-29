@@ -1,7 +1,13 @@
 import { computed, signal } from '@angular/core';
 import { uuid } from '../../lib/uuid';
-import type { PastePanelItem } from '../../lib/chat-input/paste-panel.component';
 import type { NativeUploadSelection } from '../../services/native-upload.service';
+
+export interface PastePanelItem {
+  id: string;
+  name: string;
+  size: number;
+  previewUrl?: string;
+}
 
 export type ThreadPasteItem = PastePanelItem &
   (

@@ -18,21 +18,20 @@ pub(crate) struct AccountSelfIdentity {
     account: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AccountComposerDraftQuote {
+    pub(crate) seq: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AccountComposerDraft {
-    thread_id: i64,
-    html: String,
-    plain_text: String,
+    pub(crate) thread_id: i64,
+    pub(crate) text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    link_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    generation_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    generation_expires_at: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    generation_triggered: Option<bool>,
-    updated_at: i64,
+    pub(crate) quote: Option<AccountComposerDraftQuote>,
+    pub(crate) updated_at: i64,
 }
 
 /// Convert a wire coordinate to SQLite INTEGER without rounding or interpreting the ID.
@@ -228,15 +227,65 @@ pub(crate) async fn native_db_advance_intent_request_read(
     .map_err(|error| format!("join request read intent: {error}"))?
 }
 
+pub(crate) fn read_composer_drafts(conn: &Connection) -> Result<Vec<AccountComposerDraft>, String> {
+    Ok(read(conn)?.composer_drafts)
+}
+
+pub(crate) fn upsert_or_remove_composer_draft(
+    conn: &mut Connection,
+    thread_id: i64,
+    draft: Option<AccountComposerDraft>,
+) -> Result<bool, String> {
+    if thread_id <= 0 {
+        return Err("invalid composer draft thread".into());
+    }
+    if let Some(ref d) = draft {
+        if d.thread_id != thread_id
+            || d.updated_at < 0
+            || d.quote.as_ref().is_some_and(|q| q.seq <= 0)
+        {
+            return Err("invalid composer draft".into());
+        }
+    }
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| format!("begin composer draft update: {e}"))?;
+    let mut drafts = read(&tx)?.composer_drafts;
+    let before = drafts.clone();
+    drafts.retain(|item| item.thread_id != thread_id);
+    if let Some(d) = draft {
+        let display = crate::composer_codec::composer_canonical_to_display_text(&d.text);
+        if !display.trim().is_empty() || d.quote.is_some() {
+            drafts.push(d);
+        }
+    }
+    if drafts == before {
+        return Ok(false);
+    }
+    let changed = tx
+        .execute(
+            "UPDATE account_state SET composer_drafts_json=?1",
+            params![serde_json::to_string(&drafts).map_err(|e| e.to_string())?],
+        )
+        .map_err(|e| format!("write composer drafts: {e}"))?;
+    if changed != 1 {
+        return Err("missing account state".into());
+    }
+    tx.commit()
+        .map_err(|e| format!("commit composer draft update: {e}"))?;
+    Ok(true)
+}
+
 #[tauri::command]
 pub(crate) async fn native_db_write_composer_drafts(
     drafts: Vec<AccountComposerDraft>,
 ) -> Result<(), String> {
     super::spawn_login_database(move |conn| {
-        if drafts
-            .iter()
-            .any(|draft| draft.thread_id <= 0 || draft.updated_at < 0)
-        {
+        if drafts.iter().any(|draft| {
+            draft.thread_id <= 0
+                || draft.updated_at < 0
+                || draft.quote.as_ref().is_some_and(|q| q.seq <= 0)
+        }) {
             return Err("invalid composer draft".into());
         }
         let changed = conn

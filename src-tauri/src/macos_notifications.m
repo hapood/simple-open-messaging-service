@@ -78,12 +78,24 @@ void soms_macos_notifications_authorize(void *context, SomsCompletion completion
 
 void soms_macos_notification_post(const char *opening, const char *notificationId,
                                   const char *title, const char *body,
-                                  bool silent, void *context, SomsCompletion completion) {
+                                  const char *avatarPath, bool silent,
+                                  void *context, SomsCompletion completion) {
     @autoreleasepool {
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
         content.categoryIdentifier = SomsMessageCategory;
         content.title = [NSString stringWithUTF8String:title];
         content.body = [NSString stringWithUTF8String:body];
+        // The sender image is an optional attachment (file URL written by Rust); a nil
+        // path or unreadable file keeps the app icon, never fails the text card.
+        if (avatarPath != NULL) {
+            NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:avatarPath]];
+            UNNotificationAttachment *attachment =
+                [UNNotificationAttachment attachmentWithIdentifier:@"soms-avatar"
+                                                               URL:url
+                                                           options:nil
+                                                             error:nil];
+            if (attachment != nil) content.attachments = @[attachment];
+        }
         if (!silent) content.sound = UNNotificationSound.defaultSound;
         NSData *openingData = [[NSString stringWithUTF8String:opening] dataUsingEncoding:NSUTF8StringEncoding];
         content.userInfo = [NSJSONSerialization JSONObjectWithData:openingData options:0 error:nil];

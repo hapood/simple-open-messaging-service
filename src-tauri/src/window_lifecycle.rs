@@ -1,5 +1,32 @@
+#[tauri::command]
+pub(crate) async fn host_window_focused(_app: tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    let facts = crate::android_notifications::facts()?;
+    #[cfg(desktop)]
+    let facts = crate::desktop_notifications::presentation_facts(&_app)?;
+    #[cfg(any(desktop, target_os = "android"))]
+    return Ok(facts.visible && facts.focused);
+    #[cfg(target_os = "ios")]
+    Ok(false)
+}
+
+#[cfg(any(desktop, target_os = "android"))]
+pub(crate) fn report_focus(app: &tauri::AppHandle, focused: bool) {
+    use tauri::Emitter;
+    if let Err(error) = app.emit("host-window-focus", focused) {
+        log::warn!("window focus delivery failed: {error}");
+    }
+}
+
 /// Window lifecycle policy is separate from application exit: explicit Quit is not intercepted.
 pub(crate) fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    #[cfg(desktop)]
+    if let tauri::WindowEvent::Focused(focused) = event {
+        use tauri::Manager;
+        if window.label() == "main" {
+            report_focus(window.app_handle(), *focused);
+        }
+    }
     #[cfg(desktop)]
     if should_observe_presentation(window.label(), event) {
         use tauri::Manager;

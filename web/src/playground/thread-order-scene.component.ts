@@ -11,6 +11,7 @@ function row(id: number, name: string, feed: number): ConversationItem {
     account: name.toLowerCase(),
     profile: { name, bio: '', avatarDigest: null },
     threadFeedId: feed,
+    threadOrderId: feed,
     pinned: false,
     pinnedAt: null,
     visible: true,
@@ -101,7 +102,9 @@ export class ThreadOrderSceneComponent {
     const jordan = this.items().find((item) => item.threadId === 4);
     if (!jordan) return;
     this.items.set(
-      mergeThreadItems(this.items(), [{ ...jordan, threadFeedId: 50 }]),
+      mergeThreadItems(this.items(), [
+        { ...jordan, threadFeedId: 50, threadOrderId: 50 },
+      ]),
     );
   }
   reset() {

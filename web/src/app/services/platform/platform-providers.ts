@@ -30,6 +30,9 @@ import type { HomeNotifications } from './notification-host';
 import type { DownloadAdapter } from '../download/download.contract';
 import { BrowserDownloadAdapter } from '../download/browser-download.adapter';
 import { NativeDownloadAdapter } from '../download/native-download.adapter';
+import type { PlatformComposer } from '../composer/composer-session.contract';
+import { BrowserComposerAdapter } from '../composer/browser-composer.adapter';
+import { NativeComposerAdapter } from '../composer/native-composer.adapter';
 
 import {
   createRealtimeTransportFactory,
@@ -41,6 +44,7 @@ interface PlatformProviders {
   appStateStorage(): AppStateKeyValueStorage;
   readonly realtimeTransportFactory: RealtimeTransportFactory;
   callAdapterChoice(): CallAdapterChoice;
+  composerAdapter(): PlatformComposer;
   downloadAdapter(): DownloadAdapter;
   uploadAdapter(): UploadExecutionAdapter;
   conversationCommands(): ConversationCommands;
@@ -67,6 +71,7 @@ export const PLATFORM_PROVIDERS = new InjectionToken<PlatformProviders>(
           preferenceStorage: () => new BrowserPreferenceStorage(),
           appStateStorage: () => new BrowserAppStateStorage(),
           callAdapterChoice,
+          composerAdapter: () => inject(BrowserComposerAdapter),
           realtimeTransportFactory,
           uploadAdapter: () => new BrowserUploadExecutionAdapter(inject(HttpClient), inject(BrowserSendFiles)),
           downloadAdapter: () => new BrowserDownloadAdapter(),
@@ -87,6 +92,7 @@ export const PLATFORM_PROVIDERS = new InjectionToken<PlatformProviders>(
         appStateStorage: () => new NativeAppStateStorage(),
         realtimeTransportFactory,
         callAdapterChoice,
+        composerAdapter: () => inject(NativeComposerAdapter),
         uploadAdapter: () => new NativeUploadExecutionAdapter(),
         downloadAdapter: () => inject(NativeDownloadAdapter),
         conversationCommands: () => inject(NativeConversationCommands),

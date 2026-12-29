@@ -63,7 +63,6 @@ pub(crate) struct NotificationMessage {
     pub(crate) sender_name: String,
     pub(crate) sender_key: Option<String>,
     pub(crate) timestamp_ms: Option<i64>,
-    pub(crate) avatar_index: Option<u64>,
     pub(crate) text: String,
 }
 
@@ -79,6 +78,12 @@ pub(crate) struct NotificationContent {
     pub(crate) public_body: String,
     pub(crate) count: i64,
     pub(crate) silent: bool,
+    /// The card image, resolved at conversation level. Visibility follows the identity
+    /// the card already shows: a P2P card's title IS the peer's name, so the peer's
+    /// image shares the title's visibility (private preview keeps it); a group card's
+    /// image is the latest sender's, accompanying the sender-name prefix, so private
+    /// preview strips it together with the name.
+    pub(crate) avatar_index: Option<u64>,
     pub(crate) messages: Vec<NotificationMessage>,
 }
 
@@ -148,16 +153,17 @@ fn content(
     private_preview: bool,
     copy: NotificationCopy<'_>,
 ) -> NotificationContent {
-    let messages: Vec<NotificationMessage> = if private_preview || thread.unread_count == -1 {
-        Vec::new()
+    // Only the highest unread sequence is presentation content, including avatar metadata.
+    let selected = if private_preview || thread.unread_count == -1 {
+        None
     } else {
-        // Only the highest unread sequence is presentation content, including avatar metadata.
         thread.previews.iter()
             .max_by_key(|preview| preview["seq"].as_i64())
             .filter(|preview| preview["status"] == "LIVE" && preview["presentation"].is_object()
                 && (preview["presentation"]["kind"] != "text"
                     || preview["presentation"]["text"].as_str().is_some_and(|text| !text.trim().is_empty())))
-            .into_iter()
+    };
+    let messages: Vec<NotificationMessage> = selected.into_iter()
             .map(|preview| {
                 let text = localized_presentation(&preview["presentation"], copy.language);
                 NotificationMessage {
@@ -168,10 +174,22 @@ fn content(
                         _ => None,
                     },
                     timestamp_ms: preview["timestamp"].as_i64(),
-                    avatar_index: preview["avatarIndex"].as_u64(),
                     text: text.to_owned(),
                 }
-            }).collect()
+            }).collect();
+    // Card image at conversation level: a group's image is the selected sender's
+    // (same visibility as the name); a P2P card's image is the peer's — keyed off the
+    // highest unread preview whatever its status, because the sender is always the
+    // peer and the title already carries the peer's name. A syncing thread has no
+    // unread projection, so no image is presentation content.
+    let avatar_index = if thread.unread_count == -1 {
+        None
+    } else if thread.is_group {
+        selected.and_then(|preview| preview["avatarIndex"].as_u64())
+    } else {
+        thread.previews.iter()
+            .max_by_key(|preview| preview["seq"].as_i64())
+            .and_then(|preview| preview["avatarIndex"].as_u64())
     };
     NotificationContent {
         target: thread.thread_id.into(),
@@ -191,6 +209,7 @@ fn content(
             body
         },
         public_body: copy.private_body.to_owned(),
+        avatar_index,
         messages,
         count: thread.unread_count.max(0),
         silent: thread.muted || thread.unread_count == -1,
@@ -205,7 +224,26 @@ mod tests {
         NotificationThread { thread_id: 7, thread_feed_id: 9, message_end_seq: 42,
             unread_count: 3, last_read_seq: 2, muted: false, title: "Group".into(),
             is_group: true, previews: vec![json!({"seq":3,"status":"LIVE",
-                "senderName":"Alice","presentation":{"kind":"text","text":"[Photo]"}})] }
+                "senderName":"Alice","avatarIndex":4,
+                "presentation":{"kind":"text","text":"[Photo]"}})] }
+    }
+
+    #[test]
+    fn card_image_visibility_follows_the_identity_the_card_shows() {
+        // A P2P card's title is the peer's name, so the peer's image shares the
+        // title's visibility: private preview keeps it (the name is already shown).
+        let mut peer = thread();
+        peer.is_group = false;
+        assert_eq!(content(&peer, true, localized_copy("en")).avatar_index, Some(4));
+        assert_eq!(content(&peer, false, localized_copy("en")).avatar_index, Some(4));
+        // A group card's image is the sender's, so private preview strips it together
+        // with the sender-name prefix; normal mode keeps it.
+        assert_eq!(content(&thread(), true, localized_copy("en")).avatar_index, None);
+        assert_eq!(content(&thread(), false, localized_copy("en")).avatar_index, Some(4));
+        // Syncing threads expose no preview and no image.
+        let mut syncing = thread();
+        syncing.unread_count = -1;
+        assert_eq!(content(&syncing, false, localized_copy("en")).avatar_index, None);
     }
     #[test]
     fn focus_only_filters_message_shows() {

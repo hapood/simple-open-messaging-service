@@ -140,6 +140,8 @@ pub(crate) fn command(
         public_body: super::content::localized_copy(language).private_body.into(),
         count: 1,
         silent: !alert || !preferences.sound || value.muted,
+        // Request cards carry no sender image; the app icon identifies the app.
+        avatar_index: None,
         messages: vec![],
 
     })

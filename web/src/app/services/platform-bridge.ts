@@ -31,11 +31,6 @@ export interface PlatformShell {
   setSystemBarTheme(dark: boolean): void;
   setDebugLogging(enabled: boolean): void;
   getViewportSnapshot(): string;
-  setImeVisible(visible: boolean, requestId: number): void;
-  showComposer(contextJson: string): void;
-  setComposerBounds(boundsJson: string): void;
-  updateComposer(patchJson: string): void;
-  hideComposer(contextId: string): void;
   clearWebViewCache(): void;
   getSafeInsets(): string;
 }
@@ -126,8 +121,6 @@ export interface PlatformKeyboard {
   readonly observations: Observable<KeyboardObservation>;
   /** Latest host-scoped bottom occlusion in integer CSS px. */
   readonly inset: Signal<number>;
-  /** Ask the host to show or hide its keyboard. Hosts whose keyboard the page cannot command reject it. */
-  setVisible(visible: boolean, requestId: number): void;
   /** Observe the keyboard. Idempotent; {@link stop} releases what {@link start} installed. */
   start(): void;
   stop(): void;
@@ -148,6 +141,7 @@ export interface PlatformBridge {
   readonly httpStream: HttpStreamTransport;
   readonly nativeSession: NativeSession;
   readonly nativeRecentTargets: NativeRecentTargets;
+  readonly foreground$: Observable<boolean>;
   readonly notificationHost: NotificationHost;
   readonly launch: PlatformLaunch;
   readonly origin: PlatformOrigin;

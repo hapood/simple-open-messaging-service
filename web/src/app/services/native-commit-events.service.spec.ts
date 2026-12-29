@@ -72,7 +72,7 @@ describe('native database completion port', () => {
     [
       'LOCAL_THREAD_FEED_COMMITTED',
       'threadFeedCommitted$',
-      { userId: 42, feedId: 9 },
+      { feedId: 9, heads: [] },
     ],
     ['LOCAL_STATE_FEED_COMMITTED', 'stateFeedCommitted$', { userId: 42 }],
     [

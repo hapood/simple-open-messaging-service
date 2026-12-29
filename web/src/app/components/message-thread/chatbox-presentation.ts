@@ -8,6 +8,7 @@ import type {
 } from '../../lib/chat-box/chatbox-entry.contract';
 import type { ActivityEntry, ActivityPeer } from './activity-entry';
 import { sameDay } from '../message-cards/date-format';
+import { homeIdentity } from '../user-avatar/model';
 import {
   firstMessage,
   lastMessage,
@@ -160,7 +161,7 @@ export function presentActivity(
       key,
       author,
       profile: context.profile,
-      domainSource: { type: 'namespace', namespaceId: author.namespaceId },
+      identity: homeIdentity(author.namespaceId),
     });
   }
   const values = [...peers.values()];

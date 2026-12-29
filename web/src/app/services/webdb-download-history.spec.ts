@@ -15,16 +15,19 @@ import { BrowserClientStorage } from './browser-client-storage';
 import { createSessionCacheDescriptor } from './session/session-identity';
 
 class BrowserHistoryHarness extends BrowserClientStorage {
-  admit(): void {
-    this.bindSessionCache(createSessionCacheDescriptor());
-    this.activateBinding();
+  private readonly session = createSessionCacheDescriptor();
+  /** Honest browser admission: bind the login identity, then open its cache. */
+  async admit(): Promise<void> {
+    this.bindSessionCache(this.session);
+    await this.openForUser();
   }
 }
 
 class NativeHistoryHarness extends NativeClientStorage {
-  admit(): void {
-    this.bindSessionCache(createSessionCacheDescriptor());
-    this.activateBinding();
+  readonly session = createSessionCacheDescriptor();
+  /** Honest native admission: openSession verifies the Rust account-state owner over IPC. */
+  admit(): Promise<void> {
+    return this.openSession(this.session.id);
   }
 }
 
@@ -66,11 +69,19 @@ describe('platform-owned download history storage', () => {
     vi.restoreAllMocks();
   });
 
-  function native(): NativeHistoryHarness {
+  async function native(): Promise<NativeHistoryHarness> {
     const storage = TestBed.runInInjectionContext(
       () => new NativeHistoryHarness(TestBed.inject(SessionLifecycleService)),
     );
-    storage.admit();
+    // Rust owns admission; the mock answers the account-state owner check.
+    invoke.mockImplementation((command: string) =>
+      command === 'native_db_initialize_account_state'
+        ? Promise.resolve(storage.session.id)
+        : Promise.resolve(undefined),
+    );
+    await storage.admit();
+    // Decouple admission setup from behavior assertions below.
+    invoke.mockClear();
     stores.push(storage);
     return storage;
   }
@@ -80,8 +91,7 @@ describe('platform-owned download history storage', () => {
     const worker = vi.fn(() => null);
     const storage = new BrowserHistoryHarness(worker);
     stores.push(storage);
-    storage.bindSessionCache(createSessionCacheDescriptor());
-    storage.admit();
+    await storage.admit();
     await storage.clearDownloadRecords(false);
     await storage.putDownloadRecord(record);
     expect(await storage.downloadRecords()).toEqual([record]);
@@ -102,7 +112,7 @@ describe('platform-owned download history storage', () => {
     const open = vi.spyOn(indexedDB, 'open');
     const historyOpen = vi.spyOn(BrowserDownloadHistoryStorage, 'open');
     const worker = vi.spyOn(window, 'Worker');
-    const storage = native();
+    const storage = await native();
     invoke.mockResolvedValueOnce(undefined).mockResolvedValueOnce([record]);
     await storage.putDownloadRecord(record);
     expect(await storage.downloadRecords()).toEqual([record]);
@@ -126,7 +136,7 @@ describe('platform-owned download history storage', () => {
   });
 
   it('preserves native errors without falling back to IndexedDB', async () => {
-    const storage = native();
+    const storage = await native();
     const open = vi.spyOn(indexedDB, 'open');
     const error = new Error('native cache work superseded');
     invoke.mockRejectedValue(error);
@@ -141,7 +151,7 @@ describe('platform-owned download history storage', () => {
   it.each(['close', 'renderer'] as const)(
     'preserves admission-only fencing when %s ends during native await',
     async (end) => {
-      const storage = native();
+      const storage = await native();
       const lifetime = new AbortController();
       storage.bindAppDataLifetime(lifetime.signal);
       let resolve!: (rows: StoredDownloadRecord[]) => void;

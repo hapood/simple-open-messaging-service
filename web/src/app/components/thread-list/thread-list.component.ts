@@ -374,7 +374,7 @@ export class ThreadListComponent implements OnInit {
   };
 
   draftText(t: ConversationItem): string {
-    return this.composerDrafts.get(t.threadId)?.plainText.trim() ?? '';
+    return this.composerDrafts.displayText(t.threadId);
   }
 
   hasDraft(t: ConversationItem): boolean {

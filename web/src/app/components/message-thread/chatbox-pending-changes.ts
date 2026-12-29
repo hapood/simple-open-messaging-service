@@ -30,14 +30,14 @@ export class ChatboxPendingChanges {
   unread?: Extract<ChatboxChange, { kind: 'unread' }>;
   avatar?: Extract<ChatboxChange, { kind: 'avatar-preference' }>;
 
-  composer?: Extract<ChatboxChange, { kind: 'composer-height' }>;
+  targetComposerHeight?: Extract<ChatboxChange, { kind: 'composer-height' }>;
 
   enqueue(change: ChatboxChange): void {
     switch (change.kind) {
       case 'composer-height':
         if (!Number.isSafeInteger(change.heightPx) || change.heightPx < 0)
           throw new Error('Invalid composer height');
-        this.composer = change;
+        this.targetComposerHeight = change;
         break;
       case 'quote-preview':
         this.quotePreviews.set(change.renderId, change);
@@ -103,7 +103,7 @@ export class ChatboxPendingChanges {
   /** Capture only this transform's structural admission group, before traversal.
    * Unmounting and UUID matching never acknowledge records. */
   capture(plan: ReadonlySet<ChangeCategory>) {
-    const composer = plan.has('padding') ? this.composer : undefined;
+    const targetComposerHeight = plan.has('padding') ? this.targetComposerHeight : undefined;
     const ordinary = plan.has('ordinary');
     const admitActivity = plan.has('activity');
     const slot = plan.has('top-spinner')
@@ -140,7 +140,7 @@ export class ChatboxPendingChanges {
       avatar,
       highlights,
       padding: plan.has('padding'),
-      composer,
+      targetComposerHeight,
       structural: !!(
         entries.size ||
         quotePreviews.size ||
@@ -153,7 +153,7 @@ export class ChatboxPendingChanges {
       // One completion point for all structural maps selected in this round.
       // Call only after successful rendering/positioning, including unmatched UUIDs.
       consume: (deferActivity = false) => {
-        if (this.composer === composer) this.composer = undefined;
+        if (this.targetComposerHeight === targetComposerHeight) this.targetComposerHeight = undefined;
         if (this.unread === unread) this.unread = undefined;
         if (this.avatar === avatar) this.avatar = undefined;
         this.highlights.splice(0, highlights.length);
@@ -183,7 +183,7 @@ export class ChatboxPendingChanges {
   }
 
   get hasPending(): boolean {
-    return !!this.composer || this.ordinaryPending || this.auxiliary.size > 0;
+    return !!this.targetComposerHeight || this.ordinaryPending || this.auxiliary.size > 0;
   }
 
   get ordinaryPending(): boolean {

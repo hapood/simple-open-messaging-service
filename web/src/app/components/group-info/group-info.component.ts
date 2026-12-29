@@ -73,9 +73,8 @@ type Role = 'OWNER' | 'ADMIN' | 'MEMBER';
 
 /**
  * Group info panel: identity (editable by admin+), roster with roles, and the role-gated membership
- * actions (set-role / transfer / kick / leave / invite). Rendered in the `aside` auxiliary outlet
- * (`chat/:threadId/(aside:group-info)`); it resolves its conversation from the parent route's
- * `:threadId` + the shared list.
+ * actions (set-role / transfer / kick / leave / invite). Receives its thread ID as an input binding
+ * and resolves the conversation from the shared list.
  *
  * Authorization is mirrored from the server: the owner manages admins/members and may transfer; admins
  * may kick members; everyone may leave (the owner must transfer first). The server enforces every rule

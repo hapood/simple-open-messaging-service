@@ -27,9 +27,10 @@ export const playgroundSceneProviders = [
   {
     provide: ComposerDraftService,
     useValue: {
-      get: async () => null,
-      save: () => {},
-      clear: () => {},
+      get: () => undefined,
+      displayText: () => '',
+      save: async () => true,
+      clear: async () => true,
     },
   },
   {

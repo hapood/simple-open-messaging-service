@@ -23,6 +23,7 @@ const snapshot: ThreadFeedSnapshot = {
   threadId: 7,
   threadFeedId: 1,
   messageEndSeq: 200,
+  author: { account: 'peer', namespaceId: 0 },
   threadOrderId: 1,
   muted: false,
   pinned: false,

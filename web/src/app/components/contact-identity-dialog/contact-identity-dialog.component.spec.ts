@@ -21,7 +21,8 @@ class DemandAvatarStub {
   readonly type = input<unknown>();
   readonly name = input<unknown>();
   readonly account = input<unknown>();
-  readonly domainSource = input<unknown>();
+  readonly identity = input<unknown>();
+  readonly domainBadge = input<unknown>();
   readonly profile = input<AvatarProfileRef>();
 }
 

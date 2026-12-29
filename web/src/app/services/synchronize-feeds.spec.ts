@@ -48,7 +48,7 @@ it('commits foreground thread pages without reading notification snapshots', asy
     expect(commit).toHaveBeenCalledExactlyOnceWith({
       type: SOMS_NOTIF_MSG.THREAD_COMMITTED,
       loginSessionId: cache.id,
-      userId,
+      heads: [],
       feedId: 1,
     });
     expect(snapshots).not.toHaveBeenCalled();

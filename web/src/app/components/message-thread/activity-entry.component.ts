@@ -43,7 +43,7 @@ export interface ActivitySource {
                 <app-demand-avatar
                   [profile]="view.primary.profile"
                   [account]="view.primary.author.account"
-                  [domainSource]="view.primary.domainSource"
+                  [identity]="view.primary.identity"
                   [type]="avatarType"
                 />
               }
@@ -65,7 +65,7 @@ export interface ActivitySource {
               <app-demand-avatar
                 [profile]="peer.profile"
                 [account]="peer.author.account"
-                [domainSource]="peer.domainSource"
+                [identity]="peer.identity"
                 [type]="avatarType"
               />
             </span>

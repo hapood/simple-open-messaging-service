@@ -28,7 +28,8 @@ import {
   ThreadAttentionProjection,
 } from './client-storage.types';
 import { BusinessCode } from './biz-code';
-import type { CommittedThreadFeed } from './committed-feed-contract';
+import type { ThreadFeedMerge } from './thread-feed-sync';
+import type { CommittedHead, CommittedThreadFeed } from './committed-feed-contract';
 import type {
   ConversationFeedPage,
   ConversationFeedRequest,
@@ -471,10 +472,7 @@ type StateFeedWorkerEvent =
         type: 'USER_RETRACTION' | 'MODERATION_REMOVAL';
       }>;
     }
-  | {
-      type: 'thread-feed-committed';
-      feedId: number;
-    }
+  | ({ type: 'thread-feed-committed' } & CommittedThreadFeed)
   | {
       type: 'thread-attention-projection-committed';
       projection: ThreadAttentionProjection;
@@ -1437,13 +1435,14 @@ private dbName(): string {
   async mergeThreadStates(
     states: ThreadFeedSnapshot[],
     scannedThrough?: number,
-  ): Promise<LocalThreadAttention[]> {
+  ): Promise<ThreadFeedMerge> {
     return this.runAccountOperation(async () => {
       // Validate and copy before opening the transaction or yielding to other callers.
       const incoming = states.map((state) => {
         const snapshot = attentionSnapshot(
           mergeThreadAttention(undefined, state),
         )!;
+        if (snapshot.author) snapshot.author = { ...snapshot.author };
         // Select independently before opening IDB so a malformed preview in
         // either stream cannot commit a partial page.
         const listPreview = storePreview(selectedThreadPreview(snapshot));
@@ -1476,7 +1475,8 @@ private dbName(): string {
       const previewStore = tx.objectStore('threadPreviews');
       const syncStateStore = tx.objectStore('accountState');
       const merged = new Map<number, LocalThreadAttention>();
-      const commit = async (): Promise<LocalThreadAttention[]> => {
+      const commit = async (): Promise<ThreadFeedMerge> => {
+        const heads: CommittedHead[] = [];
         let accountState = await syncStateStore.get('account');
         let accountStateDirty = false;
         for (const { snapshot, latest } of incoming) {
@@ -1489,22 +1489,28 @@ private dbName(): string {
               stored.profileAccount !== snapshot.profileAccount)
           )
             throw new Error('thread feed changed a conversation identity');
+          const targetStore = tx.objectStore('threadResourceSync');
+          const targets = await targetStore.get(snapshot.threadId);
           const current = stored
-            ? withStoredPreview(
-                stored,
-                await previewStore.get(snapshot.threadId),
-                await tx
-                  .objectStore('threadResourceSync')
-                  .get(snapshot.threadId),
-              )
+            ? withStoredPreview(stored, await previewStore.get(snapshot.threadId), targets)
             : undefined;
           const next = mergeThreadAttention(current, snapshot);
           if (next !== current) {
             const attention = threadAttentionFields(next);
-            const targetStore = tx.objectStore('threadResourceSync');
+            // Compare against the transaction's durable high-water mark, including
+            // earlier entries for this thread. Only the state projection coalesces.
+            if (next.messageEndSeq > (targets?.messageEndSeq ?? 0)) {
+              if (!next.author) throw new Error('Missing advancing head author');
+              heads.push({
+                threadId: next.threadId,
+                threadFeedId: next.threadFeedId,
+                seq: next.messageEndSeq,
+                author: next.author,
+              });
+            }
             await targetStore.put(
               advanceThreadResourceTargets(
-                await targetStore.get(next.threadId),
+                targets,
                 next.threadId,
                 { messageEndSeq: next.messageEndSeq },
               ),
@@ -1541,7 +1547,7 @@ private dbName(): string {
           await syncStateStore.put(accountState, 'account');
         }
         await tx.done;
-        return [...merged.values()];
+        return { states: [...merged.values()], heads };
       };
       try {
         return await commit();
@@ -1881,7 +1887,7 @@ private dbName(): string {
           return;
         }
         if (data.type === 'thread-feed-committed') {
-          this.deliverThreadFeedCompletion({ feedId: data.feedId });
+          this.deliverThreadFeedCompletion({ feedId: data.feedId, heads: data.heads });
           return;
         }
         if (data.type === 'group-meta-committed') {

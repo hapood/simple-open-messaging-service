@@ -1,5 +1,9 @@
-use crate::native_db::notifications::{NotificationTarget, opening::{NotificationOpening, NotificationClickIntent}};
-use crate::native_db::notifications::delivery::{DeliveryResult, PlatformHandle};
+use crate::native_db::notifications::{
+    content::NotificationCommand,
+    delivery::{DeliveryResult, PlatformHandle},
+    opening::{NotificationClickIntent, NotificationOpening},
+    NotificationTarget,
+};
 
 /// Adapter failures carry an explicit execution boundary, never a message prefix.
 #[derive(Debug)]
@@ -272,6 +276,30 @@ struct WindowsDelivery {
     previous_handle: Option<crate::native_db::notifications::delivery::PlatformHandle>,
 }
 
+/// A notification sender image: raw encoded bytes plus the sniffed format extension.
+/// Only formats every OS notification decoder accepts are persisted; anything else
+/// degrades to the app icon, never fails the text card.
+#[derive(Clone, Debug)]
+pub(crate) struct AvatarImage {
+    bytes: Vec<u8>,
+    extension: &'static str,
+}
+
+impl AvatarImage {
+    fn new(bytes: Vec<u8>) -> Option<Self> {
+        let extension = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            "jpg"
+        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            "webp"
+        } else {
+            return None;
+        };
+        Some(Self { bytes, extension })
+    }
+}
+
 pub(crate) struct DesktopNotification {
     #[cfg(target_os = "windows")]
     windows: WindowsDelivery,
@@ -282,6 +310,102 @@ pub(crate) struct DesktopNotification {
     body: String,
     count: i64,
     silent: bool,
+    /// Persisted sender image (cache-dir path) for this card. `None` keeps the
+    /// OS default app icon — the same fallback Android uses without a cached avatar.
+    avatar: Option<std::path::PathBuf>,
+}
+
+/// Resolve the persisted sender image for a show command. The projection's
+/// card-level `avatarIndex` points into the batch's avatar bytes; privacy rules
+/// already decided its visibility (P2P keeps the peer image even in private
+/// preview, a group's sender image is stripped together with the name).
+fn sender_avatar_image(
+    app: &tauri::AppHandle,
+    command: &NotificationCommand,
+    avatars: &[Vec<u8>],
+) -> Option<std::path::PathBuf> {
+    use tauri::Manager;
+    let NotificationCommand::Show(content) = command else {
+        return None;
+    };
+    if content.count == 0 {
+        return None;
+    }
+    let index = content
+        .avatar_index
+        .and_then(|index| usize::try_from(index).ok())?;
+    // An auxiliary image must never fail a text notification: a missing or
+    // malformed entry degrades to the app icon.
+    let image = AvatarImage::new(avatars.get(index)?.clone())?;
+    let directory = app.path().app_cache_dir().ok()?.join("notification-avatars");
+    std::fs::create_dir_all(&directory).ok()?;
+    // Content-addressed by digest: re-shows reuse the same file and distinct
+    // senders never overwrite each other.
+    let digest = {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(&image.bytes);
+        format!("{:x}", hasher.finalize())
+    };
+    let path = directory.join(format!("{digest}.{}", image.extension));
+    if !path.is_file() {
+        std::fs::write(&path, &image.bytes).ok()?;
+    }
+    Some(path)
+}
+
+/// A `file://` URI reference with percent-encoding outside the unreserved set
+/// (Windows path separators become `/`). Notification image sources are URI
+/// references, not raw paths, and cache dirs may contain spaces or non-ASCII.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+fn file_uri(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut uri = String::from("file://");
+    for byte in text.bytes() {
+        let character = byte as char;
+        if character.is_ascii_alphanumeric() || matches!(character, '-' | '.' | '_' | '~' | '/') {
+            uri.push(character);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
+#[cfg(test)]
+mod avatar_tests {
+    use super::*;
+
+    #[test]
+    fn avatar_images_accept_only_decodable_formats() {
+        let png = AvatarImage::new(vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+        assert_eq!(png.extension, "png");
+        assert_eq!(
+            AvatarImage::new(vec![0xff, 0xd8, 0xff, 0xe0]).unwrap().extension,
+            "jpg"
+        );
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&[0, 0, 0, 0]);
+        webp.extend_from_slice(b"WEBP");
+        assert_eq!(AvatarImage::new(webp).unwrap().extension, "webp");
+        assert!(AvatarImage::new(vec![0x00, 0x01]).is_none());
+    }
+
+    #[test]
+    fn file_uris_percent_encode_outside_the_unreserved_set() {
+        assert_eq!(
+            file_uri(std::path::Path::new("/home/u/.cache/app/a.b.png")),
+            "file:///home/u/.cache/app/a.b.png"
+        );
+        assert_eq!(
+            file_uri(std::path::Path::new("/home/my user/a.png")),
+            "file:///home/my%20user/a.png"
+        );
+        assert_eq!(
+            file_uri(std::path::Path::new("/home/\u{4e0b}\u{8f7d}/a.png")),
+            "file:///home/%E4%B8%8B%E8%BD%BD/a.png"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -306,7 +430,15 @@ mod platform {
         let opening = super::NotificationOpening::new(input.target, input.latest_seq)
             .ok_or("invalid notification opening")?;
         let signals = session.signals()?;
-        let handle = session.notify(0, &input.title, &input.body, input.silent)?;
+        let handle = session.notify(
+            0,
+            &input.title,
+            &input.body,
+            input.silent,
+            // The sender image rides the freedesktop image-path hint; no image keeps
+            // the daemon's app icon, matching Android's no-avatar fallback.
+            input.avatar.as_deref().map(super::file_uri),
+        )?;
         let published_handle = crate::native_db::notifications::delivery::PlatformHandle::Linux {
             daemon: session.identity(),
             id: handle,
@@ -500,10 +632,21 @@ mod windows_platform {
             opening, input.notification_id.as_deref().unwrap_or_default(),
             &String::from(owner.id().clone()), posted_at,
         );
+        let avatar = input
+            .avatar
+            .as_deref()
+            .map(super::file_uri)
+            .map(|uri| {
+                format!(
+                    "<image placement=\"appLogoOverride\" src=\"{}\"/>",
+                    xml_text(&uri)
+                )
+            })
+            .unwrap_or_default();
         let xml = XmlDocument::new()?;
         xml.LoadXml(&HSTRING::from(format!(
-            "<toast activationType=\"protocol\" launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual>{}</toast>",
-            xml_text(activation.as_str()), xml_text(&input.title), xml_text(&input.body),
+            "<toast activationType=\"protocol\" launch=\"{}\"><visual><binding template=\"ToastGeneric\">{}<text>{}</text><text>{}</text></binding></visual>{}</toast>",
+            xml_text(activation.as_str()), avatar, xml_text(&input.title), xml_text(&input.body),
             if input.silent { "<audio silent=\"true\"/>" } else { "" },
         )))?;
         let toast = ToastNotification::CreateToastNotification(&xml)?;
@@ -699,8 +842,8 @@ pub(crate) async fn desktop_notification_presentation_changed(
         false,
         crate::native_db::notifications::runtime::Platform {
             facts: move || presentation_facts(&observed_app),
-            execute: move |prepared, _avatars| {
-                Ok(match tauri::async_runtime::block_on(execute_command(app.clone(), work.clone(), prepared)) {
+            execute: move |prepared, avatars: Vec<Vec<u8>>| {
+                Ok(match tauri::async_runtime::block_on(execute_command(app.clone(), work.clone(), prepared, &avatars)) {
                     Ok(handle) => crate::native_db::notifications::delivery::DeliveryResult::Accepted { handle },
                     Err(error) => error.into_result(),
                 })
@@ -721,8 +864,8 @@ pub(crate) async fn deliver_commands(
         allow_alert,
         crate::native_db::notifications::runtime::Platform {
             facts: move || presentation_facts(&observed_app),
-            execute: move |prepared, _avatars| {
-                Ok(match tauri::async_runtime::block_on(execute_command(app.clone(), work.clone(), prepared)) {
+            execute: move |prepared, avatars: Vec<Vec<u8>>| {
+                Ok(match tauri::async_runtime::block_on(execute_command(app.clone(), work.clone(), prepared, &avatars)) {
                     Ok(handle) => crate::native_db::notifications::delivery::DeliveryResult::Accepted { handle },
                     Err(error) => error.into_result(),
                 })
@@ -743,10 +886,10 @@ pub(crate) async fn deliver_batch(
         true,
         crate::native_db::notifications::runtime::Platform {
             facts: move || presentation_facts(&observed_app),
-            execute: move |prepared, _avatars| {
+            execute: move |prepared, avatars: Vec<Vec<u8>>| {
                 // Shared orchestration calls adapters on its blocking execution thread.
                 Ok(match tauri::async_runtime::block_on(execute_command(
-                    app.clone(), work.clone(), prepared,
+                    app.clone(), work.clone(), prepared, &avatars,
                 )) {
                     Ok(handle) => crate::native_db::notifications::delivery::DeliveryResult::Accepted { handle },
                     Err(error) => error.into_result(),
@@ -757,7 +900,7 @@ pub(crate) async fn deliver_batch(
 }
 
 /// Only the native host observes window state.
-fn presentation_facts(
+pub(crate) fn presentation_facts(
     app: &tauri::AppHandle,
 ) -> Result<crate::native_db::notifications::content::PresentationFacts, String> {
     use tauri::Manager;
@@ -775,9 +918,12 @@ async fn execute_command(
     app: tauri::AppHandle,
     work: crate::login_connection::DatabaseWork,
     prepared: crate::native_db::notifications::delivery::PreparedDelivery,
+    avatars: &[Vec<u8>],
 ) -> Result<Option<PlatformHandle>, ExecutionFailure> {
     use crate::native_db::notifications::content::NotificationCommand;
     let notification_id = prepared.notification_id;
+    // Resolved before the command match consumes it; a missing image degrades to None.
+    let avatar = sender_avatar_image(&app, &prepared.command, avatars);
     #[cfg(target_os = "macos")]
     let notification_id = match &prepared.previous_handle {
         Some(crate::native_db::notifications::delivery::PlatformHandle::Macos { identifier }) => {
@@ -808,6 +954,7 @@ async fn execute_command(
         body,
         count,
         silent,
+        avatar,
     };
     deliver_notification(app, work, request).await
 }

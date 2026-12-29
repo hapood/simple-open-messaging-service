@@ -129,6 +129,7 @@ describe('ClientStorage', () => {
         threadId: 7,
         threadFeedId: 10,
         messageEndSeq: 200,
+        author: { account: 'peer', namespaceId: 0 },
         alias: null,
         joinRequestEndFeedId: 0,
         joinRequestReadFeedId: -1,
@@ -141,7 +142,7 @@ describe('ClientStorage', () => {
       };
       await webdb.mergeThreadStates([snapshot]);
       expect(await webdb.getThreadStates()).toEqual([
-        { ...snapshot, localReadSeq: 100 },
+        { ...snapshot, author: undefined, localReadSeq: 100 },
       ]);
       expect(await webdb.getThreads()).toEqual([
         expect.objectContaining({ threadId: 7, type: 'P2P', threadFeedId: 10 }),
@@ -161,6 +162,7 @@ describe('ClientStorage', () => {
           threadId: 7,
           threadFeedId: 10,
           messageEndSeq: 6,
+          author: { account: 'peer', namespaceId: 0 },
           alias: null,
           profileRev: 2,
           joinRequestEndFeedId: 0,
@@ -200,6 +202,7 @@ describe('ClientStorage', () => {
         threadId: 7,
         threadFeedId: 10,
         messageEndSeq: 200,
+        author: { account: 'peer', namespaceId: 0 },
         alias: null,
         joinRequestEndFeedId: 0,
         joinRequestReadFeedId: -1,
@@ -222,12 +225,14 @@ describe('ClientStorage', () => {
       await webdb.mergeThreadStates([{ ...snapshot, lastReadSeq: 130 }]);
       expect((await webdb.getThreadStates())[0]).toEqual({
         ...snapshot,
+        author: undefined,
         localReadSeq: 110,
       });
       const rolledBack = { ...snapshot, threadFeedId: 11, lastReadSeq: 95 };
       await webdb.mergeThreadStates([rolledBack]);
       expect(await webdb.advanceThreadRead(7, 104)).toEqual({
         ...rolledBack,
+        author: undefined,
         localReadSeq: 110,
       });
       expect((await webdb.readAccountState()).threadFeedCursor).toBe(10);
@@ -244,6 +249,7 @@ describe('ClientStorage', () => {
         threadId: 7,
         threadFeedId: 1,
         messageEndSeq: 200,
+        author: { account: 'peer', namespaceId: 0 },
         alias: null,
         joinRequestEndFeedId: 0,
         joinRequestReadFeedId: -1,
@@ -262,7 +268,7 @@ describe('ClientStorage', () => {
         webdb.advanceThreadRead(7, 110),
       ]);
       expect(await webdb.getThreadStates()).toEqual([
-        { ...newer, localReadSeq: 110 },
+        { ...newer, author: undefined, localReadSeq: 110 },
       ]);
     });
 
@@ -303,6 +309,7 @@ describe('ClientStorage', () => {
         threadId: 7,
         threadFeedId: 1,
         messageEndSeq: 200,
+        author: { account: 'peer', namespaceId: 0 },
         alias: null,
         joinRequestEndFeedId: 0,
         joinRequestReadFeedId: -1,
@@ -812,6 +819,7 @@ describe('ClientStorage', () => {
         threadId: 42,
         threadFeedId: 1,
         messageEndSeq: 11,
+        author: { account: 'peer', namespaceId: 0 },
         alias: null,
         joinRequestEndFeedId: 0,
         joinRequestReadFeedId: -1,
@@ -1497,6 +1505,7 @@ describe('ClientStorage', () => {
         threadId: 9,
         threadFeedId: 4,
         messageEndSeq: 8,
+        author: { account: 'peer', namespaceId: 0 },
         alias: null,
         joinRequestEndFeedId: 0,
         joinRequestReadFeedId: -1,
@@ -1512,7 +1521,7 @@ describe('ClientStorage', () => {
         'deliver',
       );
       const merged = await webdb.mergeThreadStates([head], 4);
-      expect(merged).toEqual([{ ...head, localReadSeq: 3 }]);
+      expect(merged.states).toEqual([{ ...head, localReadSeq: 3 }]);
       expect(await db!.get('threads', 9)).toMatchObject({
         threadId: 9,
         threadFeedId: 4,
@@ -1528,7 +1537,7 @@ describe('ClientStorage', () => {
       ]);
       expect(await db!.get('threads', 9)).toMatchObject({ type: 'P2P' });
       expect(attentionSnapshot((await webdb.getThreadStates())[0])).toEqual(
-        head,
+        { ...head, author: undefined },
       );
       expect((await webdb.readAccountState()).threadFeedCursor).toBe(4);
       const invalid = threadFeedSnapshot(10, {

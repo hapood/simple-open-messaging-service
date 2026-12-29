@@ -21,6 +21,7 @@ describe('launch overlay browser presentation', () => {
               splash: {
                 preparing: 'Preparing',
                 session: 'Restoring session',
+                threads: 'Loading conversations',
                 failed: 'Startup failed',
                 retry: 'Reload',
                 tagline: 'Open messaging',
@@ -121,7 +122,7 @@ describe('launch overlay browser presentation', () => {
     expect(startup.databaseRecovery()).toBeNull();
   });
 
-  it('uses the actual dark-theme background, text, border and retry surface tokens', async () => {
+  it('uses the actual dark-theme background, text, border and retry surface tokens and reveals brand intro with status', async () => {
     document.documentElement.setAttribute('data-theme', 'dark');
     fixture.componentRef.setInput('failed', true);
     fixture.detectChanges();
@@ -133,11 +134,29 @@ describe('launch overlay browser presentation', () => {
     expect(button.borderTopColor).toBe('rgb(52, 58, 64)');
     expect(button.lineHeight).toBe('20px');
     expect(element('button').offsetHeight).toBe(40);
-    fixture.componentRef.setInput('mode', 'skeleton');
+    fixture.componentRef.setInput('failed', false);
+    fixture.componentRef.setInput('mode', 'brand-intro');
+    fixture.componentRef.setInput('stage', 'threads');
     fixture.detectChanges();
-    expect(getComputedStyle(element('.sk-bar')).backgroundColor).toBe(
-      'rgb(52, 58, 64)',
+    expect(
+      element('.launch-brand-stage__logo').classList.contains(
+        'launch-brand-stage__logo--lifted',
+      ),
+    ).toBe(true);
+    expect(
+      element('.launch-brand-stage__text').classList.contains(
+        'launch-brand-stage__text--visible',
+      ),
+    ).toBe(true);
+    expect(
+      element('.launch-overlay__footer').classList.contains(
+        'launch-overlay__footer--visible',
+      ),
+    ).toBe(true);
+    expect(element('.launch-overlay__status').textContent).toContain(
+      'Loading conversations',
     );
+    expect(element('.launch-skeleton')).toBeNull();
   });
 
   it('offers a hit-testable reload action on failure, even after a ready state', async () => {

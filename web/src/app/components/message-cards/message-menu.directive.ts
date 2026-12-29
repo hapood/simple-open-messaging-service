@@ -26,6 +26,7 @@ export class MessageMenuDirective {
   readonly selecting = input.required<boolean>();
   readonly menuSelection = output<readonly number[]>();
   readonly menuForward = output<readonly number[]>();
+  readonly menuQuote = output<number>();
   private readonly owner = inject(MessageEntryDirective);
   private readonly menus = inject(ExclusiveMenuService);
   private readonly document = inject(DOCUMENT);
@@ -142,6 +143,15 @@ export class MessageMenuDirective {
     );
   }
 
+  private quotableSeq(): number | undefined {
+    const entry = this.messageMenu();
+    if (entry.kind === 'message' && entry.message.contentType === 'SYSTEM') {
+      return undefined;
+    }
+    const seqs = this.seqs();
+    return seqs.length > 0 ? seqs[0] : undefined;
+  }
+
   private seqs() {
     const entry = this.messageMenu();
     return (entry.kind === 'album' ? entry.messages : [entry.message])
@@ -196,6 +206,10 @@ export class MessageMenuDirective {
         'chat.selection.copy',
         () => void this.clipboard.write(text, 1, current),
       );
+    const quoteSeq = this.quotableSeq();
+    if (quoteSeq !== undefined) {
+      action('chat.selection.quote', () => this.menuQuote.emit(quoteSeq));
+    }
     action('chat.selection.multiSelect', () => this.select());
     action('chat.selection.forward', () => this.menuForward.emit(this.seqs()));
     this.document.body.append(menu);

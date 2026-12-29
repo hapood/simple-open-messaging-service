@@ -36,7 +36,7 @@
             [name]="user().name"
             [account]="user().account"
             [profile]="ref"
-            [domainSource]="{ type: 'profile-namespace', publisherNamespaceId: ref.publisherNamespaceId, profileNamespaceId: ref.profileNamespaceId }"
+            [identity]="{ publisherNamespaceId: ref.publisherNamespaceId, profileNamespaceId: ref.profileNamespaceId }"
           />
         } @else {
           <app-snapshot-avatar
@@ -44,7 +44,7 @@
             [name]="user().name"
             [account]="user().account"
             [src]="snapshotAvatar()"
-            [domainSource]="{ type: 'namespace', namespaceId: user().namespaceId }"
+            [identity]="{ publisherNamespaceId: 0, profileNamespaceId: user().namespaceId }"
           />
         }
       </div>

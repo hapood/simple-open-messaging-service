@@ -15,6 +15,7 @@ const snapshot = (threadFeedId = 1) =>
     profileAccount: 'alice',
     profileRev: 1,
     messageEndSeq: 10,
+    author: { account: 'peer', namespaceId: 0 },
     threadFeedId,
   });
 

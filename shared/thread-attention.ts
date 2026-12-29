@@ -88,8 +88,7 @@ export function mergeThreadAttention(
     throw new Error('Invalid thread preferences or order');
   coordinate(incoming.profileRev, 'profile revision');
   coordinate(incoming.messageEndSeq, 'message end');
-  if (incoming.author !== undefined)
-    assertThreadAuthor(incoming.messageEndSeq, incoming.author);
+  assertThreadAuthor(incoming.messageEndSeq, incoming.author);
   coordinate(incoming.joinRequestEndFeedId, 'join request end');
   coordinate(incoming.joinRequestReadFeedId, 'join request read', -1);
   coordinate(incoming.groupInviteEndFeedId, 'group invite end');

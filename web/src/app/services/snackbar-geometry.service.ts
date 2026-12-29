@@ -1,14 +1,14 @@
 import { DOCUMENT } from '@angular/common';
 import { DestroyRef, effect, inject, Injectable } from '@angular/core';
 import { KeyboardInsetService } from './keyboard-inset.service';
-import { NativeComposerService } from './native-composer.service';
+import { NativeComposerGeometryService } from './composer/native-composer-geometry.service';
 import { PLATFORM } from './platform-bridge';
 
 /** Owns global Snackbar positioning independently of the feedback producer and current route. */
 @Injectable({ providedIn: 'root' })
 export class SnackbarGeometryService {
   private readonly keyboard = inject(KeyboardInsetService);
-  private readonly composer = inject(NativeComposerService);
+  private readonly composer = inject(NativeComposerGeometryService);
   private readonly document = inject(DOCUMENT);
 
   constructor() {

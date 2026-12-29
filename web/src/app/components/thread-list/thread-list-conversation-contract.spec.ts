@@ -23,7 +23,7 @@ describe('ThreadList committed conversation contract', () => {
       providers: [
         { provide: ConversationService, useValue: { items, status: signal('READY'), error: signal(''), load } },
         { provide: ChatboxActivationService, useValue: { activeThreadId } },
-        { provide: ComposerDraftService, useValue: { get: () => undefined } },
+        { provide: ComposerDraftService, useValue: { get: () => undefined, displayText: () => '' } },
         { provide: SendingTaskPresentation, useValue: {} },
         { provide: DialogService, useValue: {} },
         { provide: LanguageService, useValue: { lang: signal('en') } },

@@ -6,6 +6,8 @@ import {
   withInterceptors,
   withInterceptorsFromDi,
 } from '@angular/common/http';
+import { LocationStrategy } from '@angular/common';
+import { HomeLocationStrategy } from './services/home-location-strategy';
 import {
   APP_INITIALIZER,
   ApplicationConfig,
@@ -114,6 +116,7 @@ export const appConfig: ApplicationConfig = {
     // disjoint from `[http]` (the httpTraceInterceptor) and `[unhandled]` (the main.ts window listeners).
     // See global-error.handler.ts.
     { provide: ErrorHandler, useClass: GlobalErrorHandler },
+    { provide: LocationStrategy, useClass: HomeLocationStrategy },
     provideRouter(
       routes,
       withComponentInputBinding(),

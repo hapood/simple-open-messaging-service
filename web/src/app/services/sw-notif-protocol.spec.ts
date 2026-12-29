@@ -8,16 +8,19 @@ describe('Push worker message boundaries', () => {
     expect(parseSwNotifMessage({ type, loginSessionId: 'session' })).toEqual({ type, loginSessionId: 'session' });
   });
   it('requires the complete committed coordinate', () => {
-    const message = { type: SOMS_NOTIF_MSG.THREAD_COMMITTED, loginSessionId: 'session', userId: 1, feedId: 0 };
+    const message = { type: SOMS_NOTIF_MSG.THREAD_COMMITTED, loginSessionId: 'session', feedId: 0, heads: [] };
     expect(parseSwNotifMessage(message)).toEqual(message);
     expect(parseSwNotifMessage({ type: message.type, userId: 1 })).toBeNull();
+    expect(parseSwNotifMessage({ ...message, heads: undefined })).toBeNull();
+    expect(parseSwNotifMessage({ ...message, type: SOMS_NOTIF_MSG.STATE_COMMITTED })).toBeNull();
     expect(parseSwNotifMessage({ ...message, feedId: -1 })).toBeNull();
   });
   it('preserves ordered committed heads and rejects mismatched coordinates or absent authors', () => {
-    const heads = [1, 2].map(threadFeedId => ({ threadFeedId, threadId: 7, seq: 4,
+    const heads = [1, 2].map(threadFeedId => ({ threadFeedId, threadId: 7, seq: threadFeedId + 3,
       author: { account: 'peer', namespaceId: 1 } }));
-    const message = { type: SOMS_NOTIF_MSG.THREAD_COMMITTED, loginSessionId: 'session', userId: 1, feedId: 2, heads };
+    const message = { type: SOMS_NOTIF_MSG.THREAD_COMMITTED, loginSessionId: 'session', feedId: 2, heads };
     expect(parseSwNotifMessage(message)).toEqual(message);
+    expect(parseSwNotifMessage({ ...message, heads: [heads[0], { ...heads[1], seq: 4 }] })).toBeNull();
     expect(parseSwNotifMessage({ ...message, feedId: 1 })).toBeNull();
     expect(parseSwNotifMessage({ ...message, heads: [{ ...heads[0], author: undefined }] })).toBeNull();
   });

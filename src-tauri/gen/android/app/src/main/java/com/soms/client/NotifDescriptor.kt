@@ -8,7 +8,6 @@ data class NotifMessage(
     val text: String,
     val timestamp: Long,
     val senderKey: String = senderId.toString(),
-    val avatar: ByteArray? = null,
 )
 
 data class NotifDescriptor(
@@ -24,6 +23,10 @@ data class NotifDescriptor(
     /** Rust decides whether this update may alert. */
     val silent: Boolean?,
     val messages: List<NotifMessage>,
+    /** Card image bytes at conversation level: the P2P peer's avatar (title-level
+     *  visibility — private preview keeps it) or the group's selected sender avatar
+     *  (stripped in private preview together with the sender name). Rust decides. */
+    val avatar: ByteArray? = null,
     val target: String,
     /** Explicit Rust message refresh ceiling; absent on requests and removals. */
     val latestSeq: Int?,

@@ -7,6 +7,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
+import { HomeHistory } from './home-history.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
 import {
   validThreadNavigationId,
@@ -24,12 +25,17 @@ export type TopSection = 'chats' | 'settings' | 'profile';
  *  accidentally replay it on another conversation. */
 export type ChatOpenTransition = 'standard' | 'group-joined';
 
-/** Transitional Workspace selection and URL mirror. Page popup stacks are owned
- * outside this service. TODO: Replace navigation with application-owned admission
- * and serialized history operations while retaining deep-link validation. */
+/** Imperative Workspace selection. Only Home admission reads the route. */
 @Injectable({ providedIn: 'root' })
 export class NavStateMachineService {
   private readonly userService = inject(UserService);
+  private readonly history = inject(HomeHistory);
+
+  openHomeEntry(raw: string | null): void {
+    const id = raw && /^[1-9]\d*$/.test(raw) ? Number(raw) : undefined;
+    if (validThreadNavigationId(id)) this.openChat(id);
+    else this.history.replace('/');
+  }
   /** Last-seen {@link UserService.sessionUserId} for the session-end effect — gates the reset to fire only
    *  on a real session → no-session edge (id → null), not on every signal read nor at boot (starts null). */
   private prevSessionId: number | null = null;
@@ -50,6 +56,7 @@ export class NavStateMachineService {
     const threadId = this.chatThreadId();
     if (threadId !== undefined) this.stashThreadLayers(threadId);
     this.workspacePage.set(page);
+    this.history.replace('/');
     this.chatOpening.set(undefined);
     this.chatOpenIntent.set('tab');
     this._navigationRevision.update((value) => value + 1);
@@ -79,31 +86,6 @@ export class NavStateMachineService {
    *  back to `'chats'` before exit. */
   readonly topSection = signal<TopSection>('chats');
   constructor() {
-    // Ordinary user-entered deep links are independent of notification delivery.
-    // Notification activation opens the app root and uses the platform bridge.
-    if (typeof location !== 'undefined') {
-      const match = location.pathname.match(/^\/chat\/([1-9]\d*)$/);
-      const threadId = match ? Number(match[1]) : undefined;
-      if (validThreadNavigationId(threadId))
-        this.workspacePage.set({ kind: 'chat', threadId });
-    }
-
-    // TODO: Move URL replacement into the shared history scheduler so it cannot
-    // race an in-flight traversal. Preserve cold deep links and notification admission.
-    // This legacy mirror does not initialize the Home stub or business placeholders.
-    // `/chat/N`, or `/` at the list. Gated to the app
-    // shell only: page routes (playground, auth, config, forbidden) own their URLs — mirroring here would
-    // clobber them (e.g. rewrite `/playground/...` → `/` at boot).
-    effect(() => {
-      if (typeof location === 'undefined' || typeof history === 'undefined')
-        return;
-      const p = location.pathname;
-      if (p !== '/' && !p.startsWith('/chat/')) return;
-      const tid = this.chatThreadId();
-      const url = tid === undefined ? '/' : `/chat/${tid}`;
-      history.replaceState(history.state, '', url);
-    });
-
     // Logout before HELLO does not change sessionUserId, but must still close cached chat layers.
     inject(SessionLifecycleService)
       .ended$.pipe(takeUntilDestroyed())
@@ -166,6 +148,7 @@ export class NavStateMachineService {
     }
     this.pendingChatTransition.set({ threadId, kind: transition });
     this.workspacePage.set({ kind: 'chat', threadId });
+    this.history.replace(`/chat/${threadId}`);
     this.chatOpening.set({ threadId, latestSeq });
     return this.navigationRevision() === revision;
   }
@@ -199,6 +182,7 @@ export class NavStateMachineService {
     if (this.workspaceTabMode() && threadId !== undefined)
       this.stashThreadLayers(threadId);
     this.workspacePage.set(undefined);
+    this.history.replace('/');
     this.chatOpening.set(undefined);
     this.searchOpen.set(false);
     if (this.workspaceTabMode()) return this.navigationRevision() === revision;
@@ -252,15 +236,13 @@ export class NavStateMachineService {
     this.topSection.set('chats');
   }
 
-  /** Release navigation state at terminal session end, without dialog results.
-   * TODO: Stop history admission and invalidate queued continuations before this
-   * reset. Reconcile placeholders before the login replacement; do not admit a
-   * new login into this terminated runtime or let a late URL mirror restore a chat. */
+  /** Release navigation state at terminal session end, without dialog results. */
   private resetForSessionEnd(): void {
     this.workspaceTabMode.set(false);
     this.threadLayers.clear();
     this.pendingChatTransition.set(undefined);
     this.workspacePage.set(undefined);
+    this.history.replace('/');
     this.chatOpening.set(undefined);
     this.searchOpen.set(false);
     this.topSection.set('chats');

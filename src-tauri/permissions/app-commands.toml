@@ -188,7 +188,8 @@ commands.allow = ["open_external_url"]
 identifier = "allow-native-db"
 description = "Enables the typed native SQLite cache commands used by the bundled SPA."
 commands.allow = [
-  "native_db_advance_thread_read",
+  "host_window_focused",
+  "native_mark_thread_read",
   "native_db_apply_deleted_messages",
   "native_db_correct_system_message_profile",
   "native_db_count_messages",
@@ -254,6 +255,27 @@ commands.allow = [
 ]
 
 [[permission]]
+identifier = "allow-native-composer"
+description = "Drives the Rust composer session owner for drafts, quote references, link tracking, send canonicalization and detach persistence."
+commands.allow = [
+  "native_composer_attach",
+  "native_composer_update_presentation",
+  "native_composer_set_bounds",
+  "native_composer_hide_surface",
+  "native_composer_set_detected_link",
+  "native_composer_open_link_card",
+  "native_composer_retry_link_card",
+  "native_composer_record_link_generation",
+  "native_composer_complete_link_send",
+  "native_composer_set_quote",
+  "native_composer_clear_quote",
+  "native_composer_activate_quote",
+  "native_composer_append_text",
+  "native_composer_send",
+  "native_composer_detach",
+]
+
+[[permission]]
 identifier = "allow-desktop-notifications"
 description = "Updates or clears desktop message notifications through the native manager."
 commands.allow = ["desktop_notifications_clear", "desktop_notification_permission", "desktop_notification_request_permission", "desktop_notification_open_settings", "desktop_notification_presentation_changed", "desktop_badge_refresh"]
@@ -301,5 +323,6 @@ permissions = [
   "allow-media-download",
   "allow-create-native-video-stream",
   "allow-open-external-url",
+  "allow-native-composer",
   "allow-native-db",
 ]

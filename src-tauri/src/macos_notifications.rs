@@ -17,6 +17,7 @@ extern "C" {
         notification_id: *const c_char,
         title: *const c_char,
         body: *const c_char,
+        avatar_path: *const c_char,
         silent: bool,
         context: *mut c_void,
         completion: Completion,
@@ -195,12 +196,20 @@ pub(super) fn update(input: DesktopNotification, login_session_id: &str) -> Resu
     let opening = CString::new(payload.to_string()).map_err(|e| e.to_string())?;
     let title = CString::new(input.title.replace('\0', "")).map_err(|error| error.to_string())?;
     let body = CString::new(input.body.replace('\0', "")).map_err(|error| error.to_string())?;
+    // A local sender image rides a UNNotificationAttachment (file URL). None keeps
+    // the app icon — the same no-avatar fallback Android uses.
+    let avatar = input
+        .avatar
+        .as_deref()
+        .map(|path| path.to_string_lossy().replace('\0', ""))
+        .and_then(|path| CString::new(path).ok());
     wait_for_completion(|context, completion| unsafe {
         soms_macos_notification_post(
             opening.as_ptr(),
             id.as_ptr(),
             title.as_ptr(),
             body.as_ptr(),
+            avatar.as_ref().map_or(std::ptr::null(), |path| path.as_ptr()),
             input.silent,
             context,
             completion,

@@ -42,6 +42,7 @@ object CallController : NativeCallCallbacks {
     val peerUserId: Int get() = state.optInt("peerUserId")
     val peerName: String get() = state.optString("peerName")
     val peerAvatar: String get() = state.optString("peerAvatar")
+    val peerAvatarTile: String get() = state.optString("peerAvatarTile")
     val peerAccount: String get() = state.optString("peerAccount")
     val peerNamespaceId: Int get() = state.optInt("peerNamespaceId", -1)
     val callType: String get() = state.optString("callType", "AUDIO")
@@ -131,7 +132,8 @@ object CallController : NativeCallCallbacks {
                         appContext?.let { CallService.startIncoming(it, snapshot.getString("callSid"),
                             snapshot.optString("peerAccount"), snapshot.optInt("peerNamespaceId", -1),
                             snapshot.getInt("threadId"), snapshot.getString("callType"),
-                            snapshot.optString("peerName"), snapshot.optString("peerAvatar"), owner) }
+                            snapshot.optString("peerName"), snapshot.optString("peerAvatar"),
+                            snapshot.optString("peerAvatarTile"), owner) }
                     }
                     "stop-ring" -> ringer.stopRing()
                     "accepted" -> {

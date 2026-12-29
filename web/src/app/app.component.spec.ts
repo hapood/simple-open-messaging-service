@@ -47,15 +47,16 @@ describe('web startup route handoff', () => {
     vi.restoreAllMocks();
   });
 
-  function setup(url: string, navigated = true) {
+  function setup(url: string, navigated = true, loggedIn = false) {
     const events = new Subject<unknown>();
     const report = vi.fn<PlatformLaunch['report']>().mockResolvedValue();
     const launch: PlatformLaunch = { report };
     const context = {
       platform: { launch },
       router: { url, navigated, events },
-      auth: { isLoggedIn: () => false },
+      auth: { isLoggedIn: () => loggedIn },
       config: { ensureLoaded: vi.fn().mockResolvedValue(undefined) },
+      conversations: { load: vi.fn().mockResolvedValue(undefined) },
       applicationRef: { whenStable: vi.fn().mockResolvedValue(undefined) },
       startup: {
         setLaunchMode: vi.fn(),
@@ -87,6 +88,7 @@ describe('web startup route handoff', () => {
     await vi.waitFor(() =>
       expect(report).toHaveBeenCalledWith({ kind: 'ready' }),
     );
+    expect(context.startup.setLaunchMode).toHaveBeenCalledWith('brand-intro');
     expect(finish).not.toHaveBeenCalled();
     expect(context.applicationRef.whenStable).not.toHaveBeenCalled();
     events.next(new NavigationEnd(1, '/', '/config'));
@@ -99,9 +101,37 @@ describe('web startup route handoff', () => {
     const { context, finish, report, run } = setup('/config');
     await run();
     expect(context.config.ensureLoaded).not.toHaveBeenCalled();
+    expect(context.conversations.load).not.toHaveBeenCalled();
+    expect(context.startup.setLaunchMode).toHaveBeenNthCalledWith(
+      1,
+      'brand-intro',
+    );
     expect(context.startup.setLaunchMode).toHaveBeenLastCalledWith('ready');
     expect(finish).toHaveBeenCalledOnce();
     expect(report).toHaveBeenCalledExactlyOnceWith({ kind: 'ready' });
+  });
+
+  it('logged-in startup uses brand-intro and waits for thread list items to load before ready', async () => {
+    const { context, finish, run } = setup('/', true, true);
+    let resolveThreads!: () => void;
+    context.conversations.load.mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveThreads = resolve;
+      }),
+    );
+    const ready = run();
+    await vi.waitFor(() =>
+      expect(context.conversations.load).toHaveBeenCalledOnce(),
+    );
+    expect(context.startup.setLaunchMode).toHaveBeenCalledWith('brand-intro');
+    expect(context.startup.setStage).toHaveBeenCalledWith('threads');
+    expect(context.startup.setLaunchMode).not.toHaveBeenCalledWith('ready');
+    expect(finish).not.toHaveBeenCalled();
+    resolveThreads();
+    await ready;
+    expect(context.startup.setStage).toHaveBeenLastCalledWith('interface');
+    expect(context.startup.setLaunchMode).toHaveBeenLastCalledWith('ready');
+    expect(finish).toHaveBeenCalledOnce();
   });
 
   it('does not publish readiness after startup has failed', async () => {

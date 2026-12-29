@@ -128,11 +128,16 @@ describe('ThreadListComponent', () => {
         },
         {
           provide: ClientStorage,
-          useFactory: () =>
-            new BrowserClientStorage(
+          useFactory: () => {
+            const storage = new BrowserClientStorage(
               () => null,
               TestBed.inject(SessionLifecycleService),
-            ) as ClientStorage,
+            );
+            vi.spyOn(storage, 'writeComposerDrafts').mockResolvedValue(
+              undefined,
+            );
+            return storage as ClientStorage;
+          },
         },
       ],
     });
@@ -870,10 +875,9 @@ describe('ThreadListComponent', () => {
       status.set(ConversationLoadStatus.READY);
       fixture.detectChanges();
       await settleViewport();
-      comp.composerDrafts.save({
+      await comp.composerDrafts.save({
         threadId: 1,
-        plainText: 'Private unfinished text',
-        html: '<p>Private unfinished text</p>',
+        text: 'Private unfinished text',
         updatedAt: Date.now(),
       });
       fixture.detectChanges();
@@ -908,7 +912,7 @@ describe('ThreadListComponent', () => {
       expect(getComputedStyle(draft).color).toBe('rgb(123, 124, 125)');
       row.style.removeProperty('--app-text-muted');
       expect(getComputedStyle(draft).color).toBe(draftColor);
-      comp.composerDrafts.clear(1);
+      await comp.composerDrafts.clear(1);
       fixture.detectChanges();
       expect(comp.hasDraft(thread)).toBe(false);
       expect(row.getAttribute('aria-label')).not.toContain(label);
@@ -1203,10 +1207,9 @@ describe('ThreadListComponent', () => {
     status.set(ConversationLoadStatus.READY);
     fixture.detectChanges();
     await settleViewport();
-    comp.composerDrafts.save({
+    await comp.composerDrafts.save({
       threadId: 1,
-      plainText: 'Unfinished draft',
-      html: '<p>Unfinished draft</p>',
+      text: 'Unfinished draft',
       updatedAt: Date.now(),
     });
     fixture.detectChanges();
@@ -1277,10 +1280,9 @@ describe('ThreadListComponent', () => {
     expect(
       statusGroup.querySelector('.thread-status-icon--mention'),
     ).toBeNull();
-    comp.composerDrafts.save({
+    await comp.composerDrafts.save({
       threadId: 1,
-      plainText: 'Draft text',
-      html: '<p>Draft text</p>',
+      text: 'Draft text',
       updatedAt: Date.now(),
     });
     fixture.detectChanges();

@@ -103,10 +103,6 @@ export interface ConversationStorage {
   readThreadFeedChanges(
     request: ConversationFeedRequest,
   ): Promise<ConversationFeedPage>;
-  advanceThreadRead(
-    threadId: number,
-    seq: number,
-  ): Promise<LocalThreadAttention>;
   getThreads(): Promise<ConversationItem[]>;
   projectThreadAttention(
     threadId: number,

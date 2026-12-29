@@ -17,6 +17,7 @@ import { SessionLifecycleService } from '../../services/session-lifecycle.servic
 import { SessionStateService } from '../../services/session-state.service';
 import { ToastService } from '../../services/toast.service';
 import type { TombCommit } from '../message-thread/source-tombs';
+import { ComposerActivation } from '../message-thread/composer-activation';
 import { QuoteChainChatboxComponent } from './quote-chain-chatbox.component';
 
 function setup(syncing = false) {
@@ -49,6 +50,7 @@ function setup(syncing = false) {
   TestBed.configureTestingModule({
     imports: [QuoteChainChatboxComponent],
     providers: [
+      { provide: ComposerActivation, useValue: { hide: vi.fn(), disable: vi.fn() } },
       provideTransloco({
         config: { availableLangs: ['en'], defaultLang: 'en' },
         loader: InlineTranslocoLoader,

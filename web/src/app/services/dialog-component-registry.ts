@@ -21,6 +21,7 @@ import { NewGroupComponent } from '../components/new-group/new-group.component';
 import { PeerProfileComponent } from '../components/peer-profile/peer-profile.component';
 import { SettingsDialogComponent } from '../components/settings/settings-dialog.component';
 import { UploadDetailDialogComponent } from '../components/upload-detail-dialog/upload-detail-dialog.component';
+import { PasteDialogComponent } from '../lib/chat-input/paste-dialog.component';
 import { DIALOG_COMPONENTS } from './dialog-components';
 import { PopupType } from './dialog-contracts';
 import { DialogLifecycle } from './dialog-lifecycle';
@@ -48,6 +49,7 @@ const componentDict: Record<PopupType, () => Type<DialogLifecycle>> = {
   [PopupType.CONTACT_IDENTITY]: () => ContactIdentityDialogComponent,
   [PopupType.CONTACT_PICKER]: () => ContactPickerDialogComponent,
   [PopupType.GROUP_ANNOUNCEMENT]: () => GroupAnnouncementComponent,
+  [PopupType.PASTE_CONFIRM]: () => PasteDialogComponent,
 };
 
 export const provideDialogComponents = () => ({

@@ -168,6 +168,16 @@ fn resolve_peer(owner: Arc<LoginConnection>, mut data: Value) -> Result<Value, S
     if let Some(peer) = peer {
         data["peerName"] = peer["name"].clone();
         data["peerAvatar"] = peer["avatarDataUrl"].clone();
+        // Fallback letter-tile color for the notification surfaces: Rust owns the policy
+        // (letter_avatar), keyed off the resolved identity coordinate exactly like the
+        // in-app avatar, so a call tile paints the same color the web avatar paints.
+        data["peerAvatarTile"] = Value::String(
+            crate::letter_avatar::user_tile_color(
+                peer["namespaceId"].as_i64().unwrap_or(0),
+                peer["account"].as_str().unwrap_or(""),
+            )
+            .to_string(),
+        );
         // The resolver validates the exact local P2P coordinates; presentation never overrides them.
     } else if data["source"] == "fcm" {
         return Err("incoming push has no matching local peer".into());

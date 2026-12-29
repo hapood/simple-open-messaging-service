@@ -3,10 +3,10 @@
     class="msg-container"
     [class.msg-container--has-floating-composer]="
       !!composerBinding() &&
-      !nativeComposerOccluded() &&
-      (!nativeComposer.supported || active())
+      composerSurface.visible() &&
+      (!composerSurface.isNative || active())
     "
-    [style.--soms-content-bottom-reserve]="composerHeight() + 'px'"
+    [style.--soms-content-bottom-reserve]="currentComposerHeight() + 'px'"
     appKbdOffset
   >
     <app-message-header
@@ -79,6 +79,7 @@
                               [tombs]="messageTombs()"
                               [bindingSignal]="renderBindingSignal()"
                               (selectionChange)="toggleSelection($event)"
+                              (quote)="onQuoteMessage($event)"
                               (openGallery)="openGallery($event)"
                               (forward)="
                                 openSelectedForwardDialog('DIRECT', $event)
@@ -93,6 +94,7 @@
                               [messageMenu]="entry"
                               [selecting]="selectionMode()"
                               (menuSelection)="toggleSelection($event)"
+                              (menuQuote)="onQuoteMessage($event)"
                               (menuForward)="
                                 openSelectedForwardDialog('DIRECT', $event)
                               "
@@ -218,10 +220,7 @@
               [type]="emptyAvatarType()"
               [name]="emptyTitle()"
               [account]="emptyAvatarAccount()"
-              [domainSource]="{
-                type: 'namespace',
-                namespaceId: emptyAvatarNamespaceId(),
-              }"
+              [identity]="{ publisherNamespaceId: 0, profileNamespaceId: emptyAvatarNamespaceId() }"
               [profile]="emptyAvatarProfile()"
             >
             </app-demand-avatar>
@@ -330,18 +329,5 @@
     }
 
     <app-chatbox-popup />
-
-    <!-- TODO: Open this file-only panel through Chatbox dialog management. Move
-         queue ownership and cleanup with it; pure text remains in composer.
-         Reuse internal-dialog composer hiding, not a paste-specific visibility path. -->
-    @if (pasteOpen()) {
-      <app-paste-panel
-        [items]="pasteItems()"
-        (remove)="removePasteItem($event)"
-        (morePaste)="appendPanelPaste($event)"
-        (cancel)="cancelPaste()"
-        (confirm)="confirmPaste()"
-      />
-    }
   </div>
 </div>

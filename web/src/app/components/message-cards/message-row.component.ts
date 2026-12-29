@@ -37,6 +37,7 @@ import { TextRowComponent } from './text-row/text-row.component';
           [selecting]="selectionMode()"
           (menuSelection)="selectionChange.emit($event)"
           (menuForward)="forward.emit($event)"
+          (menuQuote)="quote.emit($event)"
           [entry]="row"
           [selectionMode]="selectionMode()"
           [tombs]="tombs()"
@@ -50,6 +51,7 @@ import { TextRowComponent } from './text-row/text-row.component';
           [selecting]="selectionMode()"
           (menuSelection)="selectionChange.emit($event)"
           (menuForward)="forward.emit($event)"
+          (menuQuote)="quote.emit($event)"
           [entry]="row"
           [selectionMode]="selectionMode()"
           [tombs]="tombs()"
@@ -63,6 +65,7 @@ import { TextRowComponent } from './text-row/text-row.component';
           [selecting]="selectionMode()"
           (menuSelection)="selectionChange.emit($event)"
           (menuForward)="forward.emit($event)"
+          (menuQuote)="quote.emit($event)"
           [entry]="row"
           [selectionMode]="selectionMode()"
           [tombs]="tombs()"
@@ -76,6 +79,7 @@ import { TextRowComponent } from './text-row/text-row.component';
           [selecting]="selectionMode()"
           (menuSelection)="selectionChange.emit($event)"
           (menuForward)="forward.emit($event)"
+          (menuQuote)="quote.emit($event)"
           [entry]="row"
           [selectionMode]="selectionMode()"
           [tombs]="tombs()"
@@ -89,6 +93,7 @@ import { TextRowComponent } from './text-row/text-row.component';
           [selecting]="selectionMode()"
           (menuSelection)="selectionChange.emit($event)"
           (menuForward)="forward.emit($event)"
+          (menuQuote)="quote.emit($event)"
           [entry]="row"
           [selectionMode]="selectionMode()"
           [tombs]="tombs()"
@@ -102,6 +107,7 @@ import { TextRowComponent } from './text-row/text-row.component';
           [selecting]="selectionMode()"
           (menuSelection)="selectionChange.emit($event)"
           (menuForward)="forward.emit($event)"
+          (menuQuote)="quote.emit($event)"
           [entry]="row"
           [selectionMode]="selectionMode()"
           [tombs]="tombs()"
@@ -122,5 +128,6 @@ export class MessageRowComponent {
   readonly entryChange = output<EntryChange>();
   readonly selectionChange = output<readonly number[]>();
   readonly forward = output<readonly number[]>();
+  readonly quote = output<number>();
   readonly openGallery = output<GalleryOpenIntent>();
 }

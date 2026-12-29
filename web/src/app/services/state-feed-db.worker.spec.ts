@@ -152,7 +152,7 @@ describe('database worker Group Meta completion', () => {
       expect(result).toEqual({
         states: [], cursor: 0, consumed: false, notifications: [],
       });
-      expect(completed).toHaveBeenCalledExactlyOnceWith(0);
+      expect(completed).toHaveBeenCalledExactlyOnceWith(0, []);
       expect(fetch).not.toHaveBeenCalled();
       const account = await storage.readAccountState();
       vi.spyOn(storage, 'readAccountState').mockResolvedValue({
@@ -165,7 +165,7 @@ describe('database worker Group Meta completion', () => {
       expect(consumed).toEqual({
         states: [], cursor: 8, consumed: false, notifications: [],
       });
-      expect(completed).toHaveBeenCalledExactlyOnceWith(8);
+      expect(completed).toHaveBeenCalledExactlyOnceWith(8, []);
       expect(fetch).not.toHaveBeenCalled();
     } finally {
       storage.dispose();
@@ -178,7 +178,7 @@ describe('database worker Group Meta completion', () => {
     sessions.publishIdentity(cache.id);
     const storage = new BrowserClientStorage(() => null);
     const scheduleResources = vi.spyOn(storage, 'schedulePendingResources').mockResolvedValue();
-    const deliver = vi.fn<(commit: { userId: number; feedId: number }) => void>();
+    const deliver = vi.fn<ConversationFeedCompletions['deliver']>();
     TestBed.configureTestingModule({ providers: [
       { provide: SessionLifecycleService, useValue: sessions },
       { provide: ClientStorage, useValue: storage },
@@ -188,7 +188,7 @@ describe('database worker Group Meta completion', () => {
       TestBed.inject(BrowserFeedCompletions);
       const send = (loginSessionId: string) => navigator.serviceWorker.dispatchEvent(
         new MessageEvent<SwNotifMessage>('message', { data: {
-          type: SOMS_NOTIF_MSG.THREAD_COMMITTED, loginSessionId, feedId: 0,
+          type: SOMS_NOTIF_MSG.THREAD_COMMITTED, loginSessionId, feedId: 0, heads: [],
         } }),
       );
       send('stale-session');
@@ -196,7 +196,7 @@ describe('database worker Group Meta completion', () => {
       expect(deliver).not.toHaveBeenCalled();
       send(cache.id);
       expect(scheduleResources).toHaveBeenCalledOnce();
-      expect(deliver).toHaveBeenCalledExactlyOnceWith({ feedId: 0 });
+      expect(deliver).toHaveBeenCalledExactlyOnceWith({ feedId: 0, heads: [] });
       scheduleResources.mockClear();
       deliver.mockClear();
       deliver.mockImplementationOnce(() => sessions.abortSessionWork());
@@ -227,7 +227,6 @@ describe('database worker Group Meta completion', () => {
       expect(post).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'group-meta-committed',
-          userId: 42,
           threadIds: [12],
           patches: [expect.objectContaining({ groupMetaFeedId: '3' })],
         }),

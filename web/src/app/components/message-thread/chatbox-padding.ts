@@ -8,7 +8,11 @@ export interface ChatboxPaddingHeights {
 /** Ordered next-state storage. The caller owns scheduling and synchronous DOM
  * application/positioning; this primitive never pretends to render Entries. */
 export class ChatboxPadding {
-  private applied: ChatboxPaddingHeights = { top: 0, bottom: 0 };
+  private applied: ChatboxPaddingHeights;
+
+  constructor(initialBottom = 0) {
+    this.applied = { top: 0, bottom: initialBottom };
+  }
   private pending: PaddingChange[] = [];
   private applying = false;
 

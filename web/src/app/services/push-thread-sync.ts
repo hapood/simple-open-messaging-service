@@ -35,7 +35,7 @@ export async function syncPushThreads(
   request: Parameters<typeof syncThreadFeed>[2],
   preferences: Pick<PreferenceStorage, 'get'>,
   copy: Parameters<typeof threadNotificationDescriptor>[2],
-  onCommitted: (feedId: number) => void,
+  onCommitted: Parameters<typeof syncThreadFeed>[3],
 ): Promise<PushThreadResult> {
   const previous = new Map(
     (await storage.getThreadStates()).map((state) => [

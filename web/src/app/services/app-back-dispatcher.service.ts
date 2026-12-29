@@ -1,6 +1,5 @@
 import { DestroyRef, Injectable, inject } from '@angular/core';
 import { HomeLifetime } from './home-lifetime.service';
-import { NavigationDepth } from './navigation-depth.service';
 import { PLATFORM, type PlatformBridge } from './platform-bridge';
 
 export type AppBackHandler = () => boolean;
@@ -17,12 +16,11 @@ export class AppBackDispatcherService {
 
   constructor() {
     const home = inject(HomeLifetime);
-    const depth = inject(NavigationDepth);
     const platform = inject(PLATFORM);
-    const commit = () => this.commit(home, platform);
-    depth.install(commit);
-    window.__SOMS_BACK__ = commit;
+    const request = () => this.commit(home, platform);
+    window.__SOMS_BACK__ = request;
     inject(DestroyRef).onDestroy(() => {
+      if (window.__SOMS_BACK__ === request) window.__SOMS_BACK__ = undefined;
       this.handlers.length = 0;
       this.workspace = undefined;
       this.pageDialogs = undefined;

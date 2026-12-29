@@ -19,6 +19,7 @@ import type {
   ActivityPeer,
 } from '../../app/components/message-thread/activity-entry';
 import { ThreadListItemComponent } from '../../app/components/thread-list/thread-list-item.component';
+import { homeIdentity } from '../../app/components/user-avatar/model';
 import { PageNotFoundComponent } from '../../app/pages/page-not-found/page-not-found.component';
 import { ForbiddenPageComponent } from '../../app/pages/forbidden-page/forbidden-page.component';
 import { MessageWindowStatusComponent } from '../../app/components/message-thread/message-window-status.component';
@@ -383,7 +384,7 @@ export class EffectsPageComponent {
     key: account,
     author: { account, namespaceId: 0 },
     profile: undefined,
-    domainSource: { type: 'namespace', namespaceId: 0 },
+    identity: homeIdentity(0),
   }));
   // The preview has no history to fetch, only applied presentation state.
   readonly activitySource: ActivitySource = {

@@ -128,12 +128,6 @@ declare global {
           }
         | { kind: 'cancel' | 'commit' },
     ) => void;
-    /** Kotlin `@JavascriptInterface` (MainActivity.SomsShellInterface): returns the per-device status-bar
-     *  / gesture-bar insets as JSON `{"top":int,"bottom":int}` (CSS px). Android WebView is edge-to-edge
-     *  but env(safe-area-inset-*) returns 0, so this is the only source of --soms-safe-top. Read once in
-     *  main.ts before bootstrap for a FOUC-free first paint. Keyboard exposure is atomic: a snapshot seeds
-     *  the visible viewport height at boot, one command requests visibility, and later heights arrive
-     *  through {@link __SOMS_VIEWPORT__}. */
     SomsShell?: {
       getSafeInsets: () => string;
       /** Match transparent Android system-bar icon contrast to the resolved web theme. */
@@ -142,19 +136,11 @@ declare global {
       setDebugLogging: (enabled: boolean) => void;
       /** Structured NativeKeyboardObservation JSON, or null before the first host measurement. */
       getViewportSnapshot: () => string;
-      setImeVisible: (visible: boolean, requestId: number) => void;
-      showComposer: (contextJson: string) => void;
-      setComposerBounds: (boundsJson: string) => void;
-      updateComposer: (patchJson: string) => void;
-      hideComposer: (contextId: string) => void;
       /** Clear Android WebView's HTTP memory/disk cache without touching cookies or web storage. */
       clearWebViewCache: () => void;
       /** Android root Back: move the task to the background. Desktop root Back does not call this. */
       backgroundTask: () => void;
     };
-    __SOMS_COMPOSER_EVENT__?: (
-      event: import('../../native-composer.service').NativeComposerEvent,
-    ) => void;
     /** Kotlin `@JavascriptInterface` (MainActivity.SomsCallInterface): commands enter the Rust-owned
      *  call lifecycle through this bridge. Kotlin adapts platform media and OS capabilities; Angular
      *  renders the call controls. Events arrive through the Rust renderer channel for server frames and
@@ -246,9 +232,5 @@ declare global {
      *  itself in PiP (only the native remote video shows in the PiP window). Installed by CallScreenComponent. */
     __SOMS_PIP__?: (inPip: boolean) => void;
     __SOMS_CALL_FLOAT__?: (action: 'restore') => void;
-    /** Kotlin→JS host-scoped geometry and explicit animation observations (CSS px). */
-    __SOMS_VIEWPORT__?: (
-      observation: import('../../keyboard-observation').NativeKeyboardObservation,
-    ) => void;
   }
 }

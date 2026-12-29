@@ -2,14 +2,14 @@ import type { ThreadAuthor } from '../../../../../shared/thread-author';
 import type { LatestMessageNotification } from './chatbox-change.contract';
 import type { SendActivityChange, SendActivitySelfPresentation } from '../../lib/chat-box/send-activity';
 import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
-import type { AvatarDomainSource } from '../user-avatar/model';
+import type { AvatarIdentity } from '../user-avatar/model';
 import type { MessageInput } from '../message-cards/message-input';
 
 export interface ActivityPeer {
   readonly key: string;
   readonly author: ThreadAuthor;
   readonly profile: AvatarProfileRef | undefined;
-  readonly domainSource: AvatarDomainSource;
+  readonly identity: AvatarIdentity | null;
 }
 
 /** Finite descending interval captured before requesting, never a moving head. */

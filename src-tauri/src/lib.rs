@@ -26,6 +26,10 @@ mod auth_lifecycle;
 #[cfg(any(target_os = "android", test))]
 mod call;
 mod client_compat;
+/// Pure composer codecs, preview presentation and shared policy constants.
+/// Verified against `shared/fixtures/composer-session.json` alongside TypeScript.
+pub mod composer_codec;
+pub mod composer_session;
 mod credential_storage;
 mod diagnostics;
 mod send_outbox;
@@ -33,6 +37,7 @@ mod send_outbox_commands;
 mod download_history;
 mod download_history_commands;
 mod launch;
+mod letter_avatar;
 mod login_connection;
 #[cfg(any(target_os = "android", test))]
 mod push_registration;
@@ -443,6 +448,7 @@ pub fn run() {
                     native_db::profile_namespaces::native_db_write_profile_namespace_tomb,
                     native_db::profile_namespaces::native_db_write_profile_tomb,
                     desktop_notifications::desktop_notifications_clear,
+                    window_lifecycle::host_window_focused,
                     notification_platform::focus::notification_focus_reply,
                     notification_click::notification_click_attached,
                     notification_click::notification_click_consumed,
@@ -510,7 +516,7 @@ pub fn run() {
                     native_db::watch_ipc::native_watch_cancel,
                     native_db::attention::native_profile_resolve,
                     native_db::attention::native_thread_feed_changes,
-                    native_db::attention::native_db_advance_thread_read,
+                    native_db::attention::native_mark_thread_read,
                     native_db::attention::native_db_project_thread_attention,
                     native_db::preferences::native_db_get_preference,
                     native_db::preferences::native_db_put_preference,
@@ -544,6 +550,21 @@ pub fn run() {
                     native_db::messages::native_db_newest_messages,
                     native_db::messages::native_db_correct_system_message_profile,
                     native_db::messages::native_db_delete_messages_by_thread,
+                    composer_session::native_composer_attach,
+                    composer_session::native_composer_update_presentation,
+                    composer_session::native_composer_set_bounds,
+                    composer_session::native_composer_hide_surface,
+                    composer_session::native_composer_set_detected_link,
+                    composer_session::native_composer_open_link_card,
+                    composer_session::native_composer_retry_link_card,
+                    composer_session::native_composer_record_link_generation,
+                    composer_session::native_composer_complete_link_send,
+                    composer_session::native_composer_set_quote,
+                    composer_session::native_composer_clear_quote,
+                    composer_session::native_composer_activate_quote,
+                    composer_session::native_composer_append_text,
+                    composer_session::native_composer_send,
+                    composer_session::native_composer_detach,
                     navigation::open_external_url,
                 ]
             }
@@ -551,6 +572,7 @@ pub fn run() {
             {
                 tauri::generate_handler![
                     launch::launch_update,
+                    window_lifecycle::host_window_focused,
                     notification_platform::focus::notification_focus_reply,
                     notification_click::notification_click_attached,
                     notification_click::notification_click_consumed,
@@ -630,7 +652,7 @@ pub fn run() {
                     native_db::watch_ipc::native_watch_cancel,
                     native_db::attention::native_profile_resolve,
                     native_db::attention::native_thread_feed_changes,
-                    native_db::attention::native_db_advance_thread_read,
+                    native_db::attention::native_mark_thread_read,
                     native_db::attention::native_db_project_thread_attention,
                     native_db::preferences::native_db_get_preference,
                     native_db::preferences::native_db_put_preference,
@@ -664,6 +686,21 @@ pub fn run() {
                     native_db::messages::native_db_newest_messages,
                     native_db::messages::native_db_correct_system_message_profile,
                     native_db::messages::native_db_delete_messages_by_thread,
+                    composer_session::native_composer_attach,
+                    composer_session::native_composer_update_presentation,
+                    composer_session::native_composer_set_bounds,
+                    composer_session::native_composer_hide_surface,
+                    composer_session::native_composer_set_detected_link,
+                    composer_session::native_composer_open_link_card,
+                    composer_session::native_composer_retry_link_card,
+                    composer_session::native_composer_record_link_generation,
+                    composer_session::native_composer_complete_link_send,
+                    composer_session::native_composer_set_quote,
+                    composer_session::native_composer_clear_quote,
+                    composer_session::native_composer_activate_quote,
+                    composer_session::native_composer_append_text,
+                    composer_session::native_composer_send,
+                    composer_session::native_composer_detach,
                     navigation::open_external_url,
                 ]
             }

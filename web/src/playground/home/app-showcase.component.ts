@@ -87,7 +87,7 @@ export class AppShowcaseComponent implements AfterViewInit, OnDestroy {
   constructor() {
     this.runtime.appended
       .pipe(takeUntilDestroyed())
-      .subscribe((seq) => this.thread()?.jumpTo({ kind: 'local', seq }));
+      .subscribe((seq) => this.thread()?.jumpTo({ kind: 'local', seq }, 'top'));
     afterRenderEffect(() => {
       const conversation = this.runtime.conversation();
       const thread = this.thread();

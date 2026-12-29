@@ -144,7 +144,7 @@ export async function synchronizeFeeds(
           type: SOMS_NOTIF_MSG.THREAD_COMMITTED,
           loginSessionId,
           feedId,
-          ...(heads && { heads }),
+          heads,
         });
       for (const target of targets.filter(
         (target) => target.stream === 'thread',

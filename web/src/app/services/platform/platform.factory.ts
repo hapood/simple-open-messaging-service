@@ -1,3 +1,4 @@
+import { browserForeground$, nativeForeground$ } from './foreground.adapter';
 import { nativeHistoryInterval } from './history-interval.adapter';
 import type { NativeRecording, NativeVoiceReady } from './recording';
 import { consumeHttpStream } from '../../../../../shared/http-stream';
@@ -110,10 +111,6 @@ abstract class ViewportKeyboard implements PlatformKeyboard {
     this.release();
   }
 
-  setVisible(_visible: boolean, _requestId: number): void {
-    unsupported('keyboard.setVisible');
-  }
-
   protected abstract observe(): void;
   protected release(): void {}
 }
@@ -124,39 +121,43 @@ class BrowserKeyboard implements PlatformKeyboard {
   readonly inset = signal(0).asReadonly();
   start(): void {}
   stop(): void {}
-  setVisible(_visible: boolean, _requestId: number): void {
-    unsupported('keyboard.setVisible');
-  }
 }
 
-/** Android: Kotlin publishes the visible viewport height it measures from WindowInsets, because the
- *  edge-to-edge WebView's `visualViewport` ignores the keyboard. The page hook is native→page and is never
- *  removed; Kotlin calls it for the WebView's whole lifetime and sends only changes. */
+/** Android: Kotlin publishes the visible viewport height it measures from WindowInsets through the
+ *  Rust `native-viewport-observation` Tauri event, seeded synchronously at start from `getViewportSnapshot()`. */
 class AndroidKeyboard extends ViewportKeyboard {
-  // This edge-to-edge host owns avoidance; page resize is not evidence of IME-driven shrink.
-  // Native coverage is measured against the WebView, never min(page height, host height).
+  private unlisten?: () => void;
 
   constructor(private readonly shell: PlatformShell) {
     super();
-    if (typeof window === 'undefined') return;
-    window.__SOMS_VIEWPORT__ = (observation) => {
-      if (isNativeKeyboardObservation(observation)) {
-        this.publish(observation);
-      }
-    };
   }
 
   protected override observe(): void {
     this.seed();
+    if (typeof window === 'undefined' || !window.__TAURI__?.event?.listen) return;
+    let active = true;
+    const stopPromise = listenEvent<unknown>(
+      'native-viewport-observation',
+      ({ payload }) => {
+        if (active && isNativeKeyboardObservation(payload)) {
+          this.publish(payload);
+        }
+      },
+    );
+    this.unlisten = () => {
+      active = false;
+      void stopPromise.then((stop) => stop()).catch(() => undefined);
+    };
+    void stopPromise.catch(() => undefined);
   }
 
-  // Keep the native hook installed across service teardown: native callbacks outlive Angular owners.
-
-  override setVisible(visible: boolean, requestId: number): void {
-    this.shell.setImeVisible(visible, requestId);
+  protected override release(): void {
+    const stop = this.unlisten;
+    this.unlisten = undefined;
+    stop?.();
   }
 
-  /** A reloaded page restores the current pair itself: the hook only delivers changes. */
+  /** A reloaded page restores the current pair itself: the event stream only delivers changes. */
   private seed(): void {
     const snapshot = this.shell.getViewportSnapshot();
     try {
@@ -229,6 +230,7 @@ class AndroidPlatformBridge implements PlatformBridge {
   readonly nativeSession = nativeSession;
   readonly httpStream = nativeHttpStream;
   readonly nativeRecentTargets = nativeRecentTargets;
+  readonly foreground$ = nativeForeground$;
   readonly notificationHost = nativeNotificationHost;
   readonly desktopNotifications = unsupportedDesktopNotifications;
   readonly diagnostics = createNativeDiagnostics(['rust', 'kotlin']);
@@ -350,6 +352,7 @@ class DesktopPlatformBridge implements PlatformBridge {
   readonly nativeSession = nativeSession;
   readonly httpStream = nativeHttpStream;
   readonly nativeRecentTargets = nativeRecentTargets;
+  readonly foreground$ = nativeForeground$;
   readonly notificationHost = nativeNotificationHost;
   readonly desktopNotifications = desktopNotifications;
   readonly diagnostics = createNativeDiagnostics(['rust']);
@@ -413,6 +416,7 @@ class UnavailablePlatformBridge implements PlatformBridge {
   readonly nativeSession = reject<NativeSession>('nativeSession');
   readonly httpStream = consumeHttpStream;
   readonly nativeRecentTargets = reject<NativeRecentTargets>('nativeRecentTargets');
+  readonly foreground$ = browserForeground$;
   readonly notificationHost = reject<NotificationHost>('notificationHost');
   readonly desktopNotifications = unsupportedDesktopNotifications;
   readonly diagnostics = browserDiagnostics;

@@ -9,6 +9,7 @@ import { AvatarPresentationService } from './avatar-presentation.service';
 import { forwardAvatarSource } from '../forward-detail/forward-avatar-source';
 import type { AvatarSource } from './avatar-source';
 import type { AvatarView } from './avatar-view';
+import { homeIdentity } from './model';
 import { UserAvatarType } from './model';
 
 const ref = {
@@ -229,11 +230,7 @@ describe('AvatarPresentationService', () => {
     const subscription = service
       .resolve({
         ...demand,
-        domainSource: {
-          type: 'profile-namespace',
-          publisherNamespaceId: 7,
-          profileNamespaceId: 3,
-        },
+        identity: { publisherNamespaceId: 7, profileNamespaceId: 3 },
       })
       .subscribe((value) => (view = value));
     expect(view.name).toBe('Captured Alice');
@@ -250,7 +247,7 @@ describe('AvatarPresentationService', () => {
         kind: 'snapshot',
         name: 'Local',
         imageUrl: null,
-        domainSource: { type: 'namespace', namespaceId: 0 },
+        identity: homeIdentity(0),
       })
       .subscribe((value) => (view = value))
       .unsubscribe();
@@ -258,11 +255,7 @@ describe('AvatarPresentationService', () => {
     const subscription = service
       .resolve({
         ...demand,
-        domainSource: {
-          type: 'profile-namespace',
-          publisherNamespaceId: 7,
-          profileNamespaceId: 3,
-        },
+        identity: { publisherNamespaceId: 7, profileNamespaceId: 3 },
       })
       .subscribe((value) => (view = value));
     expect(

@@ -39,7 +39,10 @@ import { atAppliedBottom, ChatboxFollow, followDistance } from './chatbox-follow
 import { ForegroundPresentation } from '../../services/foreground-presentation.service';
 import { ChatboxPadding, type ChatboxPaddingHeights } from './chatbox-padding';
 import { ChatboxKeyboardPadding } from './chatbox-keyboard-padding';
-import { ComposerActivation } from './composer-activation';
+import {
+  ComposerActivation,
+  type ActiveComposerHostEvent,
+} from './composer-activation';
 import { KeyboardInsetService } from '../../services/keyboard-inset.service';
 import type { ChatboxChange } from './chatbox-change.contract';
 import type { PaddingChange } from './chatbox-padding.contract';
@@ -47,9 +50,11 @@ import type { AppliedEntry, ListEntry } from '../../lib/chat-box/chatbox-entry.c
 import type { SpinnerSlot } from './chatbox-auxiliary.contract';
 import type { SourceMessage } from './source-message';
 import type { MessageInput } from '../message-cards/message-input';
-import type { ComposerInputEvent } from '../../services/composer-input.contract';
 import type { DialogRef } from '../../services/dialog-lifecycle';
 import type { MessageTombs } from '../message-cards/message-entry.directive';
+import {
+  LinkCardGenerationService,
+} from '../../services/link-card-generation.service';
 import {
   ApplicationRef,
   ChangeDetectionStrategy,
@@ -89,7 +94,6 @@ import { KbdOffsetDirective } from '../../directives/kbd-offset.directive';
 import {
   type ChatSendIntent,
 } from '../../lib/chat-input/chat-input.component';
-import { PastePanelComponent } from '../../lib/chat-input/paste-panel.component';
 import { uuid } from '../../lib/uuid';
 import { AttachmentUploadQueueService } from '../../services/attachment-upload-queue.service';
 import {
@@ -112,10 +116,6 @@ import {
   type StandardResponse,
 } from '../../services/model';
 import {
-  NativeComposerService,
-  type NativeComposerEvent,
-} from '../../services/native-composer.service';
-import {
   NativeUploadService,
   type NativeUploadSelection,
 } from '../../services/native-upload.service';
@@ -127,7 +127,6 @@ import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
 import { ToastService } from '../../services/toast.service';
 import { UserService } from '../../services/user.service';
 import { WebsocketService } from '../../services/websocket.service';
-import { serializeNativeComposerText } from '../chat-editor/editor-message-serializer';
 import { mentionSearchPlan } from '../chat-editor/mention-candidates';
 import { GalleryViewerService } from '../gallery-viewer/gallery-viewer.service';
 import type { GalleryOpenIntent } from '../gallery-viewer/gallery-open-request';
@@ -164,7 +163,7 @@ import { PopupType } from '../../services/dialog-contracts';
 import { DialogService } from '../../services/dialog.service';
 import { currentGroupAnnouncement } from '../../services/group-announcement';
 import type { HistoryAnchor } from '../../../../../shared/quote-chain';
-import type { ChatboxWindowTarget } from './chatbox-window-target';
+import type { CenterEdge, ChatboxWindowTarget } from './chatbox-window-target';
 import type { WindowCompletionCallback } from '../../lib/chat-box/operation-completion';
 import { MemberProfileRepository } from '../../services/member-profile-store.service';
 import { PanelDialogController } from '../../services/panel-dialog.service';
@@ -179,6 +178,8 @@ import {
   type ThreadPasteItem,
 } from './thread-paste-queue.controller';
 import { ThreadSendRetryController } from './thread-send-retry.controller';
+
+const EMPTY_COMPOSER_HEIGHT_PX = 64;
 
 interface EntryCommit {
   entries?: readonly AppliedEntry[];
@@ -215,7 +216,6 @@ interface EntryCommit {
     MatIconModule,
     MessageHeaderComponent,
     MessageWindowStatusComponent,
-    PastePanelComponent,
     KbdOffsetDirective,
     ChatboxPopupComponent,
     DemandAvatarComponent,
@@ -295,8 +295,23 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.reportVisibleRead();
   }
 
+  private centeredPosition(
+    entries: readonly AppliedEntry[], index: number, edge: CenterEdge, maximum: number,
+  ): number | null {
+    if (index < 0) return null;
+    // The next natural boundary is the lower edge of a message or album.
+    const boundary = entries[index + (edge === 'bottom' ? 1 : 0)];
+    const element = boundary
+      ? chatGeometry.entryElement(this.entriesRef()!.nativeElement, boundary.renderId)
+      : this.bottomPaddingRef()!.nativeElement;
+    if (!element) return null;
+    const midpoint = this.viewportRef()!.nativeElement.clientHeight / 2;
+    return Math.max(0, Math.min(maximum, chatGeometry.entryTop(element) - midpoint));
+  }
+
   scrollToMessage(
     seq: number,
+    edge: CenterEdge,
     complete: (result: ScrollCompletion) => void,
   ): void {
     const binding = this.lifecycle.binding;
@@ -322,19 +337,13 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
         : entry.kind === 'album' &&
           entry.messages.some((message) => message.seq === seq),
     );
-    const element = index < 0 ? null : chatGeometry.entryElement(
-      this.entriesRef()!.nativeElement, this.entries()[index].renderId,
-    );
-    if (!element) {
+    const geometry = this.motionGeometry();
+    const target = this.centeredPosition(this.entries(), index, edge, geometry.maximum);
+    if (target === null) {
       complete({ status: 'cancelled' });
       return;
     }
     const viewportHeight = this.viewportRef()!.nativeElement.clientHeight;
-    const geometry = this.motionGeometry();
-    const target = Math.max(
-      0,
-      Math.min(geometry.maximum, element.offsetTop - viewportHeight / 2),
-    );
     this.travelToTarget(geometry.position, target, viewportHeight, complete);
   }
 
@@ -346,10 +355,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   ): void {
     const plan = planTargetTravel(position, target, viewportHeight);
     this.scrolling = true;
-    if (plan.preJumpPosition !== undefined) {
-      this.positionGeometry(plan.preJumpPosition);
-    }
-    this.player.travel(plan.travelDistance, complete);
+    const distance = plan.preJumpPosition === undefined
+      ? plan.travelDistance
+      : target - this.positionGeometry(plan.preJumpPosition);
+    this.player.travel(distance, complete);
     this.scrolling = this.player.running;
   }
 
@@ -371,6 +380,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
 
   enqueueChange(change: ChatboxChange): void {
     if (!this.lifecycle.binding || this.lifecycle.binding.signal.aborted)
+      return;
+    if (change.kind === 'composer-height' &&
+        change.heightPx === (this.pending.targetComposerHeight?.heightPx ?? this.currentComposerHeight()))
       return;
     this.pending.enqueue(change);
     if (change.kind === 'highlight') this.checkChanges('highlight');
@@ -396,7 +408,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     if (this.pending.highlights.length) this.checkChanges('highlight');
     if (this.pending.auxiliary.has('top-spinner')) this.onViewportScroll('top-spinner');
     if (this.pending.auxiliary.has('bottom-spinner')) this.onViewportScroll('bottom-spinner');
-    if (this.pending.ordinaryPending || this.pending.composer) this.changeSchedule?.request();
+    if (this.pending.ordinaryPending || this.pending.targetComposerHeight) this.changeSchedule?.request();
     if (this.padding.hasPending) this.paddingSchedule?.request();
     if (this.trimRevision !== this.trimmedRevision)
       this.trimSchedule?.request();
@@ -426,7 +438,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       if (
         trigger !== 'highlight' &&
         this.canCommitPadding() &&
-        (this.pending.composer || this.padding.hasPending)
+        (this.pending.targetComposerHeight || this.padding.hasPending)
       ) {
         const batch = this.pending.capture(new Set<ChangeCategory>(['padding']));
         this.commitBatch(batch);
@@ -487,7 +499,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       }
       this.publishBottom();
       if (batch.entries.size || batch.quotePreviews.size || spinner) this.markTrimNeeded();
-    } else if (batch.padding && (batch.composer || this.padding.hasPending)) {
+    } else if (batch.padding && (batch.targetComposerHeight || this.padding.hasPending)) {
       this.commitBatch(batch);
       this.publishBottom();
     }
@@ -506,12 +518,12 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   }
 
   private commitBatch(batch: CapturedChanges, update: EntryCommit = {}): void {
-    const delta = batch.composer ? batch.composer.heightPx - this.composerHeight() : 0;
+    const delta = batch.targetComposerHeight ? batch.targetComposerHeight.heightPx - this.currentComposerHeight() : 0;
     const applied = batch.padding && this.padding.check(true, (heights, previous) => {
       this.commitEntries({ ...update, padding: { heights, previous } });
     }, delta);
     if (!applied && update.entries) this.commitEntries(update);
-    if (batch.composer) this.composerHeight.set(batch.composer.heightPx);
+    if (batch.targetComposerHeight) this.currentComposerHeight.set(batch.targetComposerHeight.heightPx);
   }
 
   private hasBottomSpinner(): boolean {
@@ -964,11 +976,12 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     ) + liftDelta);
   }
 
-  private positionGeometry(position: number): void {
+  private positionGeometry(position: number): number {
     const viewport = this.viewportRef()!.nativeElement;
     const content = this.contentRef()!.nativeElement;
     this.overscroll = chatGeometry.positionGeometry(viewport, content, position);
     if (!this.rendering) this.publishBottom();
+    return viewport.scrollTop + this.overscroll;
   }
 
   private spinnerNeighbourMatches(
@@ -1208,15 +1221,17 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.atBottom.set(false);
     binding.signal.addEventListener('abort', () => this.follow.cancel(), { once: true });
     this.showSelfAvatar = this.appearance.showSelfAvatar();
-    this.padding = new ChatboxPadding();
-    this.composerHeight.set(0);
+    // Seed the layout before the first window, without lifting it as a resize.
+    const initialHeight = this.composerBinding() ? EMPTY_COMPOSER_HEIGHT_PX : 0;
+    this.padding = new ChatboxPadding(initialHeight);
+    this.currentComposerHeight.set(initialHeight);
     this.overscroll = 0;
     if (this.contentRef())
       this.contentRef()!.nativeElement.style.transform = '';
     if (this.topPaddingRef())
       this.topPaddingRef()!.nativeElement.style.height = '0px';
     if (this.bottomPaddingRef())
-      this.bottomPaddingRef()!.nativeElement.style.height = '0px';
+      this.bottomPaddingRef()!.nativeElement.style.height = `${this.padding.current.bottom}px`;
     this.scrolling = false;
     this.viewportRef()?.nativeElement.style.removeProperty('--chat-date-sticky-top');
     this.trimRevision = this.trimmedRevision = 0;
@@ -1257,7 +1272,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       (thread.role === 'OWNER' || thread.role === 'ADMIN')
     );
   });
-  readonly composerHeight = signal(0);
+  readonly currentComposerHeight = signal(0);
   private readonly viewportRef =
     viewChild<ElementRef<HTMLDivElement>>('viewport');
   private readonly contentRef =
@@ -1331,7 +1346,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     inject(SessionLifecycleService),
   );
   private readonly composer = new ThreadComposerController({
-    text: (intent) => this.messageSender.text(intent.text),
+    text: (intent) =>
+      this.messageSender.text(intent.text, {
+        ...(intent.quoteSeq !== undefined ? { quoteSeq: intent.quoteSeq } : {}),
+      }),
     image: (intent) =>
       this.sendChosenWebAttachments(
         Array.from(intent.files).filter((file) =>
@@ -1346,14 +1364,28 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     audio: (intent) =>
       this.sendVoice(intent.blob, intent.duration, intent.mimeType),
   });
+  private readonly linkGenerations = inject(LinkCardGenerationService);
   private readonly memberProfiles = inject(MemberProfileRepository);
   private readonly profileSession = inject(SessionLifecycleService);
-  readonly nativeComposer = inject(NativeComposerService);
-  private readonly composerSurface = inject(ComposerActivation);
+  protected readonly composerSurface = inject(ComposerActivation, {
+    optional: true,
+  }) ?? {
+    isNative: false,
+    visible: () => true,
+    context: () => null,
+    acquireAvoidance: () => () => {},
+    apply: () => {},
+    disable: () => {},
+    hide: () => {},
+    append: () => {},
+    setQuote: () => {},
+    retryLinkCard: () => {},
+    recordLinkGeneration: () => {},
+    completeLinkSend: () => {},
+  };
   readonly composerPlaceholderVisible = computed(
     () => !!this.composerBinding() && !this.composerSurface.visible(),
   );
-  private readonly nativeDraft = this.composerSurface.native.draft;
   readonly searchMentionMembers = async (
     query: string,
   ): Promise<ChatMember[]> => {
@@ -1380,9 +1412,6 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     )
       return [];
     const members: ChatMember[] = eligible.map((member) => ({
-      // Mention entity ids are serialized as v1 user entities:
-      // somfp://user/<namespaceId>/<account>. The member's namespaceId is the
-      // group origin's subject namespace (0 for a member hosted by the origin).
       id: `${member.namespaceId}/${member.account}`,
       label: member.name,
       profile: groupMemberAvatarProfile(trd, member),
@@ -1394,11 +1423,6 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       });
     return members;
   };
-  private get nativeComposerContextId() {
-    return this.active() && this.composerSurface.context()?.binding === this.lifecycle.binding
-      ? this.composerSurface.native.contextId : null;
-  }
-  private get nativeComposerThreadId() { return this.composerSurface.native.threadId; }
 
   readonly lifecycle = new ChatSurfaceLifecycle();
   readonly kind = 'chat';
@@ -1480,8 +1504,8 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     );
   }
 
-  // Native read commands require Rust admission. Motion state never gates hit testing.
-  private readonly readOwner = computed(() => this.platform.kind === 'browser' &&
+  // Both hosts observe the same visible rows. Motion state never gates hit testing.
+  private readonly readOwner = computed(() =>
     this.interactionActive() && this.foreground() && this.presentation() === 'history' &&
     !this.blockedPeer() ? this.lifecycle.binding : undefined);
 
@@ -1569,25 +1593,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
    *  send returns QUOTA_EXCEEDED; cleared on the next successful send (which implies the breaker was lifted,
    *  e.g. an admin added quota or UTC midnight reset it). */
   readonly sendPaused = signal(false);
-  /** Fullscreen calls and the embedded paste surface also request composer avoidance.
-   * A minimized call does not occlude. Avoidance must not unmount or reset the composer.
-   * TODO: Remove the paste flag when file confirmation moves into the internal dialog stack. */
-  readonly nativeComposerOccluded = computed(
+  private readonly fullScreenCallActive = computed(
     () =>
-      (this.callEvents.callState().phase !== 'idle' &&
-        !this.callPresentation.minimized()) ||
-      this.pasteOpen(),
-  );
-  /** Transitional aggregate; migrate internal dialogs to Chatbox-owned avoidance.
-   * Chatbox observes its nonempty dialog stack and notifies composer; closing one
-   * of several dialogs does not release avoidance. Release only this owner's request,
-   * never resize/global requests. Avoidance does not dismiss or clear the session.
-   * Workspace target visibility remains independent. Preserve external event hookups. */
-  readonly composerAvoided = computed(
-    () =>
-      this.chatboxDialogOpen() ||
-      this.dialogOpen() ||
-      this.nativeComposerOccluded(),
+      this.callEvents.callState().phase !== 'idle' &&
+      !this.callPresentation.minimized(),
   );
   /** Hero-card content for the empty-thread placeholder. P2P shows the peer; GROUP shows the group. The name
    *  reuses displayThreadName (alias-aware) and the avatar reuses the same IDB-backed identity the conversation
@@ -1613,22 +1622,17 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     const t = this.userMsgTrd();
     return t ? conversationAvatarProfile(t) : undefined;
   });
-  /** Hint copy varies by state: a blocked peer can't be messaged until unblocked, so the "say hello" line is
-   *  swapped for an unblock prompt; otherwise it is per thread type. Returns a transloco key. */
   readonly emptyHintKey = computed(() => {
     if (this.blockedPeer()) return 'chat.emptyBlockedHint';
     return this.emptyIsGroup() ? 'chat.emptyGroupHint' : 'chat.emptyP2PHint';
   });
 
-  /** Non-audio attachments share one FIFO upload lane. All selected tasks are registered before the
-   * first upload starts, so the aggregate send box is the only pending UI and keeps the full batch in
-   * selection order. Voice notes deliberately bypass this lane. */
-
   private openedAnnouncementKey: string | null = null;
+  private pasteDialog?: DialogRef;
+  private composerLinkDialog?: DialogRef;
 
   private readonly composerSettings = computed(() => ({
     enabled: !!this.composerBinding(),
-    avoided: this.selectionMode() || this.composerAvoided(),
     retainedHistory: this.friendshipEnded(),
     mentionsEnabled: this.userMsgTrd()?.type === 'GROUP',
   }));
@@ -1637,27 +1641,71 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     const binding = this.lifecycle.binding;
     if (!binding) return;
     this.composerSurface.apply(this.info, {
-      ...this.composerSettings(), binding,
+      ...this.composerSettings(),
+      binding,
       lifecycle: this.lifecycle,
       dialogs: this.route,
       memberSearch: this.searchMentionMembers,
-      input: event => this.onComposerInput(event),
-      report: heightPx => this.enqueueChange({ kind: 'composer-height', heightPx }),
+      onMediaIntent: (intent) => this.onSendIntent(intent),
+      onHostEvent: (event) => this.onComposerHostEvent(event),
+      report: (heightPx) =>
+        this.enqueueChange({ kind: 'composer-height', heightPx }),
     });
+  }
+
+  onQuoteMessage(seq: number): void {
+    if (!this.composerBinding() || !this.interactionActive()) return;
+    this.composerSurface.setQuote(this.info, seq);
   }
 
   constructor() {
     effect(() => {
       if (!this.followEligible()) untracked(() => this.stopFollow());
     });
+    // Reference-counted avoidance leases scoped to this active Chatbox:
+    // panel dialogs, global dialogs, selection mode, and full-screen calls.
+    effect((onCleanup) => {
+      if (!this.active() || !this.chatboxDialogOpen()) return;
+      const release = untracked(() =>
+        this.composerSurface.acquireAvoidance({ owner: 'panel-dialogs', host: this }),
+      );
+      onCleanup(release);
+    });
+    effect((onCleanup) => {
+      if (!this.active() || !this.dialogOpen()) return;
+      const release = untracked(() =>
+        this.composerSurface.acquireAvoidance({ owner: 'global-dialogs', host: this }),
+      );
+      onCleanup(release);
+    });
+    effect((onCleanup) => {
+      if (!this.active() || !this.selectionMode()) return;
+      const release = untracked(() =>
+        this.composerSurface.acquireAvoidance({ owner: 'selection-mode', host: this }),
+      );
+      onCleanup(release);
+    });
+    effect((onCleanup) => {
+      if (!this.active() || !this.fullScreenCallActive()) return;
+      const release = untracked(() =>
+        this.composerSurface.acquireAvoidance({ owner: 'fullscreen-call', host: this }),
+      );
+      onCleanup(release);
+    });
     effect(() => {
       const settings = this.composerSettings();
       untracked(() => {
         const current = this.composerSurface.context();
-        if (this.active() && current?.binding === this.lifecycle.binding && current &&
-            (current.enabled !== settings.enabled || current.avoided !== settings.avoided ||
-             current.retainedHistory !== settings.retainedHistory || current.mentionsEnabled !== settings.mentionsEnabled))
+        if (
+          this.active() &&
+          current?.binding === this.lifecycle.binding &&
+          current &&
+          (current.enabled !== settings.enabled ||
+            current.retainedHistory !== settings.retainedHistory ||
+            current.mentionsEnabled !== settings.mentionsEnabled)
+        ) {
           this.applyComposer();
+        }
       });
     });
     effect(() => {
@@ -1666,8 +1714,6 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
         this.enqueueChange({ kind: 'avatar-preference', showSelfAvatar }),
       );
     });
-    // Notification suppression consumes unified focusedThread, not active/pinned
-    // mirrors; it neither controls divider rendering nor acknowledges server reads.
     effect(() => {
       const thread = this.userMsgTrd();
       const active = this.active();
@@ -1711,8 +1757,6 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     effect(() => {
       const request = this.transfers.latestRequest();
       if (!request || request.threadId !== this.threadId()) return;
-      // Repeated clicks are distinct. Wait for Chatbox's applied history state,
-      // not installation of a separate layout owner.
       request.nonce;
       if (this.presentation() === 'history' && this.interactionActive())
         this.returnToLatest();
@@ -1721,167 +1765,186 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       if (this.readOwner()) this.reportVisibleRead();
       else this.readSchedule?.cancel();
     });
-    // TODO: Consume explicit workspace layout/stability events in the scene.
-
   }
 
-  onComposerInput(event: ComposerInputEvent): void {
-    switch (event.kind) {
-      case 'draft':
-        if (event.source === 'native') {
-          if (event.contextId !== this.nativeComposerContextId) return;
-          this.nativeDraftRevision++;
-          this.nativeDraft.set(event.text);
-          this.saveNativeComposerDraft();
-        }
-        // Web retains its existing editor/session draft owner. Text, selection and
-        // composition are facts, never guessed padding deltas. TODO: consume these
-        // facts in the Chatbox check owner once its rendering transaction exists.
-        return;
-      case 'send':
-        this.onSendIntent(event.request);
-        return;
-      case 'native-action':
-        this.dispatchNativeComposerEvent(event.event);
-        return;
-    }
-  }
-
-  private nativeDraftRevision = 0;
-  private dispatchNativeComposerEvent(
-    event: Exclude<NativeComposerEvent, { kind: 'draft' }>,
-  ): void {
+  private onComposerHostEvent(event: ActiveComposerHostEvent): void {
     switch (event.kind) {
       case 'interaction':
         if (this.chatboxDialogOpen()) this.panelDialogs.handleBack();
         return;
-      case 'sendText':
-        this.sendNativeText(event);
+      case 'admitTextSend': {
+        void this.messageSender
+          .text(event.canonicalText, {
+            ...(event.quoteSeq !== undefined
+              ? { quoteSeq: event.quoteSeq }
+              : {}),
+            clientMessageId: event.clientMessageId,
+            threadId: event.threadId,
+          })
+          .catch(() =>
+            this.toast.warn(
+              this.transloco.translate('transfer.messageFailed'),
+            ),
+          );
         return;
-      case 'cancelQuote':
-        // TODO: Route cancellation to composer-owned reference state.
+      }
+      case 'jumpToQuote':
+        this.jumpTo({ kind: 'local', seq: event.seq }, 'top');
         return;
-      case 'openContactCard': {
+      case 'sendRejected':
+        if (event.reason === 'quote-missing') {
+          this.toast.warn(
+            this.transloco.translate('chat.quoteMissingSendBlocked'),
+          );
+        }
+        return;
+      case 'openLinkCard':
+        this.openComposerLinkDialog(
+          event.contextId,
+          event.url,
+          event.text,
+          event.generationId,
+        );
+        return;
+      case 'pickContact': {
         const binding = this.lifecycle.binding;
-        if (!binding || event.contextId !== this.nativeComposerContextId) return;
-        this.route.popupDlg(PopupType.CONTACT_PICKER, undefined, result => {
-          if (result && !binding.signal.aborted && this.lifecycle.binding === binding)
+        if (!binding) return;
+        this.route.popupDlg(PopupType.CONTACT_PICKER, undefined, (result) => {
+          if (
+            result &&
+            !binding.signal.aborted &&
+            this.lifecycle.binding === binding
+          ) {
             this.onSendIntent({ kind: 'contact', ...result });
+          }
         });
         return;
       }
       case 'pickAttachment':
-        void this.pickNativeComposerAttachment(event);
+        void this.pickNativeComposerAttachment(event.contextId, event.source);
         return;
-      case 'pasteFiles':
+      case 'confirmPaste':
         this.appendNativePaste(event.files);
-        return;
-      case 'openLinkCard':
-        this.openComposerLinkWebDialog(event.url, event.text);
-        return;
-      case 'linkMarkers':
-        if (this.nativeDraft.text() !== event.text) this.nativeDraftRevision++;
-        this.nativeDraft.set(event.text);
-        this.nativeDraft.selectLink(event.links[0]?.href ?? null);
-        this.saveNativeComposerDraft();
-        return;
-      case 'destroy':
-        this.nativeDraft.set(event.text);
-        this.saveNativeComposerDraft();
-        return;
-      case 'geometry':
-      case 'recording':
         return;
     }
   }
 
-  // TODO: Replace native text/range adaptation with canonical content supplied by
-  // the Rust composer boundary. Kotlin reports EditText facts only; Rust owns UTF-16
-  // range validation, trim-offset handling, escaping and mention serialization.
-  // Remove this conversion after migrating the native event producer and contract
-  // together. Do not trim or serialize canonical content a second time.
-  private sendNativeText(event: Extract<NativeComposerEvent, { kind: 'sendText' }>): void {
-    const text = event.text.trim();
-    if (!text || event.contextId !== this.nativeComposerContextId) return;
-    const leadingTrim = event.text.length - event.text.trimStart().length;
-    const mentions = (event.mentions ?? []).map((mention) => ({
-      ...mention,
-      start: mention.start - leadingTrim,
-      end: mention.end - leadingTrim,
-    }));
-    this.onSendIntent({ kind: 'text', text: serializeNativeComposerText(text, mentions) });
-    this.clearNativeDraft();
-  }
-
-  private clearNativeDraft(): void {
-    this.nativeDraft.set('');
-    this.nativeDraft.clearLink();
-    this.saveNativeComposerDraft();
-  }
-
-  private composerLinkWebDialog?: DialogRef;
-  private openComposerLinkWebDialog(url: string, text: string): void {
+  private openComposerLinkDialog(
+    contextId: string,
+    url: string,
+    text: string,
+    existingGenerationId?: string,
+  ): void {
     const binding = this.lifecycle.binding;
-    if (!binding || !url || this.composerLinkWebDialog) return;
-    const revision = this.nativeDraftRevision;
-    this.nativeDraft.set(text);
-    this.nativeDraft.consumeLink(
-      url,
-      text,
-      (generationId) => {
-        if (binding.signal.aborted || this.lifecycle.binding !== binding ||
-            !this.active() || this.composerSurface.context()?.binding !== binding) return;
-        this.saveNativeComposerDraft();
-        const close = () => {
-          const dialog = this.composerLinkWebDialog;
-          this.composerLinkWebDialog = undefined;
-          dialog?.close();
-        };
-        binding.signal.addEventListener('abort', close, { once: true });
-        this.composerLinkWebDialog = this.route.popupDlg(
-          PopupType.LINK_CARD_GENERATION,
-          { generationId, originalText: text, mode: 'composer' },
-          (result) => {
-            binding.signal.removeEventListener('abort', close);
-            this.composerLinkWebDialog = undefined;
-            if (binding.signal.aborted || this.lifecycle.binding !== binding ||
-                !this.active() || this.composerSurface.context()?.binding !== binding) return;
-            if (result?.kind === 'retry') {
-              this.nativeDraft.clearLink();
-              this.openComposerLinkWebDialog(url, text);
-            } else if (
-              result?.kind === 'link' &&
-              revision === this.nativeDraftRevision &&
-              this.nativeDraft.text() === text
-            ) {
-              this.onSendIntent(result);
-              const id = this.nativeComposerContextId;
-              if (id) this.nativeComposer.update(id, { clearDraft: true });
-              this.clearNativeDraft();
+    if (!binding || !url || this.composerLinkDialog) return;
+
+    const presentDialog = (generationId: string) => {
+      if (
+        binding.signal.aborted ||
+        this.lifecycle.binding !== binding ||
+        !this.active() ||
+        this.composerSurface.context()?.contextId !== contextId ||
+        this.composerLinkDialog
+      ) {
+        return;
+      }
+      const close = () => {
+        const dialog = this.composerLinkDialog;
+        this.composerLinkDialog = undefined;
+        dialog?.close();
+      };
+      binding.signal.addEventListener('abort', close, { once: true });
+      this.composerLinkDialog = this.route.popupLocalDlg(
+        PopupType.LINK_CARD_GENERATION,
+        { generationId, originalText: text, mode: 'composer' },
+        (result) => {
+          binding.signal.removeEventListener('abort', close);
+          this.composerLinkDialog = undefined;
+          if (
+            binding.signal.aborted ||
+            this.lifecycle.binding !== binding ||
+            !this.active() ||
+            this.composerSurface.context()?.contextId !== contextId
+          ) {
+            return;
+          }
+          if (result?.kind === 'retry') {
+            this.composerSurface.retryLinkCard(contextId);
+          } else if (result?.kind === 'link') {
+            this.onSendIntent(result);
+            this.composerSurface.completeLinkSend(contextId);
+          } else {
+            const snap = this.linkGenerations.snapshot(generationId);
+            if (snap) {
+              this.composerSurface.recordLinkGeneration(
+                contextId,
+                url,
+                snap.generationId,
+                snap.expiresAt,
+                snap.status,
+                snap.favicon ?? snap.content?.favicon,
+              );
             }
-          },
+          }
+        },
+      );
+    };
+
+    if (existingGenerationId) {
+      const cached = this.linkGenerations.snapshot(existingGenerationId);
+      if (cached) {
+        presentDialog(existingGenerationId);
+        return;
+      }
+    }
+
+    this.linkGenerations.begin$(url, text, existingGenerationId).subscribe({
+      next: (state) => {
+        if (binding.signal.aborted || this.lifecycle.binding !== binding) {
+          return;
+        }
+        this.composerSurface.recordLinkGeneration(
+          contextId,
+          url,
+          state.generationId,
+          state.expiresAt,
+          state.status,
+          state.favicon ?? state.content?.favicon,
         );
+        presentDialog(state.generationId);
       },
-      () => {
-        if (!binding.signal.aborted)
+      error: () => {
+        if (!binding.signal.aborted) {
           this.toast.warn(this.transloco.translate('linkCard.generateFailed'));
+        }
       },
-    );
+    });
   }
 
   private async pickNativeComposerAttachment(
-    event: Extract<NativeComposerEvent, { kind: 'pickAttachment' }>,
+    contextId: string,
+    source: 'gallery' | 'file',
   ): Promise<void> {
     const binding = this.lifecycle.binding;
     if (!binding) return;
     try {
       const files = await this.nativeUploads.pick(
-        event.source === 'gallery' ? 'image' : 'file',
+        source === 'gallery' ? 'image' : 'file',
       );
-      if (binding.signal.aborted || event.contextId !== this.nativeComposerContextId) return;
+      if (
+        binding.signal.aborted ||
+        this.composerSurface.context()?.contextId !== contextId
+      ) {
+        return;
+      }
       if (files.length) this.onSendIntent({ kind: 'native-files', files });
     } catch {
-      if (binding.signal.aborted || event.contextId !== this.nativeComposerContextId) return;
+      if (
+        binding.signal.aborted ||
+        this.composerSurface.context()?.contextId !== contextId
+      ) {
+        return;
+      }
       this.toast.warn(this.transloco.translate('transfer.pickFailed'));
     }
   }
@@ -2098,14 +2161,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       return;
     }
     const position = () => {
-      const viewport = this.viewportRef()!.nativeElement;
       const { maximum } = this.motionGeometry();
-      const element = index < 0 ? null : chatGeometry.entryElement(
-        this.entriesRef()!.nativeElement, rendered[index].renderId,
-      );
-      const target = element
-        ? Math.max(0, Math.min(maximum, element.offsetTop - viewport.clientHeight / 2))
-        : intent.kind === 'latest' ? maximum : 0;
+      const target = intent.kind === 'latest' ? maximum :
+        this.centeredPosition(rendered, index, intent.kind === 'read' ? 'bottom' : intent.edge, maximum) ?? 0;
       this.positionGeometry(target);
     };
     this.commitBatch(batch, { entries: rendered, position });
@@ -2443,32 +2501,46 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   private appendWebPaste(files: readonly File[], text: string): void {
     this.appendComposerText(text);
     this.pasteQueue.appendWeb(files);
+    this.openPasteDialog();
   }
 
   private appendNativePaste(files: readonly NativeUploadSelection[]): void {
     this.pasteQueue.appendNative(files);
+    this.openPasteDialog();
   }
 
-  appendPanelPaste(event: ClipboardEvent): void {
-    const data = event.clipboardData;
-    if (!data) return;
-    this.appendWebPaste(Array.from(data.files), data.getData('text/plain'));
+  private openPasteDialog(): void {
+    const binding = this.lifecycle.binding;
+    if (!binding || this.pasteQueue.items().length === 0 || this.pasteDialog) {
+      return;
+    }
+    this.pasteDialog = this.route.popupLocalDlg(
+      PopupType.PASTE_CONFIRM,
+      {
+        queue: this.pasteQueue,
+        onTextPaste: (text) => this.appendComposerText(text),
+      },
+      (result) => {
+        this.pasteDialog = undefined;
+        if (!result || result.kind !== 'send') return;
+        if (binding.signal.aborted || this.lifecycle.binding !== binding) {
+          for (const item of result.items) this.pasteQueue.release(item);
+          return;
+        }
+        void this.sendSubmittedPasteItems(result.items);
+      },
+    );
   }
 
-  removePasteItem(id: string): void {
-    this.pasteQueue.remove(id);
-  }
-
-  cancelPaste(): void {
-    this.pasteQueue.cancel();
-  }
-
-  async confirmPaste(): Promise<void> {
-    const items = this.pasteItems();
+  private async sendSubmittedPasteItems(
+    items: readonly ThreadPasteItem[],
+  ): Promise<void> {
     if (items.length === 0) return;
     const combined = await this.chooseCombinedSend(items.length);
-    if (combined === null) return;
-    this.pasteQueue.take();
+    if (combined === null) {
+      for (const item of items) this.pasteQueue.release(item);
+      return;
+    }
     if (combined && items.every((item) => item.source === 'web')) {
       const files = items.map(
         (item) => (item as Extract<ThreadPasteItem, { source: 'web' }>).file,
@@ -2638,23 +2710,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
 
   /** End binding-owned work. Workspace owns exit animation and composer hiding. */
   unbind(): void {
-    // TODO: Freeze outgoing composer presentation without clearing its text.
-    // File-paste resources belong to the internal dialog, not the composer;
-    // rebind/destruction cleans that dialog. Reject late writes by binding identity.
-    // Keep the dialog stack and its presentation. Dialogs use their captured
-    // binding lifetime to stop asynchronous work; unbind does not close windows.
     this.deactivate();
-    // Freeze the last rendered view, not a second copy of the binding identity.
     this.changeDetector.detach();
     this.lifecycle.unbind();
-  }
-
-  /** Persist while the native context still owns the text. hide() clears its EditText after releasing
-   *  the Web context, so neither its final TextWatcher event nor Activity destruction can save it. */
-  private saveNativeComposerDraft(): void {
-    const threadId = this.nativeComposerThreadId;
-    if (!threadId) return;
-    this.nativeDraft.save(threadId, escapeComposerText);
   }
 
   /** Workspace supplies the assigned tab input after the Angular view is mounted.
@@ -2712,7 +2770,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     else if (this.entries().some(entry => entry.kind === 'message'
       ? entry.message.seq === readSeq
       : entry.kind === 'album' && entry.messages.some(message => message.seq === readSeq))) {
-      this.jumpTo({ kind: 'local', seq: readSeq });
+      this.jumpTo({ kind: 'local', seq: readSeq }, 'bottom');
     } else this.loadWindow({ kind: 'read', seq: readSeq }, () => {});
   }
 
@@ -2720,7 +2778,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
 
   /** Chatbox navigation owns loading/missing/error presentation. */
   onSearchJump(id: number): void {
-    this.jumpTo({ kind: 'local', seq: id });
+    this.jumpTo({ kind: 'local', seq: id }, 'top');
   }
 
   // TODO: Make this Chatbox's shared navigation path. Explicit thread-list reopen
@@ -2731,7 +2789,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   // unbind/bind as window navigation or create a separate reopen scheduler.
   // Submit highlighting separately after successful load/scroll completion.
   // Navigation is not implemented; do not restore the removed smooth-scroll facade.
-  jumpTo(target: HistoryAnchor): void {
+  jumpTo(target: HistoryAnchor, edge: CenterEdge): void {
     this.player.cancel();
     const complete = (
       result: ScrollCompletion | { status: 'failed'; error: unknown },
@@ -2749,12 +2807,12 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
             entry.messages.some((message) => message.seq === target.seq),
       );
     if (mounted && target.kind === 'local')
-      this.scrollToMessage(target.seq, complete);
-    else this.loadWindow({ kind: 'message', anchor: target }, complete);
+      this.scrollToMessage(target.seq, edge, complete);
+    else this.loadWindow({ kind: 'message', anchor: target, edge }, complete);
   }
 
   private jumpToQuoteAnchor(anchor: HistoryAnchor): void {
-    this.jumpTo(anchor);
+    this.jumpTo(anchor, 'top');
   }
 
   ngOnDestroy(): void {
@@ -2771,16 +2829,6 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
 function windowSeq(target: ChatboxWindowTarget): number | null {
   if (target.kind === 'read') return target.seq;
   return target.kind === 'message' && target.anchor.kind === 'local' ? target.anchor.seq : null;
-}
-
-function escapeComposerText(text: string): string {
-  return text
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;')
-    .replaceAll('\n', '<br>');
 }
 
 /** Let Angular commit and the browser paint pending transfer state before any media decoder sees the file. */

@@ -15,9 +15,10 @@ import { BrowserClientStorage } from './browser-client-storage';
 import { createSessionCacheDescriptor } from './session/session-identity';
 
 class NativeDraftHarness extends NativeClientStorage {
-  admit(): void {
-    this.bindSessionCache(createSessionCacheDescriptor());
-    this.activateBinding();
+  readonly session = createSessionCacheDescriptor();
+  /** Honest native admission: openSession verifies the Rust account-state owner over IPC. */
+  admit(): Promise<void> {
+    return this.openSession(this.session.id);
   }
   retire(): void {
     this.retireBinding();
@@ -25,15 +26,11 @@ class NativeDraftHarness extends NativeClientStorage {
 }
 
 const drafts: AccountComposerDraft[] = [
-  { threadId: 7, html: '<p>Hello</p>', plainText: 'Hello', updatedAt: 123 },
+  { threadId: 7, text: 'Hello [@Alice](somfp://user/0/alice)', updatedAt: 123 },
   {
     threadId: 8,
-    html: '',
-    plainText: '',
-    linkUrl: 'https://example.com',
-    generationId: 'generation-1',
-    generationExpiresAt: 456,
-    generationTriggered: false,
+    text: '',
+    quote: { seq: 19 },
     updatedAt: 234,
   },
 ];
@@ -84,12 +81,19 @@ describe('platform-owned composer-draft persistence', () => {
     vi.restoreAllMocks();
   });
 
-  function native(admitted = true): NativeDraftHarness {
+  async function native(admitted = true): Promise<NativeDraftHarness> {
     const storage = TestBed.runInInjectionContext(
       () => new NativeDraftHarness(TestBed.inject(SessionLifecycleService)),
     );
-    storage.bindSessionCache(createSessionCacheDescriptor());
-    if (admitted) storage.admit();
+    // Rust owns admission; the mock answers the account-state owner check.
+    invoke.mockImplementation((command: string) =>
+      command === 'native_db_initialize_account_state'
+        ? Promise.resolve(storage.session.id)
+        : Promise.resolve(undefined),
+    );
+    if (admitted) await storage.admit();
+    // Decouple admission setup from behavior assertions below.
+    invoke.mockClear();
     stores.push(storage);
     return storage;
   }
@@ -137,7 +141,7 @@ describe('platform-owned composer-draft persistence', () => {
   it('sends exact native drafts and empty replacement without browser storage or workers', async () => {
     const open = vi.spyOn(indexedDB, 'open');
     const worker = vi.spyOn(window, 'Worker');
-    const storage = native();
+    const storage = await native();
     await expect(storage.writeComposerDrafts(drafts)).resolves.toBeUndefined();
     await storage.writeComposerDrafts([]);
     expect(invoke.mock.calls).toEqual([
@@ -149,7 +153,7 @@ describe('platform-owned composer-draft persistence', () => {
   });
 
   it('propagates native errors without browser fallback', async () => {
-    const storage = native();
+    const storage = await native();
     const open = vi.spyOn(indexedDB, 'open');
     const error = new Error('native draft write failed');
     invoke.mockRejectedValueOnce(error);
@@ -161,7 +165,9 @@ describe('platform-owned composer-draft persistence', () => {
     'rejects unadmitted %s writes',
     async (platform) => {
       const storage =
-        platform === 'native' ? native(false) : new BrowserClientStorage(() => null);
+        platform === 'native'
+          ? await native(false)
+          : new BrowserClientStorage(() => null);
       if (platform === 'browser') stores.push(storage);
       const open = vi.spyOn(indexedDB, 'open');
       await expect(storage.writeComposerDrafts(drafts)).rejects.toBeInstanceOf(
@@ -175,7 +181,7 @@ describe('platform-owned composer-draft persistence', () => {
   it.each(['close', 'renderer', 'binding'] as const)(
     'preserves admitted native completion after %s ends',
     async (end) => {
-      const storage = native();
+      const storage = await native();
       const lifetime = new AbortController();
       storage.bindAppDataLifetime(lifetime.signal);
       let resolve!: () => void;
@@ -201,7 +207,7 @@ describe('platform-owned composer-draft persistence', () => {
   );
 
   it('dispatches in call order and preserves an in-flight rejection across account replacement', async () => {
-    const storage = native();
+    const storage = await native();
     const error = new Error('Rust cancelled admitted work');
     let reject!: (error: Error) => void;
     invoke.mockImplementationOnce(
@@ -213,11 +219,16 @@ describe('platform-owned composer-draft persistence', () => {
     const pending = storage.writeComposerDrafts(drafts);
     const assertion = expect(pending).rejects.toBe(error);
     storage.retire();
-    storage.admit();
+    await storage.admit();
     await storage.writeComposerDrafts([]);
     reject(error);
     await assertion;
-    expect(invoke.mock.calls).toEqual([
+    // The rejected write is never retried; only re-admission identity and the
+    // later replacement cross IPC after the binding replacement.
+    const writeCommands = invoke.mock.calls.filter(
+      ([command]) => command !== 'native_db_initialize_account_state',
+    );
+    expect(writeCommands).toEqual([
       ['native_db_write_composer_drafts', { drafts }],
       ['native_db_write_composer_drafts', { drafts: [] }],
     ]);

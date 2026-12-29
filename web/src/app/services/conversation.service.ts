@@ -4,7 +4,7 @@ import { ConversationOperationState } from './conversation/operation-state';
 import { ConversationFeedCompletions } from './conversation/feed-completions.service';
 import { AppDataLifetime } from './app-data-lifetime.service';
 import { SessionStateService } from './session-state.service';
-import { compareThreadItems, mergeThreadItems } from './thread-list-order';
+import { ThreadOrderIndex } from './thread-list-order';
 import type { GroupMetaCommitPatch } from './group-meta-model';
 import { MemberProfileRepository } from './member-profile-store.service';
 import type { ConversationItem, P2PConversationItem } from './model';
@@ -85,7 +85,7 @@ export class ConversationService {
       },
     };
   }
-  private readonly threads = new Map<number, ConversationItem>();
+  private readonly orderIndex = new ThreadOrderIndex();
   private readonly errors = inject(ErrorHandler);
   private appliedFeedId = 0;
   private targetFeedId = 0;
@@ -130,13 +130,13 @@ export class ConversationService {
         if (page.hasMore && (page.items.length === 0 || previousFeedId !== page.scannedThrough))
           throw new Error('Conversation page did not establish its continuation');
         const updates = page.items.flatMap(item => {
-          const current = this.threads.get(item.threadId);
+          const current = this.orderIndex.get(item.threadId);
           if (current && current.threadFeedId >= item.threadFeedId) return [];
           return [this.withCommittedGroupMeta(item)];
         });
-        const next = mergeThreadItems(this.itemState(), updates);
-        for (const item of updates) this.threads.set(item.threadId, item);
-        this.itemState.set(next);
+        if (updates.length > 0) {
+          this.itemState.set(this.orderIndex.applyUpdates(updates));
+        }
         this.appliedFeedId = page.scannedThrough;
       }
     } catch (error) {
@@ -161,7 +161,7 @@ export class ConversationService {
       this.stopped = true;
       if (this.continuation !== undefined) clearTimeout(this.continuation);
       this.continuation = undefined;
-      this.threads.clear();
+      this.orderIndex.clear();
       this.groupMetaPatches.clear();
       this.itemState.set([]);
       this.readyState.set(false);
@@ -181,11 +181,10 @@ export class ConversationService {
           this.groupMetaPatches.set(patch.threadId, patch);
         }
       }
-      this.itemState.update(items => items.map(item => {
-        const next = this.withCommittedGroupMeta(item);
-        this.threads.set(next.threadId, next);
-        return next;
-      }));
+      const next = this.orderIndex.mapInPlace(item => this.withCommittedGroupMeta(item));
+      if (next !== this.itemState()) {
+        this.itemState.set(next);
+      }
       this.memberProfiles.notifyChanged(data.threadIds);
     }));
     this.subscriptions.add(this.feedCompletions.committed$.subscribe(feedId => {
@@ -217,8 +216,9 @@ export class ConversationService {
       // starting this initialization.
       const committedHead = await this.repository.readCommittedFeedId();
       if (this.stopped) return;
-      const projected = items.map(item => this.withCommittedGroupMeta(item)).sort(compareThreadItems);
-      for (const item of projected) this.threads.set(item.threadId, item);
+      const projected = this.orderIndex.reset(
+        items.map(item => this.withCommittedGroupMeta(item)),
+      );
       this.itemState.set(projected);
       this.appliedFeedId = baseline;
       this.targetFeedId = Math.max(this.targetFeedId, committedHead);
@@ -247,17 +247,21 @@ export class ConversationService {
     throw new Error('TODO: implement binding-scoped peer conversation observation');
   }
 
+  /** O(1) lookup by threadId backed by the live ordered index map. */
+  getThread(threadId: number): ConversationItem | undefined {
+    this.items();
+    return this.orderIndex.get(threadId);
+  }
+
   /** Create once per consumer. This is current state, not an event stream:
    * callers must not use an effect on this selector to reconstruct every seq event. */
   selectThread(threadId: number) {
-    return computed(() =>
-      this.items().find((item) => item.threadId === threadId),
-    );
+    return computed(() => this.getThread(threadId));
   }
 
   /** Transient commit facts, not reconstructed from the coalesced item selector. */
   observeLatest(threadId: number, signal: AbortSignal) {
-    let through = this.threads.get(threadId)?.threadFeedId ?? 0;
+    let through = this.orderIndex.get(threadId)?.threadFeedId ?? 0;
     return this.feedCompletions.heads$.pipe(
       takeUntil(fromEvent(signal, 'abort')),
       filter(head => {
@@ -281,7 +285,7 @@ export class ConversationService {
   /** Only a committed feed row advances the cursor and badge. A failed request
    * therefore remains eligible on the next visibility observation. */
   reportVisibleRead(threadId: number, seq: number): void {
-    const item = this.threads.get(threadId);
+    const item = this.orderIndex.get(threadId);
     if (this.stopped || !item || !Number.isSafeInteger(seq) || seq <= (item.lastReadSeq ?? 0)) return;
     this.subscriptions.add(this.markRead({ threadId, localReadHwm: seq }).subscribe({
       error: error => this.errors.handleError(error),

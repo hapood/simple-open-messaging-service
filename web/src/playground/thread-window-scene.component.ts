@@ -66,7 +66,7 @@ class ThreadWindowInputs {
         }),
       },
     },
-    { provide: ComposerDraftService, useValue: { get: () => undefined } },
+    { provide: ComposerDraftService, useValue: { get: () => undefined, displayText: () => '' } },
     { provide: ChatboxActivationService, useExisting: ThreadWindowInputs },
     { provide: DialogService, useValue: { popupDlg: () => {} } },
     {

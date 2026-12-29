@@ -16,6 +16,12 @@ import {
   type StartupStage,
 } from '../../services/session-startup.service';
 
+/** Total wall-clock duration of the brand-intro lift + slogan reveal transition. */
+export const LAUNCH_BRAND_INTRO_MS = 220;
+
+/** Total wall-clock duration of the launch overlay dismissal transition. */
+export const LAUNCH_DISMISS_MS = 150;
+
 @Component({
   selector: 'app-launch-overlay',
   standalone: true,
@@ -24,11 +30,11 @@ import {
   template: `
     @let recovery = startup.databaseRecovery();
     @let dismissing = mode() === 'ready' && !failed() && !recovery;
+    @let lifted = mode() === 'brand-intro' || mode() === 'ready';
     @if (!dismissed() || !dismissing) {
       <div
         class="launch-overlay"
-        [class.launch-overlay--skeleton]="mode() === 'skeleton'"
-        [class.launch-overlay--intro]="mode() === 'brand-intro'"
+        [class.launch-overlay--intro]="lifted"
         [class.launch-overlay--dismissing]="dismissing"
         [attr.aria-hidden]="dismissing ? 'true' : null"
         role="status"
@@ -107,55 +113,11 @@ import {
               }
             </section>
           </div>
-        } @else if (mode() === 'skeleton') {
-          <div class="launch-skeleton" aria-hidden="true">
-            <aside class="launch-skeleton__rail">
-              <div class="sk-circle sk-circle--lg"></div>
-              <div class="sk-circle"></div>
-              <div class="sk-circle"></div>
-              <div class="sk-circle"></div>
-            </aside>
-            <section class="launch-skeleton__list">
-              <div class="launch-skeleton__header">
-                <div class="sk-bar sk-bar--title"></div>
-                <div class="sk-circle sk-circle--sm"></div>
-              </div>
-              <div class="launch-skeleton__search">
-                <div class="sk-bar sk-bar--search"></div>
-              </div>
-              @for (item of skeletonRows; track item) {
-                <div class="launch-skeleton__row">
-                  <div class="sk-circle sk-circle--avatar"></div>
-                  <div class="launch-skeleton__row-body">
-                    <div class="sk-bar sk-bar--name"></div>
-                    <div class="sk-bar sk-bar--preview"></div>
-                  </div>
-                </div>
-              }
-            </section>
-            <main class="launch-skeleton__chat">
-              <div class="launch-skeleton__chat-header">
-                <div class="sk-circle sk-circle--avatar"></div>
-                <div class="sk-bar sk-bar--chat-title"></div>
-              </div>
-              <div class="launch-skeleton__messages">
-                <div class="sk-bubble sk-bubble--in"></div>
-                <div class="sk-bubble sk-bubble--out"></div>
-                <div class="sk-bubble sk-bubble--in sk-bubble--wide"></div>
-                <div class="sk-bubble sk-bubble--out sk-bubble--short"></div>
-              </div>
-              <div class="launch-skeleton__composer">
-                <div class="sk-bar sk-bar--composer"></div>
-              </div>
-            </main>
-          </div>
         } @else {
           <div class="launch-brand-stage">
             <svg
               class="launch-brand-stage__logo"
-              [class.launch-brand-stage__logo--lifted]="
-                mode() === 'brand-intro'
-              "
+              [class.launch-brand-stage__logo--lifted]="lifted"
               [class.launch-brand-stage__logo--breathing]="
                 !failed() && !dismissing
               "
@@ -200,9 +162,7 @@ import {
             </svg>
             <div
               class="launch-brand-stage__text"
-              [class.launch-brand-stage__text--visible]="
-                mode() === 'brand-intro'
-              "
+              [class.launch-brand-stage__text--visible]="lifted"
             >
               <div class="launch-brand-stage__title">
                 SOMS<span class="launch-brand-stage__im">.im</span>
@@ -214,14 +174,11 @@ import {
           </div>
         }
 
-        @if (!recovery && showFooter()) {
+        @if (!recovery) {
           <div
             class="launch-overlay__footer"
-            [class.launch-overlay__footer--card]="
-              mode() === 'skeleton' && (failed() || retryIn() !== null)
-            "
-            [class.launch-overlay__footer--quiet]="
-              !failed() && retryIn() === null
+            [class.launch-overlay__footer--visible]="
+              lifted || failed() || retryIn() !== null
             "
           >
             @if (failed()) {
@@ -273,12 +230,21 @@ import {
       flex-direction: column;
       overflow: hidden;
       opacity: 1;
-      transition: opacity 180ms cubic-bezier(0.2, 0, 0, 1);
+      transition: opacity 150ms cubic-bezier(0.2, 0, 0, 1);
     }
 
     .launch-overlay--dismissing {
       opacity: 0;
       pointer-events: none;
+    }
+
+    .launch-overlay--dismissing .launch-brand-stage {
+      transform: translateY(-6px) scale(0.975);
+    }
+
+    .launch-overlay--dismissing .launch-overlay__footer {
+      opacity: 0;
+      transform: translateY(4px);
     }
 
     .launch-recovery {
@@ -349,6 +315,8 @@ import {
       align-items: center;
       justify-content: center;
       padding: 24px;
+      transform: translateY(0) scale(1);
+      transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
     }
 
     .launch-brand-stage__logo {
@@ -357,7 +325,7 @@ import {
       height: 96px;
       flex-shrink: 0;
       transform: translateY(0);
-      transition: transform 320ms cubic-bezier(0.2, 0, 0, 1);
+      transition: transform 180ms cubic-bezier(0.2, 0, 0, 1);
     }
 
     .launch-brand-stage__logo--lifted {
@@ -386,8 +354,8 @@ import {
       opacity: 0;
       transform: translateY(6px);
       transition:
-        opacity 220ms ease 80ms,
-        transform 260ms cubic-bezier(0.2, 0, 0, 1) 80ms;
+        opacity 160ms ease 40ms,
+        transform 180ms cubic-bezier(0.2, 0, 0, 1) 40ms;
     }
 
     .launch-brand-stage__text--visible {
@@ -422,178 +390,6 @@ import {
       color: var(--app-text-muted);
     }
 
-    .launch-skeleton {
-      flex: 1;
-      display: flex;
-      min-height: 0;
-      padding-top: var(--soms-safe-top, 0px);
-    }
-
-    .launch-skeleton__rail {
-      display: none;
-      width: 68px;
-      padding: 16px 0;
-      border-right: 1px solid var(--app-border);
-      flex-direction: column;
-      align-items: center;
-      gap: 20px;
-      flex-shrink: 0;
-    }
-
-    .launch-skeleton__list {
-      flex: 1;
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
-      padding: 12px 16px;
-      gap: 12px;
-      border-right: 1px solid var(--app-border);
-    }
-
-    .launch-skeleton__header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      height: 40px;
-    }
-
-    .launch-skeleton__search {
-      height: 36px;
-    }
-
-    .launch-skeleton__row {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      height: 56px;
-    }
-
-    .launch-skeleton__row-body {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .launch-skeleton__chat {
-      display: none;
-      flex: 1;
-      min-width: 0;
-      flex-direction: column;
-    }
-
-    .launch-skeleton__chat-header {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      height: 64px;
-      padding: 0 20px;
-      border-bottom: 1px solid var(--app-border);
-    }
-
-    .launch-skeleton__messages {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-      padding: 20px;
-    }
-
-    .launch-skeleton__composer {
-      height: 64px;
-      padding: 12px 20px;
-      border-top: 1px solid var(--app-border);
-    }
-
-    .sk-circle,
-    .sk-bar,
-    .sk-bubble {
-      background: var(--app-border);
-      animation: launch-pulse 1.4s ease-in-out infinite;
-    }
-
-    .sk-circle {
-      width: 32px;
-      height: 32px;
-      border-radius: 50%;
-      flex-shrink: 0;
-    }
-
-    .sk-circle--sm {
-      width: 28px;
-      height: 28px;
-    }
-
-    .sk-circle--lg {
-      width: 40px;
-      height: 40px;
-    }
-
-    .sk-circle--avatar {
-      width: 44px;
-      height: 44px;
-    }
-
-    .sk-bar {
-      border-radius: 6px;
-    }
-
-    .sk-bar--title {
-      width: 120px;
-      height: 20px;
-    }
-
-    .sk-bar--search {
-      width: 100%;
-      height: 36px;
-      border-radius: 18px;
-    }
-
-    .sk-bar--name {
-      width: 42%;
-      height: 14px;
-    }
-
-    .sk-bar--preview {
-      width: 72%;
-      height: 12px;
-    }
-
-    .sk-bar--chat-title {
-      width: 160px;
-      height: 16px;
-    }
-
-    .sk-bar--composer {
-      width: 100%;
-      height: 40px;
-      border-radius: 20px;
-    }
-
-    .sk-bubble {
-      height: 44px;
-      width: 48%;
-      border-radius: 14px;
-    }
-
-    .sk-bubble--in {
-      align-self: flex-start;
-    }
-
-    .sk-bubble--out {
-      align-self: flex-end;
-    }
-
-    .sk-bubble--wide {
-      width: 62%;
-      height: 56px;
-    }
-
-    .sk-bubble--short {
-      width: 34%;
-      height: 40px;
-    }
-
     .launch-overlay__footer {
       position: fixed;
       left: 24px;
@@ -605,24 +401,16 @@ import {
       text-align: center;
       gap: 12px;
       z-index: 1;
-    }
-
-    .launch-overlay__footer--quiet {
       opacity: 0;
-      animation: launch-status-reveal 240ms ease 600ms forwards;
+      transform: translateY(4px);
+      transition:
+        opacity 160ms ease,
+        transform 180ms cubic-bezier(0.2, 0, 0, 1);
     }
 
-    .launch-overlay__footer--card {
-      left: 50%;
-      right: auto;
-      transform: translateX(-50%);
-      width: max-content;
-      max-width: calc(100% - 48px);
-      padding: 14px 20px;
-      border: 1px solid var(--app-border);
-      border-radius: 16px;
-      background: var(--app-surface);
-      box-shadow: var(--app-shadow-2);
+    .launch-overlay__footer--visible {
+      opacity: 1;
+      transform: translateY(0);
     }
 
     .launch-overlay__status {
@@ -659,44 +447,18 @@ import {
       border-color: var(--app-border-strong);
     }
 
-    /* Tablet: 2-column (conversation list + chat pane) */
-    @media (min-width: 768px) {
-      .launch-skeleton__list {
-        flex: 0 0 320px;
-      }
-
-      .launch-skeleton__chat {
-        display: flex;
-      }
-    }
-
-    /* Desktop: 3-column (navigation rail + conversation list + chat pane) */
-    @media (min-width: 1200px) {
-      .launch-skeleton__rail {
-        display: flex;
-      }
-    }
-
     @media (prefers-reduced-motion: reduce) {
       .launch-overlay,
+      .launch-brand-stage,
       .launch-brand-stage__logo,
-      .launch-brand-stage__text {
+      .launch-brand-stage__text,
+      .launch-overlay__footer {
         transition: none;
       }
 
       .launch-brand-stage__logo--breathing,
       .launch-brand-stage__logo--breathing .launch-brand-stage__node {
         animation: none;
-      }
-    }
-
-    @keyframes launch-pulse {
-      0%,
-      100% {
-        opacity: 0.45;
-      }
-      50% {
-        opacity: 0.85;
       }
     }
 
@@ -721,15 +483,6 @@ import {
         opacity: 0.82;
       }
     }
-
-    @keyframes launch-status-reveal {
-      from {
-        opacity: 0;
-      }
-      to {
-        opacity: 1;
-      }
-    }
   `,
 })
 export class AppLaunchOverlayComponent implements OnDestroy {
@@ -748,14 +501,6 @@ export class AppLaunchOverlayComponent implements OnDestroy {
     Math.max(1, Math.ceil((this.retryIn() ?? 0) / 1000)),
   );
 
-  protected readonly skeletonRows = [0, 1, 2, 3, 4, 5, 6];
-
-  protected readonly showFooter = computed(() => {
-    if (this.failed() || this.retryIn() !== null) return true;
-    // In skeleton mode, the pulsing skeleton itself communicates interface preparation.
-    return this.mode() !== 'skeleton';
-  });
-
   protected readonly statusKey = computed(() => {
     if (this.failed()) return 'splash.failed';
     switch (this.stage()) {
@@ -763,6 +508,8 @@ export class AppLaunchOverlayComponent implements OnDestroy {
         return 'splash.session';
       case 'config':
         return 'splash.config';
+      case 'threads':
+        return 'splash.threads';
       case 'interface':
         return 'splash.interface';
       case 'failed':
@@ -793,7 +540,7 @@ export class AppLaunchOverlayComponent implements OnDestroy {
       this.dismissTimer = setTimeout(() => {
         this.dismissTimer = null;
         this.dismissed.set(true);
-      }, 180);
+      }, LAUNCH_DISMISS_MS);
     });
   }
 

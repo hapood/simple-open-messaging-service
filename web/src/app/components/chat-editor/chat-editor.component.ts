@@ -1,35 +1,46 @@
 import {
+  afterRenderEffect,
+  ChangeDetectionStrategy,
   Component,
-  ElementRef,
+  computed,
   effect,
+  ElementRef,
   inject,
   input,
+  OnDestroy,
   output,
   signal,
+  untracked,
   viewChild,
-  ChangeDetectionStrategy,
   ViewEncapsulation,
 } from '@angular/core';
-import { TranslocoService } from '@jsverse/transloco';
-import { LanguageService } from '../../services/language.service';
-import { Editor, Extension } from '@tiptap/core';
-import { StarterKit } from '@tiptap/starter-kit';
+import { TranslocoModule, TranslocoService } from '@jsverse/transloco';
+import { Editor, Extension, type JSONContent } from '@tiptap/core';
+import { Document } from '@tiptap/extension-document';
+import { HardBreak } from '@tiptap/extension-hard-break';
+import { Link } from '@tiptap/extension-link';
 import { Mention } from '@tiptap/extension-mention';
+import { Paragraph } from '@tiptap/extension-paragraph';
 import { Placeholder } from '@tiptap/extension-placeholder';
-import { InputDeviceService } from '../../services/input-device.service';
+import { Text } from '@tiptap/extension-text';
+import { UndoRedo } from '@tiptap/extensions';
 import { baseKeymap } from '@tiptap/pm/commands';
-import { detectComposerUrls } from '../../../../../shared/composer-url';
-import { serializeEditorBlocks } from './editor-message-serializer';
-import { ALL_MENTION_ID } from '../../lib/message-entity';
-import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
 import { Subscription } from 'rxjs';
 import {
-  AvatarPresentationService,
-} from '../user-avatar/avatar-presentation.service';
+  normalizeComposerSegments,
+  serializeComposerSegments,
+  type ComposerSegment,
+} from '../../../../../shared/composer-codec';
+import { detectComposerUrls } from '../../../../../shared/composer-url';
+import { ALL_MENTION_ID } from '../../lib/message-entity';
+import type { AvatarProfileRef } from '../../services/avatar-profile-ref';
+import { InputDeviceService } from '../../services/input-device.service';
+import { LanguageService } from '../../services/language.service';
+import { AvatarPresentationService } from '../user-avatar/avatar-presentation.service';
 import { avatarBackground, avatarInitial } from '../user-avatar/avatar-view';
 
-/** A mention candidate — id is stored on the chip (data-id, a full SOMFP user address), label is
- *  shown. Produced by the host's memberSearch lookup. */
+/** A mention candidate — id is stored on the chip (data-id, a SOMFP user chip id or audience id),
+ *  label is shown. Produced by the host's memberSearch lookup. */
 export interface ChatMember {
   id: string;
   label: string;
@@ -42,106 +53,356 @@ export interface ComposerLinkMarker {
   end: number;
 }
 
+export interface MentionRowView {
+  readonly member: ChatMember;
+  readonly isAll: boolean;
+  readonly label: string;
+  readonly initial: string;
+  readonly background: string;
+  readonly imageUrl: string | null;
+}
+
+interface EditorJsonNode {
+  type?: string;
+  text?: string;
+  attrs?: Record<string, unknown>;
+  content?: EditorJsonNode[];
+}
+
+/** Extract structured ComposerSegment[] from Tiptap document blocks. */
+export function extractEditorSegments(blocks: readonly EditorJsonNode[]): ComposerSegment[] {
+  const segments: ComposerSegment[] = [];
+  blocks.forEach((block, blockIndex) => {
+    if (blockIndex > 0) {
+      segments.push({ kind: 'text', text: '\n' });
+    }
+    collectInlineSegments(block.content ?? [], segments);
+  });
+  return normalizeComposerSegments(segments);
+}
+
+function collectInlineSegments(
+  nodes: readonly EditorJsonNode[],
+  out: ComposerSegment[],
+): void {
+  for (const node of nodes) {
+    if (node.type === 'mention') {
+      const id = typeof node.attrs?.['id'] === 'string' ? node.attrs['id'] : '';
+      const label =
+        typeof node.attrs?.['label'] === 'string' ? node.attrs['label'] : '';
+      if (id && label) {
+        out.push({ kind: 'mention', id, label });
+      } else if (label) {
+        out.push({ kind: 'text', text: `@${label}` });
+      }
+      continue;
+    }
+    if (node.type === 'hardBreak') {
+      out.push({ kind: 'text', text: '\n' });
+      continue;
+    }
+    if (typeof node.text === 'string' && node.text.length > 0) {
+      out.push({ kind: 'text', text: node.text });
+    }
+    if (node.content) {
+      collectInlineSegments(node.content, out);
+    }
+  }
+}
+
+/** Convert structured ComposerSegment[] into Tiptap document JSON content. */
+export function segmentsToTiptapDoc(
+  segments: readonly ComposerSegment[],
+): JSONContent {
+  const inline: JSONContent[] = [];
+  for (const segment of normalizeComposerSegments(segments)) {
+    if (segment.kind === 'mention') {
+      inline.push({
+        type: 'mention',
+        attrs: { id: segment.id, label: segment.label },
+      });
+      continue;
+    }
+    const lines = segment.text.split(/\r?\n/);
+    lines.forEach((line, index) => {
+      if (index > 0) inline.push({ type: 'hardBreak' });
+      if (line.length > 0) inline.push({ type: 'text', text: line });
+    });
+  }
+  return {
+    type: 'doc',
+    content: [
+      inline.length > 0
+        ? { type: 'paragraph', content: inline }
+        : { type: 'paragraph' },
+    ],
+  };
+}
+
+/** Reactive mention-suggestion controller resolving avatar/name demands cleanly per suggestion page. */
+export class MentionSuggestionController {
+  readonly open = signal(false);
+  readonly rows = signal<readonly MentionRowView[]>([]);
+  readonly selectedIndex = signal(0);
+  readonly clientRect = signal<(() => DOMRect | null) | null>(null);
+
+  private subscriptions = new Subscription();
+  private command: ((member: ChatMember) => void) | null = null;
+
+  constructor(
+    private readonly presentations: Pick<
+      AvatarPresentationService,
+      'resolve' | 'initialView'
+    >,
+  ) {}
+
+  start(props: {
+    items: ChatMember[];
+    clientRect?: (() => DOMRect | null) | null;
+    command: (m: ChatMember) => void;
+  }): void {
+    this.open.set(true);
+    this.applyPage(props);
+  }
+
+  update(props: {
+    items: ChatMember[];
+    clientRect?: (() => DOMRect | null) | null;
+    command: (m: ChatMember) => void;
+  }): void {
+    this.applyPage(props);
+  }
+
+  onKeyDown(event: KeyboardEvent): boolean {
+    if (!this.open()) return false;
+    const list = this.rows();
+    if (event.key === 'Escape') {
+      this.close();
+      return true;
+    }
+    if (list.length === 0) return false;
+    if (event.key === 'ArrowDown') {
+      this.selectedIndex.update((idx) => (idx + 1) % list.length);
+      return true;
+    }
+    if (event.key === 'ArrowUp') {
+      this.selectedIndex.update((idx) => (idx - 1 + list.length) % list.length);
+      return true;
+    }
+    if (event.key === 'Enter') {
+      return this.confirmSelected();
+    }
+    return false;
+  }
+
+  confirmSelected(): boolean {
+    if (!this.open()) return false;
+    const row = this.rows()[this.selectedIndex()];
+    if (!row || !this.command) return false;
+    this.command(row.member);
+    return true;
+  }
+
+  selectRow(index: number, event?: Event): void {
+    event?.preventDefault();
+    const row = this.rows()[index];
+    if (!row || !this.command) return;
+    this.selectedIndex.set(index);
+    this.command(row.member);
+  }
+
+  markAvatarBroken(index: number): void {
+    this.rows.update((current) =>
+      current.map((row, i) =>
+        i === index ? { ...row, imageUrl: null } : row,
+      ),
+    );
+  }
+
+  close(): void {
+    this.subscriptions.unsubscribe();
+    this.subscriptions = new Subscription();
+    this.command = null;
+    this.open.set(false);
+    this.rows.set([]);
+    this.selectedIndex.set(0);
+    this.clientRect.set(null);
+  }
+
+  private applyPage(props: {
+    items: ChatMember[];
+    clientRect?: (() => DOMRect | null) | null;
+    command: (m: ChatMember) => void;
+  }): void {
+    this.subscriptions.unsubscribe();
+    this.subscriptions = new Subscription();
+    this.command = props.command;
+    this.selectedIndex.set(0);
+    this.clientRect.set(props.clientRect ?? null);
+
+    const initialRows: MentionRowView[] = props.items.map((member, index) => {
+      if (member.id === ALL_MENTION_ID) {
+        return {
+          member,
+          isAll: true,
+          label: `@${member.label}`,
+          initial: '',
+          background: '',
+          imageUrl: null,
+        };
+      }
+      const identity = member.profile
+        ? {
+            account: member.profile.account,
+            identity: {
+              publisherNamespaceId: member.profile.publisherNamespaceId,
+              profileNamespaceId: member.profile.profileNamespaceId,
+            },
+          }
+        : { account: member.id, identity: undefined };
+      const snapshotView = this.presentations.initialView
+        ? this.presentations.initialView({
+            kind: 'snapshot',
+            name: member.label,
+            imageUrl: null,
+            ...identity,
+          })
+        : undefined;
+      const initialRow: MentionRowView = {
+        member,
+        isAll: false,
+        label: member.label,
+        initial: avatarInitial(member.label),
+        background: snapshotView ? avatarBackground(snapshotView) : '',
+        imageUrl: null,
+      };
+      if (member.profile && this.presentations.resolve) {
+        this.subscriptions.add(
+          this.presentations
+            .resolve({
+              kind: 'demand',
+              profile: member.profile,
+              account: member.profile.account,
+              fallbackName: member.label,
+              identity: identity.identity,
+            })
+            .subscribe((view) => {
+              member.label = view.name;
+              this.rows.update((current) =>
+                current.map((row, i) =>
+                  i === index && row.member === member
+                    ? {
+                        ...row,
+                        label: view.name,
+                        initial: avatarInitial(view.name),
+                        background: avatarBackground(view),
+                        imageUrl: view.imageUrl ?? null,
+                      }
+                    : row,
+                ),
+              );
+            }),
+        );
+      }
+      return initialRow;
+    });
+
+    this.rows.set(initialRows);
+  }
+}
+
 /**
- * Chat composer built on Tiptap (ProseMirror): atomic @mention chips, simple inline formatting
- * (bold/italic/code via StarterKit), and a configurable Enter convention.
+ * Minimal chat composer built on Tiptap (ProseMirror): plain text, hard breaks, atomic @mention chips,
+ * paint-only link highlighting, undo/redo, and an Angular-driven mention suggestion overlay.
  *
- * Zoneless bridge: the Editor is created in an effect once its host element exists (ngAfterViewInit is
- * unreliable zoneless — see the zoneless-viewchild memory), torn down on cleanup. ProseMirror events
- * (update) are bridged to Angular outputs imperatively — no NgZone, no two-way binding; the parent reads
- * the emitted html and calls clear()/insertText() via a viewChild ref.
- *
- * Enter convention (device-dependent, keyed on {@link InputDeviceService.enterToSend} — NOT viewport width):
- *  - physical keyboard: Enter sends (emits `send`); Shift+Enter and Ctrl/Cmd+Enter insert a newline.
- *  - touch (soft keyboard): Enter inserts a newline; send happens via the parent's send button.
- * The Enter keymap lives in a high-priority extension so it wins over StarterKit's paragraph Enter.
- *
- * Atomic mentions: the Mention extension renders each mention as an atom node (contenteditable=false) →
- * backspace deletes the whole chip and the caret cannot enter it (default behavior; avoids the known
- * contenteditable=false caret bug). getHTML() yields `<span class="cb-mention" data-id=.. data-label=..>`
- * which the message card renders via Angular's sanitized [innerHTML] (the class survives; data-* are
- * display-irrelevant). The serialized/stored form strips the outer <p> so it is inline HTML.
+ * Schema intentionally omits bold/italic/code/headings/lists so the editor cannot display rich formatting
+ * that SOMFP PURE_TEXT messages cannot transmit. Typing and selection remain 100% local to ProseMirror;
+ * no per-keystroke draft or selection payloads cross out to the session owner.
  */
 @Component({
   selector: 'app-chat-editor',
   standalone: true,
+  imports: [TranslocoModule],
   templateUrl: './chat-editor.component.html',
   styleUrl: './chat-editor.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
   encapsulation: ViewEncapsulation.None,
 })
-export class ChatEditorComponent {
+export class ChatEditorComponent implements OnDestroy {
   readonly memberSearch = input<
     ((query: string) => Promise<ChatMember[]>) | undefined
   >();
   readonly mentionsEnabled = input(false);
   readonly placeholder = input('');
+
   private readonly transloco = inject(TranslocoService);
   private readonly language = inject(LanguageService);
   private readonly presentations = inject(AvatarPresentationService);
-  /** INPUT axis (physical vs soft keyboard) — drives the Enter convention
-   *  ({@link InputDeviceService.enterToSend}). Injected rather than threaded through every host. */
   private readonly inputDevice = inject(InputDeviceService);
 
-  /** Fires on every keystroke with the current inline-HTML content (the value to store/send). */
-  readonly html = output<string>();
-  readonly draftChange = output<import('../../services/composer-input.contract').ComposerDraftChange>();
-
-  private emitDraftChange(composition?: 'composing' | 'idle'): void {
-    const editor = this.editor;
-    if (!editor) return;
-    const { anchor, head } = editor.state.selection;
-    this.draftChange.emit({
-      kind: 'draft',
-      text: editor.getText(),
-      composition: composition ?? (editor.view.composing ? 'composing' : 'idle'),
-      selection: { kind: 'known', unit: 'prosemirror', anchor, head },
-    });
-  }
-  /** Scheme-based candidates, independent of Tiptap's whitespace-triggered autolink marks. */
+  /** Scheme-based URL candidates emitted locally so the presenter can debounce URL changes. */
   readonly linkMarkers = output<readonly ComposerLinkMarker[]>();
-  /** Fires on Enter (desktop, non-empty) — the parent sends the last html it received, then clear()s. */
+  /** Fires on Enter (desktop, non-empty) when no mention popup selection consumes the key. */
   readonly send = output<void>();
-  /** Fires only when a paste contains real clipboard files. Returning true from ProseMirror's paste
-   *  handler keeps those files/HTML out of the text editor; the host opens the dedicated paste panel. */
+  /** Fires only when a paste contains real clipboard files. */
   readonly attachmentPaste = output<ClipboardEvent>();
   readonly focusChange = output<boolean>();
 
   private readonly editorEl = viewChild<ElementRef<HTMLDivElement>>('editor');
+  private readonly mentionPopupEl =
+    viewChild<ElementRef<HTMLDivElement>>('mentionPopup');
   private editor?: Editor;
 
-  /** Whether the editor currently has content (drives the send-button enabled state on the host). */
-  readonly isEmpty = signal(true);
+  readonly mentions = new MentionSuggestionController(this.presentations);
+  readonly mentionPosition = signal<{ left: number; top: number }>({
+    left: 8,
+    top: 8,
+  });
 
-  /** Force the Tiptap Placeholder to re-evaluate its placeholder function on a language switch — the
-   *  placeholder reads the active language, and without a transaction the empty-state hint would stay in
-   *  the previous language until the next keystroke/focus. A no-op transaction triggers a view update that
-   *  recomputes the Placeholder decoration (it only repaints while the editor is empty, the common case). */
+  /** True when the editor has no text or mention atoms. */
+  readonly isEmpty = signal(true);
+  /** Monotonic local edit counter so callers can detect local edits across async round-trips. */
+  readonly editRevision = signal(0);
+  readonly hasDraft = computed(() => !this.isEmpty());
+
   private readonly refreshPlaceholder = effect(() => {
     this.language.lang();
     const ed = this.editor;
     if (ed) ed.view.dispatch(ed.state.tr.setMeta('langChanged', true));
   });
 
-  /** Create the Editor once the host element exists; destroy on cleanup. Reads members/hasFinePointer via
-   *  refs/signals (not reactive inputs) so it never recreates on their change. */
+  constructor() {
+    afterRenderEffect(() => {
+      if (!this.mentions.open()) return;
+      this.mentions.rows();
+      const rectFn = this.mentions.clientRect();
+      const popup = this.mentionPopupEl()?.nativeElement;
+      if (!popup || !rectFn) return;
+      untracked(() => this.updateMentionPopupPosition(popup, rectFn));
+    });
+  }
+
   private readonly initEditor = effect((onCleanup) => {
     const el = this.editorEl()?.nativeElement;
     if (!el || this.editor) return;
-    // Android WebView handles the first user-initiated contenteditable focus through its normal path to
-    // create the InputConnection. Subsequent emoji/ABC visibility handoffs use the native SomsShell bridge.
     const editor = new Editor({
       element: el,
       extensions: [
         SendKeymapExtension({
+          onConfirmMention: () =>
+            this.mentions.open() && this.mentions.confirmSelected(),
           onSend: () => this.onEnterSend(),
           enterToSend: () => this.inputDevice.enterToSend(),
         }),
-        StarterKit.configure({
-          heading: false,
-          // Composer links are paint-only. Autolink may decorate the changed text, but a tap/click must
-          // remain an ordinary editor interaction and must never navigate away from the draft.
-          link: { openOnClick: false },
+        Document,
+        Paragraph,
+        Text,
+        HardBreak,
+        UndoRedo,
+        Link.configure({
+          openOnClick: false,
+          autolink: true,
+          linkOnPaste: true,
         }),
         Placeholder.configure({
           placeholder: () =>
@@ -153,25 +414,18 @@ export class ChatEditorComponent {
           suggestion: {
             char: '@',
             allowSpaces: false,
-            // P2P conversations deliberately disable mentions. Do not start a suggestion session at
-            // all there: showing an empty popup makes a literal @ look like a supported P2P mention.
             allow: () => this.mentionsEnabled(),
             items: ({ query }) => this.memberSearch()?.(query) ?? [],
-            render: () => suggestionPopup(this.presentations),
+            render: () => ({
+              onStart: (props) => this.mentions.start(props),
+              onUpdate: (props) => this.mentions.update(props),
+              onKeyDown: ({ event }) => this.mentions.onKeyDown(event),
+              onExit: () => this.mentions.close(),
+            }),
           },
         }),
       ],
       editorProps: {
-        handleDOMEvents: {
-          compositionstart: () => {
-            this.emitDraftChange('composing');
-            return false;
-          },
-          compositionend: () => {
-            this.emitDraftChange('idle');
-            return false;
-          },
-        },
         handlePaste: (_view, event) => {
           if (!event.clipboardData || event.clipboardData.files.length === 0)
             return false;
@@ -187,32 +441,51 @@ export class ChatEditorComponent {
     });
     editor.on('update', () => {
       this.isEmpty.set(editor.isEmpty);
-      this.html.emit(this.toInlineHtml(editor.getHTML()));
+      this.editRevision.update((rev) => rev + 1);
       this.linkMarkers.emit(this.getLinkMarkers());
-      this.emitDraftChange();
     });
-    editor.on('selectionUpdate', () => this.emitDraftChange());
     editor.on('focus', () => this.focusChange.emit(true));
     editor.on('blur', () => this.focusChange.emit(false));
     this.editor = editor;
     onCleanup(() => {
+      this.mentions.close();
       editor.destroy();
       this.editor = undefined;
     });
   });
 
-  /** Desktop Enter (non-empty): notify the parent to send. */
-  private onEnterSend(): void {
-    if (this.editor && !this.editor.isEmpty) this.send.emit();
+  ngOnDestroy(): void {
+    this.mentions.close();
   }
 
-  /** Convert editor HTML (one <p>…</p>, possibly with <br> for Shift-Enter) to inline HTML for storage.
-   *  Multiline paste (multiple <p>) collapses to <br>-separated inline content. */
-  private toInlineHtml(html: string): string {
-    return html
-      .replace(/<\/p>\s*<p[^>]*>/g, '<br>')
-      .replace(/^<p[^>]*>/, '')
-      .replace(/<\/p>$/, '');
+  private updateMentionPopupPosition(
+    popup: HTMLElement,
+    rectFn: () => DOMRect | null,
+  ): void {
+    const r = rectFn();
+    if (!r) return;
+    const gap = 6;
+    const margin = 8;
+    const width = popup.offsetWidth;
+    const height = popup.offsetHeight;
+    const viewportWidth = document.documentElement.clientWidth;
+    const viewportHeight = document.documentElement.clientHeight;
+    const left = Math.min(
+      Math.max(r.left, margin),
+      Math.max(margin, viewportWidth - width - margin),
+    );
+    const fitsBelow = r.bottom + gap + height <= viewportHeight - margin;
+    const top = fitsBelow
+      ? r.bottom + gap
+      : Math.max(margin, r.top - gap - height);
+    this.mentionPosition.set({
+      left: Math.round(left),
+      top: Math.round(top),
+    });
+  }
+
+  private onEnterSend(): void {
+    if (this.editor && !this.editor.isEmpty) this.send.emit();
   }
 
   // ---------- imperative API (parent drives via viewChild) ----------
@@ -225,24 +498,40 @@ export class ChatEditorComponent {
     return this.editor?.isFocused ?? false;
   }
 
-  /** Remove DOM focus without losing the ProseMirror selection. Used when the touch emoji/attachment
-   *  surface replaces the system keyboard. */
   blur(): void {
     this.editor?.commands.blur();
   }
 
-  /** Clear the editor (called by the parent after a successful send). */
   clear(): void {
     this.editor?.commands.clearContent(true);
   }
 
-  /** Restore trusted, account-local composer HTML from IndexedDB. */
-  setHtml(content: string): void {
-    this.editor?.commands.setContent(content ? `<p>${content}</p>` : '<p></p>');
+  /** Replace editor content from structured ComposerSegment[]. */
+  setSegments(segments: readonly ComposerSegment[]): void {
+    const editor = this.editor;
+    if (!editor) return;
+    if (segments.length === 0) {
+      editor.commands.clearContent(true);
+      return;
+    }
+    editor.commands.setContent(segmentsToTiptapDoc(segments), {
+      emitUpdate: true,
+    });
   }
 
-  /** Plain-text view of the editor content (block nodes separated by `\n`; mention atoms render as their
-   *  label). Used by plain-text send mode — the composer UX is rich, but the stored/sent payload is text. */
+  /** Read structured ComposerSegment[] from the live editor buffer. */
+  getSegments(): ComposerSegment[] {
+    const doc = this.editor?.getJSON() as EditorJsonNode | undefined;
+    if (!doc?.content) return [];
+    return extractEditorSegments(doc.content);
+  }
+
+  /** Canonical SOMFP PURE_TEXT body serialized directly from structured editor segments. */
+  getCanonicalText(): string {
+    return serializeComposerSegments(this.getSegments());
+  }
+
+  /** Plain-text display view of the editor content (mention atoms render as `@label`). */
   getText(): string {
     return this.editor?.getText() ?? '';
   }
@@ -254,7 +543,6 @@ export class ChatEditorComponent {
     const markers: ComposerLinkMarker[] = [];
     editor.state.doc.descendants((node, pos) => {
       if (!node.isTextblock) return;
-      // Preserve offsets and join text split by formatting; mentions and hard breaks end a run.
       const text = node.textBetween(0, node.content.size, '', ' ');
       for (const marker of detectComposerUrls(text)) {
         markers.push({
@@ -268,19 +556,6 @@ export class ChatEditorComponent {
     return markers;
   }
 
-  /**
-   * Serialize the editor document for Message.content. Plain text is escaped as plain text, while only
-   * an atomic Tiptap mention node becomes a SOMS user entity. Consequently typing/pasting the complete
-   * protocol by hand can never promote it into a real mention.
-   */
-  getStorageText(): string {
-    const doc = this.editor?.getJSON();
-    if (!doc?.content) return '';
-    return serializeEditorBlocks(doc.content);
-  }
-
-  /** Insert text (or any inline content) at the last selection. Touch emoji keyboards deliberately keep
-   *  the editor blurred so inserting a glyph does not summon the system IME again. */
   insertText(content: string, focus = true): void {
     const chain = this.editor?.chain();
     if (!chain) return;
@@ -288,8 +563,6 @@ export class ChatEditorComponent {
     chain.insertContent(content).run();
   }
 
-  /** Preserve the current draft and append plain text at the document end. Clipboard text accompanying
-   * files uses this instead of replacing the draft or becoming a separate paste-panel field. */
   appendText(content: string, focus = true): void {
     if (!content || !this.editor) return;
     const inlineContent = content
@@ -307,8 +580,6 @@ export class ChatEditorComponent {
       .run();
   }
 
-  /** Run ProseMirror's real Backspace command so selections, mentions and Unicode text are deleted with
-   *  the same semantics as the native keyboard. */
   deleteBackward(focus = true): void {
     const editor = this.editor;
     if (!editor) return;
@@ -321,13 +592,8 @@ export class ChatEditorComponent {
   }
 }
 
-/**
- * High-priority Enter keymap. Physical-keyboard Enter → onSend (return true to swallow the default
- * new-paragraph); soft-keyboard Enter → hardBreak (newline). The `enterToSend` opt is the Enter rule's
- * single switch point ({@link InputDeviceService.enterToSend}). Shift+Enter is left to StarterKit's
- * hardBreak; Ctrl/Cmd-Enter → hardBreak.
- */
 function SendKeymapExtension(opts: {
+  onConfirmMention: () => boolean;
   onSend: () => void;
   enterToSend: () => boolean;
 }) {
@@ -337,26 +603,17 @@ function SendKeymapExtension(opts: {
     addKeyboardShortcuts() {
       return {
         Enter: ({ editor }) => {
-          // If the @mention popup is open, select the highlighted item directly. This high-priority keymap
-          // wins over the suggestion plugin's own key handler, so we can't just `return false` (StarterKit's
-          // paragraph Enter would then consume it). Dispatch the active row's mousedown — the popup's own
-          // listener calls the mention command with { id, label }, inserting the atom chip.
-          if (typeof document !== 'undefined') {
-            const active = document.querySelector('.cb-mention-item--active');
-            if (active) {
-              active.dispatchEvent(
-                new MouseEvent('mousedown', {
-                  bubbles: true,
-                  cancelable: true,
-                }),
-              );
-              return true;
-            }
+          if (opts.onConfirmMention()) {
+            return true;
           }
           if (opts.enterToSend()) {
             opts.onSend();
             return true;
           }
+          editor.commands.setHardBreak();
+          return true;
+        },
+        'Shift-Enter': ({ editor }) => {
           editor.commands.setHardBreak();
           return true;
         },
@@ -367,195 +624,4 @@ function SendKeymapExtension(opts: {
       };
     },
   });
-}
-
-/**
- * Vanilla-DOM mention suggestion popup (positioned at the caret via Floating-UI-style clientRect). Appended
- * to document.body so it escapes any overflow/transform on the host; keyboard-nav + click both call the
- * mention command with { id, label } (the atom node attrs). Returns the render() handlers Tiptap expects.
- */
-export function suggestionPopup(presentations: Pick<AvatarPresentationService, 'resolve' | 'initialView'>) {
-  let subscriptions = new Subscription();
-  let popup: HTMLDivElement | null = null;
-  let items: ChatMember[] = [];
-  let selected = 0;
-  let command: ((m: ChatMember) => void) | null = null;
-
-  const renderList = (): void => {
-    if (!popup) return;
-    subscriptions.unsubscribe();
-    subscriptions = new Subscription();
-    popup.innerHTML = '';
-    if (items.length === 0) {
-      popup.classList.add('cb-mention-popup--empty');
-      popup.textContent = 'No matches';
-      return;
-    }
-    popup.classList.remove('cb-mention-popup--empty');
-    items.forEach((m, i) => {
-      const row = document.createElement('div');
-      row.className =
-        'cb-mention-item' + (i === selected ? ' cb-mention-item--active' : '');
-      if (m.id === ALL_MENTION_ID) {
-        row.classList.add('cb-mention-item--all');
-        const icon = document.createElement('span');
-        icon.className = 'cb-mention-all-icon';
-        icon.setAttribute('aria-hidden', 'true');
-        const label = document.createElement('span');
-        label.textContent = `@${m.label}`;
-        row.append(icon, label);
-      } else {
-        const label = document.createElement('span');
-        label.className = 'cb-mention-label';
-        label.textContent = m.label;
-        const avatar = document.createElement('span');
-        avatar.className = 'cb-mention-avatar';
-        avatar.setAttribute('aria-hidden', 'true');
-        avatar.textContent = avatarInitial(m.label);
-        // Same identity coordinates as the sender/list surfaces so fallback colors match.
-        const identity = m.profile
-          ? {
-              account: m.profile.account,
-              domainSource: {
-                type: 'profile-namespace' as const,
-                publisherNamespaceId: m.profile.publisherNamespaceId,
-                profileNamespaceId: m.profile.profileNamespaceId,
-              },
-            }
-          : { account: m.id, domainSource: undefined };
-        avatar.style.background = avatarBackground(
-          presentations.initialView({
-            kind: 'snapshot',
-            name: m.label,
-            imageUrl: null,
-            ...identity,
-          }),
-        );
-        row.append(avatar, label);
-        if (m.profile) {
-          subscriptions.add(
-            presentations
-              .resolve({
-                kind: 'demand',
-                profile: m.profile,
-                account: m.profile.account,
-                fallbackName: m.label,
-                domainSource: identity.domainSource,
-              })
-              .subscribe((view) => {
-                // The selected reference is fixed for this result page. Presentation
-                // arrival updates only its row, never reruns the search.
-                m.label = view.name;
-                label.textContent = view.name;
-                avatar.style.background = avatarBackground(view);
-                let image = avatar.querySelector('img');
-                if (view.imageUrl) {
-                  if (!image) {
-                    image = document.createElement('img');
-                    image.alt = '';
-                    image.width = 32;
-                    image.height = 32;
-                    image.onerror = () => {
-                      avatar.textContent = avatarInitial(m.label);
-                    };
-                    avatar.replaceChildren(image);
-                  }
-                  image.src = view.imageUrl;
-                } else {
-                  avatar.textContent = avatarInitial(view.name);
-                }
-              }),
-          );
-        }
-      }
-      // mousedown (not click) so the editor does not blur before the command runs.
-      row.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        command?.(m);
-      });
-      popup!.appendChild(row);
-    });
-  };
-
-  const position = (rect: (() => DOMRect | null) | null | undefined): void => {
-    if (!popup || !rect) return;
-    const r = rect();
-    if (!r) return;
-    const gap = 6;
-    const margin = 8;
-    const popupRect = popup.getBoundingClientRect();
-    const width = popupRect.width;
-    const height = popupRect.height;
-    const viewportWidth = document.documentElement.clientWidth;
-    const viewportHeight = document.documentElement.clientHeight;
-    const left = Math.min(
-      Math.max(r.left, margin),
-      Math.max(margin, viewportWidth - width - margin),
-    );
-    const fitsBelow = r.bottom + gap + height <= viewportHeight - margin;
-    const top = fitsBelow
-      ? r.bottom + gap
-      : Math.max(margin, r.top - gap - height);
-    popup.style.left = `${Math.round(left)}px`;
-    popup.style.top = `${Math.round(top)}px`;
-  };
-
-  const paintSelection = (): void => {
-    popup?.querySelectorAll('.cb-mention-item').forEach((row, index) => {
-      row.classList.toggle('cb-mention-item--active', index === selected);
-    });
-  };
-
-  const close = (): void => {
-    subscriptions.unsubscribe();
-    popup?.remove();
-    popup = null;
-    command = null;
-  };
-
-  type RenderProps = {
-    items: ChatMember[];
-    clientRect?: (() => DOMRect | null) | null;
-    command: (m: ChatMember) => void;
-  };
-
-  return {
-    onStart: (props: RenderProps) => {
-      items = props.items;
-      selected = 0;
-      command = props.command;
-      popup = document.createElement('div');
-      popup.className = 'cb-mention-popup';
-      document.body.appendChild(popup);
-      renderList();
-      position(props.clientRect);
-    },
-    onUpdate: (props: RenderProps) => {
-      items = props.items;
-      selected = 0;
-      command = props.command;
-      renderList();
-      position(props.clientRect);
-    },
-    onKeyDown: (props: { event: KeyboardEvent }) => {
-      if (items.length === 0) return false;
-      const n = items.length;
-      if (props.event.key === 'ArrowDown') {
-        selected = (selected + 1) % n;
-        paintSelection();
-        return true;
-      }
-      if (props.event.key === 'ArrowUp') {
-        selected = (selected - 1 + n) % n;
-        paintSelection();
-        return true;
-      }
-      if (props.event.key === 'Enter') {
-        if (items[selected]) command?.(items[selected]);
-        return true;
-      }
-      return false;
-    },
-    onExit: () => close(),
-  };
 }

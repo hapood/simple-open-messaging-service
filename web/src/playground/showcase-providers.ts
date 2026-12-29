@@ -1,5 +1,5 @@
 import { signal } from '@angular/core';
-import { filter, fromEvent, takeUntil } from 'rxjs';
+import { EMPTY, filter, fromEvent, takeUntil } from 'rxjs';
 import { ChatboxActivationService } from '../app/services/chatbox-activation.service';
 import { ShowcaseRuntime } from './showcase-runtime';
 import { MessageRepository } from '../app/services/message-repository.service';
@@ -45,7 +45,16 @@ export const showcaseProviders = [
   },
   {
     provide: LinkCardGenerationService,
-    useValue: { get: () => undefined, release: () => {} },
+    useValue: {
+      get: () => undefined,
+      release: () => {},
+      begin$: () => EMPTY,
+      resume: () => {},
+      forget: () => {},
+      pause: () => {},
+      snapshot: () => undefined,
+      state: () => signal(undefined),
+    },
   },
   {
     provide: MediaTransferService,

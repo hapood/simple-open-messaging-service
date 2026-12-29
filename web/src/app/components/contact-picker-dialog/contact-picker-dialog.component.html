@@ -10,7 +10,7 @@
           [type]="avatarType(item)"
           [name]="displayName(item)"
           [account]="avatarAccount(item)"
-          [domainSource]="{ type: 'namespace', namespaceId: avatarNamespaceId(item) }"
+          [identity]="{ publisherNamespaceId: 0, profileNamespaceId: avatarNamespaceId(item) }"
           [profile]="avatarProfile(item)"
         />
         <span>{{ displayName(item) }}</span>

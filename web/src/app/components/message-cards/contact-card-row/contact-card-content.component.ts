@@ -25,10 +25,4 @@ export class ContactCardContentComponent {
   readonly cardAvatarType = computed(() =>
     this.isGroupCard() ? UserAvatarType.GROUP : UserAvatarType.OTHER,
   );
-  readonly cardDomainSource = computed(() => {
-    const card = this.card();
-    return card
-      ? ({ type: 'snapshot', domain: card.domain } as const)
-      : undefined;
-  });
 }

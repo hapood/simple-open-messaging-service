@@ -145,10 +145,12 @@ mounted real cursor. Explicit search and go-to-bottom are distinct intents.
 
 ### 3.2 Empty local message cache
 
-Present a history skeleton while retaining the conversation composer. Load a
-bidirectional window around `R` and position `R` near the viewport center where
-geometry permits, reusing the existing centered search/jump positioning
-capability rather than introducing a second positioning algorithm.
+Present a history skeleton while retaining the conversation composer. Initialize
+both skeleton and history with the empty composer reserve (64 CSS pixels, or zero
+without a composer). A reported target height equal to the current reserve needs
+no adjustment. Load a bidirectional window around `R` and align the lower edge
+of its message or album with the viewport midpoint where geometry permits.
+Search and explicit message jumps retain their existing alignment.
 
 For `R > 0`, use the existing around operation: the older half includes the read
 coordinate and the newer half is exclusive of it. For `R = 0`, there is no older

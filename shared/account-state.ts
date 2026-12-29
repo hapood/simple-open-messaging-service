@@ -24,13 +24,14 @@ export interface AccountSelfProfile {
   isDeleted: boolean;
 }
 
+export interface AccountComposerDraftQuote {
+  seq: number;
+}
+
 export interface AccountComposerDraft {
   threadId: number;
-  html: string;
-  plainText: string;
-  linkUrl?: string;
-  generationId?: string;
-  generationExpiresAt?: number;
-  generationTriggered?: boolean;
+  /** Canonical SOMFP PURE_TEXT body string (escaped text + somfp:// entities). */
+  text: string;
+  quote?: AccountComposerDraftQuote;
   updatedAt: number;
 }

@@ -1,7 +1,7 @@
 import { ApplicationRef, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { KeyboardInsetService } from './keyboard-inset.service';
-import { NativeComposerService } from './native-composer.service';
+import { NativeComposerGeometryService } from './composer/native-composer-geometry.service';
 import { SnackbarGeometryService } from './snackbar-geometry.service';
 
 describe('SnackbarGeometryService', () => {
@@ -26,7 +26,7 @@ describe('SnackbarGeometryService', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: KeyboardInsetService, useValue: { inset } },
-        { provide: NativeComposerService, useValue: { active, composerHeight } },
+        { provide: NativeComposerGeometryService, useValue: { active, composerHeight } },
       ],
     });
     TestBed.inject(SnackbarGeometryService);

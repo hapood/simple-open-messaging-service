@@ -11,11 +11,7 @@
       [type]="avatarType()"
       [name]="identity().name"
       [account]="identity().account"
-      [domainSource]="{
-        type: 'profile-namespace',
-        publisherNamespaceId: identity().profile.publisherNamespaceId,
-        profileNamespaceId: identity().profile.profileNamespaceId
-      }"
+      [identity]="{ publisherNamespaceId: identity().profile.publisherNamespaceId, profileNamespaceId: identity().profile.profileNamespaceId }"
       [profile]="identity().profile"
     />
     <div class="identity-copy">

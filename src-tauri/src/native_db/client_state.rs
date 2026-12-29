@@ -92,8 +92,22 @@ pub(crate) fn chrono_millis() -> i64 {
 }
 
 pub(super) fn read_threads(conn: &Connection) -> Result<Vec<Value>, String> {
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS threads_by_display_order ON threads(
+           pinned DESC,
+           CASE WHEN pinned != 0 THEN COALESCE(pinned_at, 0) ELSE thread_order_id END DESC,
+           thread_id DESC
+         );",
+    )
+    .map_err(|e| format!("ensure thread display order index: {e}"))?;
     let mut stmt = conn
-        .prepare("SELECT thread_id FROM threads ORDER BY thread_id")
+        .prepare(
+            "SELECT thread_id FROM threads
+             ORDER BY
+               pinned DESC,
+               CASE WHEN pinned != 0 THEN COALESCE(pinned_at, 0) ELSE thread_order_id END DESC,
+               thread_id DESC",
+        )
         .map_err(|e| format!("prepare thread read: {e}"))?;
     let rows = stmt
         .query_map([], |row| row.get::<_, i64>(0))
@@ -131,7 +145,7 @@ pub(super) fn begin_group_meta_recovery(
             "UPDATE group_meta SET member_count=0, feed_id='0',
       recovery_through=?1
       WHERE thread_id=?2",
-            params![thread_id, through],
+            params![through, thread_id],
         )
         .map_err(|e| e.to_string())?;
     if changed != 1 {
@@ -358,4 +372,79 @@ pub(super) fn ensure_thread_identity(
         return Ok(());
     }
     super::thread_store::insert(tx, snapshot, snapshot.last_read_seq)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_threads_orders_by_pinned_timestamp_then_thread_order_id() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON;
+            CREATE TABLE profiles(
+              publisher_namespace_id INTEGER NOT NULL,
+              profile_namespace_id INTEGER NOT NULL,
+              account TEXT NOT NULL,
+              profile_rev INTEGER NOT NULL,
+              name TEXT NOT NULL,
+              avatar_digest TEXT,
+              bio TEXT NOT NULL,
+              PRIMARY KEY(publisher_namespace_id,profile_namespace_id,account,profile_rev)
+            );",
+        )
+        .unwrap();
+        conn.execute_batch(super::super::thread_store::SCHEMA).unwrap();
+        conn.execute_batch(super::super::thread_resource_sync::SCHEMA)
+            .unwrap();
+        conn.execute_batch(super::super::thread_store::PREVIEW_SCHEMA)
+            .unwrap();
+        conn.execute_batch(super::super::group_meta_store::SCHEMA)
+            .unwrap();
+
+        let make_row = |id: i32, feed: i32, order: i32, pinned: bool, pinned_at: Option<i64>| {
+            serde_json::from_value::<super::super::attention::ThreadFeedSnapshot>(
+                serde_json::json!({
+                    "type": "P2P",
+                    "threadId": id,
+                    "publisherNamespaceId": 0,
+                    "selfMentionNamespaceId": 0,
+                    "conversationState": "ACTIVE",
+                    "blocked": false,
+                    "role": null,
+                    "profileAccount": format!("peer-{id}"),
+                    "profileRev": 0,
+                    "threadFeedId": feed,
+                    "threadOrderId": order,
+                    "alias": null,
+                    "messageEndSeq": 0,
+                    "muted": false,
+                    "pinned": pinned,
+                    "pinnedAt": pinned_at,
+                    "joinRequestEndFeedId": 0,
+                    "joinRequestReadFeedId": -1,
+                    "groupInviteEndFeedId": 0,
+                    "lastReadSeq": 0,
+                    "announcementReadFeedId": 0,
+                    "unreadCount": 0,
+                    "previews": [],
+                    "notificationPreviews": [],
+                }),
+            )
+            .unwrap()
+        };
+
+        super::super::thread_store::insert(&conn, &make_row(1, 100, 10, false, None), 0).unwrap();
+        super::super::thread_store::insert(&conn, &make_row(2, 90, 40, false, None), 0).unwrap();
+        super::super::thread_store::insert(&conn, &make_row(3, 80, 5, true, Some(1000)), 0).unwrap();
+        super::super::thread_store::insert(&conn, &make_row(4, 70, 99, true, Some(2000)), 0).unwrap();
+
+        let ids: Vec<i64> = read_threads(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|row| row["threadId"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, vec![4, 3, 2, 1]);
+    }
 }

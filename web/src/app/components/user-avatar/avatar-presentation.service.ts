@@ -79,10 +79,7 @@ export function initialAvatarView(
       source.kind === 'snapshot' && source.imageUrl
         ? mediaUrl.assetUrl(source.imageUrl)
         : null,
-    federatedDomain:
-      source.domainSource?.type === 'snapshot'
-        ? source.domainSource.domain
-        : null,
+    federatedDomain: source.domainBadge ?? null,
   };
 }
 
@@ -107,34 +104,24 @@ export class AvatarPresentationService {
       if (existing) return existing;
     }
     const base = this.initialView(source);
-    const domain = source.domainSource;
-    const domain$ = !domain
-      ? of(null)
-      : domain.type === 'snapshot'
-        ? of(domain.domain)
-        : (domain.type === 'namespace' && domain.namespaceId === 0) ||
-            (domain.type === 'profile-namespace' &&
-              domain.publisherNamespaceId === 0 &&
-              domain.profileNamespaceId === 0)
-          ? of(null)
-          : this.injector
-              .get(ProfileNamespaceRepository)
-              .resolve(
-                domain.type === 'namespace'
-                  ? {
-                      publisherNamespaceId: 0,
-                      profileNamespaceId: domain.namespaceId,
-                    }
-                  : {
-                      publisherNamespaceId: domain.publisherNamespaceId,
-                      profileNamespaceId: domain.profileNamespaceId,
-                    },
-              )
-              .pipe(
-                map(namespaceDisplayDomain),
-                catchError(() => of(null)),
-                startWith(null),
-              );
+    const identity = source.identity;
+    const domain$ = source.domainBadge
+      ? of(source.domainBadge)
+      : !identity ||
+          (identity.publisherNamespaceId === 0 &&
+            identity.profileNamespaceId === 0)
+        ? of(null)
+        : this.injector
+            .get(ProfileNamespaceRepository)
+            .resolve({
+              publisherNamespaceId: identity.publisherNamespaceId,
+              profileNamespaceId: identity.profileNamespaceId,
+            })
+            .pipe(
+              map(namespaceDisplayDomain),
+              catchError(() => of(null)),
+              startWith(null),
+            );
     if (source.kind === 'snapshot')
       return domain$.pipe(
         map((federatedDomain) => ({

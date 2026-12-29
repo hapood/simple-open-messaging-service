@@ -15,13 +15,18 @@ export interface ThreadFeedSyncResult {
   error?: string;
 }
 
+export interface ThreadFeedMerge {
+  states: LocalThreadAttention[];
+  heads: readonly CommittedHead[];
+}
+
 export interface ThreadFeedSyncStorage {
   withThreadFeedLock<T>(run: () => Promise<T>): Promise<T>;
   readAccountState(): Promise<AccountState>;
   mergeThreadStates(
     states: ThreadFeedSnapshot[],
     cursor: number,
-  ): Promise<LocalThreadAttention[]>;
+  ): Promise<ThreadFeedMerge>;
 }
 
 export const coalesceThreadFeedWakes = coalesceQueuedTargets;
@@ -37,7 +42,7 @@ export async function syncThreadFeed(
     take: number;
     previewCount: number;
   }) => Promise<unknown>,
-  onCommitted: (feedId: number, heads?: readonly CommittedHead[]) => void,
+  onCommitted: (feedId: number, heads: readonly CommittedHead[]) => void,
 ): Promise<ThreadFeedSyncResult> {
   return storage.withThreadFeedLock(() =>
     syncThreadFeedUnlocked(storage, target, request, onCommitted),
@@ -48,7 +53,7 @@ async function syncThreadFeedUnlocked(
   storage: ThreadFeedSyncStorage,
   target: number,
   request: Parameters<typeof syncThreadFeed>[2],
-  onCommitted: (feedId: number, heads?: readonly CommittedHead[]) => void,
+  onCommitted: (feedId: number, heads: readonly CommittedHead[]) => void,
 ): Promise<ThreadFeedSyncResult> {
   const initial = (await storage.readAccountState()).threadFeedCursor ?? 0;
   if (
@@ -106,20 +111,14 @@ async function syncThreadFeedUnlocked(
         assertThreadAuthor(state.messageEndSeq, state.author);
         previous = state.threadFeedId;
       }
-      for (const state of await storage.mergeThreadStates(
-        page.items,
-        page.scannedThrough,
-      ))
-        states.set(state.threadId, state);
+      const merged = await storage.mergeThreadStates(page.items, page.scannedThrough);
+      for (const state of merged.states) states.set(state.threadId, state);
       cursor = page.scannedThrough;
-      const heads = page.items.flatMap(({ threadId, threadFeedId, messageEndSeq, author }) =>
-        author ? [{ threadId, threadFeedId, seq: messageEndSeq, author }] : [],
-      );
-      onCommitted(cursor, heads);
+      onCommitted(cursor, merged.heads);
       target = Math.max(target, page.threadFeedEndId);
     }
     // An already-consumed HELLO still completes the host's synchronization round.
-    if (cursor === initial) onCommitted(cursor);
+    if (cursor === initial) onCommitted(cursor, []);
     return { states: [...states.values()], cursor };
   } catch (error) {
     return {

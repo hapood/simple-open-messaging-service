@@ -35,6 +35,11 @@ CREATE TABLE threads (
      OR kind='P2P')
 );
 CREATE UNIQUE INDEX threads_by_feed ON threads(thread_feed_id);
+CREATE INDEX IF NOT EXISTS threads_by_display_order ON threads(
+  pinned DESC,
+  CASE WHEN pinned != 0 THEN COALESCE(pinned_at, 0) ELSE thread_order_id END DESC,
+  thread_id DESC
+);
 "#;
 
 pub(super) const PREVIEW_SCHEMA: &str = r#"

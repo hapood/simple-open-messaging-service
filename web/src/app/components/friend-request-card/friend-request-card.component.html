@@ -14,13 +14,13 @@
         [name]="snapshot.displayName"
         [src]="snapshot.avatar"
         [account]="requestItem().account"
-        [domainSource]="{ type: 'namespace', namespaceId: requestItem().namespaceId }"
+        [identity]="{ publisherNamespaceId: 0, profileNamespaceId: requestItem().namespaceId }"
       />
     } @else {
       <app-demand-avatar
         [type]="avatarType"
         [account]="requestItem().account"
-        [domainSource]="{ type: 'namespace', namespaceId: requestItem().namespaceId }"
+        [identity]="{ publisherNamespaceId: 0, profileNamespaceId: requestItem().namespaceId }"
         [profile]="avatarProfile()"
       />
     }

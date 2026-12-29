@@ -10,7 +10,7 @@ export class ConversationFeedCompletions {
   private readonly lifetime = inject(AppDataLifetime);
   private readonly commits = new Subject<CommittedThreadFeed>();
   readonly committed$ = this.commits.pipe(map(commit => commit.feedId));
-  readonly heads$ = this.commits.pipe(mergeMap(commit => commit.heads ?? []));
+  readonly heads$ = this.commits.pipe(mergeMap(commit => commit.heads));
 
   constructor() {
     const stop = () => this.commits.complete();

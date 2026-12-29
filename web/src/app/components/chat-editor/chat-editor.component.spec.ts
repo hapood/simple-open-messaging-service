@@ -2,13 +2,14 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
 import type { Editor } from '@tiptap/core';
+import { parseComposerSegments } from '../../../../../shared/composer-codec';
 import { ALL_MENTION_ID } from '../../lib/message-entity';
 import { InputDeviceService } from '../../services/input-device.service';
 import { LanguageService } from '../../services/language.service';
 import { AvatarPresentationService } from '../user-avatar/avatar-presentation.service';
 import { ChatEditorComponent } from './chat-editor.component';
 
-describe('ChatEditorComponent Tiptap integration', () => {
+describe('ChatEditorComponent minimal schema & ComposerSegment integration', () => {
   async function createEditor() {
     const enterToSend = signal(true);
     TestBed.configureTestingModule({
@@ -21,24 +22,23 @@ describe('ChatEditorComponent Tiptap integration', () => {
         },
         { provide: LanguageService, useValue: { lang: signal('en') } },
         { provide: InputDeviceService, useValue: { enterToSend } },
-        { provide: AvatarPresentationService, useValue: { resolve: vi.fn() } },
+        {
+          provide: AvatarPresentationService,
+          useValue: { resolve: vi.fn(), initialView: vi.fn() },
+        },
       ],
     });
     const fixture = TestBed.createComponent(ChatEditorComponent);
     fixture.detectChanges();
     await fixture.whenStable();
     const component = fixture.componentInstance;
-    // Exercise the real production extensions and ProseMirror paste/history pipeline,
-    // rather than duplicating their configuration or mocking the document JSON.
     const editor = (component as unknown as { editor: Editor }).editor;
     expect(editor).toBeDefined();
-    const html = vi.fn();
-    component.html.subscribe(html);
-    return { component, editor, enterToSend, html };
+    return { fixture, component, editor, enterToSend };
   }
 
-  it('normalizes pasted HTML while retaining supported formatting and safe links', async () => {
-    const { component, editor, html } = await createEditor();
+  it('strips unsupported rich marks on paste while keeping plain text, line breaks, and paint-only safe links', async () => {
+    const { component, editor } = await createEditor();
 
     expect(
       editor.view.pasteHTML(
@@ -51,25 +51,21 @@ describe('ChatEditorComponent Tiptap integration', () => {
       ),
     ).toBe(true);
 
-    expect(component.getStorageText()).toBe('Bold italic code bad safe\nNext');
-    expect(component.isEmpty()).toBe(false);
-    const result = document.createElement('div');
-    result.innerHTML = html.mock.lastCall![0];
-    expect(result.querySelector('strong')?.textContent).toBe('Bold');
-    expect(result.querySelector('em')?.textContent).toBe('italic');
-    expect(result.querySelector('code')?.textContent).toBe('code');
-    expect(result.querySelectorAll('a')).toHaveLength(1);
-    expect(result.querySelector('a')?.getAttribute('href')).toBe(
-      'https://example.test/path',
+    expect(component.getCanonicalText()).toBe(
+      'Bold italic code bad safe\nNext',
     );
+    expect(component.isEmpty()).toBe(false);
     expect(
-      result.querySelector('script, img, [style], [onclick], [onerror]'),
+      editor.view.dom.querySelector(
+        'strong, em, code, h1, h2, script, img, [style], [onclick], [onerror]',
+      ),
     ).toBeNull();
-    expect(result.querySelector('p')).toBeNull();
-    expect(result.querySelectorAll('br')).toHaveLength(1);
+    const links = editor.view.dom.querySelectorAll('a');
+    expect(links).toHaveLength(1);
+    expect(links[0]!.getAttribute('href')).toBe('https://example.test/path');
   });
 
-  it('keeps pasted literal mention syntax as text even across formatting boundaries', async () => {
+  it('keeps pasted literal mention syntax as plain text rather than promoting it into an entity', async () => {
     const { component, editor } = await createEditor();
 
     editor.view.pasteHTML(
@@ -77,74 +73,61 @@ describe('ChatEditorComponent Tiptap integration', () => {
     );
 
     expect(component.getText()).toBe('[@Alice](somfp://user/12/alice)');
-    expect(component.getStorageText()).toBe(
+    expect(component.getCanonicalText()).toBe(
       '\\[@Alice](somfp://user/12/alice)',
     );
     expect(editor.view.dom.querySelector('[data-type="mention"]')).toBeNull();
   });
 
-  it('preserves atomic user and audience mentions through draft HTML restoration', async () => {
-    const { component, editor, html } = await createEditor();
-    editor.commands.insertContent([
-      { type: 'text', text: 'Hello ' },
-      { type: 'mention', attrs: { id: '12/alice', label: 'Alice' } },
-      { type: 'hardBreak' },
-      { type: 'mention', attrs: { id: ALL_MENTION_ID, label: 'Everyone' } },
-    ]);
+  it('round-trips atomic user and audience mentions through setSegments and getSegments', async () => {
+    const { component, editor } = await createEditor();
     const stored =
       'Hello [@Alice](somfp://user/12/alice)\n' +
       '[@Everyone](somfp://audience/all)';
-    const draft = html.mock.lastCall![0] as string;
+    const segments = parseComposerSegments(stored);
 
-    expect(editor.schema.nodes['mention'].isAtom).toBe(true);
+    component.setSegments(segments);
+
+    expect(editor.schema.nodes['mention']!.isAtom).toBe(true);
+    expect(component.isEmpty()).toBe(false);
     expect(component.getText()).toBe('Hello @Alice\n@Everyone');
-    expect(component.getStorageText()).toBe(stored);
+    expect(component.getSegments()).toEqual(segments);
+    expect(component.getCanonicalText()).toBe(stored);
     const chips = editor.view.dom.querySelectorAll('.cb-mention');
     expect(chips).toHaveLength(2);
-    expect(chips[0].getAttribute('contenteditable')).toBe('false');
-    expect(chips[0].getAttribute('data-id')).toBe('12/alice');
+    expect(chips[0]!.getAttribute('contenteditable')).toBe('false');
+    expect(chips[0]!.getAttribute('data-id')).toBe('12/alice');
+    expect(chips[1]!.getAttribute('data-id')).toBe(ALL_MENTION_ID);
 
     component.clear();
     expect(component.isEmpty()).toBe(true);
-    expect(component.getStorageText()).toBe('');
-    component.setHtml(draft);
-
-    expect(component.isEmpty()).toBe(false);
-    expect(component.getStorageText()).toBe(stored);
-    expect(component.getText()).toBe('Hello @Alice\n@Everyone');
-    expect(editor.view.dom.querySelectorAll('.cb-mention')).toHaveLength(2);
+    expect(component.getSegments()).toEqual([]);
   });
 
-  it('undoes and redoes a rich paste without losing mention identity or update outputs', async () => {
-    const { component, editor, html } = await createEditor();
+  it('undoes and redoes edits without losing mention identity', async () => {
+    const { component, editor } = await createEditor();
     editor.view.pasteHTML(
       '<p>Hello <span data-type="mention" data-id="12/alice" ' +
         'data-label="Alice">@Alice</span><br><strong>again</strong></p>',
     );
     const stored = 'Hello [@Alice](somfp://user/12/alice)\nagain';
-    const pastedHtml = html.mock.lastCall![0];
-    expect(component.getStorageText()).toBe(stored);
-    html.mockClear();
+    expect(component.getCanonicalText()).toBe(stored);
 
     expect(editor.commands.undo()).toBe(true);
     expect(component.isEmpty()).toBe(true);
-    expect(component.getStorageText()).toBe('');
-    expect(html).toHaveBeenLastCalledWith('');
+    expect(component.getCanonicalText()).toBe('');
 
     expect(editor.commands.redo()).toBe(true);
     expect(component.isEmpty()).toBe(false);
-    expect(component.getStorageText()).toBe(stored);
-    expect(html).toHaveBeenLastCalledWith(pastedHtml);
-    expect(editor.view.dom.querySelector('strong')?.textContent).toBe('again');
+    expect(component.getCanonicalText()).toBe(stored);
     expect(
       editor.view.dom.querySelector('.cb-mention')?.getAttribute('data-id'),
     ).toBe('12/alice');
   });
 
   it('routes clipboard files to the attachment output without inserting accompanying HTML', async () => {
-    const { component, editor, html } = await createEditor();
+    const { component, editor } = await createEditor();
     component.insertText('Draft', false);
-    html.mockClear();
     const attachmentPaste = vi.fn();
     component.attachmentPaste.subscribe(attachmentPaste);
     const clipboardData = new DataTransfer();
@@ -157,12 +140,11 @@ describe('ChatEditorComponent Tiptap integration', () => {
     expect(editor.view.pasteHTML('<p>Clipboard text</p>', event)).toBe(true);
 
     expect(attachmentPaste).toHaveBeenCalledExactlyOnceWith(event);
-    expect(component.getStorageText()).toBe('Draft');
-    expect(html).not.toHaveBeenCalled();
+    expect(component.getCanonicalText()).toBe('Draft');
   });
 
-  it('sends on desktop Enter but inserts hard breaks for Shift+Enter and touch Enter', async () => {
-    const { component, editor, enterToSend } = await createEditor();
+  it('sends on desktop Enter, confirms open mention rows before sending, and inserts hard breaks for Shift+Enter and touch Enter', async () => {
+    const { fixture, component, editor, enterToSend } = await createEditor();
     const send = vi.fn();
     component.send.subscribe(send);
     const pressEnter = (shiftKey = false) =>
@@ -178,16 +160,30 @@ describe('ChatEditorComponent Tiptap integration', () => {
 
     pressEnter();
     expect(send).not.toHaveBeenCalled();
+
     component.insertText('Draft', false);
     pressEnter();
     expect(send).toHaveBeenCalledTimes(1);
-    expect(component.getStorageText()).toBe('Draft');
+
+    const picked = vi.fn();
+    component.mentions.start({
+      items: [{ id: '12/alice', label: 'Alice' }],
+      command: picked,
+    });
+    fixture.detectChanges();
+    pressEnter();
+    expect(picked).toHaveBeenCalledExactlyOnceWith({
+      id: '12/alice',
+      label: 'Alice',
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    component.mentions.close();
 
     pressEnter(true);
-    expect(component.getStorageText()).toBe('Draft\n');
+    expect(component.getCanonicalText()).toBe('Draft\n');
     enterToSend.set(false);
     pressEnter();
-    expect(component.getStorageText()).toBe('Draft\n\n');
+    expect(component.getCanonicalText()).toBe('Draft\n\n');
     expect(send).toHaveBeenCalledTimes(1);
   });
 });

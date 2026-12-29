@@ -36,9 +36,8 @@ import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { UserAvatarType } from '../user-avatar/model';
 
 /**
- * P2P (friend) profile panel — rendered in the `aside` auxiliary outlet (`chat/:threadId/(aside:profile)`).
- * Resolves its conversation from the parent route's `:threadId` + the shared list (no input binding
- * needed — the aside child route carries no params of its own). It is the complete P2P details surface:
+ * P2P (friend) profile panel. Receives its thread ID as an input binding and resolves the
+ * conversation from the shared list. It is the complete P2P details surface:
  * conversation actions follow the identity section, while relationship and destructive actions remain
  * visually separated below them.
  */
@@ -87,10 +86,7 @@ import { UserAvatarType } from '../user-avatar/model';
                 [name]="identity.profile.name"
                 [account]="identity.account"
                 [profile]="peerProfileRef()"
-                [domainSource]="{
-                  type: 'namespace',
-                  namespaceId: identity.publisherNamespaceId,
-                }"
+                [identity]="{ publisherNamespaceId: 0, profileNamespaceId: identity.publisherNamespaceId }"
               />
             </span>
           </div>

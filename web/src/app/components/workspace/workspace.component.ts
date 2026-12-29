@@ -22,7 +22,6 @@ import { prefersReducedMotion } from '../../lib/motion-utils';
 import { WorkspacePool } from '../../services/workspace-pool';
 import type { TabId, WorkspaceTab } from '../../services/workspace-tab';
 import { ChatboxActivationService } from '../../services/chatbox-activation.service';
-import { NavigationDepth } from '../../services/navigation-depth.service';
 
 /** Owns workspace instances/presentation and workspace-relative composer hosting. */
 @Component({
@@ -64,7 +63,14 @@ import { NavigationDepth } from '../../services/navigation-depth.service';
             [enabled]="ctx?.enabled ?? false"
             [threadId]="ctx?.binding?.threadId"
             [contextId]="ctx?.contextId"
-            (composerInput)="composer.input($event.contextId, $event.event)" />
+            [quoteView]="composer.quoteView()"
+            [linkView]="composer.linkView()"
+            (detectedLinkChange)="composer.onDetectedLinkChange($event.contextId, $event.url)"
+            (requestSend)="composer.onRequestSend($event.contextId, $event.segments)"
+            (requestOpenLinkCard)="composer.onRequestOpenLinkCard($event.contextId, $event.segments)"
+            (requestClearQuote)="composer.onRequestClearQuote($event.contextId)"
+            (requestActivateQuote)="composer.onRequestActivateQuote($event.contextId)"
+            (mediaIntent)="composer.onMediaIntent($event.contextId, $event.intent)" />
         }
       </div>
     </div>
@@ -188,8 +194,6 @@ export class WorkspaceComponent {
   private readonly motionTarget = signal<'shown' | 'hidden'>('hidden');
   readonly target = this.motionTarget.asReadonly();
   readonly animating = this.motion.animating;
-  private depthContribution = 0;
-  private readonly depth = inject(NavigationDepth);
   // TODO: Derive tab labels from conversation/search/forward metadata without
   // copying that metadata into restoration records.
 
@@ -268,13 +272,6 @@ export class WorkspaceComponent {
     }
   }
 
-  private submitPresentationDepth(contribution: number): void {
-    const delta = contribution - this.depthContribution;
-    if (delta === 0) return;
-    this.depth.adjust(delta);
-    this.depthContribution = contribution;
-  }
-
   handleBack(): boolean {
     if (this.target() === 'hidden') return false;
     const activeInfo = this.activation.active();
@@ -329,11 +326,6 @@ export class WorkspaceComponent {
       this.pool.destroyAll();
     });
     this.destroyRef.onDestroy(() => this.motion.destroy());
-    this.destroyRef.onDestroy(() => this.submitPresentationDepth(0));
-    effect(() => {
-      const contribution = this.layout.mode() === 'compact' && this.target() === 'shown' ? 1 : 0;
-      untracked(() => this.submitPresentationDepth(contribution));
-    });
     this.destroyRef.onDestroy(() => this.pool.destroyAll());
     effect(() => {
       const page = this.nav.workspacePage();

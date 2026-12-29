@@ -32,6 +32,7 @@ function fixture(position = 500) {
   const geometry = { position, maximum: 2000 };
   const write = vi.fn((value: number) => {
     geometry.position = value;
+    return geometry.position;
   });
   const settled = vi.fn();
   const read = vi.fn(() => geometry);
@@ -56,6 +57,35 @@ it.each([300, -300])(
     expect(done.mock.calls).toEqual([[{ status: 'completed' }]]);
   },
 );
+it.each([6.857177734375, 900, -300])(
+  'carries fractional WebView write loss through travel of %s px',
+  distance => {
+    const { player, geometry, write } = fixture(1000 - distance);
+    write.mockImplementation(value => geometry.position = Math.floor(value * 2.625) / 2.625);
+    const done = vi.fn();
+    player.travel(distance, done);
+    for (let i = 0; i < 100 && player.running; i++) frame();
+    expect(done.mock.calls).toEqual([[{ status: 'completed' }]]);
+    expect(Math.abs(geometry.position - 1000)).toBeLessThan(0.5);
+  },
+);
+it('does not shift the origin when only bottom padding changes the maximum', () => {
+  const { player, geometry } = fixture();
+  player.travel(400, vi.fn());
+  frame();
+  geometry.maximum += 64;
+  player.finishAnimation();
+  expect(geometry.position).toBe(900);
+});
+it('preserves external compensation when finishing a quantized travel', () => {
+  const { player, geometry, write } = fixture();
+  write.mockImplementation(value => geometry.position = Math.floor(value));
+  player.travel(400, vi.fn());
+  for (let i = 0; i < 5; i++) frame();
+  geometry.position += 200;
+  player.finishAnimation();
+  expect(geometry.position).toBe(1100);
+});
 it('compensation changes geometry only and finish snaps remaining travel', () => {
   const { player, geometry } = fixture();
   player.travel(400, vi.fn());

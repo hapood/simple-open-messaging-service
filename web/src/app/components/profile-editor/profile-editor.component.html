@@ -39,7 +39,7 @@
           @if (avatarPreviewUrl(); as previewUrl) {
             <app-snapshot-avatar
               [type]="UserAvatarType.SELF"
-              [domainSource]="{ type: 'namespace', namespaceId: 0 }"
+              [identity]="{ publisherNamespaceId: 0, profileNamespaceId: 0 }"
               [name]="name() || (sessionProfile()?.account ?? '')"
               [account]="sessionProfile()?.account"
               [src]="previewUrl"
@@ -47,7 +47,7 @@
           } @else if (sessionProfile(); as self) {
             <app-demand-avatar
               [type]="UserAvatarType.SELF"
-              [domainSource]="{ type: 'namespace', namespaceId: 0 }"
+              [identity]="{ publisherNamespaceId: 0, profileNamespaceId: 0 }"
               [name]="name() || self.account"
               [account]="self.account"
             />

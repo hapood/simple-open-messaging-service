@@ -26,7 +26,7 @@ mod tests {
     fn show(id: i32, silent: bool) -> NotificationCommand {
         NotificationCommand::Show(NotificationContent {
             target: id.into(), latest_seq: Some(42), title: String::new(), body: String::new(), count: 1,
-            public_body: "New message".into(), silent, messages: vec![],
+            public_body: "New message".into(), silent, avatar_index: None, messages: vec![],
         })
     }
     fn silent(command: &NotificationCommand) -> bool {

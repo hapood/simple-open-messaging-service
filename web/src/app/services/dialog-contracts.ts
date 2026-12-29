@@ -16,6 +16,10 @@ import type {
   LinkCardGenerationDialogResult,
   LinkCardGenerationMode,
 } from '../components/link-card-generation-dialog/link-card-generation-dialog.component';
+import type {
+  PasteDialogInput,
+  PasteDialogResult,
+} from '../lib/chat-input/paste-dialog.component';
 import type { ContactCardPreview, InviteSubject } from './model';
 
 export enum PopupType {
@@ -41,6 +45,7 @@ export enum PopupType {
   PEER_PROFILE,
   GROUP_MEMBERS,
   GROUP_JOIN_REQUESTS,
+  PASTE_CONFIRM,
 }
 
 // per-popup input contracts — what each dialog's input() fields accept
@@ -117,6 +122,7 @@ export interface PopupInput {
     createdAt: number;
     originCreatedAt: number | null;
   };
+  [PopupType.PASTE_CONFIRM]: PasteDialogInput;
 }
 
 // per-popup result contracts — what a dialog passes back to its opener via its injected DialogRef
@@ -158,6 +164,7 @@ export interface PopupResult {
   [PopupType.CONTACT_IDENTITY]: undefined;
   [PopupType.GROUP_ANNOUNCEMENT]: undefined;
   [PopupType.CONTACT_PICKER]: ContactCardPreview | undefined;
+  [PopupType.PASTE_CONFIRM]: PasteDialogResult;
 }
 
 export interface DlgInfo {

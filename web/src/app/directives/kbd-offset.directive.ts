@@ -71,9 +71,6 @@ export class KbdOffsetDirective {
     // otherwise re-run the effect and lift mid-transition). Returning here keeps the effect subscribed to
     // `reflowFrozen()`, so it re-runs on thaw.
     if (frozen) return;
-    // The custom keyboard panel owns the slot during a native↔custom handoff; otherwise follow the
-    // occlusion the host reports.
-    const override = this.kbd.layoutOverride();
-    this.offset.set(override ?? this.kbd.inset());
+    this.offset.set(this.kbd.inset());
   });
 }

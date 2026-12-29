@@ -32,8 +32,7 @@ class NativeNotificationBatch(
                     NotifMessage(message.getInt("seq"), 0,
                         message.getString("senderName"), message.getString("text"),
                         if (message.isNull("timestampMs")) 0L else message.getLong("timestampMs"),
-                        if (message.isNull("senderKey")) "soms-system" else message.getString("senderKey"),
-                        if (message.isNull("avatarIndex")) null else avatars[message.getInt("avatarIndex")])
+                        if (message.isNull("senderKey")) "soms-system" else message.getString("senderKey"))
                 }
             }
             NotifDescriptor(
@@ -45,6 +44,8 @@ class NativeNotificationBatch(
                 publicBody = if (remove) "" else content.getString("publicBody"),
                 count = if (remove) 0 else content.getInt("count"),
                 silent = remove || content.getBoolean("silent"), messages = messages,
+                avatar = if (remove || content.isNull("avatarIndex")) null
+                    else avatars[content.getInt("avatarIndex")],
                 target = target.toString(),
                 latestSeq = if (!remove && target.getString("kind") == "thread") {
                     val seq = content.get("latestSeq")

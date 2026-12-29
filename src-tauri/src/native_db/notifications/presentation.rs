@@ -22,17 +22,17 @@ pub(crate) fn package(
     let mut avatars = Vec::new();
     for command in &mut commands {
         if let NotificationCommand::Show(content) = command {
-            for message in &mut content.messages {
-                if let Some(index) = message.avatar_index {
-                    let source = usize::try_from(index).map_err(|_| "invalid notification avatar index")?;
-                    let bytes = source_avatars.get(source).ok_or("missing notification avatar")?;
-                    let mapped = *indices.entry(index).or_insert_with(|| {
-                        let mapped = avatars.len() as u64;
-                        avatars.push(bytes.clone());
-                        mapped
-                    });
-                    message.avatar_index = Some(mapped);
-                }
+            // One card-level image slot: remap its source index into the compacted
+            // forwarded set, shared across commands.
+            if let Some(index) = content.avatar_index {
+                let source = usize::try_from(index).map_err(|_| "invalid notification avatar index")?;
+                let bytes = source_avatars.get(source).ok_or("missing notification avatar")?;
+                let mapped = *indices.entry(index).or_insert_with(|| {
+                    let mapped = avatars.len() as u64;
+                    avatars.push(bytes.clone());
+                    mapped
+                });
+                content.avatar_index = Some(mapped);
             }
         }
     }
@@ -74,34 +74,33 @@ mod tests {
     use super::*;
     use super::super::content::{NotificationContent, NotificationMessage};
 
-    fn show(indices: &[u64]) -> NotificationCommand {
+    fn show(indices: Option<u64>) -> NotificationCommand {
         NotificationCommand::Show(NotificationContent {
             target: NotificationTarget::Thread { thread_id: 7 }, latest_seq: Some(42), title: "Peer".into(), body: "Message".into(),
-            public_body: "New message".into(), count: 1, silent: false,
-            messages: indices.iter().map(|index| NotificationMessage {
+            public_body: "New message".into(), count: 1, silent: false, avatar_index: indices,
+            messages: vec![NotificationMessage {
                 seq: 1, sender_name: "Peer".into(), sender_key: None,
-                timestamp_ms: None, avatar_index: Some(*index), text: "Message".into(),
-            }).collect(),
+                timestamp_ms: None, text: "Message".into(),
+            }],
         })
     }
 
     #[test]
     fn referenced_avatars_are_compacted_and_shared_across_commands() {
-        let batch = package(vec![show(&[2, 2]), show(&[0])], 42,
+        let batch = package(vec![show(Some(2)), show(Some(0))], 42,
             &[vec![10], vec![20], vec![30]]).unwrap();
         assert_eq!(batch.avatars, vec![vec![30], vec![10]]);
         assert_eq!(batch.unread_total, 42);
         let wire = serde_json::to_value(&batch).unwrap();
         assert!(wire.get("avatars").is_none());
         assert_eq!(wire["unreadTotal"], 42);
-        assert_eq!(wire["commands"][0]["notification"]["messages"][0]["avatarIndex"], 0);
-        assert_eq!(wire["commands"][0]["notification"]["messages"][1]["avatarIndex"], 0);
-        assert_eq!(wire["commands"][1]["notification"]["messages"][0]["avatarIndex"], 1);
+        assert_eq!(wire["commands"][0]["notification"]["avatarIndex"], 0);
+        assert_eq!(wire["commands"][1]["notification"]["avatarIndex"], 1);
     }
 
     #[test]
     fn removal_and_private_content_do_not_forward_unused_avatars() {
-        let batch = package(vec![NotificationCommand::Remove { target: NotificationTarget::Thread { thread_id: 7 } }, show(&[])],
+        let batch = package(vec![NotificationCommand::Remove { target: NotificationTarget::Thread { thread_id: 7 } }, show(None)],
             8, &[vec![1, 2, 3]]).unwrap();
         assert!(batch.avatars.is_empty());
         assert_eq!(batch.unread_total, 8);
@@ -109,7 +108,7 @@ mod tests {
 
     #[test]
     fn missing_avatar_reference_fails_instead_of_binding_another_image() {
-        assert!(package(vec![show(&[1])], 1, &[vec![10]]).is_err());
-        assert!(package(vec![show(&[u64::MAX])], 1, &[]).is_err());
+        assert!(package(vec![show(Some(1))], 1, &[vec![10]]).is_err());
+        assert!(package(vec![show(Some(u64::MAX))], 1, &[]).is_err());
     }
 }

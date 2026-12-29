@@ -41,14 +41,6 @@ export interface WorkspaceNavigation {
   switch(tabId: TabId): Observable<void>;
 }
 
-/** Owners submit integer deltas, not absolute depths or per-owner registrations.
- * The executor tracks total business depth and already-applied browser movement.
- * Negative totals are errors; zero is a no-op. Stub/page layers are separate.
- * TODO: Wire owners and implement serialized browser mutation/Back accounting. */
-export interface NavigationDepth {
-  adjust(delta: number): void;
-}
-
 // TODO: Replace legacy open intent ('replace' | 'tab' | 'switch') dispatch with
 // these methods and one application navigation owner. Switching only activates;
 // opening may apply domain-specific initial positioning. Preserve that distinction.

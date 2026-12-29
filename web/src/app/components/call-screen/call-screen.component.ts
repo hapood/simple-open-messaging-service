@@ -96,10 +96,7 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
                     [type]="UserAvatarType.OTHER"
                     [name]="peerName() || '?'"
                     [account]="identity.account"
-                    [domainSource]="{
-                      type: 'namespace',
-                      namespaceId: identity.namespaceId,
-                    }"
+                    [identity]="{ publisherNamespaceId: 0, profileNamespaceId: identity.namespaceId }"
                     [profile]="peerProfile()"
                   />
                 } @else {
@@ -140,10 +137,7 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
                     [type]="UserAvatarType.OTHER"
                     [name]="peerName() || '?'"
                     [account]="identity.account"
-                    [domainSource]="{
-                      type: 'namespace',
-                      namespaceId: identity.namespaceId,
-                    }"
+                    [identity]="{ publisherNamespaceId: 0, profileNamespaceId: identity.namespaceId }"
                     [profile]="peerProfile()"
                   />
                 } @else {
@@ -164,7 +158,7 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
               <div class="remote-avatar">
                 <app-demand-avatar
                   [type]="UserAvatarType.SELF"
-                  [domainSource]="{ type: 'namespace', namespaceId: 0 }"
+                  [identity]="{ publisherNamespaceId: 0, profileNamespaceId: 0 }"
                 />
               </div>
               <span>{{ 'call.cameraOff' | transloco }}</span>
@@ -218,10 +212,7 @@ import { callPeerPresentation } from '../../services/call-peer-presentation';
                   [type]="UserAvatarType.OTHER"
                   [name]="peerName() || '?'"
                   [account]="identity.account"
-                  [domainSource]="{
-                    type: 'namespace',
-                    namespaceId: identity.namespaceId,
-                  }"
+                  [identity]="{ publisherNamespaceId: 0, profileNamespaceId: identity.namespaceId }"
                   [profile]="peerProfile()"
                 />
               } @else {

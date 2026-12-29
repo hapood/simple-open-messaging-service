@@ -136,14 +136,18 @@ impl Session {
         title: &str,
         body: &str,
         silent: bool,
+        image_uri: Option<String>,
     ) -> Result<u32, ExecutionFailure> {
         let proxy =
             zbus::blocking::Proxy::new(&self.connection, self.owner.as_str(), PATH, SERVICE)
                 .map_err(|e| e.to_string())?;
-        let hints = std::collections::HashMap::from([(
+        let mut hints = std::collections::HashMap::from([(
             "suppress-sound",
             zbus::zvariant::Value::from(silent),
         )]);
+        if let Some(uri) = image_uri {
+            hints.insert("image-path", zbus::zvariant::Value::from(uri));
+        }
         proxy
             .call(
                 "Notify",

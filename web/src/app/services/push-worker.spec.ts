@@ -364,7 +364,6 @@ describe('Push Service Worker entry', () => {
     const subscription = storage.notificationTargetChanges$.subscribe(changes);
     await storage.advanceIntentRequestRead('8');
     expect(changes).toHaveBeenCalledExactlyOnceWith({
-      userId,
       target: personal,
     });
     await changed(changes.mock.calls[0][0].target);
@@ -503,7 +502,6 @@ describe('Push Service Worker entry', () => {
     expect(post).toHaveBeenCalledWith({
       type: SOMS_NOTIF_MSG.STATE_COMMITTED,
       loginSessionId,
-      userId,
       feedId: 2,
     });
   });
@@ -650,7 +648,6 @@ describe('Push Service Worker entry', () => {
     expect(post).toHaveBeenCalledWith({
       type: SOMS_NOTIF_MSG.THREAD_COMMITTED,
       loginSessionId,
-      userId,
       feedId: 1,
       heads: [
         {
@@ -768,7 +765,7 @@ describe('Push Service Worker entry', () => {
     expect(post).toHaveBeenLastCalledWith({
       type: SOMS_NOTIF_MSG.THREAD_COMMITTED,
       loginSessionId,
-      userId,
+      heads: [],
       feedId: 1,
     });
   });
@@ -1094,7 +1091,7 @@ describe('Push Service Worker entry', () => {
     const copy = threadNotificationCopy('en');
     const first = await syncPushThreads(
       storage,
-      userId,
+      1,
       async () => (await fetch('/api/v1/thread-feed')).json(),
       preferences,
       copy,

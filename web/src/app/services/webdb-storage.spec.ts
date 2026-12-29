@@ -167,6 +167,32 @@ describe('shared background storage', () => {
     }
   });
 
+  it('publishes every accepted advance in feed order without replaying metadata or stale snapshots', async () => {
+    await storage.openForUser();
+    const item = (threadFeedId: number, messageEndSeq: number, account: string) =>
+      threadFeedSnapshot(7, {
+        profileAccount: 'peer', publisherNamespaceId: 0, profileRev: 0,
+        threadFeedId, messageEndSeq, author: { account, namespaceId: 3 },
+      });
+    await storage.mergeThreadStates([item(2, 4, 'initial')]);
+    const committed = vi.fn();
+    const items = [
+      item(1, 99, 'stale'), item(3, 4, 'initial'), item(4, 5, 'one'),
+      item(5, 3, 'rollback'), item(6, 5, 'one'), item(7, 8, 'two'),
+      item(8, 8, 'two'),
+    ];
+    const result = await syncThreadFeed(storage, 8, async () => ({
+      code: 0,
+      data: { items, through: 8, scannedThrough: 8, threadFeedEndId: 8, hasMore: false },
+    }), committed);
+    expect(result.states).toMatchObject([{ threadFeedId: 8 }]);
+    expect(committed).toHaveBeenCalledExactlyOnceWith(8, [
+      { threadId: 7, threadFeedId: 4, seq: 5, author: { account: 'one', namespaceId: 3 } },
+      { threadId: 7, threadFeedId: 7, seq: 8, author: { account: 'two', namespaceId: 3 } },
+    ]);
+    expect((await storage.getThreadStates())[0]).not.toHaveProperty('author');
+  });
+
   it('persists the newest preview from each stream without changing tomb/read heads', async () => {
     await storage.openForUser();
     const preview = (seq: number, status: 'LIVE' | 'USER_RETRACTION') => ({
@@ -188,6 +214,7 @@ describe('shared background storage', () => {
       profileRev: 3,
       threadFeedId: 1,
       messageEndSeq: 9,
+      author: { account: 'peer', namespaceId: 0 },
       lastReadSeq: 5,
       unreadCount: 2,
       previews: [
@@ -208,7 +235,7 @@ describe('shared background storage', () => {
       1,
     );
     const delivered = await storage.mergeThreadStates([first], 1);
-    expect(delivered[0].previews).toHaveLength(3);
+    expect(delivered.states[0].previews).toHaveLength(3);
     const db = await storage.db();
     expect(await db.get('threads', 7)).toMatchObject({
       profileAccount: 'peer',
@@ -286,6 +313,7 @@ describe('shared background storage', () => {
       publisherNamespaceId: 0,
       profileRev: 1,
       messageEndSeq: 20,
+      author: { account: 'peer', namespaceId: 0 },
       previews: [
         {
           seq: 1,
@@ -496,6 +524,7 @@ describe('shared background storage', () => {
           publisherNamespaceId: 0,
           profileRev: 1,
           messageEndSeq: 1,
+          author: { account: 'peer', namespaceId: 0 },
           previews: [
             {
               seq: 1,
@@ -668,11 +697,11 @@ describe('shared background storage', () => {
       ]);
       // One page fetch, but each host completes its own synchronization round.
       expect(foregroundComplete).toHaveBeenCalledExactlyOnceWith(1, []);
-      expect(backgroundComplete).toHaveBeenCalledExactlyOnceWith(1);
+      expect(backgroundComplete).toHaveBeenCalledExactlyOnceWith(1, []);
       expect(request).toHaveBeenCalledOnce();
       expect(lock.mock.calls.map((call) => call[0])).toEqual([
-        'soms-thread-feed-' + userId,
-        'soms-thread-feed-' + userId,
+        'soms-thread-feed-' + session.id,
+        'soms-thread-feed-' + session.id,
       ]);
     } finally {
       if (previous) Object.defineProperty(navigator, 'locks', previous);
