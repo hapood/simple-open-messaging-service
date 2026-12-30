@@ -175,7 +175,7 @@ describe('ConfigService connection cancellation', () => {
           }),
         ),
     } as Pick<HttpClient, 'get'>;
-    const service = new ConfigService(http as HttpClient);
+    const service = new ConfigService(http as HttpClient, null);
 
     const abandoned = service.ensureLoaded();
 

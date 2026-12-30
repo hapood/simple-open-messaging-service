@@ -116,12 +116,23 @@ describe('MediaFileProgressService', () => {
         'a'.repeat(64),
     );
 
-    // A fresh subscription after completion opens a new stream cleanly.
-    const third = service.observe(media).subscribe();
+    // A fresh subscription after completion replays the cached terminal state
+    // without a new progress request.
+    const replayed: unknown[] = [];
+    const third = service.observe(media).subscribe((value) =>
+      replayed.push(value),
+    );
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(fetch).toHaveBeenCalledTimes(2);
-    third.unsubscribe();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(cancels[1]).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(third.closed).toBe(true);
+    expect(replayed).toEqual([
+      {
+        status: 'ready',
+        preview: 'original',
+        loaded: 100,
+        total: 100,
+        bytesPerSecond: null,
+      },
+    ]);
   });
 });

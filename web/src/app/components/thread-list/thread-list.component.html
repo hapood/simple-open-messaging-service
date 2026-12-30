@@ -49,7 +49,7 @@
           >
             @let resolvedDomain =
               avatarNamespaceId(thread) | namespaceDomain | async;
-            @let tasks = sendingTasks.forThread(thread.threadId);
+            @let tasks = tasksForThread(thread.threadId);
             <app-thread-list-item
               [thread]="thread"
               [active]="thread.threadId === activeThreadId()"

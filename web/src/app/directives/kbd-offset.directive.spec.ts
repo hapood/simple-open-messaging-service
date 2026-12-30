@@ -12,7 +12,6 @@ import {
   shouldResizeChatHost,
 } from './kbd-offset.directive';
 import { KeyboardInsetService } from '../services/keyboard-inset.service';
-import { LayoutService } from '../services/layout.service';
 import { InputDeviceService } from '../services/input-device.service';
 
 // Zoneless: no fakeAsync/tick. Signal writes schedule a tick; fixture.detectChanges() flushes the
@@ -28,13 +27,11 @@ class HostComp {}
 describe('KbdOffsetDirective', () => {
   // Writable backing signals for the mocked services — each test drives these directly.
   let inset: ReturnType<typeof signal<number>>;
-  let reflowFrozen: ReturnType<typeof signal<boolean>>;
   let hasPhysicalKeyboard: ReturnType<typeof signal<boolean>>;
 
   beforeEach(() => {
     TestBed.resetTestingModule();
     inset = signal(0);
-    reflowFrozen = signal(false);
     hasPhysicalKeyboard = signal(false);
     TestBed.configureTestingModule({
       providers: [
@@ -48,12 +45,6 @@ describe('KbdOffsetDirective', () => {
             KeyboardInsetService,
             'inset' | 'open'
           >,
-        },
-        {
-          provide: LayoutService,
-          useValue: {
-            reflowFrozen: reflowFrozen.asReadonly(),
-          } satisfies Pick<LayoutService, 'reflowFrozen'>,
         },
         {
           provide: InputDeviceService,
@@ -126,37 +117,11 @@ describe('KbdOffsetDirective', () => {
     expect(directive.offset()).toBe(300); // back to mirroring the (still-300) inset
   });
 
-  it('immunity frame: holds the offset while frozen, recomputes on thaw', () => {
-    const { directive, detect } = setup();
-    inset.set(200);
-    detect();
-    expect(directive.offset()).toBe(200);
-
-    reflowFrozen.set(true); // a route-transition slide starts → freeze
-    inset.set(400); // a native push mid-slide
-    detect();
-    expect(directive.offset()).toBe(200); // held — the mid-slide push did NOT lift
-
-    reflowFrozen.set(false); // thaw
-    detect();
-    expect(directive.offset()).toBe(400); // recomputed from the latest inset
-  });
-
-  it('does not track the inset while frozen (a push mid-slide does not even re-run the effect)', () => {
-    const { directive, detect } = setup();
-    inset.set(100);
-    detect();
-    expect(directive.offset()).toBe(100);
-
-    reflowFrozen.set(true);
-    detect();
-    // While frozen, `inset()` is not read, so changing it must not change the held offset:
-    inset.set(999);
-    detect();
-    expect(directive.offset()).toBe(100);
-
-    reflowFrozen.set(false);
-    detect();
-    expect(directive.offset()).toBe(999); // thaw reads the latest inset
+  it('tracks each keyboard inset immediately without a layout update', () => {
+    const { directive } = setup();
+    for (const height of [200, 400, 120, 0]) {
+      inset.set(height);
+      expect(directive.offset()).toBe(height);
+    }
   });
 });

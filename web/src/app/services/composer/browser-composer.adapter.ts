@@ -20,7 +20,10 @@ import type { ComposerSegment } from '../../../../../shared/composer-codec';
 export class BrowserComposerAdapter implements PlatformComposer {
   private readonly session: TsComposerSession;
 
+  get composerId(): string { return this.session.composerId; }
   readonly usesNativeSurface = false;
+
+  destroy(): void { this.session.destroy(); }
   readonly sessionEvents$;
   readonly hostEvents$;
 

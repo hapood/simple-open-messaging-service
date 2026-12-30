@@ -100,15 +100,14 @@ describe('session-bound browser cache', () => {
     expect((await cache.openForUser())?.name).toBe(second.indexedDbName);
   });
 
-  it('rejects a different user instead of deleting and reusing the login cache', async () => {
+  it('re-opens the admitted login cache and preserves its data', async () => {
     const cache = storage();
     const descriptor = createSessionCacheDescriptor();
     cache.bindSessionCache(descriptor);
     await cache.openForUser();
     await writeProbe(cache, 'original-user');
-    await expect(cache.openForUser()).rejects.toThrow(
-      'bound to another user',
-    );
+    const reopened = await cache.openForUser();
+    expect(reopened?.name).toBe(descriptor.indexedDbName);
     expect(await readProbe(cache)).toBe('original-user');
   });
 
@@ -138,18 +137,15 @@ describe('session-bound browser cache', () => {
     const descriptor = createSessionCacheDescriptor();
     cache.bindSessionCache(descriptor);
     await cache.openForUser();
-    const binding = cache.createThreadFeedPort();
+    const pending = cache.schedulePendingResources();
     const request = vi.mocked(worker.postMessage).mock.calls[0][0] as {
       id: number;
-      port: MessagePort;
       cacheDescriptor: unknown;
     };
     expect(request.cacheDescriptor).toEqual(descriptor);
     worker.onmessage!.call(worker, {
       data: { id: request.id, ok: true },
     } as MessageEvent);
-    const port = await binding;
-    port?.close();
-    request.port.close();
+    await pending;
   });
 });

@@ -249,6 +249,10 @@ export class AppComponent {
     window.location.reload();
   }
 
+  protected cancelStartupConfig(): void {
+    this.config.cancelLoad();
+  }
+
   private failStartup(error: unknown): void {
     this.startup.fail();
     failNativeLaunch(error);

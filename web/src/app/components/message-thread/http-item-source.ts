@@ -22,14 +22,11 @@ import {
   firstValueFromAbortable,
 } from '../../lib/async/cancellation-scope';
 import type { MessageRepository } from '../../services/message-repository.service';
-import {
-  failedMatchingIntentIds,
-  type ThreadSendOutbox,
-} from '../../services/thread-send-outbox.service';
 import type { MessageInput, ServerGap } from '../message-cards/message-input';
 import type {
   MessagePageResult,
   SourceWindowResult,
+  WindowItem,
   CbSource,
   CbSourceWindowRequest,
   GapSource,
@@ -76,7 +73,6 @@ export class HttpItemSource implements CbSource, GapSource {
   constructor(
     private readonly threadId: number,
     private readonly repo: MessageRepository,
-    private readonly outbox: ThreadSendOutbox,
     signal: AbortSignal,
     tombCommits: Observable<TombCommit>,
     private readonly transport: Pick<
@@ -175,12 +171,59 @@ export class HttpItemSource implements CbSource, GapSource {
     request: CbSourceWindowRequest,
     signal: AbortSignal,
   ): Promise<SourceWindowResult> {
+    const work = AbortSignal.any([this.signal, signal]);
+    work.throwIfAborted();
+    const { repo, threadId } = this;
+    const [ranges, head] = await awaitAbortable(Promise.all([
+      repo.getMessageRanges(threadId), repo.getMessageEndSeq(threadId),
+    ]), work);
+    const cacheEnd = ranges.reduce((end, range) => Math.max(end, range.right), 0);
+    // The requested coordinate is evidence of demand, not evidence of coverage.
+    const right = Math.max(head ?? 0, cacheEnd, request.kind === 'around' ? request.messageId : 0);
+    const seam = request.kind === 'around' ? Math.max(0, request.messageId - 1)
+      : request.kind === 'latest' ? right : 0;
+    const side = async (older: boolean, count: number) => {
+      const left = older ? 0 : seam;
+      const end = older ? seam : right;
+      if (left >= end) return { rows: [], boundary: older ? left : end };
+      const rows = await awaitAbortable(repo.queryCachedMessages(
+        threadId, older ? 'desc' : 'asc', count + 1, older ? end + 1 : left,
+      ), work);
+      const extra = rows[count];
+      return { rows: rows.slice(0, count), boundary: older ? extra?.seq ?? left : extra ? extra.seq - 1 : end };
+    };
+    const [before, after] = await Promise.all([
+      side(true, request.kind === 'around' ? request.olderCount : request.count),
+      side(false, request.kind === 'around' ? request.newerCount : request.count),
+    ]);
+    work.throwIfAborted();
+    const slots = projectBoundedLocalInterval({
+      left: before.boundary, right: after.boundary, ranges, messages: [...before.rows, ...after.rows],
+    });
+    const raw = slots.flatMap((slot): HistoryItem[] => slot.kind === 'message' ? [slot.message] : []);
+    const decoded = await this.resolveHistoryItems({ items: raw, pendingPages: [], hasOld: false, hasNew: false }, work);
+    const messages = new Map(decoded.flatMap(item => 'seq' in item ? [[item.seq, item] as const] : []));
+    const items = slots.flatMap((slot): WindowItem[] => {
+      if (slot.kind !== 'message') return [slot];
+      const message = messages.get(slot.message.seq);
+      return message ? [message] : [];
+    });
+    work.throwIfAborted();
+    const split = items.findIndex(item => ('seq' in item ? item.seq : item.right) > seam);
+    return {
+      older: split < 0 ? items : items.slice(0, split),
+      newer: split < 0 ? [] : items.slice(split),
+      hasOld: before.boundary > 0,
+      hasNew: after.boundary < right || head === undefined,
+      cacheEnd,
+    };
+  }
+
+  async queryWindow(request: CbSourceWindowRequest, signal: AbortSignal): Promise<SourceWindowResult> {
     const workSignal = AbortSignal.any([this.signal, signal]);
     workSignal.throwIfAborted();
     const result = await this.queryHistory(request, workSignal);
     const items = await this.resolveHistoryItems(result, workSignal);
-    workSignal.throwIfAborted();
-    await this.confirmSendingTasks(items);
     workSignal.throwIfAborted();
     const { hasOld, hasNew } = result;
     if (request.kind === 'start')
@@ -201,19 +244,6 @@ export class HttpItemSource implements CbSource, GapSource {
   }
 
   /** Retire only failed leftovers; in-flight sends belong to their own response. */
-  private async confirmSendingTasks(
-    items: readonly MessageInput[],
-  ): Promise<void> {
-    const clientMessageIds = items.flatMap((item) =>
-      'seq' in item && item.clientMessageId ? [item.clientMessageId] : [],
-    );
-    const failed = failedMatchingIntentIds(
-      this.outbox.forThread(this.threadId),
-      clientMessageIds,
-    );
-    if (failed.length) await this.outbox.confirm(this.threadId, failed);
-  }
-
   private async loadPage(
     query: Extract<HistoryQuery, { kind: 'older' | 'newer' }>,
     signal: AbortSignal,
@@ -227,8 +257,6 @@ export class HttpItemSource implements CbSource, GapSource {
     }
     const result = await this.queryHistory(query, workSignal);
     const items = await this.resolveHistoryItems(result, workSignal);
-    workSignal.throwIfAborted();
-    if (query.kind === 'newer') await this.confirmSendingTasks(items);
     workSignal.throwIfAborted();
     return {
       kind: 'items',
@@ -255,8 +283,6 @@ export class HttpItemSource implements CbSource, GapSource {
     )
       throw new Error('Missing or invalid Activity scan coverage');
     const items = await this.resolveHistoryItems(result, workSignal);
-    workSignal.throwIfAborted();
-    await this.confirmSendingTasks(items);
     workSignal.throwIfAborted();
     return { kind: 'activity-result', request, items, ...coverage };
   }
@@ -666,6 +692,8 @@ export class HttpItemSource implements CbSource, GapSource {
 
     upper = await awaitAbortable(repo.getMessageEndSeq(threadId), signal);
     signal.throwIfAborted();
+    // A stale local ceiling must not truncate an explicit window request.
+    if (upper !== undefined && query.kind === 'around') upper = Math.max(upper, query.messageId);
     if (upper === undefined && query.kind !== 'older') {
       const bounds = await request({ threadId });
       if (!('lower' in bounds))

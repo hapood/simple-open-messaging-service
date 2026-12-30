@@ -141,6 +141,8 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
               : Promise.reject(new Error('keyring locked'));
           if (cmd === 'init_pick_origin')
             return Promise.resolve('https://native.example.test');
+          if (cmd === 'cancel_pick_origin' || cmd === 'cancel_logout_attempt')
+            return Promise.resolve(undefined);
           if (
             [
               'set_session_token',
@@ -1265,11 +1267,11 @@ describe('AuthService (native trusted-device storage, bridge-mock)', () => {
       expect(svc.loggedIn()).toBe(false);
     });
 
-    it('restoreSession with no stored token leaves the user logged out', async () => {
+    it('restoreSession with no stored token leaves the user logged out without blocking on network origin pick', async () => {
       const { pick } = androidGlobals(null);
       await svc.restoreSession();
       expect(pick).not.toHaveBeenCalled();
-      expect(invokeSpy).toHaveBeenCalledWith('init_pick_origin', undefined);
+      expect(invokeSpy).not.toHaveBeenCalledWith('init_pick_origin', undefined);
       expect(svc.loggedIn()).toBe(false);
       expect(svc.isLoggedIn()).toBe(false);
     });

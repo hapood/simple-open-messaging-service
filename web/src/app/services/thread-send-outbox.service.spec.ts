@@ -1,6 +1,6 @@
 import { BrowserSendFiles } from './browser-send-files.service';
 import { TestBed } from '@angular/core/testing';
-import { failedMatchingIntentIds, ThreadSendOutbox, type PendingSendTask, type SendingTask } from './thread-send-outbox.service';
+import { ThreadSendOutbox, type PendingSendTask } from './thread-send-outbox.service';
 import { ClientStorage } from './client-storage';
 import { SessionLifecycleService } from './session-lifecycle.service';
 
@@ -149,47 +149,6 @@ describe('durable sending task projection', () => {
     expect(outbox.get('cid')).toBeUndefined();
   });
 
-  it('does not let queued history confirmation remove an admitted retry', async () => {
-    await outbox.restore();
-    const read = deferred<PendingSendTask>();
-    database.pendingSend.mockReturnValueOnce(read.promise);
-    const retry = outbox.retry('cid');
-    await vi.waitFor(() => expect(database.pendingSend).toHaveBeenCalledTimes(1));
-    const history = outbox.confirm(7, ['cid']);
-    read.resolve(task);
-    expect(await retry).toEqual(task);
-    await history;
-    expect(database.removePendingSend).not.toHaveBeenCalled();
-    expect(outbox.get('cid')?.execution.phase).toBe('sending');
-  });
-
-  it('revalidates the selected failed generation after a history read', async () => {
-    await outbox.restore();
-    const read = deferred<PendingSendTask>();
-    database.pendingSend.mockReturnValueOnce(read.promise);
-    const history = outbox.confirm(7, ['cid']);
-    await vi.waitFor(() => expect(database.pendingSend).toHaveBeenCalledTimes(1));
-    outbox.setPhase('cid', 'sending');
-    outbox.setPhase('cid', 'failed');
-    read.resolve(task);
-    await history;
-    expect(database.removePendingSend).not.toHaveBeenCalled();
-    expect(outbox.get('cid')).toBeDefined();
-  });
-
-  it('serializes a retry behind history deletion without recreating the removed row', async () => {
-    await outbox.restore();
-    const deletion = deferred<void>();
-    database.removePendingSend.mockReturnValueOnce(deletion.promise);
-    const history = outbox.confirm(7, ['cid']);
-    await vi.waitFor(() => expect(database.removePendingSend).toHaveBeenCalledTimes(1));
-    const retry = outbox.retry('cid');
-    deletion.resolve();
-    await history;
-    expect(await retry).toBeNull();
-    expect(outbox.get('cid')).toBeUndefined();
-  });
-
   it('does not admit a retry after its session is invalidated during the read', async () => {
     await outbox.restore();
     const read = deferred<PendingSendTask>();
@@ -212,14 +171,6 @@ describe('durable sending task projection', () => {
     expect(await outbox.retry('other')).toEqual(other);
     read.resolve(task);
     expect(await retry).toEqual(task);
-  });
-
-  it('confirms each identity once and does not delete another thread task', async () => {
-    await outbox.restore();
-    database.pendingSend.mockImplementation(async (cid: string) => cid === 'cid' ? task : { ...task, clientMessageId: cid, threadId: 8 });
-    await outbox.confirm(7, ['cid', 'cid', 'other']);
-    expect(database.removePendingSend).toHaveBeenCalledExactlyOnceWith('cid');
-    expect(outbox.tasks()).toEqual([]);
   });
 
   it('releases browser files only after their durable record is removed', async () => {
@@ -407,13 +358,5 @@ describe('durable sending task projection', () => {
     await outbox.confirmPublished({ threadId: 7, seq: 12, clientMessageId: 'cid' });
     lifecycle.invalidateSession();
     expect(outbox.published()).toEqual([]);
-  });
-
-  it('lets history retire only failed leftovers with a matching client message ID', () => {
-    const rows: SendingTask[] = [
-      { task, execution: { kind: 'message', phase: 'sending' } },
-      { task: { ...task, clientMessageId: 'failed' }, execution: { kind: 'message', phase: 'failed' } },
-    ];
-    expect(failedMatchingIntentIds(rows, ['cid', 'failed', 'other'])).toEqual(['failed']);
   });
 });

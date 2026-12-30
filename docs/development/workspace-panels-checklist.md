@@ -1,6 +1,10 @@
-# Workspace panels: agreed architecture and delivery checklist
+# Workspace panels: historical migration checklist
 
-## Current scroller decisions (supersede earlier migration notes)
+> Archived design notes, not current implementation requirements. See the
+> [current workspace rules](chatbox-host-architecture.md#status) before using
+> older guidance about slots, kernels, composer ownership or loading.
+
+## Earlier scroller decisions
 
 - Chatbox is the reusable host. A thread binding creates a one-shot kernel and source; kernel initialization receives threadId and the binding AbortSignal. Neither instance can be rebound. Same-binding window navigation may query/build again without recreating them.
 - Binding abort permanently stops kernel animation, timers, observation and pending work, and cancels source/component subscriptions. Published Entries may remain inert for the host's exit presentation; DOM removal is host-owned.

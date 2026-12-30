@@ -813,7 +813,6 @@ export class UploadShowcaseComponent implements AfterViewInit, OnDestroy {
         this.previousRows.some((row, index) => row !== rows[index]);
       if (reset) {
         this.runtime.reset(this.threadRows()[0].item, rows);
-        if (this.initialized) thread.unbind();
         thread.bind({ kind: 'chat', threadId: 1, readSeq: null });
         thread.activate();
         this.initialized = true;

@@ -31,6 +31,7 @@ export interface PlatformOrigin {
   getOriginMode(): Promise<OriginMode>;
   getActiveApiOrigin(): Promise<string>;
   pickLoginOrigin(force?: boolean): Promise<string>;
+  cancelPickLoginOrigin(): void;
   /** Mirror Rust's committed configuration, without selecting an endpoint. */
   syncServerOrigins(
     primary: string,

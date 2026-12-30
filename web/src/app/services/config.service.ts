@@ -1,8 +1,9 @@
-import { computed, Injectable, signal } from '@angular/core';
+import { computed, Inject, Injectable, Optional, signal } from '@angular/core';
 import { HttpClient, HttpContext } from '@angular/common/http';
 import { firstValueFrom, Subject, takeUntil } from 'rxjs';
 import { apiPrefix } from './constants';
 import { REQUEST_SCOPE, RequestScope } from '../request-context';
+import { PLATFORM, type PlatformBridge } from './platform-bridge';
 
 /** A login method a client UI can offer, mirroring the backend `LoginMethod` (src/config/public-config.ts).
  *  `otp` (admin-issued one-time code) yields a long-term `app` session on trusted native clients (14-day
@@ -88,7 +89,14 @@ type ConfigRes = {
  */
 @Injectable({ providedIn: 'root' })
 export class ConfigService {
-  constructor(private readonly http: HttpClient) {}
+  private readonly platform: PlatformBridge | null;
+
+  constructor(
+    private readonly http: HttpClient,
+    @Optional() @Inject(PLATFORM) platform?: PlatformBridge | null,
+  ) {
+    this.platform = platform ?? null;
+  }
 
   /** `null` until the first successful load (closed-by-default while unknown). */
   readonly registrationOpen = signal<boolean | null>(null);
@@ -117,31 +125,42 @@ export class ConfigService {
   );
 
   /** Fetch `/config` once. Idempotent (concurrent callers share the same promise); never throws — on error
-   *  the signals stay `null` and `loaded` flips true so consumers can react (e.g. backend unreachable). */
+   *  the signals stay `null` and `loaded` flips true so consumers can react (e.g. backend unreachable).
+   *  On native shells, runs the dual-origin reachability race before `/config` so cold start targets a
+   *  reachable primary or LAN endpoint under the same cancellable connection stage. */
   ensureLoaded(): Promise<void> {
     if (this.loadPromise) return this.loadPromise;
     const generation = ++this.loadGeneration;
-    this.loadPromise = firstValueFrom(
-      this.http
-        .get<ConfigRes>(`${apiPrefix()}/config`, {
-          context: new HttpContext().set(REQUEST_SCOPE, RequestScope.Server),
-        })
-        .pipe(takeUntil(this.cancelRequest)),
-    )
-      .then((res) => {
-        if (generation === this.loadGeneration && res.code === 0 && res.data) {
-          this.registrationOpen.set(res.data.registrationOpen);
-          const policy = normalizeLoginPolicy(
-            res.data.loginMethods,
-            res.data.defaultLoginMethod,
-          );
-          this.loginMethods.set(policy?.methods ?? null);
-          this.defaultLoginMethod.set(policy?.defaultMethod ?? null);
-          this.cancelled.set(false);
+    const cancelRequest = this.cancelRequest;
+    this.loadPromise = (async () => {
+      if (this.platform && this.platform.kind !== 'browser') {
+        try {
+          await this.platform.origin.pickLoginOrigin();
+        } catch {
+          // Best-effort origin selection: if the race fails or is cancelled, fall through unless cancelled.
         }
-      })
+      }
+      if (generation !== this.loadGeneration) return;
+      const res = await firstValueFrom(
+        this.http
+          .get<ConfigRes>(`${apiPrefix()}/config`, {
+            context: new HttpContext().set(REQUEST_SCOPE, RequestScope.Server),
+          })
+          .pipe(takeUntil(cancelRequest)),
+      );
+      if (generation === this.loadGeneration && res.code === 0 && res.data) {
+        this.registrationOpen.set(res.data.registrationOpen);
+        const policy = normalizeLoginPolicy(
+          res.data.loginMethods,
+          res.data.defaultLoginMethod,
+        );
+        this.loginMethods.set(policy?.methods ?? null);
+        this.defaultLoginMethod.set(policy?.defaultMethod ?? null);
+        this.cancelled.set(false);
+      }
+    })()
       .catch(() => {
-        /* leave signals null; backend unreachable / not-yet-configured */
+        /* leave signals null; backend unreachable / not-yet-configured / cancelled */
       })
       .finally(() => {
         if (generation === this.loadGeneration) this.loaded.set(true);
@@ -158,6 +177,9 @@ export class ConfigService {
     // Invalidate the old generation before resetting its cached promise. Even though Fetch/IPC work may
     // continue underneath an unsubscribed consumer, its late result can no longer overwrite the new server.
     this.loadGeneration++;
+    if (this.platform && this.platform.kind !== 'browser') {
+      this.platform.origin.cancelPickLoginOrigin?.();
+    }
     this.cancelRequest.next();
     this.cancelRequest.complete();
     this.cancelRequest = new Subject<void>();
@@ -170,8 +192,9 @@ export class ConfigService {
     return this.ensureLoaded();
   }
 
-  /** Immediately unsubscribe the active HTTP request. The settled promise remains cached so guards and
-   * components cannot silently restart the cancelled connection; only an explicit retry/reload does. */
+  /** Immediately unsubscribe the active HTTP request (and any in-flight native dual-origin race). The settled
+   * promise remains cached so guards and components cannot silently restart the cancelled connection; only an
+   * explicit retry/reload does. */
   cancelLoad(): void {
     if (!this.loadPromise || this.loaded()) return;
     this.loadGeneration++;
@@ -180,6 +203,9 @@ export class ConfigService {
     this.registrationOpen.set(null);
     this.loginMethods.set(null);
     this.defaultLoginMethod.set(null);
+    if (this.platform && this.platform.kind !== 'browser') {
+      this.platform.origin.cancelPickLoginOrigin?.();
+    }
     this.cancelRequest.next();
     this.cancelRequest.complete();
   }

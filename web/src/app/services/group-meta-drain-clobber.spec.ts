@@ -6,9 +6,10 @@ import { threadFeedSnapshot } from './thread-feed.test-helper';
 import { STATE_FEED_WORKER_FACTORY } from './platform/browser-storage-worker.provider';
 import { ClientStorage } from './client-storage';
 import { provideClientStorage } from './client-storage.provider';
+import { BrowserClientStorage } from './browser-client-storage';
 
 describe('group-meta drain vs renderer local patches', () => {
-  let webdb: ClientStorage;
+  let webdb: BrowserClientStorage;
 
   beforeEach(async () => {
     TestBed.configureTestingModule({
@@ -18,7 +19,10 @@ describe('group-meta drain vs renderer local patches', () => {
         { provide: STATE_FEED_WORKER_FACTORY, useValue: () => null },
       ],
     });
-    webdb = TestBed.inject(ClientStorage);
+    const storage = TestBed.inject(ClientStorage);
+    if (!(storage instanceof BrowserClientStorage))
+      throw new Error('this integration spec requires the browser storage');
+    webdb = storage;
     const session = await prepareTestSessionCache();
     TestBed.inject(SessionLifecycleService).bindSession(session.id);
     webdb.bindSessionCache(session);
@@ -79,8 +83,19 @@ describe('group-meta drain vs renderer local patches', () => {
       meta: { memberCount: 1, groupMetaFeedId: '3' },
     });
 
-    // The local operation writes only its owned field, not the stale read model.
-    await webdb.patchThread(inMemory.threadId, { muted: !inMemory.muted });
+    // The preference change returns through the thread feed: a later snapshot
+    // flips mute while carrying the stale renderer's older meta view.
+    await webdb.mergeThreadStates([
+      threadFeedSnapshot(15, {
+        type: 'GROUP',
+        threadFeedId: 3,
+        role: 'OWNER',
+        profileAccount: '!four-one-alpha',
+        publisherNamespaceId: 0,
+        profileRev: 1,
+        muted: !inMemory.muted,
+      }),
+    ]);
 
     const after = (await webdb.getThreads()).find(
       (item) => item.threadId === 15,

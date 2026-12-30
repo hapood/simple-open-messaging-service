@@ -11,6 +11,7 @@ import { type ProfileWake } from './client-storage.types';
 import { BrowserClientStorage } from './browser-client-storage';
 import { prepareTestSessionCache } from './session/session-cache.test-helper';
 import { SessionLifecycleService } from './session-lifecycle.service';
+import { AppDataLifetime } from './app-data-lifetime.service';
 
 describe('MemberProfileRepository invalidation', () => {
   it('refreshes queried rosters after resolution, including empty name searches', async () => {
@@ -247,7 +248,7 @@ describe('MemberProfileRepository invalidation', () => {
     };
     const db = new BrowserClientStorage(
       () => worker as unknown as Worker,
-      new SessionLifecycleService(),
+      new SessionLifecycleService(new AppDataLifetime()),
     );
     db.bindSessionCache(await prepareTestSessionCache());
     await db.openForUser();
@@ -275,7 +276,7 @@ describe('MemberProfileRepository invalidation', () => {
   });
 
   it('announces a committed snapshot only after readers can see it', async () => {
-    const db = new BrowserClientStorage(() => null, new SessionLifecycleService());
+    const db = new BrowserClientStorage(() => null, new SessionLifecycleService(new AppDataLifetime()));
     db.bindSessionCache(await prepareTestSessionCache());
     await db.openForUser();
     const reads: Promise<unknown>[] = [];

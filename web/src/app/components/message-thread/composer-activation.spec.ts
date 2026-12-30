@@ -20,6 +20,8 @@ describe('ComposerActivation unified session & avoidance leases', () => {
     const sessionEvents$ = new Subject<ComposerSessionEvent>();
     const hostEvents$ = new Subject<ComposerHostEvent>();
     const adapter = {
+      composerId: 'test-pane',
+      destroy: vi.fn(),
       usesNativeSurface,
       sessionEvents$: sessionEvents$.asObservable(),
       hostEvents$: hostEvents$.asObservable(),
@@ -94,11 +96,10 @@ describe('ComposerActivation unified session & avoidance leases', () => {
     service.setWorkspaceVisible(true);
     chat.activate();
 
-    // Non-active caller signal with identical value is ignored.
-    service.apply(sameValue, deps);
-    expect(service.context()).toBeNull();
-
     service.apply(chat.info, deps);
+    // A different caller cannot take over the pane with an identical value.
+    service.apply(sameValue, deps);
+    expect(service.context()?.info).toBe(chat.info);
     const firstId = service.context()!.contextId;
     await Promise.resolve();
     expect(adapter.attach).toHaveBeenCalledTimes(1);
@@ -138,6 +139,7 @@ describe('ComposerActivation unified session & avoidance leases', () => {
     expect(adapter.detach).toHaveBeenCalledTimes(1);
     expect(adapter.detach).toHaveBeenCalledWith(firstId, undefined);
 
+    lifecycle.unbind();
     quote.activate();
     service.hide(quote.info);
     expect(service.visible()).toBe(false);

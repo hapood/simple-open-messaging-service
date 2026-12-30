@@ -26,7 +26,7 @@ export const showcaseProviders = [
   { provide: MsgService, useExisting: ShowcaseRuntime },
   {
     provide: LayoutService,
-    useValue: { mode: () => 'compact', reflowFrozen: () => false },
+    useValue: { mode: () => 'compact' },
   },
   {
     provide: SessionStateService,

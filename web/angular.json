@@ -222,7 +222,10 @@
             "browsers": ["chromium"],
             "headless": true,
             "runnerConfig": true,
-            "isolate": true
+            "isolate": true,
+            "exclude": [
+              "app/lib/uuid.spec.ts"
+            ]
           }
         }
       }

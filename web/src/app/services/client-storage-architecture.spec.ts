@@ -3,18 +3,16 @@ import { nativeTauriFixture } from './platform/internal/native-ipc.test-helper';
 import { EMPTY, Subject } from 'rxjs';
 import { BrowserClientStorage } from './browser-client-storage';
 import { NativeClientStorage } from './native-client-storage';
-import { ClientStorage } from './client-storage';
 import { AccountCacheEndedError } from './client-storage.types';
 import { NativeCommitEventsService } from './native-commit-events.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
-import { createSessionCacheDescriptor } from './session/session-identity';
+import {
+  parseLoginSessionId,
+  type LoginSessionId,
+  SessionSupersededError,
+} from './session/session-identity';
 
-class NativeHarness extends NativeClientStorage {
-  admit(): void {
-    this.bindSessionCache(createSessionCacheDescriptor());
-    this.activateBinding();
-  }
-}
+class NativeHarness extends NativeClientStorage {}
 
 describe('peer client storage architecture', () => {
   const originalTauri = window.__TAURI__;
@@ -47,42 +45,53 @@ describe('peer client storage architecture', () => {
     TestBed.resetTestingModule();
   });
 
-  function native(): NativeHarness {
-    return TestBed.runInInjectionContext(
+  function native(): { storage: NativeHarness; sessionId: LoginSessionId } {
+    const sessionId = parseLoginSessionId(crypto.randomUUID());
+    // Rust owns admission; the mock answers the account-state owner check.
+    invoke.mockImplementation((command: string) =>
+      command === 'native_db_initialize_account_state'
+        ? Promise.resolve(sessionId)
+        : Promise.resolve(undefined),
+    );
+    const storage = TestBed.runInInjectionContext(
       () => new NativeHarness(TestBed.inject(SessionLifecycleService)),
     );
+    return { storage, sessionId };
   }
 
   it('native lifecycle never opens or deletes IndexedDB and is not a browser subclass', async () => {
     const open = vi.spyOn(indexedDB, 'open');
     const remove = vi.spyOn(indexedDB, 'deleteDatabase');
-    const storage = native();
-    const port: ClientStorage = storage;
+    const { storage, sessionId } = native();
     expect(storage).not.toBeInstanceOf(BrowserClientStorage);
-    storage.bindSessionCache(createSessionCacheDescriptor());
-    await port.openForUser();
-    await port.close();
-    await port.openExistingForUser();
-    await port.recreateForUser();
-    await port.closeAndDelete();
+    await storage.openSession(sessionId);
+    await storage.close();
+    await storage.openSession(sessionId);
+    await storage.closeAndDelete();
     expect(open).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
-    expect(invoke).toHaveBeenLastCalledWith('native_db_clear_user', {
-      userId: 42,
-    });
+    expect(invoke).toHaveBeenLastCalledWith('native_db_clear_user', undefined);
   });
 
   it('preserves the optional namespace checkpoint at the native adapter boundary', async () => {
-    const storage = native();
-    storage.admit();
+    const { storage, sessionId } = native();
+    await storage.openSession(sessionId);
+    invoke.mockClear();
     invoke.mockResolvedValue([]);
     await storage.applyProfileNamespaceChanges([], 19);
     expect(invoke).toHaveBeenCalledWith(
       'native_db_apply_profile_namespace_changes',
       {
-        userId: 42,
         items: [],
         checkpoint: 19,
+      },
+    );
+    await storage.applyProfileNamespaceChanges([]);
+    expect(invoke).toHaveBeenLastCalledWith(
+      'native_db_apply_profile_namespace_changes',
+      {
+        items: [],
+        checkpoint: null,
       },
     );
     await storage.close();
@@ -96,11 +105,11 @@ describe('peer client storage architecture', () => {
           complete = resolve;
         }),
     );
-    const storage = native();
-    const opening = storage.openExistingForUser();
+    const { storage, sessionId } = native();
+    const opening = storage.openSession(sessionId);
     invalidated.next();
     complete?.();
-    await expect(opening).rejects.toBeInstanceOf(AccountCacheEndedError);
+    await expect(opening).rejects.toBeInstanceOf(SessionSupersededError);
     expect(storage.ready()).toBe(false);
     await storage.close();
   });
@@ -115,10 +124,9 @@ describe('peer client storage architecture', () => {
 
   it('uses the login-bound SQLite page contract, including zero vs unknown head', async () => {
     const open = vi.spyOn(indexedDB, 'open');
-    const storage = native();
-    const sessionId = crypto.randomUUID();
-    invoke.mockResolvedValueOnce(sessionId);
-    await storage.openExistingForUser();
+    const { storage, sessionId } = native();
+    await storage.openSession(sessionId);
+    invoke.mockClear();
     const ranges = [
       { threadId: 1, left: 1, right: 5, state: 'SERVER_PENDING' },
     ];
@@ -137,13 +145,11 @@ describe('peer client storage architecture', () => {
       'native_db_get_message_ranges',
     ])
       expect(invoke).toHaveBeenCalledWith(command, {
-        userId: 42,
         sessionId,
         threadId: 1,
       });
     expect(invoke).toHaveBeenCalledWith('native_db_commit_message_page', {
       sessionId,
-      userId: 42,
       input,
       registered: expect.anything(),
     });
@@ -152,13 +158,12 @@ describe('peer client storage architecture', () => {
   });
 
   it('cancels even before registration and rejects a retired read after same-user reopen', async () => {
-    const storage = native();
-    invoke.mockResolvedValue(crypto.randomUUID());
-    await storage.openExistingForUser();
+    const { storage, sessionId } = native();
+    await storage.openSession(sessionId);
     const controller = new AbortController();
-    invoke.mockImplementationOnce(async (_cmd, { registered }) => {
+    invoke.mockImplementationOnce(async (_cmd: string, args: { registered: { onmessage: (id: string) => void } }) => {
       controller.abort();
-      registered.onmessage('page-id');
+      args.registered.onmessage('page-id');
       return { messages: [], ranges: [] };
     });
     await expect(
@@ -181,7 +186,7 @@ describe('peer client storage architecture', () => {
     );
     const read = storage.getMessageEndSeq(1);
     await storage.close();
-    await storage.openExistingForUser();
+    await storage.openSession(sessionId);
     complete?.();
     await expect(read).rejects.toBeInstanceOf(AccountCacheEndedError);
     await storage.close();

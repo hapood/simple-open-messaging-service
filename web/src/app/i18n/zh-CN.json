@@ -223,7 +223,8 @@
     "trustThisDeviceHint": "在此设备上保持登录，直到你主动退出。",
     "logoutConfirm": {
       "title": "退出登录？",
-      "message": "退出后将返回登录页，下次使用此设备时需要重新登录。"
+      "message": "退出后将返回登录页，下次使用此设备时需要重新登录。",
+      "revoking": "正在注销服务器登录状态…"
     },
     "logoutDecision": {
       "interrupted": "退出登录未完成",

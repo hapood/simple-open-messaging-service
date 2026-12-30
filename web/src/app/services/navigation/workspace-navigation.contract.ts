@@ -21,30 +21,25 @@ export type ForwardTarget = Pick<
  * Workspace owns descriptors and pool acquisition; this entry owns neither a
  * second tab registry nor a second Chatbox cache. */
 export interface WorkspaceNavigation {
-  /** Reuse an existing thread tab/instance before creating content. In non-tab
-   * mode replace the current slot (or create slot zero); acquire hosts from pool.
-   * Resolve display read position in the owning domain, never fabricate it here. */
+  /** Reuse the mounted thread in either presentation mode. Explicit opens may
+   * update the display read position; switching does not. */
   openThread(threadId: number, options?: WorkspaceOpenOptions): Observable<void>;
 
   /** Every explicit open creates a new search, even for identical conditions.
    * Editing a mounted search changes its conditions, not its tab identity. */
   openSearch(conditions: SearchConditions, options?: WorkspaceOpenOptions): Observable<void>;
 
-  /** Reuse the same forward content by its established bundle identity. Root
-   * context remains an authorization/loading input, not a separate tab identity. */
+  /** Resolve the target within its authorized root bundle. */
   openForward(target: ForwardTarget, options?: WorkspaceOpenOptions): Observable<void>;
 
-  /** Look up the existing tab in either mode; missing targets fail, never open.
-   * Restore an evicted host without replaying explicit-open positioning effects.
-   * In non-tab mode move the target to index zero without enabling tab mode.
-   * Tab-mode exit normally already retained only one tab; empty lists are valid. */
+  /** Select a mounted tab without reopening it. Evicted tabs are not switch targets. */
   switch(tabId: TabId): Observable<void>;
 }
 
 // TODO: Replace legacy open intent ('replace' | 'tab' | 'switch') dispatch with
 // these methods and one application navigation owner. Switching only activates;
 // opening may apply domain-specific initial positioning. Preserve that distinction.
-// Active selection: selected tab in tab mode, tabs[0] otherwise, absent if empty.
+// Selection is independent of tab presentation and may be empty.
 // Active thread, current search conditions and forward locator each replace the
 // display URL. Never encode tab mode/list, pool state, readSeq or closure caches.
 // Search initialContent is an admission/restoration input, not the live URL source:

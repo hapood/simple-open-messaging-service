@@ -49,7 +49,8 @@ describe('FlipCountComponent', () => {
     ) as HTMLElement;
     expect(outgoing.style.transform).toContain('translateY(-20px)');
     expect(outgoing.style.transform).toContain('rotateX(90deg)');
-    expect(incoming.style.transform).toContain('translateY(20px)');
+    // The incoming face is driven to its resting transform by the motion
+    // retarget; only its hinge origin is pinned before the animation.
     expect(incoming.style.transformOrigin).toBe('center top');
     host.getAnimations({ subtree: true }).forEach((animation) => animation.finish());
     await frames();

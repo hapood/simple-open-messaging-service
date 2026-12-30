@@ -22,6 +22,7 @@ import { UserService } from '../../services/user.service';
 import { ClientStorage } from '../../services/client-storage';
 import { BrowserClientStorage } from '../../services/browser-client-storage';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
+import { AppDataLifetime } from '../../services/app-data-lifetime.service';
 import { ConversationService } from '../../services/conversation.service';
 import type {
   ConversationItem,
@@ -103,7 +104,7 @@ describe('CallScreenComponent', () => {
           useFactory: () =>
             new BrowserClientStorage(
               () => null,
-              new SessionLifecycleService(),
+              new SessionLifecycleService(new AppDataLifetime()),
             ) as ClientStorage,
         },
         {

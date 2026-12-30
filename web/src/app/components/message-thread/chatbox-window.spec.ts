@@ -1,7 +1,9 @@
 import { Subject } from 'rxjs';
 import type { MessagePageResult } from '../../lib/chat-box/cb-source';
 import { HttpItemSource } from './http-item-source';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { ForegroundPresentation } from '../../services/foreground-presentation.service';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { playgroundConfig } from '../../../playground/playground.config';
 import { showcaseProviders } from '../../../playground/showcase-providers';
@@ -12,10 +14,12 @@ import { GlobalDialogController } from '../../services/dialog-controller';
 import { ChatboxComponent } from './chatbox.component';
 import { ComposerActivation } from './composer-activation';
 
-function setup(readSeq: number | null, historyLength?: number, message = directShowcaseMessages[0]) {
+function setup(readSeq: number | null, historyLength?: number, message = directShowcaseMessages[0], beforeBind?: (host: ChatboxComponent) => void) {
+  const focused = signal(true);
   TestBed.configureTestingModule({
     imports: [ChatboxComponent],
-    providers: [...playgroundConfig.providers, ...showcaseProviders, GlobalDialogController, ComposerActivation],
+    providers: [...playgroundConfig.providers, ...showcaseProviders, GlobalDialogController, ComposerActivation,
+      { provide: ForegroundPresentation, useValue: { focused } }],
   });
   const runtime = TestBed.inject(ShowcaseRuntime);
   runtime.reset(thread, Array.from({ length: historyLength ?? 64 }, (_, i) => ({
@@ -32,15 +36,53 @@ function setup(readSeq: number | null, historyLength?: number, message = directS
   const root: HTMLElement = fixture.nativeElement;
   root.style.height = '400px';
   fixture.detectChanges();
+  beforeBind?.(host);
   host.bind({ kind: 'chat', threadId: thread.threadId, readSeq });
   host.activate();
   const viewport = root.querySelector<HTMLElement>('.msg-viewport')!;
-  return { fixture, host, viewport, older, newer };
+  return { fixture, host, viewport, older, newer, focused };
 }
 
 afterEach(() => vi.restoreAllMocks());
 
 describe('mounted conversation window', () => {
+  it('only signals the current prepared frame without activating it', async () => {
+    const { host } = setup(1, 1);
+    host.deactivate();
+    const cancelled = new AbortController();
+    const stale = vi.fn();
+    host.prepareFrame(cancelled.signal, stale);
+    cancelled.abort();
+    const ready = vi.fn();
+    host.prepareFrame(new AbortController().signal, ready);
+    expect(ready).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+    expect(stale).not.toHaveBeenCalled();
+    expect(host.show()).toBe(false);
+    expect(host.idle()).toBe(false);
+    expect(host.active()).toBe(false);
+  });
+
+  it('resumes a loaded window while hidden and inactive', async () => {
+    const { host } = setup(64, undefined, undefined, component => {
+      expect(component.show()).toBe(false);
+      expect(component.idle()).toBe(true);
+    });
+    host.deactivate();
+    expect(host.show()).toBe(true);
+    expect(host.idle()).toBe(false);
+    host.setPresentation(false, true);
+    await vi.waitFor(() => expect(host['windowOperation']?.result).toBeDefined());
+    expect(host.entries()).toEqual([]);
+    host.setPresentation(false, false);
+    expect(host.active()).toBe(false);
+    expect(host.entries().length).toBeGreaterThan(0);
+    expect(host['followEligible']()).toBe(false);
+    host.activate();
+    expect(host.show()).toBe(true);
+    expect(host.idle()).toBe(false);
+  });
+
   it('shows the placeholder during selection until all composer avoidance ends', () => {
     const { host, fixture } = setup(1, 1);
     const composer = TestBed.inject(ComposerActivation);
@@ -125,7 +167,27 @@ describe('mounted conversation window', () => {
     expect(restored[1].renderId).toBe(joined[1].renderId);
   });
 
-  it('retains exact heads received during loading and detaches on unbind', async () => {
+  it('projects edge gaps as spinners without reclassifying interior cache misses or creating activity', async () => {
+    const { host } = setup(64);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    const local = (left: number, right: number) => ({ kind: 'localGap' as const, left, right });
+    const message = (seq: number) => ({
+      ...directShowcaseMessages[0], seq, contentType: 'IMAGE' as const, content: null, quoteTarget: undefined,
+    });
+    const result = host['transformWindow']({
+      older: [local(0, 2), message(3), local(3, 4), local(4, 5)],
+      newer: [{ kind: 'serverGap', left: 5, right: 6, state: 'SERVER_PENDING' }, message(7), local(7, 10)],
+      hasOld: false, hasNew: false,
+    }, { kind: 'latest' }, host['pending'].capture(new Set(['ordinary'])));
+    expect(result.entries[0]).toMatchObject({ kind: 'spinner', direction: 'older', cursor: 3 });
+    expect(result.entries.at(-1)).toMatchObject({ kind: 'spinner', direction: 'newer', cursor: 7 });
+    expect(result.entries.flatMap(row => row.kind === 'gap' ? [row.data] : [])).toEqual([
+      local(3, 5), { kind: 'serverGap', left: 5, right: 6, state: 'SERVER_PENDING' },
+    ]);
+    expect(result.entries.some(row => row.kind === 'activity')).toBe(false);
+  });
+
+  it('retains exact heads received during loading and unsubscribes on destroy', async () => {
     const { host } = setup(64);
     const runtime = TestBed.inject(ShowcaseRuntime);
     const facts = [65, 68].map(seq => ({ seq, author: { account: `peer${seq}`, namespaceId: 0 } }));
@@ -133,7 +195,7 @@ describe('mounted conversation window', () => {
     expect(host['pending'].latest).toEqual(facts);
     await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
     expect(host.entries().at(-1)).toMatchObject({ kind: 'activity', start: 68, end: 64, facts });
-    host.unbind();
+    host.destroy();
     expect(runtime.historyHead$.observed).toBe(false);
   });
 
@@ -162,14 +224,32 @@ describe('mounted conversation window', () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps task status local until a sequence advances past the rendered tail', async () => {
+    const request = vi.spyOn(HttpItemSource.prototype, 'requestActivity')
+      .mockImplementation(() => new Promise<never>(() => {}));
+    const published = signal(64);
+    const { host, fixture } = setup(64, undefined, undefined, component => {
+      const tasks = component['sendingTasks'];
+      const initial = tasks.forThread(thread.threadId);
+      vi.spyOn(tasks, 'forThread').mockImplementation(() => ({
+        ...initial, failedCount: 1, publishedSeq: published(),
+      }));
+    });
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    fixture.detectChanges();
+    expect(request).not.toHaveBeenCalled();
+    published.set(65);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(request.mock.calls[0][0]).toMatchObject({ start: 65, end: 64 });
+  });
+
   it('opens a finite publication request without inventing a conversation author', async () => {
-    const { host } = setup(64);
-    const tasks = host['sendingTasks'];
-    const initial = tasks.forThread(thread.threadId);
-    host.unbind();
-    vi.spyOn(tasks, 'forThread').mockReturnValue({ ...initial, publishedSeq: 66 });
-    host.bind({ kind: 'chat', threadId: thread.threadId, readSeq: 64 });
-    host.activate();
+    const { host } = setup(64, undefined, undefined, component => {
+      const tasks = component['sendingTasks'];
+      const initial = tasks.forThread(thread.threadId);
+      vi.spyOn(tasks, 'forThread').mockReturnValue({ ...initial, publishedSeq: 66 });
+    });
     await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
     expect(host.entries().at(-1)).toMatchObject({ kind: 'activity', start: 66, end: 64, facts: [], self: { visible: true } });
   });
@@ -340,13 +420,51 @@ describe('mounted conversation window', () => {
     expect(travel).not.toHaveBeenCalled();
   });
 
+  it.each([52, 80])('mounts a skeleton only for a jump into unknown coverage at %i', async seq => {
+    const { host, fixture } = setup(null);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    vi.spyOn(ShowcaseRuntime.prototype, 'getMessageRanges').mockResolvedValue([
+      { threadId: thread.threadId, left: 0, right: 50, state: 'LOCAL_COVERED' },
+      { threadId: thread.threadId, left: 52, right: 64, state: 'LOCAL_COVERED' },
+    ]);
+    const query = vi.spyOn(HttpItemSource.prototype, 'queryWindow').mockImplementation(() => new Promise<never>(() => {}));
+    host.onSearchJump(seq);
+    await vi.waitFor(() => expect(query).toHaveBeenCalledOnce());
+    expect(fixture.nativeElement.querySelector('app-message-window-skeleton')).toBeTruthy();
+    const signal = query.mock.calls[0][1];
+    host.onSearchJump(53);
+    await vi.waitFor(() => expect(host.windowJumpState()).toBe('idle'));
+    expect(host.entries().some(row => row.kind === 'message' && row.message.seq === 53)).toBe(true);
+    expect(query).toHaveBeenCalledOnce();
+    expect(signal.aborted).toBe(true);
+  });
+
+  it('reports a covered missing target without a window query', async () => {
+    const { host } = setup(64);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    const query = vi.spyOn(HttpItemSource.prototype, 'queryWindow');
+    host.onSearchJump(31);
+    await vi.waitFor(() => expect(host.windowJumpState()).toBe('missing'));
+    expect(query).not.toHaveBeenCalled();
+    host.returnToLatest();
+    expect(host.windowJumpState()).toBe('idle');
+  });
+
   it('retains the bottom pin and lifts history by keyboard and composer deltas', async () => {
-    const { host, viewport } = setup(64);
+    const { host, viewport, focused } = setup(64);
     await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
     viewport.scrollTop = viewport.scrollHeight;
     host.onViewportScroll();
     host.onViewportScrollEnd();
     expect(host.atBottom()).toBe(true);
+    host.deactivate();
+    focused.set(false);
+    expect(host['pinToBottom']()).toBe(false);
+    focused.set(true);
+    expect(host['pinToBottom']()).toBe(true);
+    host.setPresentation(true, true);
+    expect(host['pinToBottom']()).toBe(false);
+    host.setPresentation(true, false);
     expect(host['pinToBottom']()).toBe(true);
     host.finishAnimation();
     const before = viewport.scrollTop;
@@ -471,15 +589,16 @@ describe('mounted conversation window', () => {
     expect(host['pending'].latest).toEqual([]);
   });
 
-  it('consumes a short-window bottom result on activation without any scroll event', async () => {
+  it('consumes a short-window bottom result on idle exit without any scroll event', async () => {
     const { host, viewport, newer, fixture } = setup(null);
     await vi.waitFor(() => expect(newer.observed).toBe(true));
     host.deactivate();
+    host.setPresentation(true, true);
     fixture.nativeElement.style.height = '10000px';
     expect(viewport.scrollHeight).toBe(viewport.clientHeight);
     newer.next({ kind: 'items', items: [], hasMore: false });
     expect(host.entries().at(-1)?.kind).toBe('spinner');
-    host.activate();
+    host.setPresentation(true, false);
     expect(host.entries().at(-1)?.kind).not.toBe('spinner');
   });
 
@@ -507,14 +626,73 @@ describe('mounted conversation window', () => {
     expect(host.entries().some(entry => entry.kind === 'message')).toBe(true);
   });
 
-  it('commits composer bottom reserve during initial loading and hides stale content while skeleton is shown', async () => {
+  it('renders the cached interval with paging entries instead of waiting for missing pages', async () => {
+    vi.spyOn(ShowcaseRuntime.prototype, 'getMessageRanges').mockResolvedValue([
+      { threadId: thread.threadId, left: 28, right: 33, state: 'LOCAL_COVERED' },
+    ]);
+    const { host } = setup(30);
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    expect(host.initialLoadFailed()).toBe(false);
+    expect(host.entries()[0]).toMatchObject({ kind: 'spinner', direction: 'older', cursor: 29 });
+    expect(host.entries().at(-1)).toMatchObject({ kind: 'spinner', direction: 'newer', cursor: 33 });
+    expect(host.entries().some(entry => entry.kind === 'message' && entry.message.seq === 30)).toBe(true);
+    expect(host.windowOverlayOccludesHistory()).toBe(false);
+  });
+
+  it.each([[4, false], [5, true]] as const)('compares the read boundary %i with the local cache end before showing a skeleton', async (seq, skeleton) => {
+    const query = vi.spyOn(HttpItemSource.prototype, 'queryWindow').mockImplementation(() => new Promise<never>(() => {}));
+    const { host, fixture } = setup(seq, 4);
+    await vi.waitFor(() => expect(host.initialLoading() && !host.showWindowSkeleton()).toBe(false));
+    fixture.detectChanges();
+    expect(query).toHaveBeenCalledTimes(skeleton ? 1 : 0);
+    expect(host.showWindowSkeleton()).toBe(skeleton);
+    expect(host.windowOverlayOccludesHistory()).toBe(skeleton);
+  });
+
+  it('cancels a mounted skeleton on replacement and ignores late delivery', async () => {
+    let finish!: () => void;
+    const query = vi.spyOn(HttpItemSource.prototype, 'queryWindow').mockImplementation(() =>
+      new Promise(resolve => {
+        finish = () => resolve({ older: [], newer: [], hasOld: false, hasNew: false });
+      }),
+    );
+    const { host, fixture } = setup(5, 4);
+    await vi.waitFor(() => expect(query).toHaveBeenCalledOnce());
+    expect(fixture.nativeElement.querySelector('app-message-window-skeleton')).toBeTruthy();
+    const signal = query.mock.calls[0][1];
+    host.reopen(4);
+    await vi.waitFor(() => expect(signal.aborted).toBe(true));
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    const entries = host.entries();
+    expect(entries.some(row => row.kind === 'message')).toBe(true);
+    finish();
+    await fixture.whenStable();
+    expect(host.entries()).toBe(entries);
+    expect(host.showWindowSkeleton()).toBe(false);
+  });
+
+  it('retries a failed skeleton request through a fresh mount', async () => {
+    const query = vi.spyOn(HttpItemSource.prototype, 'queryWindow')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ older: [], newer: [], hasOld: false, hasNew: false });
+    const { host } = setup(5, 4);
+    await vi.waitFor(() => expect(host.initialLoadFailed()).toBe(true));
+    expect(host.showWindowSkeleton()).toBe(false);
+    host.retryInitialLoad();
+    await vi.waitFor(() => expect(host.initialLoading()).toBe(false));
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(host.initialLoadFailed()).toBe(false);
+    expect(host.showWindowSkeleton()).toBe(false);
+  });
+
+  it('commits composer bottom reserve without hiding content while reading local history', async () => {
     let resolveWindow!: (value: { older: never[]; newer: never[]; hasOld: boolean; hasNew: boolean }) => void;
     vi.spyOn(HttpItemSource.prototype, 'loadWindow').mockImplementation(
       () => new Promise(resolve => { resolveWindow = resolve; }),
     );
     const { host, fixture, viewport } = setup(null, 4);
     expect(host.initialLoading()).toBe(true);
-    expect(host.showWindowSkeleton()).toBe(true);
+    expect(host.showWindowSkeleton()).toBe(false);
 
     expect(host.currentComposerHeight()).toBe(64);
     expect(host['padding'].current.bottom).toBe(64);
@@ -530,7 +708,7 @@ describe('mounted conversation window', () => {
     const content = viewport.querySelector<HTMLElement>('.msg-content')!;
     expect(host.currentComposerHeight()).toBe(64);
     expect(container.style.getPropertyValue('--soms-content-bottom-reserve')).toBe('64px');
-    expect(content.style.visibility).toBe('hidden');
+    expect(content.style.visibility).toBe('');
 
     resolveWindow({ older: [], newer: [], hasOld: false, hasNew: false });
     await vi.waitFor(() => expect(host.initialLoading()).toBe(false));

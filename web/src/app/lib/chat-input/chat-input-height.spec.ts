@@ -47,6 +47,7 @@ describe('Web composer geometry', () => {
       })),
       updatePresentation: vi.fn(async () => {}),
       detach: vi.fn(async () => true),
+      destroy: vi.fn(),
       setBounds: vi.fn(),
       hideNativeSurface: vi.fn(),
     };
@@ -123,7 +124,8 @@ describe('Web composer geometry', () => {
     callbacks[0]!();
     expect(callbacks).toHaveLength(1);
     expect(deps.report.mock.calls).toEqual([[82]]);
-    expect(report.mock.calls).toEqual([[82], [104]]);
+    // A visible pane keeps measuring even when another pane takes focus.
+    expect(report.mock.calls).toEqual([[82], [104], [122]]);
     stop();
   });
 });

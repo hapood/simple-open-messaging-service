@@ -102,7 +102,6 @@ describe('unified history interval platform', () => {
       expect(invoke).toHaveBeenCalledExactlyOnceWith(
         'native_message_history_interval_observe',
         {
-          userId: 42,
           threadId: 7,
           left: 10,
           right: 100,
@@ -177,7 +176,7 @@ describe('unified history interval platform', () => {
         .subscribe(next);
       expect(invoke).toHaveBeenCalledExactlyOnceWith(
         'native_message_quote_origin_observe',
-        { ...target, userId: 42, events: expect.any(Channel) },
+        { ...target, events: expect.any(Channel) },
       );
       expect(next).not.toHaveBeenCalled();
       subscription.unsubscribe();

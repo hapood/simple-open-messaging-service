@@ -1,4 +1,5 @@
 import type { Signal } from '@angular/core';
+import type { LocalGap, WindowItem } from './cb-source';
 import type { HistoryAnchor } from '../../../../../shared/quote-chain';
 import type { ActivityEntry } from '../../components/message-thread/activity-entry';
 import type { SourceMessage } from '../../components/message-thread/source-message';
@@ -51,7 +52,7 @@ export interface AlbumEntry {
 export interface GapEntry {
   readonly kind: 'gap';
   readonly renderId: string;
-  readonly data: ServerGap;
+  readonly data: ServerGap | LocalGap;
 }
 
 export interface DateEntry {
@@ -102,7 +103,7 @@ export type EntryChange =
   | {
       readonly kind: 'replace';
       readonly renderId: string;
-      readonly items: readonly MessageInput[];
+      readonly items: readonly WindowItem[];
       /** Explicit terminal evidence, including an empty terminal delivery. */
       readonly boundary?: 'oldest' | 'newest' | 'both';
     }

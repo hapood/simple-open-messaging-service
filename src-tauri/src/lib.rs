@@ -193,6 +193,7 @@ pub(crate) struct ServerSessionState {
     /// App-scoped media downloads keyed by the renderer-generated task id. The shared image-download
     /// adapter cancels through this map; dropping the reqwest stream leaves only a disposable .part file.
     media_download_cancels: Arc<Mutex<std::collections::HashMap<String, CancellationToken>>>,
+    origin_pick_cancel: Arc<Mutex<Option<CancellationToken>>>,
     logout: Arc<native_logout::LogoutCoordinator>,
 }
 
@@ -231,6 +232,7 @@ impl ServerSessionState {
             #[cfg(any(target_os = "android", target_os = "ios"))]
             native_voice_pending: Arc::new(Mutex::new(std::collections::HashMap::new())),
             media_download_cancels: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            origin_pick_cancel: Arc::new(Mutex::new(None)),
             logout: Arc::new(native_logout::LogoutCoordinator::default()),
         }
     }
@@ -460,6 +462,7 @@ pub fn run() {
                     origin_commands::get_api_origin_secondary,
                     origin_commands::get_origin_mode,
                     origin_commands::init_pick_origin,
+                    origin_commands::cancel_pick_origin,
                     origin_commands::set_session_token,
                     origin_commands::clear_session_token,
                     origin_commands::login_session_for_token,
@@ -467,6 +470,7 @@ pub fn run() {
                     origin_commands::begin_logout,
                     origin_commands::logout_status,
                     origin_commands::try_logout,
+                    origin_commands::cancel_logout_attempt,
                     origin_commands::finish_logout,
                     secure_storage::secure_get_login,
                     secure_storage::secure_set_token,
@@ -565,6 +569,7 @@ pub fn run() {
                     composer_session::native_composer_append_text,
                     composer_session::native_composer_send,
                     composer_session::native_composer_detach,
+                    composer_session::native_composer_destroy,
                     navigation::open_external_url,
                 ]
             }
@@ -596,6 +601,7 @@ pub fn run() {
                     origin_commands::get_api_origin_secondary,
                     origin_commands::get_origin_mode,
                     origin_commands::init_pick_origin,
+                    origin_commands::cancel_pick_origin,
                     origin_commands::set_session_token,
                     origin_commands::clear_session_token,
                     origin_commands::login_session_for_token,
@@ -604,6 +610,7 @@ pub fn run() {
                     origin_commands::finish_logout,
                     origin_commands::logout_status,
                     origin_commands::try_logout,
+                    origin_commands::cancel_logout_attempt,
                     server_setup::begin_server_setup,
                     server_setup::cancel_server_setup,
                     server_setup::check_server_setup,
@@ -701,6 +708,7 @@ pub fn run() {
                     composer_session::native_composer_append_text,
                     composer_session::native_composer_send,
                     composer_session::native_composer_detach,
+                    composer_session::native_composer_destroy,
                     navigation::open_external_url,
                 ]
             }

@@ -71,6 +71,11 @@ export class NativeOrigin implements PlatformOrigin {
     return this.loginPickPromise;
   }
 
+  cancelPickLoginOrigin(): void {
+    this.loginPickPromise = null;
+    void tauriInvoke<void>('cancel_pick_origin').catch(() => undefined);
+  }
+
   syncServerOrigins(
     primary: string,
     secondary: string | null,
@@ -140,6 +145,7 @@ export class BrowserOrigin implements PlatformOrigin {
   async pickLoginOrigin(): Promise<string> {
     return '';
   }
+  cancelPickLoginOrigin(): void {}
   syncServerOrigins(): void {
     throw new UnsupportedCapabilityError('origin.syncServerOrigins');
   }

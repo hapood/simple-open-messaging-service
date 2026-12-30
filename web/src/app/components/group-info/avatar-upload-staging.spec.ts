@@ -1,6 +1,7 @@
 import { HttpClient } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { stubProfileWatchEngine } from '../../services/profile-watch-engine.test-helper';
 import { TranslocoService } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
 import { ContactCardShareService } from '../../services/contact-card-share.service';
@@ -16,8 +17,8 @@ import { PanelDialogController } from '../../services/panel-dialog.service';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import { ToastService } from '../../services/toast.service';
 import { UserService } from '../../services/user.service';
-import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
 import { NewGroupComponent } from '../new-group/new-group.component';
+import { RelationshipService } from '../../services/relationship.service';
 import { GroupInfoComponent } from './group-info.component';
 
 type UploadResponse = { code: number; data?: { avatar: string } };
@@ -32,8 +33,12 @@ describe.each(['new', 'existing'] as const)(
     let revokeObjectURL: ReturnType<typeof vi.fn>;
     let createGroup: ReturnType<typeof vi.fn>;
     let updateGroup: ReturnType<typeof vi.fn>;
+    let ownerSignal: AbortSignal;
+    let ownerController: AbortController;
 
     beforeEach(() => {
+      ownerController = new AbortController();
+      ownerSignal = ownerController.signal;
       uploads = [];
       crops = [];
       createObjectURL = vi
@@ -51,16 +56,14 @@ describe.each(['new', 'existing'] as const)(
       createGroup = vi.fn(() => of({ code: 0, data: { groupId: 7 } }));
       updateGroup = vi.fn(() => of({ code: 0 }));
       TestBed.configureTestingModule({
-        providers: [
+        providers: [...stubProfileWatchEngine().providers,
           { provide: PanelDialogController, useValue: { threadId: 7 } },
-          { provide: DialogRef, useValue: { close: vi.fn() } },
-          ...[
-            NavStateMachineService,
-            UserService,
-            MESSAGE_THREAD_ADAPTER,
-            ContactCardShareService,
-          ].map((provide) => ({ provide, useValue: {} })),
-          { provide: GroupService, useValue: { createGroup, updateGroup } },
+          { provide: DialogRef, useValue: { close: vi.fn(), signal: ownerSignal } },
+          ...[NavStateMachineService, UserService, ContactCardShareService].map(
+            (provide) => ({ provide, useValue: {} }),
+          ),
+          { provide: RelationshipService, useValue: { createGroup } },
+          { provide: GroupService, useValue: { updateGroup, uploadAvatar: (file: File) => { void file; const pending = new Subject<UploadResponse>(); uploads.push(pending); return pending; } } },
           { provide: ToastService, useValue: { warn: vi.fn() } },
           {
             provide: TranslocoService,
@@ -118,11 +121,18 @@ describe.each(['new', 'existing'] as const)(
           },
         ],
       });
-      component = TestBed.runInInjectionContext(() =>
-        kind === 'new' ? new NewGroupComponent() : new GroupInfoComponent(),
-      );
-      if (component instanceof GroupInfoComponent) component.beginEdit();
-      else component.name.set('Team');
+      if (kind === 'new') {
+        component = TestBed.runInInjectionContext(() => new NewGroupComponent());
+        component.name.set('Team');
+      } else {
+        // GroupInfoComponent reads a required threadId input; mount it detached
+        // from rendering while still supplying the input binding.
+        TestBed.overrideComponent(GroupInfoComponent, { set: { template: '' } });
+        const fixture = TestBed.createComponent(GroupInfoComponent);
+        fixture.componentRef.setInput('threadId', 7);
+        component = fixture.componentInstance;
+        component.beginEdit();
+      }
     });
 
     afterEach(() => {
@@ -227,9 +237,9 @@ describe.each(['new', 'existing'] as const)(
       expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:crop-1');
     });
 
-    it('ignores cropper completion after the owner has been destroyed', () => {
+    it('ignores cropper completion after the owner work signal is aborted', () => {
       const finishCrop = pick();
-      component.ngOnDestroy();
+      ownerController.abort();
       finishCrop();
       expect(uploads).toHaveLength(0);
       expect(createObjectURL).not.toHaveBeenCalled();

@@ -80,6 +80,18 @@ interface ThreadLinkAssociation {
 
 export class TsComposerSession implements PlatformComposer {
   readonly usesNativeSurface = false;
+  readonly composerId = uuid();
+  private destroyed = false;
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    if (this.active) this.teardownActiveRuntime(this.active);
+    this.active = null;
+    this.threadLinks.clear();
+    this.sessionSubject.complete();
+    this.hostSubject.complete();
+  }
   private readonly sessionSubject = new Subject<ComposerSessionEvent>();
   private readonly hostSubject = new Subject<ComposerHostEvent>();
   readonly sessionEvents$ = this.sessionSubject.asObservable();
@@ -111,6 +123,7 @@ export class TsComposerSession implements PlatformComposer {
       this.active = null;
     }
 
+    if (this.destroyed) throw new Error('Composer destroyed');
     const stored = this.deps.drafts.get(threadId);
     const segments = stored?.text ? parseComposerSegments(stored.text) : [];
     const quoteSeq =

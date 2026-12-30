@@ -17,10 +17,13 @@ import {
 } from '../../services/session-startup.service';
 
 /** Total wall-clock duration of the brand-intro lift + slogan reveal transition. */
-export const LAUNCH_BRAND_INTRO_MS = 220;
+export const LAUNCH_BRAND_INTRO_MS = 360;
 
 /** Total wall-clock duration of the launch overlay dismissal transition. */
-export const LAUNCH_DISMISS_MS = 150;
+export const LAUNCH_DISMISS_MS = 180;
+
+/** Delay before offering an inline cancel action while connecting to the server during cold start. */
+export const LAUNCH_CONFIG_CANCEL_DELAY_MS = 1000;
 
 @Component({
   selector: 'app-launch-overlay',
@@ -115,51 +118,54 @@ export const LAUNCH_DISMISS_MS = 150;
           </div>
         } @else {
           <div class="launch-brand-stage">
-            <svg
-              class="launch-brand-stage__logo"
-              [class.launch-brand-stage__logo--lifted]="lifted"
-              [class.launch-brand-stage__logo--breathing]="
-                !failed() && !dismissing
-              "
-              xmlns="http://www.w3.org/2000/svg"
-              width="96"
-              height="96"
-              viewBox="0 0 108 108"
-              shape-rendering="geometricPrecision"
-              aria-hidden="true"
+            <span class="launch-brand-stage__logo-motion"
+              [class.launch-brand-stage__logo-motion--lifted]="lifted"
             >
-              <g transform="translate(54 54) scale(1.14) translate(-54 -54)">
-                <path
-                  fill="#f8f4ec"
-                  stroke="#bbaf9f"
-                  stroke-width="1.5"
-                  d="M54 17 C76 17 93 32 93 52 C93 72 76 86 55 86 C48 86 41 85 35 82 L25 87 L28 76 C20 68 15 61 15 52 C15 32 32 17 54 17 Z"
-                />
-                <g transform="translate(1 -2)">
+              <svg
+                class="launch-brand-stage__logo"
+                [class.launch-brand-stage__logo--breathing]="
+                  !failed() && !dismissing
+                "
+                xmlns="http://www.w3.org/2000/svg"
+                width="96"
+                height="96"
+                viewBox="0 0 108 108"
+                shape-rendering="geometricPrecision"
+                aria-hidden="true"
+              >
+                <g transform="translate(54 54) scale(1.14) translate(-54 -54)">
                   <path
-                    d="M34 68 V40 L54 57 L74 40 V68"
-                    fill="none"
-                    stroke="#19212a"
-                    stroke-width="8"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
+                    fill="#f8f4ec"
+                    stroke="#bbaf9f"
+                    stroke-width="1.5"
+                    d="M54 17 C76 17 93 32 93 52 C93 72 76 86 55 86 C48 86 41 85 35 82 L25 87 L28 76 C20 68 15 61 15 52 C15 32 32 17 54 17 Z"
                   />
-                  <g fill="#19212a">
-                    <circle cx="34" cy="40" r="6.5" />
-                    <circle cx="34" cy="68" r="6.5" />
-                    <circle cx="74" cy="40" r="6.5" />
-                    <circle cx="74" cy="68" r="6.5" />
+                  <g transform="translate(1 -2)">
+                    <path
+                      d="M34 68 V40 L54 57 L74 40 V68"
+                      fill="none"
+                      stroke="#19212a"
+                      stroke-width="8"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                    <g fill="#19212a">
+                      <circle cx="34" cy="40" r="6.5" />
+                      <circle cx="34" cy="68" r="6.5" />
+                      <circle cx="74" cy="40" r="6.5" />
+                      <circle cx="74" cy="68" r="6.5" />
+                    </g>
+                    <circle
+                      class="launch-brand-stage__node"
+                      cx="54"
+                      cy="57"
+                      r="7"
+                      fill="#f04b3a"
+                    />
                   </g>
-                  <circle
-                    class="launch-brand-stage__node"
-                    cx="54"
-                    cy="57"
-                    r="7"
-                    fill="#f04b3a"
-                  />
                 </g>
-              </g>
-            </svg>
+              </svg>
+            </span>
             <div
               class="launch-brand-stage__text"
               [class.launch-brand-stage__text--visible]="lifted"
@@ -206,8 +212,19 @@ export const LAUNCH_DISMISS_MS = 150;
                 {{ 'connection.retry' | transloco }}
               </button>
             } @else {
-              <div class="launch-overlay__status">
-                {{ statusKey() | transloco }}
+              <div class="launch-overlay__status-row">
+                <span class="launch-overlay__status">
+                  {{ statusKey() | transloco }}
+                </span>
+                @if (showCancelConfig()) {
+                  <button
+                    type="button"
+                    class="launch-overlay__cancel"
+                    (click)="cancelConfig.emit()"
+                  >
+                    {{ 'common.cancel' | transloco }}
+                  </button>
+                }
               </div>
             }
           </div>
@@ -229,8 +246,12 @@ export const LAUNCH_DISMISS_MS = 150;
       display: flex;
       flex-direction: column;
       overflow: hidden;
+      /* Isolate overlay layout, style, and paint from concurrent route/DOM mounting underneath. */
+      contain: strict;
+      isolation: isolate;
+      will-change: opacity;
       opacity: 1;
-      transition: opacity 150ms cubic-bezier(0.2, 0, 0, 1);
+      transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     .launch-overlay--dismissing {
@@ -239,12 +260,12 @@ export const LAUNCH_DISMISS_MS = 150;
     }
 
     .launch-overlay--dismissing .launch-brand-stage {
-      transform: translateY(-6px) scale(0.975);
+      transform: translate3d(0, -6px, 0) scale(0.975);
     }
 
     .launch-overlay--dismissing .launch-overlay__footer {
       opacity: 0;
-      transform: translateY(4px);
+      transform: translate3d(0, 4px, 0);
     }
 
     .launch-recovery {
@@ -315,8 +336,28 @@ export const LAUNCH_DISMISS_MS = 150;
       align-items: center;
       justify-content: center;
       padding: 24px;
-      transform: translateY(0) scale(1);
-      transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
+      contain: layout style paint;
+      will-change: transform;
+      transform: translate3d(0, 0, 0) scale(1);
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* Pre-promoted compositor wrapper so the lift transition never triggers SVG re-rasterization
+       or competes with the inner breathing animation on the same element. */
+    .launch-brand-stage__logo-motion {
+      display: block;
+      width: 96px;
+      height: 96px;
+      flex-shrink: 0;
+      contain: layout size style;
+      will-change: transform;
+      backface-visibility: hidden;
+      transform: translate3d(0, 0, 0);
+      transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .launch-brand-stage__logo-motion--lifted {
+      transform: translate3d(0, -36px, 0);
     }
 
     .launch-brand-stage__logo {
@@ -324,12 +365,7 @@ export const LAUNCH_DISMISS_MS = 150;
       width: 96px;
       height: 96px;
       flex-shrink: 0;
-      transform: translateY(0);
-      transition: transform 180ms cubic-bezier(0.2, 0, 0, 1);
-    }
-
-    .launch-brand-stage__logo--lifted {
-      transform: translateY(-36px);
+      will-change: opacity;
     }
 
     .launch-brand-stage__node {
@@ -338,11 +374,11 @@ export const LAUNCH_DISMISS_MS = 150;
     }
 
     .launch-brand-stage__logo--breathing {
-      animation: launch-mark-breathe 2.4s ease-in-out 400ms infinite;
+      animation: launch-mark-breathe 2.4s ease-in-out 560ms infinite;
     }
 
     .launch-brand-stage__logo--breathing .launch-brand-stage__node {
-      animation: launch-node-breathe 2.4s ease-in-out 400ms infinite;
+      animation: launch-node-breathe 2.4s ease-in-out 560ms infinite;
     }
 
     .launch-brand-stage__text {
@@ -351,16 +387,19 @@ export const LAUNCH_DISMISS_MS = 150;
       left: 24px;
       right: 24px;
       text-align: center;
+      contain: layout style paint;
+      will-change: transform, opacity;
+      backface-visibility: hidden;
       opacity: 0;
-      transform: translateY(6px);
+      transform: translate3d(0, 8px, 0);
       transition:
-        opacity 160ms ease 40ms,
-        transform 180ms cubic-bezier(0.2, 0, 0, 1) 40ms;
+        opacity 240ms cubic-bezier(0.22, 1, 0.36, 1) 60ms,
+        transform 280ms cubic-bezier(0.22, 1, 0.36, 1) 60ms;
     }
 
     .launch-brand-stage__text--visible {
       opacity: 1;
-      transform: translateY(0);
+      transform: translate3d(0, 0, 0);
     }
 
     .launch-brand-stage__title {
@@ -391,7 +430,7 @@ export const LAUNCH_DISMISS_MS = 150;
     }
 
     .launch-overlay__footer {
-      position: fixed;
+      position: absolute;
       left: 24px;
       right: 24px;
       bottom: calc(32px + var(--soms-safe-bottom, 0px));
@@ -401,16 +440,27 @@ export const LAUNCH_DISMISS_MS = 150;
       text-align: center;
       gap: 12px;
       z-index: 1;
+      contain: layout style;
+      will-change: transform, opacity;
+      backface-visibility: hidden;
       opacity: 0;
-      transform: translateY(4px);
+      transform: translate3d(0, 6px, 0);
       transition:
-        opacity 160ms ease,
-        transform 180ms cubic-bezier(0.2, 0, 0, 1);
+        opacity 220ms cubic-bezier(0.22, 1, 0.36, 1) 60ms,
+        transform 260ms cubic-bezier(0.22, 1, 0.36, 1) 60ms;
     }
 
     .launch-overlay__footer--visible {
       opacity: 1;
-      transform: translateY(0);
+      transform: translate3d(0, 0, 0);
+    }
+
+    .launch-overlay__status-row {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 20px;
     }
 
     .launch-overlay__status {
@@ -419,6 +469,48 @@ export const LAUNCH_DISMISS_MS = 150;
       letter-spacing: 0.02em;
       color: var(--app-text-muted);
       max-width: 360px;
+    }
+
+    .launch-overlay__cancel {
+      position: absolute;
+      left: calc(100% + 8px);
+      top: 0;
+      box-sizing: border-box;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 20px;
+      padding: 0 6px;
+      margin: 0;
+      border: none;
+      border-radius: var(--app-radius-xs, 4px);
+      background: transparent;
+      color: var(--app-action-primary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 20px;
+      white-space: nowrap;
+      cursor: pointer;
+      animation: launch-cancel-fade 160ms cubic-bezier(0.2, 0, 0, 1);
+      transition:
+        color 140ms ease,
+        background-color 140ms ease;
+    }
+
+    .launch-overlay__cancel::before {
+      content: '';
+      position: absolute;
+      inset: -12px -8px;
+    }
+
+    .launch-overlay__cancel:hover {
+      color: var(--app-action-primary-hover);
+      background: color-mix(
+        in srgb,
+        var(--app-action-primary) 10%,
+        transparent
+      );
     }
 
     .launch-overlay__status--error {
@@ -450,15 +542,25 @@ export const LAUNCH_DISMISS_MS = 150;
     @media (prefers-reduced-motion: reduce) {
       .launch-overlay,
       .launch-brand-stage,
-      .launch-brand-stage__logo,
+      .launch-brand-stage__logo-motion,
       .launch-brand-stage__text,
       .launch-overlay__footer {
         transition: none;
       }
 
       .launch-brand-stage__logo--breathing,
-      .launch-brand-stage__logo--breathing .launch-brand-stage__node {
+      .launch-brand-stage__logo--breathing .launch-brand-stage__node,
+      .launch-overlay__cancel {
         animation: none;
+      }
+    }
+
+    @keyframes launch-cancel-fade {
+      from {
+        opacity: 0;
+      }
+      to {
+        opacity: 1;
       }
     }
 
@@ -493,9 +595,12 @@ export class AppLaunchOverlayComponent implements OnDestroy {
   readonly retryIn = input<number | null>(null);
   readonly retry = output<void>();
   readonly retrySession = output<void>();
+  readonly cancelConfig = output<void>();
 
   protected readonly dismissed = signal(false);
+  protected readonly showCancelConfig = signal(false);
   private dismissTimer: ReturnType<typeof setTimeout> | null = null;
+  private cancelConfigTimer: ReturnType<typeof setTimeout> | null = null;
 
   protected readonly retrySeconds = computed(() =>
     Math.max(1, Math.ceil((this.retryIn() ?? 0) / 1000)),
@@ -542,16 +647,45 @@ export class AppLaunchOverlayComponent implements OnDestroy {
         this.dismissed.set(true);
       }, LAUNCH_DISMISS_MS);
     });
+
+    effect(() => {
+      const connectingConfig =
+        this.stage() === 'config' &&
+        !this.failed() &&
+        this.retryIn() === null &&
+        !this.startup.databaseRecovery() &&
+        this.mode() !== 'ready';
+      this.clearCancelConfigTimer();
+      if (!connectingConfig) {
+        this.showCancelConfig.set(false);
+        return;
+      }
+      this.showCancelConfig.set(false);
+      this.cancelConfigTimer = setTimeout(() => {
+        this.cancelConfigTimer = null;
+        if (this.stage() === 'config' && this.mode() !== 'ready' && !this.failed()) {
+          this.showCancelConfig.set(true);
+        }
+      }, LAUNCH_CONFIG_CANCEL_DELAY_MS);
+    });
   }
 
   ngOnDestroy(): void {
     this.clearDismissTimer();
+    this.clearCancelConfigTimer();
   }
 
   private clearDismissTimer(): void {
     if (this.dismissTimer !== null) {
       clearTimeout(this.dismissTimer);
       this.dismissTimer = null;
+    }
+  }
+
+  private clearCancelConfigTimer(): void {
+    if (this.cancelConfigTimer !== null) {
+      clearTimeout(this.cancelConfigTimer);
+      this.cancelConfigTimer = null;
     }
   }
 }

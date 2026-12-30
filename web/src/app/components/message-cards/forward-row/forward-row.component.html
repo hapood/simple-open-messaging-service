@@ -10,6 +10,7 @@
         entry().view.groupPosition
       }} forward-card"
       [disabled]="!card()"
+      (click)="open()"
     >
       <app-forward-content
         [card]="card()"

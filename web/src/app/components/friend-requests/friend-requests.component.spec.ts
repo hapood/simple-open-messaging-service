@@ -1,5 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { stubProfileWatchEngine } from '../../services/profile-watch-engine.test-helper';
 import { provideTransloco, TranslocoService } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
 import { RequestProjectionStatus } from '../../../../../shared/request-projection-status';
@@ -12,6 +13,7 @@ import { ToastService } from '../../services/toast.service';
 
 import type { PersonalRequestPage } from '../../../../../shared/relationship-request';
 import { IdentitySearchStatus } from '../../services/identity-search';
+import { PersonalRequestQueryService } from '../../services/personal-request-query.service';
 import type { StandardResponse, UserRef } from '../../services/model';
 import {
   FederatedResolveError,
@@ -33,14 +35,15 @@ describe('FriendRequestsComponent federated search progress', () => {
       };
       TestBed.configureTestingModule({
         imports: [FriendRequestsComponent],
-        providers: [
+        providers: [...stubProfileWatchEngine().providers,
           provideZonelessChangeDetection(),
+          { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
           { provide: UserService, useValue: userService },
           {
             provide: SessionStateService,
             useValue: { account: sessionAccount },
           },
-          { provide: ToastService, useValue: { info: vi.fn() } },
+          { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
           {
             provide: TranslocoService,
             useValue: { translate: (key: string) => key },
@@ -90,11 +93,13 @@ describe('FriendRequestsComponent federated search progress', () => {
     };
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         { provide: UserService, useValue: userService },
+        { provide: PersonalRequestQueryService, useValue: { queryRelationshipRequests: userService.queryRelationshipRequests } },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -209,14 +214,16 @@ describe('FriendRequestsComponent federated search progress', () => {
       };
       TestBed.configureTestingModule({
         imports: [FriendRequestsComponent],
-        providers: [
+        providers: [...stubProfileWatchEngine().providers,
           provideZonelessChangeDetection(),
+          { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
           { provide: UserService, useValue: userService },
+          { provide: PersonalRequestQueryService, useValue: { queryRelationshipRequests: userService.queryRelationshipRequests } },
           {
             provide: SessionStateService,
             useValue: { account: sessionAccount },
           },
-          { provide: ToastService, useValue: { info: vi.fn() } },
+          { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
           {
             provide: TranslocoService,
             useValue: { translate: (key: string) => key },
@@ -261,8 +268,9 @@ describe('FriendRequestsComponent federated search progress', () => {
     };
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         {
           provide: UserService,
           useValue: {
@@ -272,7 +280,7 @@ describe('FriendRequestsComponent federated search progress', () => {
             friendReqBadge: signal(false),
           },
         },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -290,8 +298,9 @@ describe('FriendRequestsComponent federated search progress', () => {
   it('still resolves a foreign profile shortcut by address instead of bypassing discovery', () => {
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         {
           provide: UserService,
           useValue: {
@@ -301,7 +310,7 @@ describe('FriendRequestsComponent federated search progress', () => {
             friendReqBadge: signal(false),
           },
         },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -360,11 +369,13 @@ describe('FriendRequestsComponent federated search progress', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         { provide: UserService, useValue: userService },
+        { provide: PersonalRequestQueryService, useValue: { queryRelationshipRequests: userService.queryRelationshipRequests } },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -425,11 +436,14 @@ describe('FriendRequestsComponent federated search progress', () => {
     };
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         { provide: UserService, useValue: userService },
+        { provide: RelationshipService, useValue: { acceptRelationship: vi.fn(), rejectRelationshipRequest: vi.fn(), withdrawRelationshipRequest: vi.fn(), requestRelationship: vi.fn() } },
+        { provide: PersonalRequestQueryService, useValue: { queryRelationshipRequests: vi.fn().mockReturnValue(of({ code: 0, message: 'ok', data: { items: [], hasMore: false, before: null } })) } },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -477,11 +491,13 @@ describe('FriendRequestsComponent federated search progress', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         { provide: UserService, useValue: userService },
+        { provide: RelationshipService, useValue: { acceptRelationship: vi.fn(), rejectRelationshipRequest: vi.fn(), withdrawRelationshipRequest: vi.fn(), requestRelationship: vi.fn() } },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -520,11 +536,13 @@ describe('FriendRequestsComponent federated search progress', () => {
     };
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         { provide: UserService, useValue: userService },
+        { provide: RelationshipService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -577,11 +595,12 @@ describe('FriendRequestsComponent federated search progress', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -621,11 +640,12 @@ describe('FriendRequestsComponent federated search progress', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -668,11 +688,12 @@ describe('FriendRequestsComponent federated search progress', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -702,11 +723,12 @@ describe('FriendRequestsComponent federated search progress', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -734,11 +756,12 @@ describe('FriendRequestsComponent federated search progress', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         { provide: UserService, useValue: userService },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -770,14 +793,16 @@ describe('FriendRequestsComponent federated search progress', () => {
       TestBed.resetTestingModule();
       TestBed.configureTestingModule({
         imports: [FriendRequestsComponent],
-        providers: [
+        providers: [...stubProfileWatchEngine().providers,
           provideZonelessChangeDetection(),
+          { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
           { provide: UserService, useValue: userService },
+          { provide: RelationshipService, useValue: userService },
           {
             provide: SessionStateService,
             useValue: { account: sessionAccount },
           },
-          { provide: ToastService, useValue: { info: vi.fn() } },
+          { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
           {
             provide: TranslocoService,
             useValue: { translate: (key: string) => key },
@@ -849,11 +874,14 @@ describe('FriendRequestsComponent federated search progress', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
+        { provide: DialogRef, useValue: new DialogRef(vi.fn(), new AbortController().signal) },
         { provide: UserService, useValue: userService },
+        { provide: RelationshipService, useValue: userService },
+        { provide: PersonalRequestQueryService, useValue: { queryRelationshipRequests: userService.queryRelationshipRequests } },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
         {
           provide: TranslocoService,
           useValue: { translate: (key: string) => key },
@@ -955,7 +983,7 @@ describe('FriendRequestsComponent federated search progress', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [FriendRequestsComponent],
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideZonelessChangeDetection(),
         provideTransloco({
           config: { availableLangs: ['en'], defaultLang: 'en' },
@@ -978,7 +1006,7 @@ describe('FriendRequestsComponent federated search progress', () => {
           },
         },
         { provide: SessionStateService, useValue: { account: sessionAccount } },
-        { provide: ToastService, useValue: { info: vi.fn() } },
+        { provide: ToastService, useValue: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() } },
       ],
     });
     const fixture = TestBed.createComponent(FriendRequestsComponent);

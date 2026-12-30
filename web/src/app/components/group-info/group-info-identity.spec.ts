@@ -2,7 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
-import { Subject } from 'rxjs';
+import { EMPTY, Subject } from 'rxjs';
 import { ConversationService } from '../../services/conversation.service';
 import { PanelDialogController } from '../../services/panel-dialog.service';
 import { DialogRef } from '../../services/dialog-lifecycle';
@@ -12,6 +12,7 @@ import { GroupService } from '../../services/group.service';
 import { MemberProfileRepository } from '../../services/member-profile-store.service';
 import { NavStateMachineService } from '../../services/nav-state.service';
 import { SessionStateService } from '../../services/session-state.service';
+import type { ComponentFixture } from '@angular/core/testing';
 import { GroupInfoComponent } from './group-info.component';
 
 import { ContactCardShareService } from '../../services/contact-card-share.service';
@@ -22,7 +23,6 @@ import {
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
 import { ToastService } from '../../services/toast.service';
 import type { ProfileNamespaceBinding } from '../../services/client-storage.types';
-import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
 
 describe('GroupInfoComponent reactive display identity', () => {
   const group = (threadId: number, namespaceId: number) =>
@@ -35,6 +35,7 @@ describe('GroupInfoComponent reactive display identity', () => {
       conversationState: 'READ_ONLY',
     });
   let component: GroupInfoComponent;
+  let fixture: ComponentFixture<GroupInfoComponent>;
   let items: ReturnType<typeof signal<ConversationItem[]>>;
   let activeThreadId: ReturnType<typeof signal<number | undefined>>;
   let first: Subject<ProfileNamespaceBinding>;
@@ -65,20 +66,22 @@ describe('GroupInfoComponent reactive display identity', () => {
     TestBed.configureTestingModule({
       providers: [
         provideDialogComponents(),
-        { provide: DialogRef, useValue: { close: vi.fn() } },
+        { provide: DialogRef, useValue: { close: vi.fn(), signal: new AbortController().signal } },
         { provide: PanelDialogController, useValue: { get threadId() { return activeThreadId(); } } },
         ...[
           NavStateMachineService,
           GroupService,
-          MemberProfileRepository,
           SessionStateService,
           DialogService,
           HttpClient,
           TranslocoService,
           ToastService,
-          MESSAGE_THREAD_ADAPTER,
           ContactCardShareService,
         ].map((provide) => ({ provide, useValue: {} })),
+        {
+          provide: MemberProfileRepository,
+          useValue: { changed$: EMPTY, queryRosterPage: vi.fn() },
+        },
         {
           provide: SessionStateService,
           useValue: {
@@ -92,7 +95,12 @@ describe('GroupInfoComponent reactive display identity', () => {
         { provide: ProfileNamespaceRepository, useValue: { resolve } },
       ],
     });
-    component = TestBed.runInInjectionContext(() => new GroupInfoComponent());
+    // GroupInfoComponent reads a required threadId input; mount it detached
+    // from rendering while still supplying the input binding.
+    TestBed.overrideComponent(GroupInfoComponent, { set: { template: '' } });
+    fixture = TestBed.createComponent(GroupInfoComponent);
+    fixture.componentRef.setInput('threadId', 42);
+    component = fixture.componentInstance;
     TestBed.tick();
   });
 
@@ -126,7 +134,7 @@ describe('GroupInfoComponent reactive display identity', () => {
 
   it('clears a previous address on a thread switch and ignores its old stream', () => {
     first.next(binding('remote.test'));
-    activeThreadId.set(43);
+    fixture.componentRef.setInput('threadId', 43);
     TestBed.tick();
     expect(resolve).toHaveBeenLastCalledWith({
       publisherNamespaceId: 0,
@@ -137,7 +145,7 @@ describe('GroupInfoComponent reactive display identity', () => {
     expect(component.displayDomain()).toBe('');
     second.next({ ...binding('home.test'), profileNamespaceId: 0 });
     expect(component.displayDomain()).toBe('home.test');
-    activeThreadId.set(undefined);
+    fixture.componentRef.setInput('threadId', 44);
     TestBed.tick();
     expect(component.displayDomain()).toBe('');
   });
@@ -146,7 +154,7 @@ describe('GroupInfoComponent reactive display identity', () => {
     first.next(binding('remote.test'));
     first.error(new Error('unrecoverable'));
     expect(component.displayDomain()).toBe('');
-    activeThreadId.set(43);
+    fixture.componentRef.setInput('threadId', 43);
     TestBed.tick();
     second.next({ ...binding('home.test'), profileNamespaceId: 0 });
     expect(component.displayDomain()).toBe('home.test');

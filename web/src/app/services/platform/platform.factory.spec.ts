@@ -10,7 +10,7 @@ describe('platform launch cover', () => {
   });
 
   it.each(['browser', 'Android', 'Macintosh'])(
-    'keeps the cover through theme changes and removes it before ready IPC on %s',
+    'removes the cover before the ready IPC on %s',
     async (host) => {
       const cover = document.createElement('div');
       cover.className = 'app-splash';
@@ -23,14 +23,12 @@ describe('platform launch cover', () => {
       vi.stubGlobal('__TAURI_INTERNALS__', host === 'browser' ? undefined : {});
       vi.stubGlobal('__TAURI__', nativeTauriFixture({ core: { invoke } }));
       const launch = bootstrapPlatform().launch;
-      await launch.report({ kind: 'theme', mode: 'dark' });
-      expect(cover.isConnected).toBe(true);
       await launch.report({ kind: 'ready' });
       expect(cover.isConnected).toBe(false);
       if (host === 'browser') {
         expect(invoke).not.toHaveBeenCalled();
       } else {
-        expect(visibilityAtInvoke).toEqual([true, false]);
+        expect(visibilityAtInvoke).toEqual([false]);
       }
     },
   );

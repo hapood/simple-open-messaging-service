@@ -20,7 +20,7 @@ import type {
   GapEntry,
 } from '../../lib/chat-box/chatbox-entry.contract';
 import { GapSource } from '../../lib/chat-box/cb-source';
-import type { MessageInput } from './message-input';
+import type { WindowItem } from '../../lib/chat-box/cb-source';
 import { MessageEntryDirective } from './message-entry.directive';
 
 @Component({
@@ -80,7 +80,10 @@ export class GapRowComponent {
   readonly entry = input.required<GapEntry>();
   readonly source = input.required<GapSource>();
   readonly recoverable = computed(
-    () => this.entry().data.state === 'SERVER_PENDING',
+    () => {
+      const gap = this.entry().data;
+      return gap.kind === 'localGap' || gap.state === 'SERVER_PENDING';
+    },
   );
   /** Unbinding cancels work immediately, even if an exit animation retains the view. */
   readonly bindingSignal = this.messages.bindingSignal;
@@ -89,7 +92,7 @@ export class GapRowComponent {
   private readonly intervals = inject(GapIntervalService);
   readonly threadId = input.required<number>();
   private readonly retryRevision = signal(0);
-  private consumer: GapDemand<readonly MessageInput[]> | null = null;
+  private consumer: GapDemand<readonly WindowItem[]> | null = null;
   private delivery: EntryResult<Extract<EntryChange, { kind: 'replace' }>> | null = null;
   private deliveryBinding: AbortSignal | null = null;
 
@@ -113,7 +116,8 @@ export class GapRowComponent {
         renderId: entry.renderId,
         left: entry.data.left,
         right: entry.data.right,
-        recoverable: entry.data.state === 'SERVER_PENDING',
+        origin: entry.data.kind,
+        recoverable: this.recoverable(),
       };
     },
     {
@@ -121,7 +125,7 @@ export class GapRowComponent {
         a.renderId === b.renderId &&
         a.left === b.left &&
         a.right === b.right &&
-        a.recoverable === b.recoverable,
+        a.origin === b.origin && a.recoverable === b.recoverable,
     },
   );
 

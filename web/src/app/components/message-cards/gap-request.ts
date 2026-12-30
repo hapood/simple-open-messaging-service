@@ -1,13 +1,14 @@
 import type { GapPageRequest, GapPageResult, GapSource } from '../../lib/chat-box/cb-source';
 import { PAGE_SIZE } from '../../lib/chat-box/chatbox-entry.contract';
-import type { MessageInput, ServerGap } from './message-input';
+import type { WindowItem } from '../../lib/chat-box/cb-source';
+import type { GapEntry } from '../../lib/chat-box/chatbox-entry.contract';
 
 /** Mounted Gap orchestration: at most two nonoverlapping bounded pages. */
 export async function requestGap(
   source: GapSource,
-  gap: ServerGap,
+  gap: GapEntry['data'],
   signal: AbortSignal,
-): Promise<readonly MessageInput[]> {
+): Promise<readonly WindowItem[]> {
   signal.throwIfAborted();
   if (!Number.isSafeInteger(gap.left) || !Number.isSafeInteger(gap.right) || gap.left < 0 || gap.right <= gap.left)
     throw new Error('Invalid gap interval');
@@ -20,9 +21,9 @@ export async function requestGap(
   const older = await source.requestGapPage(olderRequest, signal);
   signal.throwIfAborted();
   const remainingRight = validatePage(olderRequest, older);
-  const items: MessageInput[] = [...newer.items];
+  const items: WindowItem[] = [...newer.items];
   if (remainingLeft < remainingRight)
-    items.push({ kind: 'serverGap', left: remainingLeft, right: remainingRight, state: gap.state });
+    items.push({ ...gap, left: remainingLeft, right: remainingRight });
   items.push(...older.items);
   return items;
 }

@@ -18,9 +18,13 @@ describe('launch overlay browser presentation', () => {
         TranslocoTestingModule.forRoot({
           langs: {
             en: {
+              common: {
+                cancel: 'Cancel',
+              },
               splash: {
                 preparing: 'Preparing',
                 session: 'Restoring session',
+                config: 'Connecting to server…',
                 threads: 'Loading conversations',
                 failed: 'Startup failed',
                 retry: 'Reload',
@@ -139,8 +143,8 @@ describe('launch overlay browser presentation', () => {
     fixture.componentRef.setInput('stage', 'threads');
     fixture.detectChanges();
     expect(
-      element('.launch-brand-stage__logo').classList.contains(
-        'launch-brand-stage__logo--lifted',
+      element('.launch-brand-stage__logo-motion').classList.contains(
+        'launch-brand-stage__logo-motion--lifted',
       ),
     ).toBe(true);
     expect(
@@ -207,5 +211,36 @@ describe('launch overlay browser presentation', () => {
       'none',
     );
     await vi.waitFor(() => expect(element('.launch-overlay')).toBeNull());
+  });
+
+  it('reveals an inline blue cancel action after 1s in the config stage without shifting status text', async () => {
+    vi.useFakeTimers();
+    try {
+      const cancelConfig = vi.fn();
+      fixture.componentInstance.cancelConfig.subscribe(cancelConfig);
+      fixture.componentRef.setInput('mode', 'brand-intro');
+      fixture.componentRef.setInput('stage', 'config');
+      fixture.detectChanges();
+
+      const statusBefore = element('.launch-overlay__status').getBoundingClientRect();
+      expect(element('.launch-overlay__cancel')).toBeNull();
+
+      vi.advanceTimersByTime(999);
+      fixture.detectChanges();
+      expect(element('.launch-overlay__cancel')).toBeNull();
+
+      vi.advanceTimersByTime(1);
+      fixture.detectChanges();
+      const cancelBtn = element('.launch-overlay__cancel');
+      expect(cancelBtn).not.toBeNull();
+      expect(cancelBtn.offsetHeight).toBe(20);
+      const statusAfter = element('.launch-overlay__status').getBoundingClientRect();
+      expect(statusAfter.top).toBe(statusBefore.top);
+      expect(statusAfter.left).toBe(statusBefore.left);
+      cancelBtn.click();
+      expect(cancelConfig).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

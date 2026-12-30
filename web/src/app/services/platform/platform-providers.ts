@@ -45,6 +45,7 @@ interface PlatformProviders {
   readonly realtimeTransportFactory: RealtimeTransportFactory;
   callAdapterChoice(): CallAdapterChoice;
   composerAdapter(): PlatformComposer;
+  createPaneComposer(): PlatformComposer;
   downloadAdapter(): DownloadAdapter;
   uploadAdapter(): UploadExecutionAdapter;
   conversationCommands(): ConversationCommands;
@@ -72,6 +73,7 @@ export const PLATFORM_PROVIDERS = new InjectionToken<PlatformProviders>(
           appStateStorage: () => new BrowserAppStateStorage(),
           callAdapterChoice,
           composerAdapter: () => inject(BrowserComposerAdapter),
+          createPaneComposer: () => new BrowserComposerAdapter(),
           realtimeTransportFactory,
           uploadAdapter: () => new BrowserUploadExecutionAdapter(inject(HttpClient), inject(BrowserSendFiles)),
           downloadAdapter: () => new BrowserDownloadAdapter(),
@@ -93,6 +95,7 @@ export const PLATFORM_PROVIDERS = new InjectionToken<PlatformProviders>(
         realtimeTransportFactory,
         callAdapterChoice,
         composerAdapter: () => inject(NativeComposerAdapter),
+        createPaneComposer: () => new NativeComposerAdapter(),
         uploadAdapter: () => new NativeUploadExecutionAdapter(),
         downloadAdapter: () => inject(NativeDownloadAdapter),
         conversationCommands: () => inject(NativeConversationCommands),

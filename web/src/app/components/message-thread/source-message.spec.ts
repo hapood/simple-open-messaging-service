@@ -2,7 +2,6 @@ import { TestBed } from '@angular/core/testing';
 import { firstValueFrom, NEVER } from 'rxjs';
 import { describe, expect, it } from 'vitest';
 import { MessageRepository } from '../../services/message-repository.service';
-import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
 import type { Message } from '../../services/model';
 import { HttpItemSource } from './http-item-source';
 import { parseSourceMessage } from './source-message';
@@ -58,14 +57,12 @@ describe('source message decoding', () => {
             },
           },
         },
-        { provide: ThreadSendOutbox, useValue: { forThread: () => [] } },
       ],
     });
     const signal = new AbortController().signal;
     const source = new HttpItemSource(
       42,
       TestBed.inject(MessageRepository),
-      TestBed.inject(ThreadSendOutbox),
       signal,
       NEVER,
       { queryQuoteChain: () => NEVER, queryBySeqs: () => NEVER, queryMessageHistoryPage: () => NEVER },
@@ -78,7 +75,7 @@ describe('source message decoding', () => {
         hasNew: false,
       }),
     });
-    const load = () => source.loadWindow({ kind: 'latest', count: 20 }, signal);
+    const load = () => source.queryWindow({ kind: 'latest', count: 20 }, signal);
     expect((await load()).older).toEqual([
       { ...raw, content: { text: 'persisted' } },
     ]);
@@ -97,14 +94,12 @@ describe('source message decoding', () => {
           provide: MessageRepository,
           useValue: {},
         },
-        { provide: ThreadSendOutbox, useValue: { forThread: () => [] } },
       ],
     });
     const signal = new AbortController().signal;
     const source = new HttpItemSource(
       42,
       TestBed.inject(MessageRepository),
-      TestBed.inject(ThreadSendOutbox),
       signal,
       NEVER,
       { queryQuoteChain: () => NEVER, queryBySeqs: () => NEVER, queryMessageHistoryPage: () => NEVER },
@@ -127,7 +122,7 @@ describe('source message decoding', () => {
     });
     const items = [{ ...raw, content: { text: 'hello' } }, gap];
     expect(
-      (await source.loadWindow({ kind: 'latest', count: 20 }, signal)).older,
+      (await source.queryWindow({ kind: 'latest', count: 20 }, signal)).older,
     ).toEqual(items);
     expect(await firstValueFrom(source.requestOlder(5, 20))).toMatchObject({
       items,

@@ -2,7 +2,6 @@ import { TestBed } from '@angular/core/testing';
 import { firstValueFrom, lastValueFrom, Subject, toArray } from 'rxjs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MessageRepository } from '../../services/message-repository.service';
-import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
 import { HttpItemSource } from './http-item-source';
 import type { TombCommit } from './source-tombs';
 
@@ -19,18 +18,15 @@ const latest = { kind: 'latest', count: 12 } as const;
 function setup() {
   const commits = new Subject<TombCommit>();
   const commitMessagePage = vi.fn<MessageRepository['commitMessagePage']>();
-  const forThread = vi.fn<ThreadSendOutbox['forThread']>().mockReturnValue([]);
   TestBed.configureTestingModule({
     providers: [
       { provide: MessageRepository, useValue: { commitMessagePage } },
-      { provide: ThreadSendOutbox, useValue: { forThread } },
     ],
   });
   function bind(lifetime = new AbortController()) {
     const source = new HttpItemSource(
       42,
       TestBed.inject(MessageRepository),
-      TestBed.inject(ThreadSendOutbox),
       lifetime.signal,
       commits,
       { queryQuoteChain: vi.fn(), queryBySeqs: vi.fn(), queryMessageHistoryPage: vi.fn() },
@@ -41,7 +37,7 @@ function setup() {
     source['queryHistory'] = query;
     return { source, lifetime, query };
   }
-  return { ...bind(), bind, commits, commitMessagePage, forThread };
+  return { ...bind(), bind, commits, commitMessagePage };
 }
 
 describe('HttpItemSource page subscriptions', () => {
@@ -98,7 +94,7 @@ describe('HttpItemSource page subscriptions', () => {
   });
 
   it('aborts only the retired subscription and ignores its late pending page', async () => {
-    const { source, query, commitMessagePage, forThread } = setup();
+    const { source, query, commitMessagePage } = setup();
     const stale = new Subject<History>();
     const fresh = new Subject<History>();
     query
@@ -126,7 +122,6 @@ describe('HttpItemSource page subscriptions', () => {
     });
     expect(next).not.toHaveBeenCalled();
     expect(commitMessagePage).not.toHaveBeenCalled();
-    expect(forThread).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -164,7 +159,7 @@ describe('HttpItemSource binding lifetime', () => {
       expect(await retired).toEqual([]);
       expect(await lastValueFrom(page)).toEqual([]);
       await expect(
-        source.loadWindow(latest, sibling.lifetime.signal),
+        source.queryWindow(latest, sibling.lifetime.signal),
       ).rejects.toMatchObject({ name: 'AbortError' });
       expect(query).toHaveBeenCalledTimes(1);
       commits.next({
@@ -184,7 +179,7 @@ describe('HttpItemSource binding lifetime', () => {
   );
 
   it('cancels a window during a pending commit without waiting for storage or cancelling the binding', async () => {
-    const { source, query, lifetime, commitMessagePage, forThread } = setup();
+    const { source, query, lifetime, commitMessagePage } = setup();
     const started = new Subject<void>();
     const committing = firstValueFrom(started);
     const storage = new Subject<
@@ -202,16 +197,15 @@ describe('HttpItemSource binding lifetime', () => {
     };
     query.mockResolvedValueOnce({ ...empty, pendingPages: [page] });
     const request = new AbortController();
-    const result = source.loadWindow(latest, request.signal);
+    const result = source.queryWindow(latest, request.signal);
     await committing;
     const reason = new Error('superseded');
     request.abort(reason);
     await expect(result).rejects.toBe(reason);
     expect(commitMessagePage.mock.calls[0][1]?.aborted).toBe(true);
     storage.next({ messages: [], ranges: [] });
-    expect(forThread).not.toHaveBeenCalled();
     await expect(
-      source.loadWindow(latest, lifetime.signal),
+      source.queryWindow(latest, lifetime.signal),
     ).resolves.toMatchObject({ hasOld: true });
   });
 });

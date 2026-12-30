@@ -33,8 +33,6 @@ describe('HomeShell presentation lifecycle', () => {
           provide: LayoutService,
           useValue: {
             mode,
-            freezeReflow: () => {},
-            thawReflow: () => {},
           },
         },
         {

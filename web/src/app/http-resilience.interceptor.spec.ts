@@ -227,36 +227,27 @@ describe('httpResilienceInterceptor (429 retry + 5xx/network surface)', () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it.each([0, 429, 500])(
-    'does not toast or retry an obsolete %i response',
-    (status) => {
-      const response = new Subject<HttpEvent<unknown>>();
-      const state = run(nextQueue([response]));
-      TestBed.inject(SessionLifecycleService).invalidateSession();
-      response.error(err(status, { code: BusinessCode.RATE_LIMITED }));
-      expect(state.err).toBeInstanceOf(SessionSupersededError);
-      expect(nextCalls).toBe(1);
-      expect(warnSpy).not.toHaveBeenCalled();
-    },
-  );
 
-  it('does not dispatch a retry when its owner expires during backoff', () => {
+  it('does not dispatch a retry when its owner unsubscribes during backoff', () => {
     const delay = new Subject<number>();
     TestBed.overrideProvider(HTTP_RETRY_CONFIG, {
       useValue: { maxRetries: 4, retryDelay: () => delay },
     });
-    const state = run(
-      nextQueue([
-        throwError(() => err(429, { code: BusinessCode.RATE_LIMITED })),
-        of(new HttpResponse({ status: 200 })),
-      ]),
-    );
+    // Request owners bind cancellation outside this retry chain: dropping the
+    // subscription tears down the backoff timer before it can dispatch.
+    const subscription = TestBed.runInInjectionContext(() =>
+      httpResilienceInterceptor(
+        req(),
+        nextQueue([
+          throwError(() => err(429, { code: BusinessCode.RATE_LIMITED })),
+          of(new HttpResponse({ status: 200 })),
+        ]),
+      ),
+    ).subscribe();
     expect(nextCalls).toBe(1);
-    TestBed.inject(SessionLifecycleService).invalidateSession();
+    subscription.unsubscribe();
     delay.next(0);
     expect(nextCalls).toBe(1);
-    expect(state.err).toBeInstanceOf(SessionSupersededError);
-    expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it('does NOT retry a 429 that is NOT the burst rate-limit (e.g. federation quota 50011)', () => {

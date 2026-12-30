@@ -1,4 +1,4 @@
-import { computed, inject, Injectable, signal } from '@angular/core';
+import { computed, inject, Injectable } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { BreakpointObserver } from '@angular/cdk/layout';
 import { map } from 'rxjs';
@@ -42,17 +42,4 @@ export class LayoutService {
   readonly mode = computed<LayoutMode>(() =>
     this.isExpanded() ? 'expanded' : this.isAtLeastMedium() ? 'medium' : 'compact',
   );
-
-  // ── Immunity frame ──────────────────────────────────────────────────────────
-  // Route transitions can overlap layout measurements. freezeReflow() / thawReflow()
-  // bracket the animation so participating layout consumers can defer reflow until it ends.
-  // This gate is independent of keyboard observation; browser hosts do not monitor keyboards.
-  // Counter-based so overlapping start/done callbacks (interrupted transitions) stay
-  // balanced — every freeze has a matching thaw, and thaw floors at 0.
-  private readonly freezeCount = signal(0);
-  /** True while a route-transition immunity frame is active. Read by reactors that
-   *  must not respond to viewport changes mid-animation. */
-  readonly reflowFrozen = computed(() => this.freezeCount() > 0);
-  freezeReflow(): void { this.freezeCount.update((c) => c + 1); }
-  thawReflow(): void { this.freezeCount.update((c) => Math.max(0, c - 1)); }
 }

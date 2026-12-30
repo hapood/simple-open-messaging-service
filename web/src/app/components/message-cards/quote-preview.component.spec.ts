@@ -198,7 +198,6 @@ describe('QuotePreviewComponent', () => {
     expect(observeOrigin).toHaveBeenCalledWith(
       { threadId: 7, namespaceId: 8, originSeq: 17 },
       expect.any(AbortSignal),
-      42,
     );
     expect(load).toHaveBeenCalledTimes(1);
     wakes.next();

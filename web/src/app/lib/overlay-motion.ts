@@ -16,9 +16,10 @@ interface ActiveSlide {
   onSettled?: () => void;
 }
 
-const OPEN_DURATION_MS = 300;
-const CLOSE_DURATION_MS = 250;
-const SLIDE_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)';
+export const OVERLAY_OPEN_DURATION_MS = 450;
+export const OVERLAY_CLOSE_DURATION_MS = 360;
+export const OVERLAY_SLIDE_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)';
+export const OVERLAY_UNDERLAY_PARALLAX = 0.25;
 
 function slideTransform(progress: number): string {
   return progress === 1
@@ -26,18 +27,29 @@ function slideTransform(progress: number): string {
     : `translate3d(${(1 - progress) * 100}%, 0, 0)`;
 }
 
+function underlayTransform(progress: number): string {
+  return progress === 0
+    ? 'none'
+    : `translate3d(${-progress * OVERLAY_UNDERLAY_PARALLAX * 100}%, 0, 0)`;
+}
+
 /** Sample rendered X progress from computed transform when available; fall back to curve evaluation. */
-function sampleProgress(element: HTMLElement, slide: ActiveSlide): number {
+function sampleProgress(
+  element: HTMLElement,
+  slide: ActiveSlide,
+  extractProgress: (tx: number, width: number) => number,
+  noneProgress: number,
+): number {
   const width = element.offsetWidth;
   if (width > 0) {
     const raw = getComputedStyle(element).transform;
     if (raw && raw !== 'none') {
       const parsed = parseMatrixTx(raw);
       if (parsed !== undefined) {
-        return Math.min(1, Math.max(0, 1 - parsed / width));
+        return Math.min(1, Math.max(0, extractProgress(parsed, width)));
       }
     } else if (raw === 'none') {
-      return 1;
+      return noneProgress;
     }
   }
   const currentTime =
@@ -73,7 +85,7 @@ function parseMatrixTx(transform: string): number | undefined {
 /**
  * Compositor-driven interruptible horizontal slide motion via Web Animations API.
  * Keeps transform interpolation off the JS main thread while preserving exact
- * mid-flight reversal, synchronous snaps, and balanced reflow freezing.
+ * mid-flight reversal and synchronous snaps.
  */
 export class OverlayMotion {
   private progress = 0;
@@ -83,11 +95,19 @@ export class OverlayMotion {
   private readonly motionActive = signal(false);
   readonly animating = this.motionActive.asReadonly();
 
-  constructor(
-    private readonly host: OverlayMotionHost,
-    private readonly freeze: () => void,
-    private readonly thaw: () => void,
-  ) {}
+  constructor(private readonly host: OverlayMotionHost) {}
+
+  currentProgress(): number {
+    const element = this.host.element();
+    return this.active && element
+      ? sampleProgress(
+          element,
+          this.active,
+          (tx, width) => 1 - tx / width,
+          1,
+        )
+      : this.progress;
+  }
 
   /** Each command replaces the previous completion, even for the same target. */
   update(open: boolean, animated: boolean, onSettled?: () => void): void {
@@ -110,7 +130,12 @@ export class OverlayMotion {
     }
 
     const from = this.active
-      ? sampleProgress(element, this.active)
+      ? sampleProgress(
+          element,
+          this.active,
+          (tx, width) => 1 - tx / width,
+          1,
+        )
       : this.progress;
 
     if (from === to) {
@@ -122,22 +147,19 @@ export class OverlayMotion {
       return;
     }
 
-    // Keep a single freeze across reversals and travel only the remaining distance.
-    const hadActive = !!this.active;
+    // Travel only the remaining distance on reversal.
     this.cancelActiveAnimation();
     this.progress = from;
 
     const duration =
-      (open ? OPEN_DURATION_MS : CLOSE_DURATION_MS) * Math.abs(to - from);
-    const fromTransform = `translate3d(${(1 - from) * 100}%, 0, 0)`;
-    const toTransform = 'translate3d(0%, 0, 0)';
-    const startKeyframe = fromTransform;
-    const endKeyframe = open ? toTransform : 'translate3d(100%, 0, 0)';
+      (open ? OVERLAY_OPEN_DURATION_MS : OVERLAY_CLOSE_DURATION_MS) *
+      Math.abs(to - from);
+    const startKeyframe = `translate3d(${(1 - from) * 100}%, 0, 0)`;
+    const endKeyframe = open
+      ? 'translate3d(0%, 0, 0)'
+      : 'translate3d(100%, 0, 0)';
 
-    if (!hadActive) {
-      this.motionActive.set(true);
-      this.freeze();
-    }
+    this.motionActive.set(true);
     this.host.applyState?.('moving');
     // Write resting target inline so WAAPI completion never flashes an obsolete base transform.
     element.style.transform = slideTransform(to);
@@ -147,7 +169,7 @@ export class OverlayMotion {
       [{ transform: startKeyframe }, { transform: endKeyframe }],
       {
         duration,
-        easing: SLIDE_EASING,
+        easing: OVERLAY_SLIDE_EASING,
       },
     );
 
@@ -177,6 +199,20 @@ export class OverlayMotion {
     };
   }
 
+  /** Hold the rendered position while a replacement prepares its first frame. */
+  interrupt(): void {
+    const element = this.host.element();
+    if (!element || !this.active) return;
+    this.progress = sampleProgress(
+      element,
+      this.active,
+      (tx, width) => 1 - tx / width,
+      1,
+    );
+    this.stop(true);
+    element.style.transform = slideTransform(this.progress);
+  }
+
   destroy(): void {
     this.disposed = true;
     this.stop(true);
@@ -196,7 +232,154 @@ export class OverlayMotion {
     if (cancelAnimation) this.cancelActiveAnimation();
     this.active = undefined;
     this.motionActive.set(false);
-    this.thaw();
+  }
+}
+
+/**
+ * Synchronized -25% underlay parallax motion paired with the covering OverlayMotion curve.
+ * Shifts an occluded lower layer from 0% to -25% when covered and back to 0% when uncovered.
+ */
+export class UnderlayMotion {
+  private progress = 0;
+  private active?: ActiveSlide;
+  private generation = 0;
+  private disposed = false;
+  private readonly motionActive = signal(false);
+  readonly animating = this.motionActive.asReadonly();
+
+  constructor(private readonly host: OverlayMotionHost) {}
+
+  update(
+    covered: boolean,
+    animated: boolean,
+    durationOverrideMs?: number,
+    onSettled?: () => void,
+  ): void {
+    if (this.disposed) return;
+    const to: 0 | 1 = covered ? 1 : 0;
+    const element = this.host.element();
+
+    if (!animated || !element || typeof element.animate !== 'function') {
+      this.stop(true);
+      this.progress = to;
+      if (element) element.style.transform = underlayTransform(to);
+      this.host.applyState?.(to);
+      onSettled?.();
+      return;
+    }
+
+    if (this.active?.to === to) {
+      this.active.onSettled = onSettled;
+      return;
+    }
+
+    const from = this.active
+      ? sampleProgress(
+          element,
+          this.active,
+          (tx, width) =>
+            width * OVERLAY_UNDERLAY_PARALLAX > 0
+              ? -tx / (width * OVERLAY_UNDERLAY_PARALLAX)
+              : 0,
+          0,
+        )
+      : this.progress;
+
+    if (from === to) {
+      this.stop(true);
+      this.progress = to;
+      element.style.transform = underlayTransform(to);
+      this.host.applyState?.(to);
+      onSettled?.();
+      return;
+    }
+
+    this.cancelActiveAnimation();
+    this.progress = from;
+
+    const duration =
+      durationOverrideMs ??
+      (covered ? OVERLAY_OPEN_DURATION_MS : OVERLAY_CLOSE_DURATION_MS) *
+        Math.abs(to - from);
+    const startKeyframe = `translate3d(${-from * OVERLAY_UNDERLAY_PARALLAX * 100}%, 0, 0)`;
+    const endKeyframe = covered
+      ? `translate3d(${-OVERLAY_UNDERLAY_PARALLAX * 100}%, 0, 0)`
+      : 'translate3d(0%, 0, 0)';
+
+    this.motionActive.set(true);
+    this.host.applyState?.('moving');
+    element.style.transform = underlayTransform(to);
+
+    const generation = ++this.generation;
+    const animation = element.animate(
+      [{ transform: startKeyframe }, { transform: endKeyframe }],
+      {
+        duration,
+        easing: OVERLAY_SLIDE_EASING,
+      },
+    );
+
+    const slide: ActiveSlide = {
+      to,
+      fromProgress: from,
+      startedAt: performance.now(),
+      duration,
+      animation,
+      generation,
+      onSettled,
+    };
+    this.active = slide;
+
+    animation.onfinish = () => {
+      if (
+        this.disposed ||
+        this.active !== slide ||
+        generation !== this.generation
+      )
+        return;
+      this.progress = to;
+      element.style.transform = underlayTransform(to);
+      this.stop(false);
+      this.host.applyState?.(to);
+      slide.onSettled?.();
+    };
+  }
+
+  interrupt(): void {
+    const element = this.host.element();
+    if (!element || !this.active) return;
+    this.progress = sampleProgress(
+      element,
+      this.active,
+      (tx, width) =>
+        width * OVERLAY_UNDERLAY_PARALLAX > 0
+          ? -tx / (width * OVERLAY_UNDERLAY_PARALLAX)
+          : 0,
+      0,
+    );
+    this.stop(true);
+    element.style.transform = underlayTransform(this.progress);
+  }
+
+  destroy(): void {
+    this.disposed = true;
+    this.stop(true);
+  }
+
+  private cancelActiveAnimation(): void {
+    this.generation++;
+    const slide = this.active;
+    if (!slide) return;
+    slide.animation.onfinish = null;
+    slide.animation.cancel();
+  }
+
+  private stop(cancelAnimation: boolean): void {
+    const slide = this.active;
+    if (!slide) return;
+    if (cancelAnimation) this.cancelActiveAnimation();
+    this.active = undefined;
+    this.motionActive.set(false);
   }
 }
 

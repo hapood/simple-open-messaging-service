@@ -1,6 +1,7 @@
 import { HttpClient } from '@angular/common/http';
 import { Component, input, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { stubProfileWatchEngine } from '../../services/profile-watch-engine.test-helper';
 import { By } from '@angular/platform-browser';
 import { provideTransloco } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
@@ -11,6 +12,7 @@ import { ProfileRepository } from '../../services/profile-store.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
 import { parseLoginSessionId } from '../../services/session/session-identity';
 import { UserService } from '../../services/user.service';
+import { RelationshipService } from '../../services/relationship.service';
 import { DemandAvatarComponent } from '../user-avatar/demand-avatar.component';
 import { SnapshotAvatarComponent } from '../user-avatar/snapshot-avatar.component';
 import { FriendInviteDialogComponent } from './friend-invite-dialog.component';
@@ -68,7 +70,7 @@ describe('FriendInviteDialog profile references', () => {
     get.mockReset();
     requestRelationship.mockReset().mockReturnValue(of({ code: 0, data: {} }));
     TestBed.configureTestingModule({
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         provideTransloco({
           config: { availableLangs: ['en'], defaultLang: 'en' },
           loader: InlineTranslocoLoader,
@@ -83,7 +85,8 @@ describe('FriendInviteDialog profile references', () => {
               TestBed.inject(SessionLifecycleService).capture().signal,
             ),
         },
-        { provide: UserService, useValue: { requestRelationship } },
+        { provide: UserService, useValue: {} },
+        { provide: RelationshipService, useValue: { requestRelationship } },
         { provide: ProfileRepository, useValue: { resolve } },
       ],
     }).overrideComponent(FriendInviteDialogComponent, {
@@ -106,7 +109,7 @@ describe('FriendInviteDialog profile references', () => {
     fixture.destroy();
   });
 
-  it('serializes the pinned profile only when freezing the outgoing request', async () => {
+  it('sends the fixed target and note without pre-resolving a snapshot', async () => {
     const fixture = TestBed.createComponent(FriendInviteDialogComponent);
     fixture.componentRef.setInput('user', user);
     fixture.componentInstance.note.set(' Hello ');
@@ -114,70 +117,34 @@ describe('FriendInviteDialog profile references', () => {
     await vi.waitFor(() =>
       expect(requestRelationship).toHaveBeenCalledTimes(1),
     );
-    expect(resolve).toHaveBeenCalledWith({
-      publisherNamespaceId: 0,
-      lookup: 'GROUP_MEMBER_PROFILE',
-      groupAccount: '!team',
-      target: { account: 'alice', profileNamespaceId: 2, rev: 3 },
-    });
     expect(requestRelationship).toHaveBeenCalledExactlyOnceWith({
-      account: 'alice',
-      namespaceId: 2,
-      note: 'Hello',
-      snapshot: {
-        displayName: 'Published Alice',
-        avatar: 'data:image/png;base64,eA==',
-      },
+      target: user,
+      note: ' Hello ',
     });
+    expect(resolve).not.toHaveBeenCalled();
     expect(get).not.toHaveBeenCalled();
     fixture.destroy();
   });
 
-  it('unsubscribes profile resolution when the session is invalidated', () => {
-    const pending = new Subject<typeof resolved>();
-    resolve.mockReturnValue(pending);
-    const fixture = TestBed.createComponent(FriendInviteDialogComponent);
-    fixture.componentRef.setInput('user', user);
-    fixture.componentInstance.send();
-    expect(pending.observed).toBe(true);
-    TestBed.inject(SessionLifecycleService).invalidateSession();
-    expect(pending.observed).toBe(false);
-    expect(fixture.componentInstance.sending()).toBe(false);
-    pending.next(resolved);
-    pending.complete();
-    expect(requestRelationship).not.toHaveBeenCalled();
-    fixture.destroy();
-  });
 
-  it('cancels a pending lookup avatar fetch when the dialog is destroyed', () => {
-    const pending = new Subject<Blob>();
-    get.mockReturnValue(pending);
-    const fixture = TestBed.createComponent(FriendInviteDialogComponent);
-    const { profile: _profile, ...identity } = user;
-    fixture.componentRef.setInput('user', {
-      ...identity,
-      avatar: '/uploads/avatar.png',
-    });
-    fixture.componentInstance.send();
-    expect(pending.observed).toBe(true);
-    fixture.destroy();
-    expect(pending.observed).toBe(false);
-    expect(requestRelationship).not.toHaveBeenCalled();
-  });
 
-  it('cancels the whole operation when the selected subject changes', () => {
-    const pending = new Subject<typeof resolved>();
-    resolve.mockReturnValue(pending);
+  it('keeps the in-flight command when the selected subject changes', () => {
+    const pending = new Subject<{ code: number; data: unknown }>();
+    requestRelationship.mockReturnValue(pending);
     const fixture = TestBed.createComponent(FriendInviteDialogComponent);
     fixture.componentRef.setInput('user', user);
     fixture.detectChanges();
     fixture.componentInstance.send();
     expect(pending.observed).toBe(true);
+    expect(requestRelationship).toHaveBeenCalledExactlyOnceWith({
+      target: user,
+      note: '',
+    });
     fixture.componentRef.setInput('user', { ...user, account: 'bob' });
     fixture.detectChanges();
-    expect(pending.observed).toBe(false);
-    expect(fixture.componentInstance.sending()).toBe(false);
-    expect(requestRelationship).not.toHaveBeenCalled();
+    // Only session replacement or dialog teardown cancels the submission.
+    expect(pending.observed).toBe(true);
+    expect(fixture.componentInstance.sending()).toBe(true);
     fixture.destroy();
   });
 
@@ -191,9 +158,7 @@ describe('FriendInviteDialog profile references', () => {
     fixture.componentInstance.completed.subscribe(completed);
     fixture.componentInstance.send();
     expect(pending.observed).toBe(true);
-    TestBed.inject(SessionLifecycleService).bindSession(
-      parseLoginSessionId('12345678-1234-4234-8234-123456789abc'),
-    );
+    TestBed.inject(SessionLifecycleService).invalidateSession();
     expect(pending.observed).toBe(false);
     pending.next({ code: 0, data: {} });
     expect(completed).not.toHaveBeenCalled();

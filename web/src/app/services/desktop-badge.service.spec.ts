@@ -54,7 +54,6 @@ describe('desktop Dock badge wake bridge', () => {
     start();
     expect(invoke).toHaveBeenCalledExactlyOnceWith('desktop_badge_refresh', {
       sessionUuid: login,
-      userId: 1,
     });
     items.set([{ unreadCount: 4 }]);
     TestBed.tick();
@@ -93,7 +92,6 @@ describe('desktop Dock badge wake bridge', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(invoke).toHaveBeenLastCalledWith('desktop_badge_refresh', {
       sessionUuid: next,
-      userId: 2,
     });
   });
 

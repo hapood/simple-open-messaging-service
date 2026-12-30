@@ -9,7 +9,17 @@
   width: 100%;
 }
 :host > div {
+  position: relative;
   height: 100%;
+  width: 100%;
+  overflow: hidden;
+}
+.msg-underlay {
+  height: 100%;
+  width: 100%;
+}
+.msg-underlay.underlay-moving {
+  will-change: transform;
 }
 
 .msg-entry-date {

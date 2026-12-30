@@ -1,18 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { GapPageResult, GapSource } from '../../lib/chat-box/cb-source';
 import type { Message } from '../../services/model';
+import { parseSourceMessage } from '../message-thread/source-message';
 import { requestGap } from './gap-request';
 import { EntryResult } from './entry-result';
 import type { EntryChange } from '../../lib/chat-box/chatbox-entry.contract';
 import { ChatboxPendingChanges } from '../message-thread/chatbox-pending-changes';
 
 const gap = { kind: 'serverGap', left: 0, right: 100, state: 'SERVER_PENDING' } as const;
-const message = (seq: number): Message => ({
+const wireMessage = (seq: number): Message => ({
   seq, threadId: 1, namespaceId: 0, originSeq: null, publisherNamespaceId: 0,
   profileNamespaceId: 0, profileRev: 1, creator: { namespaceId: 0, account: 'peer' },
-  contentType: 'PURE_TEXT', content: 'text', createdAt: 1, updatedAt: 1,
+  contentType: 'PURE_TEXT', content: '{"text":"text"}', createdAt: 1, updatedAt: 1,
   isDeleted: false, localState: 'READY',
 });
+const message = (seq: number) => parseSourceMessage(wireMessage(seq));
 function deferred<T>() {
   let complete: (value: T) => void = () => { throw new Error('Not initialized'); };
   const promise = new Promise<T>((resolve) => { complete = resolve; });
@@ -44,6 +46,17 @@ describe('mounted Gap bounded sequential demand', () => {
       message(2), { ...gap, left: 40, right: 70 }, message(99),
     ]);
     expect(api.requestGapPage).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves the local origin of unscanned coordinates between pages', async () => {
+    const api = source();
+    api.requestGapPage
+      .mockResolvedValueOnce({ items: [], scannedThrough: 20, hasMore: true })
+      .mockResolvedValueOnce({ items: [], scannedThrough: 80, hasMore: true });
+    const local = { kind: 'localGap', left: 0, right: 100 } as const;
+    expect(await requestGap(api, local, new AbortController().signal)).toEqual([
+      { kind: 'localGap', left: 20, right: 80 },
+    ]);
   });
 
   it('skips reverse loading when a terminal empty forward page covers the interval', async () => {

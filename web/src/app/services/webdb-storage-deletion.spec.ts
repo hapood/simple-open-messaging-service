@@ -455,8 +455,8 @@ describe('durable browser deletion state', () => {
           order === 'live-first' ? [live(), tomb()] : [tomb(), live()],
         );
         expect(lock.mock.calls.map(([name]) => name)).toEqual([
-          `soms-message-commit-${userId}-42`,
-          `soms-message-commit-${userId}-42`,
+          `soms-message-commit-${session.id}-42`,
+          `soms-message-commit-${session.id}-42`,
         ]);
         expect(await storage.getDeletedHwm(42)).toBe(8);
         expect(await background.getMessageEndSeq(42)).toBe(10);
@@ -610,7 +610,7 @@ describe('durable browser deletion state', () => {
     'cancels a queued cross-context commit on %s without waiting for the external holder',
     async (kind) => {
       await storage.mergeThreadStates([snapshot()]);
-      const name = `soms-message-commit-${userId}-42`;
+      const name = `soms-message-commit-${session.id}-42`;
       let release!: () => void;
       let acquired!: () => void;
       const entered = new Promise<void>((resolve) => (acquired = resolve));
@@ -656,7 +656,7 @@ describe('durable browser deletion state', () => {
     let acquired!: () => void;
     const entered = new Promise<void>((resolve) => (acquired = resolve));
     const held = navigator.locks.request(
-      `soms-message-commit-${userId}-42`,
+      `soms-message-commit-${session.id}-42`,
       async () => {
         acquired();
         await new Promise<void>((resolve) => (release = resolve));

@@ -1,6 +1,7 @@
 import {
   Component,
   EventEmitter,
+  input,
   Output,
   signal,
   viewChild,
@@ -32,6 +33,7 @@ import { ThreadSearchInputComponent } from '../../thread-search-input/thread-sea
       <div class="list">
         <app-thread-list
           [searchText]="searchText()"
+          [suppressUpdates]="suppressUpdates()"
           (onSelect)="selectThread.emit($event)"
         >
         </app-thread-list>
@@ -62,6 +64,7 @@ import { ThreadSearchInputComponent } from '../../thread-search-input/thread-sea
   ],
 })
 export class ChatListPaneComponent {
+  readonly suppressUpdates = input(false);
   readonly searchText = signal('');
   readonly threadListCmp = viewChild(ThreadListComponent);
 

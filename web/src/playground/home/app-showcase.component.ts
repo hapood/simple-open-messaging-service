@@ -93,9 +93,7 @@ export class AppShowcaseComponent implements AfterViewInit, OnDestroy {
       const thread = this.thread();
       if (!thread || !conversation || conversation === this.boundConversation)
         return;
-      const replay = this.boundConversation !== undefined;
       this.boundConversation = conversation;
-      if (replay) thread.unbind();
       thread.bind({
         kind: 'chat',
         threadId: conversation.threadId,

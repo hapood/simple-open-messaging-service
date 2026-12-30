@@ -242,7 +242,6 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
       const app = client(undefined, false);
       expect(app.owner).toBeNull();
       await app.auth.restoreSession();
-      expect(invoke).toHaveBeenCalledWith('init_pick_origin', undefined);
       expect(invoke).toHaveBeenCalledWith('secure_get_login', undefined);
       expect(app.user.resetSessionState).not.toHaveBeenCalled();
       expect(app.requests).toHaveLength(0);
@@ -448,7 +447,7 @@ describe('browser AuthService with real session owner and IndexedDB caches', () 
       const work = app.lifecycle.capture();
       expect(app.user.restoreWebdb).toHaveBeenCalledExactlyOnceWith(
         work.signal,
-        durable.account,
+        session.id,
       );
       expect(work.signal.aborted).toBe(false);
       expect(app.database.ready()).toBe(true);

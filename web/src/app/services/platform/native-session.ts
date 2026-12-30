@@ -25,5 +25,6 @@ export interface NativeSession {
   beginLogout(): Promise<void>;
   logoutStatus(): Promise<string>;
   tryLogout(): Promise<LogoutOutcome>;
+  cancelLogoutAttempt(): Promise<void>;
   finishLogout(localOnly: boolean): Promise<void>;
 }

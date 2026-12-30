@@ -12,6 +12,8 @@ import { PopupType } from '../../services/dialog-contracts';
 import { DialogService } from '../../services/dialog.service';
 import { LanguageService } from '../../services/language.service';
 import { SettingsDevicesComponent } from './settings-devices.component';
+import { GlobalDialogController } from '../../services/dialog-controller';
+import { DialogRef } from '../../services/dialog-lifecycle';
 
 /**
  * SettingsDevicesComponent unit tests — the class logic behind the "Devices" list.
@@ -92,6 +94,18 @@ describe('SettingsDevicesComponent', () => {
           loader: InlineTranslocoLoader,
         }),
         SettingsDevicesComponent,
+        {
+          provide: DialogRef,
+          useValue: new DialogRef(vi.fn(), new AbortController().signal),
+        },
+        {
+          provide: GlobalDialogController,
+          useValue: {
+            openEntry: vi.fn(
+              () => new DialogRef(vi.fn(), new AbortController().signal),
+            ),
+          },
+        },
         {
           provide: AuthService,
           useValue: {

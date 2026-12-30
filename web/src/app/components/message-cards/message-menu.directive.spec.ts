@@ -168,12 +168,18 @@ describe('exclusive message menus', () => {
   });
   it('dismisses on a member tomb, excludes deleted seqs and releases on abort', () => {
     const { open, button, host } = mount();
+    const byLabel = (label: string) =>
+      Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          '[popover="manual"] button',
+        ),
+      ).find((item) => item.textContent === label);
     open();
-    expect(button()?.textContent).toBe('Select multiple');
+    expect(byLabel('Select multiple')).toBeDefined();
     host.tombs.next(new Map([[3, 'USER_RETRACTION']]));
     expect(button()).toBeNull();
     open();
-    button()!.click();
+    byLabel('Select multiple')!.click();
     expect(host.select).toHaveBeenCalledExactlyOnceWith([5]);
     expect(button()).toBeNull();
     open();

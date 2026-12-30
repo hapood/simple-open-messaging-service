@@ -98,18 +98,12 @@ describe('sending presentation publication convergence', () => {
     clientMessageId: 'sent',
   };
   let published: ReturnType<typeof signal<MessagePublicationReceipt[]>>;
-  let items: ReturnType<
-    typeof signal<
-      Array<{ threadId: number; lastMessageSeq: number; messageEndSeq: number }>
-    >
-  >;
-  let acknowledge: ReturnType<typeof vi.fn>;
+  let heads: ReturnType<typeof signal<Map<number, number>>>;
   let presentation: SendingTaskPresentation;
 
   beforeEach(() => {
     published = signal([receipt]);
-    items = signal([{ threadId: 7, lastMessageSeq: 11, messageEndSeq: 12 }]);
-    acknowledge = vi.fn();
+    heads = signal(new Map([[7, 12]]));
     TestBed.configureTestingModule({
       providers: [
         {
@@ -117,39 +111,38 @@ describe('sending presentation publication convergence', () => {
           useValue: {
             tasks: signal([]),
             published,
-            publishedSequences: signal(new Map([[7, 12]])),
-            acknowledgePreview: acknowledge,
+            publishedSequences: heads,
           },
         },
-        { provide: ThreadRepository, useValue: { items } },
         { provide: WebsocketService, useValue: { state: signal('open') } },
       ],
     });
     presentation = TestBed.inject(SendingTaskPresentation);
   });
 
-  it('keeps sending visible when the head has advanced but the preview has not', () => {
-    expect(presentation.forThread(7).messageCount).toBe(1);
-    TestBed.tick();
-    expect(acknowledge).not.toHaveBeenCalled();
+  it('does not count published messages as executing sends', () => {
+    expect(presentation.forThread(7)).toMatchObject({
+      publications: [receipt], publishedSeq: 12, messageCount: 0, failedCount: 0,
+    });
   });
 
-  it('ends waiting atomically with a caught-up preview and acknowledges the receipt', () => {
-    items.set([{ threadId: 7, lastMessageSeq: 12, messageEndSeq: 15 }]);
-    expect(presentation.forThread(7).messageCount).toBe(0);
-    TestBed.tick();
-    expect(acknowledge).toHaveBeenCalledWith(7, 12);
+  it('keeps the publication head after receipt cleanup', () => {
+    const facts = presentation.selectThread(7);
+    expect(facts().publications).toEqual([receipt]);
+    published.set([]);
+    expect(facts()).toMatchObject({ publications: [], publishedSeq: 12 });
   });
 
-  it('accepts a newer preview and isolates other threads', () => {
-    items.set([{ threadId: 7, lastMessageSeq: 15, messageEndSeq: 15 }]);
-    expect(presentation.forThread(7).messageCount).toBe(0);
-    expect(presentation.forThread(8).messageCount).toBe(0);
+  it('isolates receipts and publication heads by thread', () => {
+    expect(presentation.forThread(8)).toMatchObject({ publications: [], publishedSeq: 0 });
   });
 
-  it('retains a later publication when an earlier one is covered', () => {
-    published.set([receipt, { ...receipt, seq: 14, clientMessageId: 'later' }]);
-    items.set([{ threadId: 7, lastMessageSeq: 12, messageEndSeq: 14 }]);
-    expect(presentation.forThread(7).messageCount).toBe(1);
+  it('reports later publications independently of earlier cleanup', () => {
+    const later = { ...receipt, seq: 14, clientMessageId: 'later' };
+    published.set([receipt, later]);
+    heads.set(new Map([[7, 14]]));
+    expect(presentation.forThread(7).publications).toEqual([receipt, later]);
+    published.set([later]);
+    expect(presentation.forThread(7)).toMatchObject({ publications: [later], publishedSeq: 14 });
   });
 });

@@ -24,6 +24,9 @@ import { ConversationService } from '../../services/conversation.service';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { PreferenceStore } from '../../services/preference-store.service';
 
+import { prefersReducedMotion } from '../../lib/motion-utils';
+import { UnderlayMotion } from '../../lib/overlay-motion';
+import { GlobalDialogController } from '../../services/dialog-controller';
 import { ToastService } from '../../services/toast.service';
 
 const LIST_WIDTH_KEY = 'soms.client.listWidth';
@@ -80,9 +83,20 @@ export function crossesExpandedLayout(
 })
 export class HomeShellComponent {
   private readonly layout = inject(LayoutService);
+  private readonly globalDialogs = inject(GlobalDialogController, { optional: true });
   private readonly convList = inject(ConversationService);
   private readonly navState = inject(NavStateMachineService);
+  private readonly drawerBody = viewChild<ElementRef<HTMLElement>>('drawerBody');
   private readonly chatListPane = viewChild(ChatListPaneComponent);
+  readonly listMotionSuppressed = signal(false);
+  private readonly drawerUnderlayMotion = new UnderlayMotion({
+    element: () => this.drawerBody()?.nativeElement,
+    applyState: (state) => {
+      const moving = state === 'moving';
+      this.drawerBody()?.nativeElement.classList.toggle('underlay-moving', moving);
+      this.listMotionSuppressed.set(moving);
+    },
+  });
   private readonly preferences = inject(PreferenceStore);
   private readonly toast = inject(ToastService);
   private readonly transloco = inject(TranslocoService);
@@ -101,6 +115,26 @@ export class HomeShellComponent {
   private previousMode: LayoutMode | undefined;
 
   constructor() {
+    const destroyRef = inject(DestroyRef);
+    if (this.globalDialogs) {
+      destroyRef.onDestroy(
+        this.globalDialogs.registerBasePlane({
+          rank: 0,
+          active: true,
+          occludesUnderlay: false,
+          setCovered: (covered, animated, durationMs) => {
+            const compact = this.mode() === 'compact';
+            this.drawerUnderlayMotion.update(
+              compact && covered,
+              compact && animated && !prefersReducedMotion(),
+              durationMs,
+            );
+          },
+          holdUnderlay: () => this.drawerUnderlayMotion.interrupt(),
+        }),
+      );
+    }
+    destroyRef.onDestroy(() => this.drawerUnderlayMotion.destroy());
     void this.restoreListWidth();
     // Navigation owns both selection edges immediately; motion retains only inert presentation.
     effect(() => {
@@ -126,6 +160,9 @@ export class HomeShellComponent {
       const mode = this.mode();
       const previous = this.previousMode;
       this.previousMode = mode;
+      if (mode !== 'compact') {
+        this.drawerUnderlayMotion.update(false, false);
+      }
       if (previous !== undefined && crossesExpandedLayout(previous, mode))
         this.navState.resetAdaptiveTopSection();
     });

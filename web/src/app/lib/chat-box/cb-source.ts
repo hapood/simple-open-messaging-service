@@ -3,9 +3,12 @@ import type { MessageInput } from '../../components/message-cards/message-input'
 /** Raw queried window, not an Entry build/render contract.
  * Source determines the split; newer includes the positioning target.
  * Empty halves do not prove history ends: directional evidence is explicit. */
+export type LocalGap = { readonly kind: 'localGap'; readonly left: number; readonly right: number };
+export type WindowItem = MessageInput | LocalGap;
 export interface SourceWindowResult {
-  readonly older: readonly MessageInput[];
-  readonly newer: readonly MessageInput[];
+  readonly older: readonly WindowItem[];
+  readonly newer: readonly WindowItem[];
+  readonly cacheEnd?: number;
   readonly hasOld: boolean;
   readonly hasNew: boolean;
 }
@@ -23,8 +26,8 @@ export type CbSourceWindowRequest =
 /** Components convert transport results into complete replace/remove Changes.
  * items + hasMore is sufficient: hasMore supplies directional terminal evidence,
  * including empty pages. Do not add a second take/through coverage result contract.
- * MessageInput already includes server-reported ServerGap items. 3dot also
- * expresses its remaining unfilled interval as that same gap type. Spinner
+ * A bounded gap request preserves the original gap kind for its unscanned
+ * remainder. Only server evidence can establish a server gap. Spinner
  * continuation is different: fixed-direction requests expand continuously from
  * the mounted edge, so they do not introduce a joining gap. hasMore creates the
  * next same-direction edge spinner, not a gap for remaining history. Any explicit

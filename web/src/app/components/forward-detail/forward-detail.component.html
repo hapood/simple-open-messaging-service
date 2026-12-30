@@ -39,7 +39,32 @@
       [attr.aria-label]="'chat.messageListAria' | transloco"
     >
       <div class="msg-content" #content role="list">
-        <!-- TODO: Render snapshot Entries directly with explicit snapshot identity. -->
+        @if (currentBundle(); as bundle) {
+          @for (row of bundle.messages; track row) {
+            <article role="listitem">
+              <header>{{ row.profile.displayName }} <time>{{ row.sentAt | date:'short' }}</time></header>
+              @if (row.quoteTargetId; as id) {
+                @let target = byId().get(id);
+                <blockquote>{{ target ? summary(target) : ('forward.unavailable' | transloco) }}</blockquote>
+              }
+              @if (row.childBundleId; as child) {
+                <button type="button" [disabled]="!canEnter(child)" (click)="openChild(child)">
+                  {{ (canEnter(child) ? 'forward.chatHistory' : 'forward.unavailable') | transloco }}
+                </button>
+              } @else if (media().get(row); as assets) {
+                @for (asset of assets; track asset) {
+                  <app-forward-media [item]="asset" [threadId]="carrierThread()" [playable]="show() && !idle()" />
+                } @empty {
+                  <span>{{ 'forward.unavailable' | transloco }}</span>
+                }
+              } @else {
+                <div class="snapshot-text">{{ summary(row) }}</div>
+              }
+            </article>
+          } @empty {
+            <p class="forward-state">{{ 'forward.unavailable' | transloco }}</p>
+          }
+        }
       </div>
     </div>
   }

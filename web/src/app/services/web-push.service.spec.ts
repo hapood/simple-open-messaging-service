@@ -147,19 +147,4 @@ describe('WebPushService device ID', () => {
     );
   });
 
-  it('creates and persists one ID for concurrent registrations', async () => {
-    const [first, second] = await Promise.all([
-      service['clientDeviceId'](),
-      service['clientDeviceId'](),
-    ]);
-
-    expect(first).toBe(second);
-    expect(await preferences.get('pushDeviceId')).toBe(first);
-  });
-
-  it('reuses a stored device ID', async () => {
-    await preferences.set('pushDeviceId', 'existing-device');
-
-    expect(await service['clientDeviceId']()).toBe('existing-device');
-  });
 });

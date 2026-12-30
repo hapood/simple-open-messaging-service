@@ -2,9 +2,21 @@
 
 ## Status
 
-This is the agreed target architecture and migration checklist, not a description
-of a functioning implementation. The production Chatbox/Entry/source pipeline remains
-incomplete. Existing tests and playground consumers have not been migrated.
+The migration notes below are historical. For the current workspace, these rules
+supersede references to slots, separate tab caches and activation-driven rendering:
+
+- Each committed tab owns one mounted host. Disabling tabs changes presentation,
+  not retention. The pool tracks ownership, not recency. At capacity, Workspace
+  considers hidden hosts in tab order; only conversation hosts can change bindings.
+- Opening prepares a cancellable first frame before commit. If every host is
+  visible, the outgoing pane remains mounted until commit. Switching to a mounted
+  tab is synchronous and cancels pending work.
+- `active` is global focus, `show` is pane visibility, and `idle` suspends work.
+  Hidden non-idle tabs can transform messages but do not follow the latest head.
+- Composer sessions belong to panes. Temporary avoidance preserves the binding;
+  detach commits drafts. Read-only panes never take over another pane's editor.
+- Local window reads report cache gaps without changing sending tasks. Mounted
+  skeletons request windows; edge spinners and interior gaps own separate demand.
 
 ## Ownership
 

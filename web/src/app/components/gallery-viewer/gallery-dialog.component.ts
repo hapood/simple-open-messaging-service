@@ -11,7 +11,6 @@ import { DialogService } from '../../services/dialog.service';
 import { ClientStorage } from '../../services/client-storage';
 import { MessageRepository } from '../../services/message-repository.service';
 import { MsgService } from '../../services/message.service';
-import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
 import { HttpItemSource } from '../message-thread/http-item-source';
 import type { GalleryOpenRequest } from './gallery-open-request';
 import { gallerySlides, type GallerySlide } from './gallery-media';
@@ -42,7 +41,6 @@ export class GalleryDialogComponent {
   private readonly viewer = viewChild(GalleryViewerComponent);
   private readonly repository = inject(MessageRepository);
   private readonly storage = inject(ClientStorage);
-  private readonly outbox = inject(ThreadSendOutbox);
   private readonly messages = inject(MsgService);
 
   requestBack(): void {
@@ -58,7 +56,6 @@ export class GalleryDialogComponent {
     const source = new HttpItemSource(
       threadId,
       this.repository,
-      this.outbox,
       signal,
       this.storage.tombstoneCommitted$,
       this.messages,

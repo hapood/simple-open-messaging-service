@@ -5,6 +5,7 @@
   [retryIn]="startup.retryIn()"
   (retry)="retryStartup()"
   (retrySession)="startup.retryNow()"
+  (cancelConfig)="cancelStartupConfig()"
 />
 @if (startup.launchMode() === 'ready') {
   <app-indicator-slot>

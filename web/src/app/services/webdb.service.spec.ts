@@ -584,7 +584,7 @@ describe('ClientStorage', () => {
       };
       const reads: Promise<unknown>[] = [];
       const sub = webdb.messageDbCommitted$.subscribe((event) => {
-        expect(event).toEqual({ userId: 1, threadId: 42 });
+        expect(event).toEqual({ threadId: 42 });
         reads.push(
           webdb.readQuoteTarget(42, {
             kind: 'origin',

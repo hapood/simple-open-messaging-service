@@ -7,115 +7,98 @@ import {
 } from '@angular/core';
 import type { ComponentFixture } from '@angular/core/testing';
 import { TestBed } from '@angular/core/testing';
+import { stubProfileWatchEngine } from '../../services/profile-watch-engine.test-helper';
 import { provideTransloco, TranslocoPipe } from '@jsverse/transloco';
+import { EMPTY, Subject } from 'rxjs';
 import type { Mock } from 'vitest';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
 import { NamespaceDomainPipe } from '../../pipes/namespace-domain.pipe';
-import { ConversationService } from '../../services/conversation.service';
+import {
+  ConversationService,
+  type PeerConversationFacts,
+} from '../../services/conversation.service';
 import { DialogRef } from '../../services/dialog-lifecycle';
 import { DialogService } from '../../services/dialog.service';
-import { MsgService } from '../../services/message.service';
-import {
-  ConversationItem,
-  createP2PConversation,
-  User,
-} from '../../services/model';
+import { RelationshipService } from '../../services/relationship.service';
+import { createP2PConversation } from '../../services/model';
 import { NavStateMachineService } from '../../services/nav-state.service';
 import { PanelDialogController } from '../../services/panel-dialog.service';
 import { ProfileNamespaceRepository } from '../../services/profile-namespace-store.service';
-import { UserService } from '../../services/user.service';
+import { ToastService } from '../../services/toast.service';
+import { ContactCardShareService } from '../../services/contact-card-share.service';
 import type { ProfileNamespaceBinding } from '../../services/client-storage.types';
 import { PeerProfileComponent } from './peer-profile.component';
 
-import { BehaviorSubject, of } from 'rxjs';
-import { ContactCardShareService } from '../../services/contact-card-share.service';
-import { ToastService } from '../../services/toast.service';
-import { MESSAGE_THREAD_ADAPTER } from '../message-thread/message-thread-adapter';
-
-/**
- * PeerProfileComponent unit tests — profile resolution and panel navigation.
- */
-function makeItem(
-  over: {
-    threadId?: number;
-    userId?: number;
-  } = {},
-): {
-  item: ConversationItem;
-  peer: User;
-} {
-  const peer = {
-    id: over.userId ?? 42,
+/** Derive authoritative peer facts from the shared conversation fixture. */
+function peerFacts(over: {
+  relationshipStatus?: PeerConversationFacts['relationshipStatus'];
+}): { facts: PeerConversationFacts; signal: WritableSignal<PeerConversationFacts> } {
+  const { conversationState, ...fields } = createP2PConversation({
+    threadId: 5,
     account: 'alice',
-    name: 'Alice',
-    domain: 'local',
-    namespaceId: 0,
-    updatedAt: 1,
+    publisherNamespaceId: 0,
     profileRev: 7,
-  } as unknown as User;
-  const item = createP2PConversation({
-    threadId: over.threadId ?? 5,
-    account: peer.account,
-    publisherNamespaceId: peer.namespaceId,
-    profileRev: peer.profileRev,
-    profile: { name: peer.name, bio: '', avatarDigest: null },
+    profile: { name: 'Alice', bio: '', avatarDigest: null },
   });
-  return { item, peer };
+  const facts: PeerConversationFacts = {
+    ...fields,
+    relationshipStatus: over.relationshipStatus ?? 'normal',
+    displayName: 'Alice',
+  };
+  return { facts, signal: signal(facts) };
 }
 
 describe('PeerProfileComponent', () => {
   let comp: PeerProfileComponent;
   let fixture: ComponentFixture<PeerProfileComponent>;
-  let binding: BehaviorSubject<ProfileNamespaceBinding>;
+  let binding: Subject<ProfileNamespaceBinding>;
   let resolve: Mock;
-  let items: WritableSignal<ConversationItem[]>;
-  let activeThreadId: WritableSignal<number | undefined>;
+  let facts: WritableSignal<PeerConversationFacts>;
   let closeDialog: Mock;
   let openSearch: Mock;
-  let applyThreadMeta: Mock;
   let shareContact: Mock;
   let setMuted: Mock;
   let setPinned: Mock;
   let setBlocked: Mock;
+  let revokeRelationship: Mock;
 
   beforeEach(() => {
-    TestBed.resetTestingModule();
-    const { item } = makeItem();
-    items = signal<ConversationItem[]>([item]);
-    activeThreadId = signal<number | undefined>(5);
-
-    closeDialog = vi.fn().mockName('closeDialog');
-    openSearch = vi.fn().mockName('openSearch');
-    applyThreadMeta = vi.fn().mockName('applyThreadMeta');
-    shareContact = vi.fn().mockName('shareContact');
-    setMuted = vi.fn(() => of({ code: 0 })).mockName('setMuted');
-    setPinned = vi.fn(() => of({ code: 0 })).mockName('setPinned');
-    setBlocked = vi.fn(() => of({ code: 0 })).mockName('setBlocked');
-
-    binding = new BehaviorSubject<ProfileNamespaceBinding>({
+    binding = new Subject<ProfileNamespaceBinding>();
+    binding.next({
       publisherNamespaceId: 0,
       profileNamespaceId: 0,
       domain: 'chat.example.test',
       rootPublicKey: null,
       updateFeedId: 1,
-      changeSeq: 1,
+      changeSeq: 0,
       expired: false,
       status: 'ACTIVE',
-      refreshedAt: Date.now(),
+      refreshedAt: 1,
     });
     resolve = vi.fn(() => binding.asObservable());
+    closeDialog = vi.fn();
+    openSearch = vi.fn();
+    shareContact = vi.fn(() => EMPTY);
+    setMuted = vi.fn(() => EMPTY);
+    setPinned = vi.fn(() => EMPTY);
+    setBlocked = vi.fn(() => EMPTY);
+    revokeRelationship = vi.fn(() => EMPTY);
+    facts = peerFacts({}).signal;
 
     TestBed.configureTestingModule({
       providers: [
+        ...stubProfileWatchEngine().providers,
         {
           provide: PanelDialogController,
           useValue: {
-            get threadId() {
-              return activeThreadId();
-            },
+            opened: vi.fn(),
+            closed: vi.fn(),
           },
         },
-        { provide: DialogRef, useValue: { close: closeDialog } },
+        {
+          provide: DialogRef,
+          useValue: { close: closeDialog, signal: new AbortController().signal },
+        },
         provideZonelessChangeDetection(),
         provideTransloco({
           config: {
@@ -130,33 +113,25 @@ describe('PeerProfileComponent', () => {
         }),
         PeerProfileComponent,
         { provide: ProfileNamespaceRepository, useValue: { resolve } },
-        { provide: UserService, useValue: {} },
-        { provide: MsgService, useValue: {} },
+        {
+          provide: ConversationService,
+          useValue: {
+            observePeer: (_threadId: number, signal: AbortSignal) => {
+              signal.throwIfAborted();
+              return facts;
+            },
+            setMuted,
+            setPinned,
+            setBlocked,
+          },
+        },
+        { provide: RelationshipService, useValue: { revokeRelationship } },
         { provide: DialogService, useValue: {} },
         { provide: ToastService, useValue: {} },
         { provide: ContactCardShareService, useValue: { open: shareContact } },
         {
-          provide: MESSAGE_THREAD_ADAPTER,
-          useValue: {
-            setBlocked,
-            setMuted,
-            setPinned,
-          },
-        },
-        {
-          provide: ConversationService,
-          useValue: {
-            activeThreadId,
-            items,
-            applyThreadMeta,
-          } as unknown as ConversationService,
-        },
-        {
           provide: NavStateMachineService,
-          useValue: {
-            closeDialog,
-            openSearch,
-          } as unknown as NavStateMachineService,
+          useValue: { closeDialog, openSearch },
         },
       ],
     })
@@ -170,61 +145,14 @@ describe('PeerProfileComponent', () => {
       });
     fixture = TestBed.createComponent(PeerProfileComponent);
     comp = fixture.componentInstance;
+    fixture.componentRef.setInput('threadId', 5);
     fixture.detectChanges();
   });
   afterEach(() => TestBed.resetTestingModule());
 
-  it('resolves the peer from the open thread', () => {
+  it('resolves the peer facts from the observed conversation', () => {
     expect(comp.peer()?.account).toBe('alice');
-    expect(comp.peerDisplayName()).toBe('Alice');
-  });
-
-  it('renders the local address with the playground domain without whitespace', () => {
-    const address = fixture.nativeElement.querySelector('.profile-meta');
-    expect(address.textContent.trim()).toBe('alice@chat.example.test');
-    expect(resolve).toHaveBeenCalledWith({
-      publisherNamespaceId: 0,
-      profileNamespaceId: 0,
-    });
-  });
-
-  it('reacts to domain rebinds and archived bindings', () => {
-    binding.next({ ...binding.value, domain: 'rebound.test' });
-    fixture.detectChanges();
-    expect(
-      fixture.nativeElement.querySelector('.profile-meta').textContent.trim(),
-    ).toBe('alice@rebound.test');
-
-    binding.next({ ...binding.value, status: 'ARCHIVED' });
-    fixture.detectChanges();
-    expect(
-      fixture.nativeElement.querySelector('.profile-meta').textContent.trim(),
-    ).toBe('alice@0.archive.rebound.test');
-  });
-
-  it('resolves the new namespace when switching to a remote peer', () => {
-    items.update(([item]) => [{ ...item, publisherNamespaceId: 7 }]);
-    binding.next({
-      ...binding.value,
-      profileNamespaceId: 7,
-      domain: 'remote.test',
-    });
-    fixture.detectChanges();
-    expect(resolve).toHaveBeenLastCalledWith({
-      publisherNamespaceId: 0,
-      profileNamespaceId: 7,
-    });
-    expect(
-      fixture.nativeElement.querySelector('.profile-meta').textContent.trim(),
-    ).toBe('alice@remote.test');
-  });
-
-  it('omits the separator when the binding has no domain', () => {
-    binding.next({ ...binding.value, domain: null });
-    fixture.detectChanges();
-    expect(
-      fixture.nativeElement.querySelector('.profile-meta').textContent.trim(),
-    ).toBe('alice');
+    expect(comp.conversation().displayName).toBe('Alice');
   });
 
   it('closes the profile panel when navigating back', () => {
@@ -242,42 +170,35 @@ describe('PeerProfileComponent', () => {
   it('shares the open P2P contact', () => {
     comp.shareContact();
 
-    expect(shareContact).toHaveBeenCalledWith(items()[0]);
+    expect(shareContact).toHaveBeenCalledExactlyOnceWith(
+      facts(),
+      expect.anything(),
+    );
   });
 
-  it('optimistically mutes the conversation and persists it', () => {
+  it('persists mute and pin through the conversation commands', () => {
     comp.setMuted(true);
-
-    expect(applyThreadMeta).toHaveBeenCalledWith(5, { muted: true });
     expect(setMuted).toHaveBeenCalledWith({ threadId: 5, muted: true });
-  });
-
-  it('optimistically pins the conversation and persists it', () => {
-    vi.spyOn(Date, 'now').mockReturnValue(1234);
 
     comp.setPinned(true);
-
-    expect(applyThreadMeta).toHaveBeenCalledWith(5, {
-      pinned: true,
-      pinnedAt: 1234,
-    });
     expect(setPinned).toHaveBeenCalledWith({ threadId: 5, pinned: true });
   });
 
-  it('blocks immediately without opening a confirmation dialog', () => {
+  it('blocks through the conversation command', () => {
     comp.setBlocked(true);
 
     expect(setBlocked).toHaveBeenCalledWith({ threadId: 5, blocked: true });
-    expect(applyThreadMeta).toHaveBeenCalledWith(5, { blocked: true });
   });
 
   it('keeps only conversation preferences after the friendship ends', () => {
-    items.update(([item]) => [{ ...item, conversationState: 'READ_ONLY' }]);
+    facts.update((current) => ({
+      ...current,
+      relationshipStatus: 'non-friend',
+    }));
 
-    expect(comp.friendshipEnded()).toBe(true);
+    expect(comp.nonFriend()).toBe(true);
     comp.shareContact();
     comp.setBlocked(true);
-    comp.removeFriend();
 
     expect(shareContact).not.toHaveBeenCalled();
     expect(setBlocked).not.toHaveBeenCalled();

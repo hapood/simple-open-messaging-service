@@ -125,6 +125,9 @@ describe('mounted quote chain Chatbox', () => {
       tombstoneCommitted$,
     } = setup();
     host.deactivate();
+    expect(host.show()).toBe(true);
+    expect(host.idle()).toBe(false);
+    host.setPresentation(true, true);
     host.requestPadding({ side: 'top', deltaPx: 14 });
     host.requestPadding({ side: 'bottom', deltaPx: 16 });
     await vi.waitFor(() => expect(queryQuoteChain).toHaveBeenCalledOnce());

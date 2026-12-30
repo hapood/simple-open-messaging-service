@@ -28,6 +28,7 @@ import {
   RESTART_APP_DOCUMENT,
 } from './app-data-lifetime.service';
 import { AppNavigationService } from './app-navigation.service';
+import type { BrowserClientStorage } from './browser-client-storage';
 import { AuthService } from './auth.service';
 import { BusinessCode } from './biz-code';
 import { BusinessHttp } from './business-http';
@@ -481,7 +482,10 @@ describe('AuthService (session-token contract, browser path)', () => {
     document.cookie = 'logged_in=1; Path=/';
     const restore = vi.mocked(TestBed.inject(UserService).restoreWebdb);
     restore.mockRejectedValueOnce(new DatabaseRestorationError(new Error('missing cache')));
-    const recreate = vi.spyOn(TestBed.inject(ClientStorage), 'recreateSessionCache');
+    const recreate = vi.spyOn(
+      TestBed.inject(ClientStorage) as BrowserClientStorage,
+      'recreateSessionCache',
+    );
     const startup = TestBed.inject(SessionStartupService);
     const pending = svc.restoreSession();
     await vi.waitFor(() => expect(startup.databaseRecovery()).toMatchObject({

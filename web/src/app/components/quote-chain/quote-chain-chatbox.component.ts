@@ -15,6 +15,9 @@ import { MessageRepository } from '../../services/message-repository.service';
 import { MsgService } from '../../services/message.service';
 import { SessionStateService } from '../../services/session-state.service';
 import { SessionLifecycleService } from '../../services/session-lifecycle.service';
+import { LayoutService } from '../../services/layout.service';
+import { prefersReducedMotion } from '../../lib/motion-utils';
+import { UnderlayMotion } from '../../lib/overlay-motion';
 import { PanelDialogController } from '../../services/panel-dialog.service';
 import { DialogService } from '../../services/dialog.service';
 import { ToastService } from '../../services/toast.service';
@@ -55,8 +58,8 @@ import {
   ],
   providers: [PanelDialogController, DialogService],
   host: {
-    '[style.visibility]': "active() ? 'visible' : 'hidden'",
-    '[inert]': '!active()',
+    '[style.visibility]': "show() ? 'visible' : 'hidden'",
+    '[inert]': '!show() || idle()',
   },
   styles: [
     `
@@ -66,6 +69,16 @@ import {
         display: flex;
         flex-direction: column;
         min-height: 0;
+        overflow: hidden;
+      }
+      .underlay {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+      }
+      .underlay.underlay-moving {
+        will-change: transform;
       }
       .viewport {
         position: relative;
@@ -126,7 +139,7 @@ import {
       }
     `,
   ],
-  template: ` <div
+  template: ` <div #underlay class="underlay"><div
       class="viewport"
       #viewport
       (scroll)="onScroll()"
@@ -190,6 +203,7 @@ import {
         {{ 'chat.selection.forward' | transloco }} ({{ selected().size }})
       </button>
     }
+    </div>
     <app-chatbox-popup />`,
 })
 export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
@@ -201,6 +215,31 @@ export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.info,
   );
   readonly active = this.registration.active;
+  readonly show = signal(false);
+  readonly idle = signal(true);
+
+  prepareFrame(signal: AbortSignal, ready: () => void): void {
+    this.setPresentation(false, false);
+    const frame = requestAnimationFrame(() => {
+      if (signal.aborted || this.lifetime.aborted) return;
+      this.cd.detectChanges();
+      ready();
+    });
+    signal.addEventListener('abort', () => cancelAnimationFrame(frame), { once: true });
+  }
+
+  setPresentation(show: boolean, idle: boolean): void {
+    this.show.set(show);
+    if (this.idle() === idle) return;
+    this.idle.set(idle);
+    if (idle) {
+      this.scrolling = false;
+      this.finishAnimation();
+    } else {
+      this.check();
+      this.onScroll('top-spinner');
+    }
+  }
   private readonly owner = new AbortController();
   readonly lifetime = AbortSignal.any([
     this.owner.signal,
@@ -219,6 +258,28 @@ export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
     inject(TranslocoService),
     uuid,
   );
+  private readonly layout = inject(LayoutService);
+  private readonly underlay = viewChild<ElementRef<HTMLElement>>('underlay');
+  private readonly underlayMotion = new UnderlayMotion({
+    element: () => this.underlay()?.nativeElement,
+    applyState: (state) => {
+      this.underlay()?.nativeElement.classList.toggle('underlay-moving', state === 'moving');
+    },
+  });
+  private readonly unregisterPanelBase = inject(PanelDialogController).registerBasePlane({
+    rank: 0,
+    active: true,
+    occludesUnderlay: false,
+    setCovered: (covered, animated, durationMs) => {
+      const compact = this.layout.mode() === 'compact';
+      this.underlayMotion.update(
+        compact && covered,
+        compact && animated && !prefersReducedMotion(),
+        durationMs,
+      );
+    },
+    holdUnderlay: () => this.underlayMotion.interrupt(),
+  });
   private readonly cd = inject(ChangeDetectorRef);
   private readonly viewport =
     viewChild.required<ElementRef<HTMLElement>>('viewport');
@@ -313,7 +374,7 @@ export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
   }
   private scrolling = false;
   onScroll(arrival?: 'top-spinner') {
-    if (!this.active() || this.lifetime.aborted) return;
+    if (this.idle() || this.lifetime.aborted) return;
     if (!arrival) this.scrolling = true;
     const viewport = this.viewport().nativeElement;
     if (viewport.clientHeight > 0 && viewport.scrollTop <= viewport.clientHeight)
@@ -322,11 +383,11 @@ export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
   }
   onScrollEnd() {
     this.scrolling = false;
-    if (this.active() && !this.player.running) this.check();
+    if (!this.idle() && !this.player.running) this.check();
   }
   check(trigger?: 'top-spinner') {
     if (
-      !this.active() ||
+      this.idle() ||
       this.rendering ||
       this.lifetime.aborted ||
       !this.state?.hasPending
@@ -398,7 +459,7 @@ export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
   }
   forward(direct?: readonly number[]) {
     const page = this.bound();
-    if (!page || !this.active()) return;
+    if (!page || this.idle()) return;
     const selected = direct ? new Set(direct) : this.selected();
     const messages = this.entries().flatMap((e) =>
       e.kind === 'message' &&
@@ -448,21 +509,18 @@ export class QuoteChainChatboxComponent implements ChatboxHostRef, OnDestroy {
     if (!this.bound()) return;
     this.registration.activate();
     this.composer.hide(this.info);
+    this.setPresentation(true, false);
     this.cd.detectChanges();
-    this.check();
-    this.onScroll('top-spinner');
   }
   deactivate() {
-    this.scrolling = false;
-    this.finishAnimation();
+    if (!this.active()) return;
     this.composer.disable(this.info);
     this.registration.deactivate();
   }
-  unbind() {
-    this.owner.abort();
-  }
   destroy() {
-    this.unbind();
+    this.unregisterPanelBase();
+    this.underlayMotion.destroy();
+    this.owner.abort();
     this.registration.release();
   }
   ngOnDestroy() {

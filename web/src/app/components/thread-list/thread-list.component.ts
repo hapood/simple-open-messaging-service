@@ -71,6 +71,8 @@ export class ThreadListComponent implements OnInit {
   readonly UserAvatarType = UserAvatarType;
   /** local name search; '' = no filter. */
   readonly searchText = input('');
+  /** Freeze DOM projection while a covering slide animation is in flight. */
+  readonly suppressUpdates = input(false);
 
   private readonly convList = inject(ConversationService);
 
@@ -90,9 +92,66 @@ export class ThreadListComponent implements OnInit {
   private readonly pendingFocus = signal<number | null>(null);
   private readonly renderedRange = signal({ start: 0, end: 0 });
   private readonly viewportScroll = signal(0);
+  private frozenState?: {
+    items: ConversationItem[];
+    status: ConversationLoadStatus;
+    error: string;
+    activeThreadId: number | undefined;
+    drafts: Map<number, string>;
+    tasks: Map<
+      number,
+      {
+        messageCount: number;
+        uploadCount: number;
+        failedCount: number;
+        unavailable: boolean;
+      }
+    >;
+  };
 
   constructor() {
     effect(() => {
+      if (this.suppressUpdates()) {
+        if (!this.frozenState) {
+          const liveItems = untracked(this.liveItems);
+          const drafts = new Map<number, string>();
+          const tasks = new Map<
+            number,
+            {
+              messageCount: number;
+              uploadCount: number;
+              failedCount: number;
+              unavailable: boolean;
+            }
+          >();
+          untracked(() => {
+            for (const item of liveItems) {
+              const draft = this.composerDrafts.displayText(item.threadId);
+              if (draft) drafts.set(item.threadId, draft);
+              const task = this.sendingTasks.forThread(item.threadId);
+              tasks.set(item.threadId, {
+                messageCount: task.messageCount,
+                uploadCount: task.uploadCount,
+                failedCount: task.failedCount,
+                unavailable: task.unavailable,
+              });
+            }
+          });
+          this.frozenState = {
+            items: liveItems,
+            status: untracked(this.convList.status),
+            error: untracked(this.convList.error),
+            activeThreadId: untracked(this.liveActiveThreadId),
+            drafts,
+            tasks,
+          };
+        }
+      } else {
+        this.frozenState = undefined;
+      }
+    });
+    effect(() => {
+      if (this.suppressUpdates()) return;
       const items = this.items();
       const query = this.searchText().trim().toLowerCase();
       const viewportElement = untracked(() => this.viewport())?.elementRef
@@ -238,10 +297,30 @@ export class ThreadListComponent implements OnInit {
     });
   }
 
-  readonly items = computed(() => this.convList.items().filter((item) => item.visible));
-  readonly status = this.convList.status;
-  readonly errorMsg = this.convList.error;
-  readonly activeThreadId = inject(ChatboxActivationService).activeThreadId;
+  private readonly liveItems = computed(() =>
+    this.convList.items().filter((item) => item.visible),
+  );
+  readonly items = computed(() =>
+    this.suppressUpdates() && this.frozenState
+      ? this.frozenState.items
+      : this.liveItems(),
+  );
+  readonly status = computed(() =>
+    this.suppressUpdates() && this.frozenState
+      ? this.frozenState.status
+      : this.convList.status(),
+  );
+  readonly errorMsg = computed(() =>
+    this.suppressUpdates() && this.frozenState
+      ? this.frozenState.error
+      : this.convList.error(),
+  );
+  private readonly liveActiveThreadId = inject(ChatboxActivationService).activeThreadId;
+  readonly activeThreadId = computed(() =>
+    this.suppressUpdates() && this.frozenState
+      ? this.frozenState.activeThreadId
+      : this.liveActiveThreadId(),
+  );
   /** exposes the enum to the template's @switch */
   readonly LoadStatus: typeof ConversationLoadStatus = ConversationLoadStatus;
 
@@ -374,7 +453,29 @@ export class ThreadListComponent implements OnInit {
   };
 
   draftText(t: ConversationItem): string {
+    if (this.suppressUpdates() && this.frozenState) {
+      return this.frozenState.drafts.get(t.threadId) ?? '';
+    }
     return this.composerDrafts.displayText(t.threadId);
+  }
+
+  tasksForThread(threadId: number): {
+    messageCount: number;
+    uploadCount: number;
+    failedCount: number;
+    unavailable: boolean;
+  } {
+    if (this.suppressUpdates() && this.frozenState) {
+      return (
+        this.frozenState.tasks.get(threadId) ?? {
+          messageCount: 0,
+          uploadCount: 0,
+          failedCount: 0,
+          unavailable: false,
+        }
+      );
+    }
+    return this.sendingTasks.forThread(threadId);
   }
 
   hasDraft(t: ConversationItem): boolean {

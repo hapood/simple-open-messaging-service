@@ -1,5 +1,5 @@
 import type { Mock } from 'vitest';
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { AudioPlayerComponent } from './audio-player.component';
 
@@ -16,6 +16,7 @@ describe('AudioPlayerComponent', () => {
    *  the component, the <audio> element, and a play() spy (stubbed so no real network/decode happens). */
   async function render(): Promise<{
     comp: AudioPlayerComponent;
+    fixture: ComponentFixture<AudioPlayerComponent>;
     audio: HTMLAudioElement;
     playSpy: Mock;
   }> {
@@ -30,14 +31,15 @@ describe('AudioPlayerComponent', () => {
     const playSpy = vi
       .spyOn(audio, 'play')
       .mockImplementation(() => Promise.resolve());
-    return { comp: fixture.componentInstance, audio, playSpy };
+    return { comp: fixture.componentInstance, fixture, audio, playSpy };
   }
 
   it('plays normally when ready (the download guard does not over-block the ready path)', async () => {
-    const { comp, playSpy } = await render();
+    const { comp, fixture, playSpy } = await render();
 
     expect(comp.failed()).toBe(false);
     comp.toggle();
+    await fixture.whenStable();
     expect(playSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -55,6 +57,7 @@ describe('AudioPlayerComponent', () => {
     (
       fixture.nativeElement.querySelector('.ap-btn') as HTMLButtonElement
     ).click();
+    await fixture.whenStable();
 
     expect(playSpy).toHaveBeenCalledTimes(1);
   });
@@ -131,7 +134,15 @@ describe('AudioPlayerComponent', () => {
     await fixture.whenStable();
     expect(fixture.nativeElement.querySelector('.ap-unplayed')).not.toBeNull();
 
+    // Stub the engine: a real play() promise can reject without user activation.
+    const audio = fixture.nativeElement.querySelector(
+      'audio',
+    ) as HTMLAudioElement;
+    vi.spyOn(audio, 'play').mockResolvedValue(undefined);
+    fixture.componentInstance.toggle();
+    await fixture.whenStable();
     fixture.componentInstance.onPlay();
+    fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.ap-unplayed')).toBeNull();
     expect(fixture.nativeElement.textContent).toContain('14:30');
   });

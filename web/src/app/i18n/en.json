@@ -223,7 +223,8 @@
     "trustThisDeviceHint": "Stay signed in on this device until you sign out.",
     "logoutConfirm": {
       "title": "Log out?",
-      "message": "You'll return to the sign-in screen and need to sign in again on this device."
+      "message": "You'll return to the sign-in screen and need to sign in again on this device.",
+      "revoking": "Signing out from server…"
     },
     "logoutDecision": {
       "interrupted": "Sign-out incomplete",

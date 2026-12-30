@@ -3,10 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideTransloco } from '@jsverse/transloco';
 import { of, Subject } from 'rxjs';
 import { InlineTranslocoLoader } from '../../i18n/transloco.loader';
-import {
-  MESSAGE_THREAD_ADAPTER,
-  SearchMessagesRequest,
-} from '../message-thread/message-thread-adapter';
+import { MsgService } from '../../services/message.service';
 import { MessageSearchComponent } from './message-search.component';
 
 describe('MessageSearchComponent', () => {
@@ -26,7 +23,7 @@ describe('MessageSearchComponent', () => {
   afterEach(() => vi.useRealTimers());
 
   it('counts all matches and fetches older pages at the navigation boundary', () => {
-    const searchMessages = vi.fn((request: SearchMessagesRequest) => {
+    const searchMessages = vi.fn((request: { lastSeq?: number }) => {
       const start = request.lastSeq === undefined ? 55 : request.lastSeq - 1;
       const seqs = Array.from(
         { length: Math.min(50, start) },
@@ -40,7 +37,7 @@ describe('MessageSearchComponent', () => {
         hasMore: seqs.at(-1)! > 1,
       });
     });
-    TestBed.overrideProvider(MESSAGE_THREAD_ADAPTER, {
+    TestBed.overrideProvider(MsgService, {
       useValue: { searchMessages },
     });
     const fixture = TestBed.createComponent(MessageSearchComponent);
@@ -78,7 +75,7 @@ describe('MessageSearchComponent', () => {
       totalCount: number;
       hasMore: boolean;
     }>();
-    const searchMessages = vi.fn((request: SearchMessagesRequest) =>
+    const searchMessages = vi.fn((request: { keyword: string }) =>
       request.keyword === 'old'
         ? old.asObservable()
         : of({
@@ -89,7 +86,7 @@ describe('MessageSearchComponent', () => {
             hasMore: false,
           }),
     );
-    TestBed.overrideProvider(MESSAGE_THREAD_ADAPTER, {
+    TestBed.overrideProvider(MsgService, {
       useValue: { searchMessages },
     });
     const fixture = TestBed.createComponent(MessageSearchComponent);

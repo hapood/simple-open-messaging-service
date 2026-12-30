@@ -155,6 +155,9 @@
   box-sizing: border-box;
   padding-bottom: var(--soms-safe-bottom, 0px);
 }
+.drawer-body.underlay-moving {
+  will-change: transform;
+}
 .drawer-body .header {
   flex: 0 0 auto;
 }

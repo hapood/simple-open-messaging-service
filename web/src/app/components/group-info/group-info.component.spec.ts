@@ -29,11 +29,16 @@ describe('GroupInfoComponent dissolution acknowledgement', () => {
         refreshAfterMutation,
         load: vi.fn(),
       },
-      dialogRef: { close: closeDialog },
+      dialogRef: {
+        close: closeDialog,
+        signal: new AbortController().signal,
+      },
     });
     await component['dissolve']();
     expect(closeDialog).toHaveBeenCalledOnce();
-    expect(refreshAfterMutation).toHaveBeenCalledOnce();
+    // PENDING acknowledgement only closes the panel; the committed conversation
+    // facts arrive through the normal feed, never a local mutation.
+    expect(refreshAfterMutation).not.toHaveBeenCalled();
     expect(applyThreadMeta).not.toHaveBeenCalled();
     expect(applyGroupUpdate).not.toHaveBeenCalled();
     expect(component.busy()).toBe(false);
@@ -64,6 +69,8 @@ function harness() {
     rosterReset: signal(0),
     showNetworkError: vi.fn(),
     memberProfiles: { queryRosterPage },
+    // Work admission reads the dialog lifetime signal.
+    dialogRef: { close: vi.fn(), signal: new AbortController().signal },
   };
   return {
     state,

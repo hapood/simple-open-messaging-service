@@ -17,5 +17,6 @@ export const nativeSession: NativeSession = {
   beginLogout: () => tauriInvoke('begin_logout'),
   logoutStatus: () => tauriInvoke('logout_status'),
   tryLogout: () => tauriInvoke('try_logout'),
+  cancelLogoutAttempt: () => tauriInvoke('cancel_logout_attempt'),
   finishLogout: (localOnly) => tauriInvoke('finish_logout', { localOnly }),
 };

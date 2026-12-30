@@ -132,7 +132,7 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
           },
         },
         { provide: GroupService, useValue: {} },
-        { provide: DialogService, useValue: { popupDlg: openAside } },
+        { provide: DialogService, useValue: { popupDlg: openAside, popupLocalDlg: openAside } },
         { provide: CallAdapterService, useValue: {} },
         {
           provide: CallEventService,
@@ -141,6 +141,7 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
       ],
     });
     fixture = TestBed.createComponent(MessageHeaderComponent);
+    fixture.componentRef.setInput('allowSendIndicator', false);
     comp = fixture.componentInstance;
   });
 
@@ -252,7 +253,9 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
 
     comp.toggleMenu();
 
-    expect(openAside).toHaveBeenCalledWith(PopupType.PEER_PROFILE);
+    expect(openAside).toHaveBeenCalledWith(PopupType.PEER_PROFILE, {
+      threadId: 7,
+    });
   });
 
   it('opens group info directly from More for a group conversation', () => {
@@ -267,7 +270,9 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
 
     comp.toggleMenu();
 
-    expect(openAside).toHaveBeenCalledWith(PopupType.GROUP_INFO);
+    expect(openAside).toHaveBeenCalledWith(PopupType.GROUP_INFO, {
+      threadId: 8,
+    });
   });
 
   it('reports group More as expanded while the group panel is open', () => {
@@ -302,7 +307,9 @@ describe('MessageHeaderComponent — presentation and navigation', () => {
     expect(comp.groupInactive()).toBe(true);
     expect(comp.groupMemberCount()).toBe(1);
     comp.toggleMenu();
-    expect(openAside).toHaveBeenCalledWith(PopupType.GROUP_INFO);
+    expect(openAside).toHaveBeenCalledWith(PopupType.GROUP_INFO, {
+      threadId: 8,
+    });
     asideTop.set({ panel: 'group-info' });
     expect(comp.moreExpanded()).toBe(true);
   });

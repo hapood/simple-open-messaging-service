@@ -43,13 +43,8 @@ describe('ForbiddenPageComponent', () => {
     const fixture = TestBed.createComponent(ForbiddenPageComponent);
     const component = fixture.componentInstance;
     component.goHome();
-    expect(router.navigate).toHaveBeenCalledWith(['/']);
-  });
-
-  it('calls location.back when goBack is called', () => {
-    const fixture = TestBed.createComponent(ForbiddenPageComponent);
-    const component = fixture.componentInstance;
-    component.goBack();
-    expect(location.back).toHaveBeenCalled();
+    expect(router.navigate).toHaveBeenCalledWith(['/'], {
+      replaceUrl: true,
+    });
   });
 });

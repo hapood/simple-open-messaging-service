@@ -15,6 +15,7 @@ describe('DebugLogOverlayComponent native tails', () => {
       sources: ['rust', 'kotlin'],
       readLog: successorRead,
       upload: vi.fn(),
+      setLogging: vi.fn(async () => undefined),
     };
     const readLog = vi.fn(async () => {
       diagnostics = successor;
@@ -24,6 +25,7 @@ describe('DebugLogOverlayComponent native tails', () => {
       sources: ['rust', 'kotlin'],
       readLog,
       upload: vi.fn(),
+      setLogging: vi.fn(async () => undefined),
     };
     TestBed.configureTestingModule({
       imports: [DebugLogOverlayComponent],
@@ -58,6 +60,7 @@ describe('DebugLogOverlayComponent native tails', () => {
         sources,
         readLog,
         upload: vi.fn(),
+        setLogging: vi.fn(async () => undefined),
       };
       TestBed.configureTestingModule({
         imports: [DebugLogOverlayComponent],

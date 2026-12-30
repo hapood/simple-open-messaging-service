@@ -59,8 +59,35 @@ pub(crate) fn get_origin_mode(state: tauri::State<'_, ServerSessionState>) -> St
 pub(crate) async fn init_pick_origin(
     state: tauri::State<'_, ServerSessionState>,
 ) -> Result<String, String> {
-    pick_origin_race(&state).await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    {
+        let mut slot = state.origin_pick_cancel.lock().expect("origin_pick_cancel lock");
+        *slot = Some(cancel.clone());
+    }
+    let interrupted = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => true,
+        _ = pick_origin_race(&state) => false,
+    };
+    {
+        let mut slot = state.origin_pick_cancel.lock().expect("origin_pick_cancel lock");
+        if slot.as_ref().is_some_and(|t| t.is_cancelled() == cancel.is_cancelled()) {
+            *slot = None;
+        }
+    }
+    if interrupted {
+        return Err("origin pick cancelled".into());
+    }
     Ok(state.routes.snapshot().active.clone())
+}
+
+#[tauri::command]
+pub(crate) fn cancel_pick_origin(state: tauri::State<'_, ServerSessionState>) {
+    if let Ok(slot) = state.origin_pick_cancel.lock() {
+        if let Some(token) = slot.as_ref() {
+            token.cancel();
+        }
+    }
 }
 
 /// Activate the native login identity captured by the original authentication operation. The expected
@@ -185,4 +212,10 @@ pub(crate) async fn try_logout(
     state: tauri::State<'_, ServerSessionState>,
 ) -> Result<crate::native_logout::LogoutOutcome, String> {
     state.logout.revoke().await
+}
+
+/// Interrupt an in-flight revocation attempt so an explicit local-only decision can settle immediately.
+#[tauri::command]
+pub(crate) fn cancel_logout_attempt(state: tauri::State<'_, ServerSessionState>) {
+    state.logout.cancel_revoke();
 }

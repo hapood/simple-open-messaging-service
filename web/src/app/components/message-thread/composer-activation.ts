@@ -15,10 +15,7 @@ import type {
   ChatSendIntent,
 } from '../../lib/chat-input/chat-input.component';
 import { uuid } from '../../lib/uuid';
-import {
-  ChatboxActivationService,
-  type ChatboxActiveInfo,
-} from '../../services/chatbox-activation.service';
+import type { ChatboxActiveInfo } from '../../services/chatbox-activation.service';
 import { COMPOSER_ADAPTER } from '../../services/composer/composer-adapter.provider';
 import { NativeComposerGeometryService } from '../../services/composer/native-composer-geometry.service';
 import {
@@ -63,9 +60,7 @@ export interface ComposerDependencies {
 type Receiver = ComposerDependencies & { info: Caller; contextId: string };
 
 /**
- * One editor and one session binding lifetime per Workspace.
- *
- * Effective focus combines active binding, workspace visibility, and enabled state.
+ * One editor and one session binding lifetime per pane, independent of focus.
  * Unbinding, switching threads, disabling, or hiding the workspace routes through a
  * single `adapter.detach(contextId, segments)` exit so live local edits save once.
  * Temporary avoidance leases (dialogs, selection mode, full-screen calls) hide the
@@ -73,18 +68,24 @@ type Receiver = ComposerDependencies & { info: Caller; contextId: string };
  */
 @Injectable()
 export class ComposerActivation {
-  private readonly activation = inject(ChatboxActivationService);
   private readonly adapter = inject(COMPOSER_ADAPTER);
   private readonly nativeGeometry = inject(NativeComposerGeometryService);
   private readonly theme = inject(ThemeService);
   private readonly i18n = inject(TranslocoService);
 
   readonly isNative = this.adapter.usesNativeSurface;
+  readonly composerId = this.adapter.composerId;
 
   private readonly content = signal<Receiver | null>(null);
   readonly context = this.content.asReadonly();
 
   private readonly workspaceVisible = signal(false);
+  private readonly paneVisible = signal(true);
+
+  /** Offscreen browser tabs keep their live editor and draft attached. */
+  setPaneVisible(visible: boolean): void {
+    this.paneVisible.set(visible);
+  }
   private readonly hidden = signal(true);
   private readonly enabled = signal(false);
   private readonly resizing = signal(false);
@@ -94,6 +95,7 @@ export class ComposerActivation {
   readonly visible = computed(
     () =>
       this.workspaceVisible() &&
+      this.paneVisible() &&
       !this.resizing() &&
       !this.hidden() &&
       !this.avoided(),
@@ -108,13 +110,19 @@ export class ComposerActivation {
   private safeArea?: HTMLElement;
   private nativeHeight?: number;
   private lastHeight?: number;
-  private attachedContextId: string | null = null;
-  private attachedThreadId: number | null = null;
+  // A binding can detach and reattach with the same context UUID.
+  private attachment?: { contextId: string; threadId: number };
+  private get attachedContextId(): string | null {
+    return this.attachment?.contextId ?? null;
+  }
   private latestSnapshot: ComposerSnapshot | null = null;
   private readonly abort = () => this.reset();
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => this.reset());
+    inject(DestroyRef).onDestroy(() => {
+      this.reset();
+      this.adapter.destroy();
+    });
 
     this.adapter.sessionEvents$
       .pipe(takeUntilDestroyed())
@@ -155,7 +163,6 @@ export class ComposerActivation {
     return (
       !!receiver &&
       receiver === this.context() &&
-      this.activation.active() === receiver.info &&
       !receiver.binding.signal.aborted &&
       receiver.lifecycle.binding === receiver.binding
     );
@@ -221,7 +228,7 @@ export class ComposerActivation {
   apply(info: Caller, deps: ComposerDependencies): void {
     const { binding } = deps;
     if (
-      this.activation.active() !== info ||
+      (this.context() !== null && this.context()?.info !== info) ||
       binding.signal.aborted ||
       deps.lifecycle.binding !== binding
     ) {
@@ -280,15 +287,15 @@ export class ComposerActivation {
     }
     if (
       this.attachedContextId === receiver.contextId &&
-      this.attachedThreadId === receiver.binding.threadId
+      this.attachment?.threadId === receiver.binding.threadId
     ) {
       return;
     }
     this.detachCurrentSession();
     const contextId = receiver.contextId;
     const threadId = receiver.binding.threadId;
-    this.attachedContextId = contextId;
-    this.attachedThreadId = threadId;
+    const attachment = { contextId, threadId };
+    this.attachment = attachment;
     this.quoteView.set(null);
     this.linkView.set(IDLE_COMPOSER_LINK_VIEW);
     this.latestSnapshot = null;
@@ -296,11 +303,15 @@ export class ComposerActivation {
     void this.adapter
       .attach(contextId, threadId, this.presentationOptions(receiver))
       .then((snapshot) => {
-        if (this.attachedContextId !== contextId) return;
+        if (this.attachment !== attachment) return;
         this.applyIncomingSnapshot(snapshot);
         this.syncNativeVisibility();
-      })
-      .catch(() => undefined);
+      }, () => {
+        // A failed attach must not suppress a later retry or clear a newer owner.
+        if (this.attachment !== attachment) return;
+        this.attachment = undefined;
+        if (this.isNative) this.nativeGeometry.setActive(false);
+      });
   }
 
   private detachCurrentSession(): void {
@@ -310,8 +321,7 @@ export class ComposerActivation {
     if (!this.isNative && this.editor && this.editor.contextId() === contextId) {
       segments = this.editor.getSegments();
     }
-    this.attachedContextId = null;
-    this.attachedThreadId = null;
+    this.attachment = undefined;
     this.latestSnapshot = null;
     this.quoteView.set(null);
     this.linkView.set(IDLE_COMPOSER_LINK_VIEW);
@@ -365,13 +375,13 @@ export class ComposerActivation {
   }
 
   disable(info: Caller): void {
-    if (this.activation.active() !== info) return;
+    if (this.context()?.info !== info) return;
     this.enabled.set(false);
     this.detachCurrentSession();
   }
 
   hide(info: Caller): void {
-    if (this.activation.active() !== info) return;
+    if (this.context() && this.context()?.info !== info) return;
     this.enabled.set(false);
     this.hidden.set(true);
     this.detachCurrentSession();
@@ -534,7 +544,7 @@ export class ComposerActivation {
   }
 
   private applyIncomingSnapshot(snapshot: ComposerSnapshot): void {
-    if (this.attachedContextId !== snapshot.contextId) return;
+    if (this.attachedContextId !== snapshot.contextId || this.attachment?.threadId !== snapshot.threadId) return;
     this.latestSnapshot = snapshot;
     this.quoteView.set(snapshot.quote);
     this.linkView.set(snapshot.link);
@@ -581,6 +591,11 @@ export class ComposerActivation {
     if (!this.current(receiver) || event.contextId !== receiver.contextId) {
       return;
     }
+    // A send already accepted by the presenter still needs durable admission.
+    // UI events, in contrast, must not reach a detached pane.
+    if (event.kind === 'admitTextSend') {
+      if (event.threadId !== receiver.binding.threadId) return;
+    } else if (this.attachedContextId !== event.contextId) return;
     if (event.kind === 'geometry') {
       const height = Math.trunc(event.composerHeightPx);
       if (height > 0) {

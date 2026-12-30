@@ -12,7 +12,7 @@ class More {
 
 describe('Chatbox dialog ownership', () => {
   it('mounts queued dialogs, slides on desktop and cancels motion on rebind', () => {
-    const layout = { mode: signal('expanded'), freezeReflow: vi.fn(), thawReflow: vi.fn() };
+    const layout = { mode: signal('expanded') };
     TestBed.configureTestingModule({ providers: [PanelDialogController, { provide: LayoutService, useValue: layout }] });
     const owner = TestBed.inject(PanelDialogController);
     owner.bind(new AbortController().signal);
@@ -23,14 +23,16 @@ describe('Chatbox dialog ownership', () => {
     fixture.detectChanges();
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('[data-surface="drawer"]')).toBeTruthy();
-    expect(layout.freezeReflow).toHaveBeenCalledOnce();
+    const drawer = fixture.nativeElement.querySelector('[data-surface="drawer"]');
+    expect(drawer.isConnected).toBe(true);
     expect(owner.handleBack()).toBe(true);
     expect(ref.closed).toBe(false);
     expect(owner.dialogs()).toHaveLength(1);
     owner.closeAllDialogs();
     owner.bind(new AbortController().signal);
     expect(ref.closed).toBe(true);
-    expect(layout.thawReflow).toHaveBeenCalledOnce();
+    fixture.detectChanges();
+    expect(drawer.isConnected).toBe(false);
     expect(owner.dialogs()).toHaveLength(0);
   });
 });

@@ -10,11 +10,19 @@ import {
   PROFILE_WATCH_ENGINE,
 } from './profile-watch.service';
 import { SessionLifecycleService } from './session-lifecycle.service';
+import { AppDataLifetime } from './app-data-lifetime.service';
 import { BrowserClientStorage } from './browser-client-storage';
+import { createSessionCacheDescriptor } from './session/session-identity';
 
 describe('Profile wake cache reads', () => {
   it('reads a prepared profile without authorizing another remote resolution', async () => {
-    const storage = new BrowserClientStorage(() => null, new SessionLifecycleService());
+    const lifecycle = new SessionLifecycleService(new AppDataLifetime());
+    const storage = new BrowserClientStorage(() => null, lifecycle);
+    // Browser storage operations require an admitted session binding.
+    const session = createSessionCacheDescriptor();
+    lifecycle.bindSession(session.id);
+    storage.bindSessionCache(session);
+    await storage.openForUser();
     const key = {
       publisherNamespaceId: 3,
       profileNamespaceId: 5,

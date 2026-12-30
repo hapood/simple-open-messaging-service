@@ -130,6 +130,20 @@ function createHarness() {
 }
 
 describe('TsComposerSession', () => {
+  it('retains one composer UUID across bindings and rejects reuse after destroy', async () => {
+    const { session, drafts } = createHarness();
+    const id = session.composerId;
+    expect(createHarness().session.composerId).not.toBe(id);
+    await session.attach('first', 1);
+    await session.detach('first', [{ kind: 'text', text: 'draft' }]);
+    await session.attach('second', 2);
+    expect(session.composerId).toBe(id);
+    await session.detach('second', []);
+    session.destroy();
+    session.destroy();
+    expect(drafts.save).toHaveBeenCalledTimes(2);
+    await expect(session.attach('late', 3)).rejects.toThrow('destroyed');
+  });
   it('saves only through detach and restores canonical segments + quote on re-attach', async () => {
     const { session, drafts, repo } = createHarness();
     repo.readQuoteTarget.mockResolvedValue({

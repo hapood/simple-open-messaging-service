@@ -79,8 +79,6 @@ export class EntrySceneComponent implements AfterViewInit, OnDestroy {
             state === 'moving' || state === 1 ? 'visible' : 'hidden';
         },
       },
-      () => {},
-      () => {},
     );
     this.motion.update(false, false);
   }

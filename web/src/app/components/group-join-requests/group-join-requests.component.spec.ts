@@ -1,6 +1,7 @@
 import { PanelDialogController } from '../../services/panel-dialog.service';
 import { DialogRef } from '../../services/dialog-lifecycle';
 import { TestBed } from '@angular/core/testing';
+import { stubProfileWatchEngine } from '../../services/profile-watch-engine.test-helper';
 import { signal } from '@angular/core';
 import { of, Subject } from 'rxjs';
 import { HttpClient } from '@angular/common/http';
@@ -144,7 +145,7 @@ describe('GroupJoinRequestsComponent', () => {
       ),
     };
     TestBed.configureTestingModule({
-      providers: [
+      providers: [...stubProfileWatchEngine().providers,
         { provide: PanelDialogController, useValue: { threadId: inputs.threadId ?? 7 } },
         {
           provide: DialogRef,
@@ -173,10 +174,16 @@ describe('GroupJoinRequestsComponent', () => {
         },
       ],
     });
-    const component = TestBed.runInInjectionContext(
-      () => new GroupJoinRequestsComponent(),
-    );
-    Object.assign(component, inputs);
+    // The component consults DestroyRef for work admission, so mount it through
+    // TestBed with a blank template instead of constructing it directly.
+    TestBed.overrideComponent(GroupJoinRequestsComponent, {
+      set: { template: '' },
+    });
+    const fixture = TestBed.createComponent(GroupJoinRequestsComponent);
+    fixture.componentRef.setInput('threadId', inputs.threadId ?? 7);
+    if (inputs.initialTab !== undefined)
+      fixture.componentRef.setInput('initialTab', inputs.initialTab);
+    const component = fixture.componentInstance;
     component.ngOnInit();
     return {
       component,
@@ -226,11 +233,13 @@ describe('GroupJoinRequestsComponent', () => {
   );
 
   it('ignores a resolved page whose continuation runs after destruction', async () => {
+    const page = new Subject<ReturnType<typeof response>>();
     const { component, groups, markJoinRequestsReadLocally } = create(
-      vi.fn(() => of(response(applicationRow('queued')))),
+      vi.fn(() => page),
       true,
     );
     TestBed.resetTestingModule();
+    page.next(response(applicationRow('queued')));
     await Promise.resolve();
     expect(component.applications()).toEqual([]);
     expect(groups.markJoinRequestsRead).not.toHaveBeenCalled();
@@ -356,7 +365,8 @@ describe('GroupJoinRequestsComponent', () => {
           {
             account: candidate.account,
             namespaceId,
-            snapshot: { displayName: candidate.name, avatar: null },
+            name: candidate.name,
+            avatar: candidate.avatar,
           },
         ],
       });
@@ -459,7 +469,6 @@ describe('GroupJoinRequestsComponent', () => {
       take: 20,
     });
     expect(component.applications()).toEqual([applicationRow('2')]);
-    expect(markJoinRequestsReadLocally).toHaveBeenCalledWith(7, 2);
     expect(groups.markJoinRequestsRead).toHaveBeenCalledWith({
       groupId: 7,
       joinRequestReadFeedId: 2,
@@ -547,20 +556,17 @@ describe('GroupJoinRequestsComponent', () => {
     expect(groups.inviteUsers).toHaveBeenCalledWith({
       groupId: 7,
       users: [
-        {
-          account: 'friend',
-          namespaceId: 7,
-          snapshot: { displayName: 'Friend', avatar: null },
-        },
+        { account: 'friend', namespaceId: 7, name: 'Friend', avatar: '' },
       ],
     });
+    // INVITED arrives through committed projections, not local mutation.
     expect(component.invitationState(component.lookup.results()[0])).toBe(
-      'INVITED',
+      'AVAILABLE',
     );
   });
 
-  it('freezes lookup-supplied display data at the invitation boundary', async () => {
-    const { component, groups } = create(vi.fn(() => of(response())));
+  it('sends the lookup candidate display fields without an avatar pre-fetch', async () => {
+    const { component, groups, http } = create(vi.fn(() => of(response())));
     component.invite({
       ...lookupUser,
       profileRev: 3,
@@ -574,86 +580,28 @@ describe('GroupJoinRequestsComponent', () => {
           {
             account: 'friend',
             namespaceId: 7,
-            snapshot: {
-              displayName: 'Published Friend',
-              avatar: 'data:image/webp;base64,eA==',
-            },
+            name: 'Published Friend',
+            avatar: '/uploads/avatars/friend.webp',
           },
         ],
       }),
     );
+    expect(http.get).not.toHaveBeenCalled();
   });
 
   it('invites an unpublished candidate with the account-name fallback', async () => {
     const { component, groups } = create(vi.fn(() => of(response())));
-    component.invite({ ...lookupUser, profileRev: 0, name: 'friend' });
+    component.invite({ ...lookupUser, profileRev: 0, name: 'friend', avatar: '' });
     await vi.waitFor(() =>
       expect(groups.inviteUsers).toHaveBeenCalledWith({
         groupId: 7,
-        users: [
-          {
-            account: 'friend',
-            namespaceId: 7,
-            snapshot: { displayName: 'friend', avatar: null },
-          },
-        ],
+        users: [{ account: 'friend', namespaceId: 7, name: 'friend', avatar: '' }],
       }),
     );
   });
 
-  it('cancels a pending avatar fetch on session invalidation, without sending an invitation', () => {
-    const { component, groups, http } = create(vi.fn(() => of(response())));
-    const pending = new Subject<Blob>();
-    http.get.mockReturnValue(pending);
-    const candidate = {
-      ...lookupUser,
-      profileRev: 3,
-      name: 'Published Friend',
-      avatar: '/uploads/avatars/friend.webp',
-    };
-    component.invite(candidate);
-    component.invite(candidate);
-    expect(http.get).toHaveBeenCalledTimes(1);
-    expect(pending.observed).toBe(true);
-    TestBed.inject(SessionLifecycleService).invalidateSession();
-    expect(pending.observed).toBe(false);
-    expect(groups.inviteUsers).not.toHaveBeenCalled();
-    expect(component.inviting().size).toBe(0);
-  });
 
-  it('cancels a pending avatar fetch when the invite panel is destroyed', () => {
-    const { component, groups, http } = create(vi.fn(() => of(response())));
-    const pending = new Subject<Blob>();
-    http.get.mockReturnValue(pending);
-    component.invite({ ...lookupUser, avatar: '/uploads/avatars/friend.webp' });
-    expect(pending.observed).toBe(true);
-    TestBed.resetTestingModule();
-    expect(pending.observed).toBe(false);
-    expect(groups.inviteUsers).not.toHaveBeenCalled();
-  });
 
-  it('keeps a pending avatar fetch when the visible chat switches groups', async () => {
-    const { component, groups, http, activeThreadId } = create(
-      vi.fn(() => of(response())),
-    );
-    const pending = new Subject<Blob>();
-    http.get.mockReturnValue(pending);
-    TestBed.tick();
-    component.invite({ ...lookupUser, avatar: '/uploads/avatars/friend.webp' });
-    activeThreadId.set(8);
-    TestBed.tick();
-    // The invitation stays with its captured group; only destruction or
-    // session end cancels the serialization or submission.
-    expect(pending.observed).toBe(true);
-    expect(component.inviting().size).toBe(1);
-    pending.next(new Blob(['e'], { type: 'image/webp' }));
-    pending.complete();
-    await vi.waitFor(() =>
-      expect(groups.inviteUsers).toHaveBeenCalledWith(
-        expect.objectContaining({ groupId: 7 }),
-      ),
-    );
-  });
 
   it('re-enables a foreign candidate by address after revoking its invitation', async () => {
     const { component, groups } = create(
@@ -672,10 +620,8 @@ describe('GroupJoinRequestsComponent', () => {
       groupId: 7,
       requestId: '12',
     });
-    expect(component.invitationState(component.lookup.results()[0])).toBe(
-      'AVAILABLE',
-    );
-    expect(component.invitations()[0].status).toBe('WITHDRAWN');
+    // Withdrawal is consumed through committed projections, not local mutation.
+    expect(component.invitations()[0].status).toBe('REQUESTED');
   });
 
   it('does not apply a stale decision as a local terminal state', async () => {
@@ -717,9 +663,7 @@ describe('GroupJoinRequestsComponent', () => {
       groupId: 7,
       requestId: '1',
     });
-    expect(component.applications()[0].status).toBe('REJECTED');
-    expect(
-      component.applicationStatusKey(component.applications()[0].status),
-    ).toBe('friend.rejected');
+    // The terminal state arrives through committed projections, not local mutation.
+    expect(component.applications()[0].status).toBe('REQUESTED');
   });
 });

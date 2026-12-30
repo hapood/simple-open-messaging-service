@@ -3,6 +3,7 @@ import { Observable, Subject } from 'rxjs';
 import type { ComposerSegment } from '../../../../../shared/composer-codec';
 import { ComposerDraftService } from '../composer-draft.service';
 import { PLATFORM } from '../platform-bridge';
+import { uuid } from '../../lib/uuid';
 import { listenEvent, tauriInvoke } from '../platform/internal/native-ipc';
 import type {
   ComposerBounds,
@@ -15,11 +16,12 @@ import type {
 } from './composer-session.contract';
 
 @Injectable({ providedIn: 'root' })
-export class NativeComposerAdapter implements PlatformComposer {
-  private readonly platform = inject(PLATFORM);
+class NativeComposerEvents {
   private readonly drafts = inject(ComposerDraftService);
-  readonly usesNativeSurface = this.platform.kind === 'android';
 
+  // Android panes share one OS input surface. Finish the outgoing detach
+  // before the incoming pane attaches, even across different adapter UUIDs.
+  readonly surfaceQueue = { tail: Promise.resolve() };
   private readonly sessionSubject = new Subject<ComposerSessionEvent>();
   private readonly hostSubject = new Subject<ComposerHostEvent>();
   readonly sessionEvents$: Observable<ComposerSessionEvent> =
@@ -66,12 +68,42 @@ export class NativeComposerAdapter implements PlatformComposer {
     });
   }
 
+}
+
+/** One RPC identity per pane. The event transport is shared; receivers filter by context UUID. */
+@Injectable({ providedIn: 'root' })
+export class NativeComposerAdapter implements PlatformComposer {
+  private readonly events = inject(NativeComposerEvents);
+  private readonly drafts = inject(ComposerDraftService);
+  readonly usesNativeSurface = inject(PLATFORM).kind === 'android';
+  readonly composerId = uuid();
+  readonly sessionEvents$ = this.events.sessionEvents$;
+  readonly hostEvents$ = this.events.hostEvents$;
+  private readonly queue = this.usesNativeSurface ? this.events.surfaceQueue : { tail: Promise.resolve() };
+  private disposed = false;
+  private started = false;
+
+  private invoke<T = void>(command: string, args: Record<string, unknown>): Promise<T> {
+    if (this.disposed) return Promise.reject(new Error('Composer destroyed'));
+    const result = this.queue.tail.then(() => tauriInvoke<T>(command, { ...args, composerId: this.composerId }));
+    // A failed command must not block a later detach or terminal destroy.
+    this.queue.tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  destroy(): void {
+    if (this.disposed) return;
+    if (this.started) void this.invoke('native_composer_destroy', {});
+    this.disposed = true;
+  }
+
   attach(
     contextId: string,
     threadId: number,
     presentation?: ComposerNativePresentationOptions,
   ): Promise<ComposerSnapshot> {
-    return tauriInvoke<ComposerSnapshot>('native_composer_attach', {
+    this.started = true;
+    return this.invoke<ComposerSnapshot>('native_composer_attach', {
       contextId,
       threadId,
       presentation: presentation ?? null,
@@ -82,27 +114,27 @@ export class NativeComposerAdapter implements PlatformComposer {
     contextId: string,
     patch: Partial<ComposerNativePresentationOptions>,
   ): Promise<void> {
-    return tauriInvoke('native_composer_update_presentation', {
+    return this.invoke('native_composer_update_presentation', {
       contextId,
       patch,
     });
   }
 
   setBounds(contextId: string, bounds: ComposerBounds): void {
-    void tauriInvoke('native_composer_set_bounds', {
+    void this.invoke('native_composer_set_bounds', {
       contextId,
       bounds,
     }).catch(() => undefined);
   }
 
   hideNativeSurface(contextId: string): void {
-    void tauriInvoke('native_composer_hide_surface', {
+    void this.invoke('native_composer_hide_surface', {
       contextId,
     }).catch(() => undefined);
   }
 
   setDetectedLink(contextId: string, url: string | null): Promise<void> {
-    return tauriInvoke('native_composer_set_detected_link', {
+    return this.invoke('native_composer_set_detected_link', {
       contextId,
       url,
     });
@@ -112,7 +144,7 @@ export class NativeComposerAdapter implements PlatformComposer {
     contextId: string,
     segments: readonly ComposerSegment[],
   ): Promise<void> {
-    return tauriInvoke('native_composer_open_link_card', {
+    return this.invoke('native_composer_open_link_card', {
       contextId,
       segments,
     });
@@ -122,7 +154,7 @@ export class NativeComposerAdapter implements PlatformComposer {
     contextId: string,
     segments: readonly ComposerSegment[],
   ): Promise<void> {
-    return tauriInvoke('native_composer_retry_link_card', {
+    return this.invoke('native_composer_retry_link_card', {
       contextId,
       segments,
     });
@@ -136,7 +168,7 @@ export class NativeComposerAdapter implements PlatformComposer {
     status: ComposerLinkStatus,
     favicon?: string,
   ): Promise<void> {
-    return tauriInvoke('native_composer_record_link_generation', {
+    return this.invoke('native_composer_record_link_generation', {
       contextId,
       url,
       generationId,
@@ -150,33 +182,33 @@ export class NativeComposerAdapter implements PlatformComposer {
     contextId: string,
     segments: readonly ComposerSegment[],
   ): Promise<boolean> {
-    return tauriInvoke<boolean>('native_composer_complete_link_send', {
+    return this.invoke<boolean>('native_composer_complete_link_send', {
       contextId,
       segments,
     });
   }
 
   setQuote(contextId: string, seq: number): Promise<void> {
-    return tauriInvoke('native_composer_set_quote', {
+    return this.invoke('native_composer_set_quote', {
       contextId,
       seq,
     });
   }
 
   clearQuote(contextId: string): Promise<void> {
-    return tauriInvoke('native_composer_clear_quote', {
+    return this.invoke('native_composer_clear_quote', {
       contextId,
     });
   }
 
   activateQuote(contextId: string): Promise<void> {
-    return tauriInvoke('native_composer_activate_quote', {
+    return this.invoke('native_composer_activate_quote', {
       contextId,
     });
   }
 
   appendText(contextId: string, text: string): Promise<void> {
-    return tauriInvoke('native_composer_append_text', {
+    return this.invoke('native_composer_append_text', {
       contextId,
       text,
     });
@@ -186,7 +218,7 @@ export class NativeComposerAdapter implements PlatformComposer {
     contextId: string,
     segments: readonly ComposerSegment[],
   ): Promise<'sent' | 'empty' | 'rejected'> {
-    return tauriInvoke<'sent' | 'empty' | 'rejected'>('native_composer_send', {
+    return this.invoke<'sent' | 'empty' | 'rejected'>('native_composer_send', {
       contextId,
       segments,
     });
@@ -196,7 +228,7 @@ export class NativeComposerAdapter implements PlatformComposer {
     contextId: string,
     segments?: readonly ComposerSegment[],
   ): Promise<boolean> {
-    const committed = await tauriInvoke<boolean>('native_composer_detach', {
+    const committed = await this.invoke<boolean>('native_composer_detach', {
       contextId,
       segments: segments ?? null,
     });

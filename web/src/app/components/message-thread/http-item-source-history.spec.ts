@@ -9,7 +9,6 @@ import type {
 } from '../../services/message.service';
 import type { Message } from '../../services/model';
 import { HttpItemSource } from './http-item-source';
-import { ThreadSendOutbox } from '../../services/thread-send-outbox.service';
 type HistoryQuery = Parameters<HttpItemSource['queryHistory']>[0];
 
 function row(seq: number): Message {
@@ -57,7 +56,6 @@ function setup(ranges: MessageRange[] = [], head = 10) {
   const commitMessagePage = vi.fn();
   TestBed.configureTestingModule({
     providers: [
-      { provide: ThreadSendOutbox, useValue: { forThread: () => [] } },
       {
         provide: MessageRepository,
         useValue: {
@@ -73,7 +71,6 @@ function setup(ranges: MessageRange[] = [], head = 10) {
   const source = new HttpItemSource(
     42,
     TestBed.inject(MessageRepository),
-    TestBed.inject(ThreadSendOutbox),
     controller.signal,
     NEVER,
     { queryQuoteChain: vi.fn(), queryBySeqs: vi.fn(), queryMessageHistoryPage },
@@ -104,11 +101,24 @@ describe('HttpItemSource repository and transport', () => {
     const load = () =>
       s.source.loadWindow({ kind: 'latest', count: 2 }, s.controller.signal);
     await expect(load()).rejects.toThrow('cache failed');
-    expect(await load()).toMatchObject({
+    const window = await load();
+    expect(window).toMatchObject({
       older: [{ seq: 5 }, { seq: 9 }],
       hasOld: true,
       hasNew: false,
     });
+    expect(s.http).not.toHaveBeenCalled();
+    expect(s.commitMessagePage).not.toHaveBeenCalled();
+  });
+  it('preserves the unknown interval up to a target beyond the local head without HTTP', async () => {
+    const s = setup([{ threadId: 42, left: 0, right: 10, state: 'LOCAL_COVERED' }], 10);
+    s.queryCachedMessages.mockImplementation(async (_id, order) => order === 'desc' ? [row(10)] : []);
+    const result = await s.source.loadWindow(
+      { kind: 'around', messageId: 20, olderCount: 5, newerCount: 5 }, s.controller.signal,
+    );
+    expect(result.cacheEnd).toBe(10);
+    expect(result.older).toMatchObject([{ seq: 10 }]);
+    expect(result.newer).toEqual([{ kind: 'localGap', left: 10, right: 20 }]);
     expect(s.http).not.toHaveBeenCalled();
     expect(s.commitMessagePage).not.toHaveBeenCalled();
   });
@@ -118,7 +128,7 @@ describe('HttpItemSource repository and transport', () => {
       page(6, true, { kind: 'message', message: row(1) }),
     );
     s.commitMessagePage.mockResolvedValue({ messages: [], ranges: [] });
-    const result = await s.source.loadWindow(
+    const result = await s.source.queryWindow(
       { kind: 'around', messageId: 1, olderCount: 3, newerCount: 4 },
       s.controller.signal,
     );

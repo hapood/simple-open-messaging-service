@@ -60,7 +60,8 @@ describe('DateRowComponent — kernel-style detached mount', () => {
       environmentInjector: envInjector,
     });
     try {
-      ref.setInput('ms', Date.now());
+      const now = Date.now();
+      ref.setInput('entry', { kind: 'date', renderId: 'd1', timestamp: now });
       ref.changeDetectorRef.detectChanges();
 
       expect(ref.instance.label()).toBe('Today');
@@ -87,7 +88,8 @@ describe('DateRowComponent — kernel-style detached mount', () => {
       environmentInjector: envInjector,
     });
     try {
-      ref.setInput('ms', Date.now());
+      const now = Date.now();
+      ref.setInput('entry', { kind: 'date', renderId: 'd1', timestamp: now });
       ref.changeDetectorRef.detectChanges();
       language.setLang('zh-CN');
       TestBed.flushEffects();

@@ -1,12 +1,8 @@
 import { TestBed } from '@angular/core/testing';
-import { firstValueFrom, NEVER } from 'rxjs';
+import { NEVER } from 'rxjs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MessageRepository } from '../../services/message-repository.service';
 import type { Message } from '../../services/model';
-import {
-  ThreadSendOutbox,
-  type SendingTask,
-} from '../../services/thread-send-outbox.service';
 import { HttpItemSource } from './http-item-source';
 
 type Query = HttpItemSource['queryHistory'];
@@ -47,23 +43,17 @@ function row(seq: number): Message {
 }
 
 function setup(result: Partial<History>) {
-  const forThread = vi.fn<ThreadSendOutbox['forThread']>().mockReturnValue([]);
-  const confirm = vi
-    .fn<ThreadSendOutbox['confirm']>()
-    .mockResolvedValue(undefined);
   const readQuoteTarget = vi.fn<MessageRepository['readQuoteTarget']>();
   const commitMessagePage = vi.fn<MessageRepository['commitMessagePage']>();
   TestBed.configureTestingModule({
     providers: [
       { provide: MessageRepository, useValue: { commitMessagePage, readQuoteTarget } },
-      { provide: ThreadSendOutbox, useValue: { forThread, confirm } },
     ],
   });
   const { signal } = new AbortController();
   const source = new HttpItemSource(
     42,
     TestBed.inject(MessageRepository),
-    TestBed.inject(ThreadSendOutbox),
     signal,
     NEVER,
     { queryQuoteChain: vi.fn(), queryBySeqs: vi.fn(), queryMessageHistoryPage: vi.fn() },
@@ -78,7 +68,7 @@ function setup(result: Partial<History>) {
     ...result,
   });
   source['queryHistory'] = query;
-  return { source, signal, query, forThread, confirm, commitMessagePage, readQuoteTarget };
+  return { source, signal, query, commitMessagePage, readQuoteTarget };
 }
 
 describe('HttpItemSource preview cache', () => {
@@ -87,7 +77,7 @@ describe('HttpItemSource preview cache', () => {
     const {source,signal,readQuoteTarget} = setup({items:[quoted(3),quoted(4),row(5)]});
     readQuoteTarget.mockResolvedValueOnce(undefined).mockResolvedValueOnce({kind:'message', message:row(2)});
     for (const kind of ['loading','ready']) {
-      const {older} = await source.loadWindow({kind:'latest',count:3},signal);
+      const {older} = await source.queryWindow({kind:'latest',count:3},signal);
       for (const item of older.slice(0,2)) {
         if (!('seq' in item)) throw new Error('Expected message');
         expect(item.quoteTarget).toEqual({kind:'local',seq:2});
@@ -123,7 +113,7 @@ describe('HttpItemSource window placement', () => {
         gap,
         expect.objectContaining({ seq: 10 }),
       ];
-      expect(await source.loadWindow(request, signal)).toEqual({
+      expect(await source.queryWindow(request, signal)).toEqual({
         older: slots.slice(0, split),
         newer: slots.slice(split),
         hasOld: false,
@@ -136,7 +126,7 @@ describe('HttpItemSource window placement', () => {
   it('puts start and latest on opposite sides without inferring evidence from the empty half', async () => {
     const { source, signal } = setup({ items: [gap] });
     expect(
-      await source.loadWindow({ kind: 'start', count: 3 }, signal),
+      await source.queryWindow({ kind: 'start', count: 3 }, signal),
     ).toEqual({
       older: [],
       newer: [gap],
@@ -144,7 +134,7 @@ describe('HttpItemSource window placement', () => {
       hasNew: true,
     });
     expect(
-      await source.loadWindow({ kind: 'latest', count: 3 }, signal),
+      await source.queryWindow({ kind: 'latest', count: 3 }, signal),
     ).toEqual({
       older: [gap],
       newer: [],
@@ -241,9 +231,9 @@ describe('HttpItemSource scan evidence', () => {
   });
 
   it.each([undefined, 1, 13])(
-    'rejects absent or out-of-range activity coverage %s before outbox work',
+    'rejects absent or out-of-range activity coverage %s',
     async (coveredAfter) => {
-      const { source, signal, forThread } = setup({
+      const { source, signal } = setup({
         activityCoverage:
           coveredAfter === undefined
             ? undefined
@@ -252,52 +242,6 @@ describe('HttpItemSource scan evidence', () => {
       await expect(source.requestActivity(activity, signal)).rejects.toThrow(
         'invalid Activity scan coverage',
       );
-      expect(forThread).not.toHaveBeenCalled();
     },
   );
-});
-
-describe('HttpItemSource send reconciliation', () => {
-  function task(seq: number, phase: 'failed' | 'sending'): SendingTask {
-    return {
-      task: {
-        threadId: 42,
-        clientMessageId: `id-${seq}`,
-        item: { type: 'PURE_TEXT', content: 'hello' },
-      },
-      execution: { kind: 'message', phase },
-    };
-  }
-
-  it('retires only visible failed matches on windows, newer pages and activity, never on older or bounded scans', async () => {
-    const { source, signal, forThread, confirm } = setup({
-      items: [row(3), row(4), gap, { ...row(10), isDeleted: true }],
-      gapCoverage: { scannedThrough: 12, hasMore: false },
-      activityCoverage: { coveredAfter: 2, hasMore: false },
-    });
-    forThread.mockReturnValue([
-      task(3, 'failed'),
-      task(4, 'sending'),
-      task(10, 'failed'),
-      task(11, 'failed'),
-    ]);
-    await source.requestGapPage(bounded, signal);
-    expect(await firstValueFrom(source.requestOlder(13, 20))).toMatchObject({
-      kind: 'items',
-    });
-    expect(forThread).not.toHaveBeenCalled();
-    await source.loadWindow({ kind: 'latest', count: 20 }, signal);
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(await firstValueFrom(source.requestNewer(2, 20))).toMatchObject({
-      kind: 'items',
-    });
-    expect(confirm).toHaveBeenCalledTimes(2);
-    await source.requestActivity(activity, signal);
-    expect(forThread.mock.calls).toEqual([[42], [42], [42]]);
-    expect(confirm.mock.calls).toEqual([
-      [42, ['id-3']],
-      [42, ['id-3']],
-      [42, ['id-3']],
-    ]);
-  });
 });

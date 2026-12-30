@@ -13,6 +13,17 @@ export interface DialogLayer {
   reopen(entry: DialogWindow): void;
   hide(): void;
   destroy(): void;
+  readonly occludesUnderlay?: boolean;
+  setCovered?(covered: boolean, animated: boolean, durationMs?: number): void;
+  holdUnderlay?(): void;
+}
+
+export interface DialogBasePlane {
+  readonly rank: number;
+  readonly active: boolean;
+  readonly occludesUnderlay: boolean;
+  setCovered(covered: boolean, animated: boolean, durationMs?: number): void;
+  holdUnderlay?(): void;
 }
 
 type Mount = (entry: DialogWindow) => void;
@@ -20,6 +31,7 @@ type Mount = (entry: DialogWindow) => void;
 /** One ordered registry per page or Chatbox. Entries are an observation API,
  * never rendering instructions. Exiting layers still own input and Back. */
 export class DialogController {
+  private readonly basePlanes = new Set<DialogBasePlane>();
   private readonly layers = new Set<DialogLayer>();
   private readonly pending = new Set<DialogWindow>();
   private readonly snapshot = signal<readonly DialogWindow[]>([]);
@@ -31,11 +43,67 @@ export class DialogController {
     inject(DestroyRef).onDestroy(() => {
       this.cancellation.abort();
       this.releaseAll('owner-destroyed');
+      this.basePlanes.clear();
     });
   }
 
   protected captureDialogSignal(): AbortSignal {
     return this.cancellation.signal;
+  }
+
+  /** Register a persistent base plane (e.g. rank 0 Home thread list, rank 1 Workspace)
+   * beneath dynamic dialog shells so full-screen compact slides coordinate underlay parallax uniformly. */
+  registerBasePlane(plane: DialogBasePlane): () => void {
+    this.basePlanes.add(plane);
+    this.syncCoverage(false);
+    return () => {
+      if (this.basePlanes.delete(plane)) {
+        plane.setCovered(false, false);
+        this.syncCoverage(false);
+      }
+    };
+  }
+
+  /** Re-evaluate coverage across base planes and mounted dialog shells. */
+  notifyPlaneMotion(animated: boolean, durationMs?: number): void {
+    this.syncCoverage(animated, durationMs);
+  }
+
+  /** Freeze in-flight underlay animations beneath a plane preparing a replacement frame. */
+  holdPlaneUnderlays(abovePlane?: DialogBasePlane | DialogLayer): void {
+    const planes = this.orderedPlanes();
+    const limit = abovePlane ? planes.indexOf(abovePlane) : planes.length;
+    for (let i = 0; i < (limit >= 0 ? limit : planes.length); i++) {
+      planes[i].holdUnderlay?.();
+    }
+  }
+
+  private orderedPlanes(): Array<DialogBasePlane | DialogLayer> {
+    const bases = [...this.basePlanes]
+      .filter(plane => plane.active)
+      .sort((a, b) => a.rank - b.rank);
+    return [...bases, ...this.layers];
+  }
+
+  private planeOccludes(plane: DialogBasePlane | DialogLayer): boolean {
+    return 'current' in plane
+      ? Boolean(plane.occludesUnderlay && !plane.current.ref.closed)
+      : plane.occludesUnderlay;
+  }
+
+  private syncCoverage(animated: boolean, durationMs?: number): void {
+    const planes = this.orderedPlanes();
+    let coveredAbove = false;
+    for (let i = planes.length - 1; i >= 0; i--) {
+      const plane = planes[i];
+      plane.setCovered?.(coveredAbove, animated, durationMs);
+      if (this.planeOccludes(plane)) {
+        coveredAbove = true;
+      }
+    }
+    for (const base of this.basePlanes) {
+      if (!base.active) base.setCovered(false, false);
+    }
   }
 
   attach(mount: Mount): () => void {
@@ -55,7 +123,10 @@ export class DialogController {
     this.layers.add(layer);
     this.publish();
     return () => {
-      if (this.layers.delete(layer)) this.publish();
+      if (this.layers.delete(layer)) {
+        this.publish();
+        this.syncCoverage(false);
+      }
     };
   }
 
@@ -123,6 +194,7 @@ export class DialogController {
     this.layers.clear();
     this.pending.clear();
     this.publish();
+    this.syncCoverage(false);
     for (const entry of windows) entry.ref.release(reason);
     for (const layer of layers) layer.destroy();
   }
@@ -139,6 +211,7 @@ export class DialogController {
       this.pending.add(pending);
     }
     this.publish();
+    this.syncCoverage(false);
   }
 
   handleBack(): boolean {

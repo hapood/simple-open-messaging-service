@@ -1,10 +1,7 @@
 @use '../../lib/chat-box/cb';
 
 :host {
-  // RootPopup owns viewport positioning and safe-area padding. Using `fixed`
-  // here escaped that content box on compact screens (leaving a second strip
-  // above the header) and gave the intrinsic-height desktop card no usable
-  // content size, so only its dark backdrop was visible.
+  // The workspace pane owns positioning and safe-area padding.
   position: absolute;
   inset: 0;
   display: grid;
@@ -76,14 +73,33 @@
   min-height: 100%;
   width: min(680px, 100%);
   margin: 0 auto;
-  // Message rows already own their top spacing (the same row components used by the live chatbox).
-  // Adding another 16px here made chat-history records sit farther below the header than chatbox rows.
-  padding: 0 0 20px;
+  padding: 12px 16px 20px;
+  gap: 10px;
   box-sizing: border-box;
 }
-.msg-content > * {
+article {
   flex-shrink: 0;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--app-surface);
+  overflow-wrap: anywhere;
+  line-height: 22px;
 }
+article header {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  line-height: 20px;
+  margin-bottom: 4px;
+}
+time, blockquote { color: var(--app-text-muted); }
+blockquote {
+  margin: 6px 0;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid currentColor;
+}
+.snapshot-text { white-space: pre-wrap; }
+article button { line-height: 24px; padding: 6px 12px; }
 @media (min-width: 761px) {
   .forward-viewer {
     border-radius: 14px;

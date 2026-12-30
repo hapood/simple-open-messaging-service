@@ -21,6 +21,7 @@
     <div class="section-content">
       <app-chat-list-pane
         class="list"
+        [suppressUpdates]="listMotionSuppressed()"
         (selectThread)="openChat($event)"
       />
     </div>

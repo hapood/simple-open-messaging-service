@@ -1,8 +1,8 @@
-import type { MessageInput } from './message-input';
+import type { WindowItem } from '../../lib/chat-box/cb-source';
 import type { MessageTombs } from './message-entry.directive';
 
 /** Component-local delivery state. Tombs survive retries and repeated source emissions. */
-export class EntryResult<T extends { readonly items: readonly MessageInput[] }> {
+export class EntryResult<T extends { readonly items: readonly WindowItem[] }> {
   private readonly deleted = new Set<number>();
   private ready: T | null = null;
   private stopped = false;

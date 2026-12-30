@@ -562,20 +562,6 @@ export class AuthService {
    *  it is not retained. */
   async restoreSession(): Promise<void> {
     const work = this.lifecycle.capture();
-    // Pick the reachable origin before Angular releases APP_INITIALIZER and mounts the routed page.
-    // The logged-out login page immediately loads public `/config`, so deferring this race until the user
-    // submits the login form makes every cold-start request hit the persisted primary even when the LAN
-    // secondary is the reachable endpoint. This is intentionally independent of token restoration: a
-    // device with no stored session still needs the correct backend for its first public request.
-    if (this.platform.kind !== 'browser') {
-      try {
-        await this.platform.origin.pickLoginOrigin(true);
-      } catch {
-        // Origin selection is best-effort. If both probes fail (or native IPC is temporarily unavailable),
-        // let the UI start and show its normal retry/error state rather than rejecting APP_INITIALIZER and
-        // leaving a blank webview. A login attempt retries because pickLoginOrigin clears its failed cache.
-      }
-    }
 
     if (this.platform.kind !== 'browser' && !this.lifecycle.isCurrent(work))
       return;
@@ -817,6 +803,7 @@ export class AuthService {
   }
 
   private browserLogout: Promise<void> | null = null;
+  private browserLogoutAttemptAbort: AbortController | null = null;
 
   private requestBrowserLogout(decide: LogoutOperation['decide']): Promise<void> {
     if (this.browserLogout) return this.browserLogout;
@@ -835,40 +822,58 @@ export class AuthService {
   }
 
   private async performBrowserLogout(decide: LogoutOperation['decide']): Promise<void> {
-    const completion = await this.requireBrowserSession().logoutWithDecision(
-      async (signal) => {
-        const authority = new LogoutRequestAuthority(signal);
-        await sessionRequest(
-          this.http.post<LogoutRes>(
-            `${apiPrefix()}/auth/logout`,
-            {},
-            {
-              context: new HttpContext()
-                .set(REQUEST_SCOPE, RequestScope.Authentication)
-                .set(LOGOUT_REQUEST_AUTHORITY, authority)
-                .set(SUPPRESS_HTTP_ERROR_TOAST, true),
-            },
-          ),
-          authority.signal,
-        );
-      },
-      decide,
-      async () => {
-        await this.webPush.unsubscribe().catch((error) => {
-          console.warn('[push] logout unsubscribe failed', error);
-          this.toast.warn(this.t('auth.notice.pushUnsubscribeFailed'), {
-            duration: IMPORTANT_NOTICE_MS,
+    let completion: Awaited<
+      ReturnType<ReturnType<AuthService['requireBrowserSession']>['logoutWithDecision']>
+    >;
+    try {
+      completion = await this.requireBrowserSession().logoutWithDecision(
+        async (signal) => {
+          const attemptAbort = new AbortController();
+          this.browserLogoutAttemptAbort = attemptAbort;
+          const onDeadlineAbort = () => attemptAbort.abort();
+          signal.addEventListener('abort', onDeadlineAbort, { once: true });
+          try {
+            const authority = new LogoutRequestAuthority(attemptAbort.signal);
+            await sessionRequest(
+              this.http.post<LogoutRes>(
+                `${apiPrefix()}/auth/logout`,
+                {},
+                {
+                  context: new HttpContext()
+                    .set(REQUEST_SCOPE, RequestScope.Authentication)
+                    .set(LOGOUT_REQUEST_AUTHORITY, authority)
+                    .set(SUPPRESS_HTTP_ERROR_TOAST, true),
+                },
+              ),
+              authority.signal,
+            );
+          } finally {
+            signal.removeEventListener('abort', onDeadlineAbort);
+            if (this.browserLogoutAttemptAbort === attemptAbort) {
+              this.browserLogoutAttemptAbort = null;
+            }
+          }
+        },
+        decide,
+        async () => {
+          await this.webPush.unsubscribe().catch((error) => {
+            console.warn('[push] logout unsubscribe failed', error);
+            this.toast.warn(this.t('auth.notice.pushUnsubscribeFailed'), {
+              duration: IMPORTANT_NOTICE_MS,
+            });
           });
-        });
-        this.clearLocalSessionState();
-        this.clearPresenceCookie();
-        await this.platform
-          .clearSessionNotifications()
-          .catch((error) =>
-            console.warn('[notification] logout cleanup failed', error),
-          );
-      },
-    );
+          this.clearLocalSessionState();
+          this.clearPresenceCookie();
+          await this.platform
+            .clearSessionNotifications()
+            .catch((error) =>
+              console.warn('[notification] logout cleanup failed', error),
+            );
+        },
+      );
+    } finally {
+      this.browserLogoutAttemptAbort = null;
+    }
     if (completion === 'superseded') throw new SessionSupersededError();
     this.appData.restart(this.restartDocument);
   }
@@ -924,6 +929,17 @@ export class AuthService {
     return from(this.platform.kind === 'browser'
       ? this.requestBrowserLogout(decide)
       : this.requestNativeLogout(decide));
+  }
+
+  /** Interrupt an in-flight remote logout request so an explicit local-only decision settles immediately. */
+  abortPendingLogoutRevocation(): void {
+    if (this.platform.kind === 'browser') {
+      this.browserLogoutAttemptAbort?.abort();
+    } else {
+      void this.platform.nativeSession
+        .cancelLogoutAttempt?.()
+        .catch(() => undefined);
+    }
   }
 
   private async endNativeSession(): Promise<boolean> {

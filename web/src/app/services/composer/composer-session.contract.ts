@@ -126,6 +126,8 @@ export interface ComposerBounds {
  * Typing, deletion and cursor movement stay local to the presenter buffer; only coarse
  * lifecycle, link, quote, send and detach transitions cross this boundary. */
 export interface PlatformComposer {
+  /** Stable pane identity across binding changes and workspace collapse. */
+  readonly composerId: string;
   /** True when an OS-native overlay owns the composer UI (Android); false when Web renders `<app-chat-input>`. */
   readonly usesNativeSurface: boolean;
   /** Session state updates pushed to the active Web presenter (Browser & Desktop). */
@@ -177,7 +179,9 @@ export interface PlatformComposer {
     contextId: string,
     segments: readonly ComposerSegment[],
   ): Promise<'sent' | 'empty' | 'rejected'>;
-  /** Single save exit on effective focus loss / unbind. */
+  /** Terminal release after the last detach, never on focus loss. */
+  destroy(): void;
+  /** Single save exit on session replacement or workspace collapse. */
   detach(
     contextId: string,
     segments?: readonly ComposerSegment[],

@@ -72,7 +72,7 @@ describe('dynamic page dialogs', () => {
         loader: InlineTranslocoLoader,
       }),
       { provide: SessionLifecycleService, useValue: { capture: () => new AbortController() } },
-      { provide: LayoutService, useValue: { mode, freezeReflow: vi.fn(), thawReflow: vi.fn() } },
+      { provide: LayoutService, useValue: { mode } },
     ] });
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -99,7 +99,7 @@ describe('dynamic page dialogs', () => {
     expect(ref.signal.aborted).toBe(true);
     expect(owner.handleBack()).toBe(true);
     expect(layer().textContent).toContain('Profile');
-    await advance(250);
+    await advance(500);
     expect(layer()).toBeNull();
     expect(owner.handleBack()).toBe(false);
   });
@@ -121,7 +121,7 @@ describe('dynamic page dialogs', () => {
     expect(owner.entries()).toHaveLength(1);
     owner.handleBack();
     expect(next.closed).toBe(true);
-    await advance(250);
+    await advance(500);
     expect(layer()).toBeNull();
   });
 

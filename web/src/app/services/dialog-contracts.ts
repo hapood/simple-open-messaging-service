@@ -1,4 +1,3 @@
-import type { LogoutDecision, UnconfirmedLogout } from './session/logout-operation';
 import type { Type } from '@angular/core';
 import type { Subject } from 'rxjs';
 import type { ContactIdentityDialogData } from '../components/contact-identity-dialog/contact-identity-dialog.component';
@@ -30,8 +29,7 @@ export enum PopupType {
   AVATAR_EDITOR,
   CONFIRM,
   DOWNLOAD_DELETE,
-  LOGOUT_DECISION,
-  LOGOUT_RETRY,
+  LOGOUT,
   CLIENT_INCOMPATIBLE,
   UPLOAD_DETAIL,
   DOWNLOAD_DETAIL,
@@ -88,8 +86,7 @@ export interface PopupInput {
     checkboxKey: string;
     checkedConfirmKey: string;
   };
-  [PopupType.LOGOUT_DECISION]: { outcome: UnconfirmedLogout };
-  [PopupType.LOGOUT_RETRY]: undefined;
+  [PopupType.LOGOUT]: undefined;
   /** Once-per-launch shell↔backend incompatibility notice. `serverVersion` is interpolated into the copy. */
   [PopupType.CLIENT_INCOMPATIBLE]: { serverVersion: string };
   [PopupType.DOWNLOAD_DETAIL]: Record<string, never>;
@@ -152,8 +149,7 @@ export interface PopupResult {
   // Explicit choices use one object contract; dismissal has no result.
   [PopupType.CONFIRM]: ConfirmDialogResult | undefined;
   [PopupType.DOWNLOAD_DELETE]: { deleteFiles: boolean } | undefined;
-  [PopupType.LOGOUT_DECISION]: LogoutDecision | undefined;
-  [PopupType.LOGOUT_RETRY]: 'retry' | undefined;
+  [PopupType.LOGOUT]: undefined;
   // acknowledge-only — no meaningful result (undefined on dismiss).
   [PopupType.CLIENT_INCOMPATIBLE]: undefined;
   [PopupType.UPLOAD_DETAIL]: undefined;

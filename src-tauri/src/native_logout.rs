@@ -1,6 +1,7 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -47,7 +48,7 @@ impl LogoutOperation {
             session: None, preparation_owner: None, cleanup_task: None }
     }
 
-    pub(crate) async fn revoke(&mut self) -> LogoutOutcome {
+    pub(crate) async fn revoke(&mut self, cancel: &CancellationToken) -> LogoutOutcome {
         if self.transition.is_none() {
             return LogoutOutcome::TaskFailure;
         }
@@ -56,7 +57,7 @@ impl LogoutOperation {
             LogoutPhase::CleanupAfterRevocation => return LogoutOutcome::Revoked,
             LogoutPhase::AwaitingRevocation => {}
         }
-        let outcome = revoke_once(&self.client, &self.origin, &self.token, LOGOUT_TIMEOUT).await;
+        let outcome = revoke_once(&self.client, &self.origin, &self.token, LOGOUT_TIMEOUT, cancel).await;
         if outcome == LogoutOutcome::Revoked {
             self.phase = LogoutPhase::CleanupAfterRevocation;
         }
@@ -90,21 +91,26 @@ async fn revoke_once(
     origin: &str,
     token: &str,
     deadline: Duration,
+    cancel: &CancellationToken,
 ) -> LogoutOutcome {
     let target = format!("{origin}/api/v1/auth/logout");
     // The caller owns the transport future. Timeout or caller cancellation drops it
     // before releasing the coordinator lane; no detached attempt survives a retry.
-    match tokio::time::timeout(
-        deadline,
-        client.post(&target)
-            .header("authorization", format!("Bearer {token}"))
-            .json(&serde_json::json!({}))
-            .send(),
-    ).await {
-        Ok(Ok(response)) if response.status().is_success() => LogoutOutcome::Revoked,
-        Ok(Ok(response)) => LogoutOutcome::HttpFailure { status_code: response.status().as_u16() },
-        Ok(Err(_)) => LogoutOutcome::TransportFailure,
-        Err(_) => LogoutOutcome::TimedOut,
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => LogoutOutcome::TimedOut,
+        result = tokio::time::timeout(
+            deadline,
+            client.post(&target)
+                .header("authorization", format!("Bearer {token}"))
+                .json(&serde_json::json!({}))
+                .send(),
+        ) => match result {
+            Ok(Ok(response)) if response.status().is_success() => LogoutOutcome::Revoked,
+            Ok(Ok(response)) => LogoutOutcome::HttpFailure { status_code: response.status().as_u16() },
+            Ok(Err(_)) => LogoutOutcome::TransportFailure,
+            Err(_) => LogoutOutcome::TimedOut,
+        }
     }
 }
 
@@ -119,7 +125,10 @@ pub(crate) enum LogoutStatus {
 }
 
 #[derive(Default)]
-pub(crate) struct LogoutCoordinator(tokio::sync::Mutex<Option<LogoutOperation>>);
+pub(crate) struct LogoutCoordinator {
+    slot: tokio::sync::Mutex<Option<LogoutOperation>>,
+    attempt_cancel: Mutex<Option<CancellationToken>>,
+}
 
 /// End admission and drain in-flight notification delivery. Called from the
 /// post-decision cleanup task, never before the logout API.
@@ -139,7 +148,7 @@ impl LogoutCoordinator {
         &self,
         state: &crate::ServerSessionState,
     ) -> Result<(), String> {
-        let mut current = self.0.lock().await;
+        let mut current = self.slot.lock().await;
         if current.is_some() {
             return Ok(());
         }
@@ -158,7 +167,8 @@ impl LogoutCoordinator {
     /// End admission, clear every notification, and delete local data after revocation
     /// or an explicit local-only decision. The renderer supplies the decision, never a deletion identity.
     pub(crate) async fn finish_native(&self, app: tauri::AppHandle, local_only: bool) -> Result<(), String> {
-        let mut current = self.0.lock().await;
+        self.cancel_revoke();
+        let mut current = self.slot.lock().await;
         let operation = current.as_mut().ok_or("no logout is in progress")?;
         let id = operation.session.clone().ok_or("logout session is missing")?;
         // Record the decision before scheduling OS work. The task handle stays in
@@ -206,8 +216,16 @@ impl LogoutCoordinator {
         Ok(())
     }
 
+    pub(crate) fn cancel_revoke(&self) {
+        if let Ok(guard) = self.attempt_cancel.lock() {
+            if let Some(token) = guard.as_ref() {
+                token.cancel();
+            }
+        }
+    }
+
     pub(crate) async fn status(&self) -> LogoutStatus {
-        match self.0.lock().await.as_ref() {
+        match self.slot.lock().await.as_ref() {
             None => LogoutStatus::Idle,
             Some(operation) if operation.phase != LogoutPhase::AwaitingRevocation => LogoutStatus::AwaitingCleanup,
             Some(_) => LogoutStatus::AwaitingRevocation,
@@ -216,7 +234,7 @@ impl LogoutCoordinator {
 
     #[cfg(test)]
     pub(crate) async fn begin(&self, operation: LogoutOperation) -> Result<(), String> {
-        let mut current = self.0.lock().await;
+        let mut current = self.slot.lock().await;
         if current.is_some() {
             return Err("logout is already in progress".into());
         }
@@ -225,9 +243,17 @@ impl LogoutCoordinator {
     }
 
     pub(crate) async fn revoke(&self) -> Result<LogoutOutcome, String> {
-        let mut current = self.0.lock().await;
+        let mut current = self.slot.lock().await;
         let operation = current.as_mut().ok_or("no logout is in progress")?;
-        Ok(operation.revoke().await)
+        let token = CancellationToken::new();
+        if let Ok(mut guard) = self.attempt_cancel.lock() {
+            *guard = Some(token.clone());
+        }
+        let outcome = operation.revoke(&token).await;
+        if let Ok(mut guard) = self.attempt_cancel.lock() {
+            *guard = None;
+        }
+        Ok(outcome)
     }
 
     #[cfg(test)]
@@ -235,7 +261,8 @@ impl LogoutCoordinator {
     where
         F: std::future::Future<Output = Result<(), String>>,
     {
-        let mut current = self.0.lock().await;
+        self.cancel_revoke();
+        let mut current = self.slot.lock().await;
         let operation = current.as_mut().ok_or("no logout is in progress")?;
         operation.finish(local_only, cleanup).await?;
         *current = None;
@@ -284,7 +311,7 @@ mod tests {
             .default_headers(headers)
             .build()
             .unwrap();
-        assert_eq!(revoke_once(&client, &origin, "ended-token", LOGOUT_TIMEOUT).await,
+        assert_eq!(revoke_once(&client, &origin, "ended-token", LOGOUT_TIMEOUT, &CancellationToken::new()).await,
             LogoutOutcome::HttpFailure { status_code: 503 });
         accept.await.unwrap();
     }
@@ -335,13 +362,14 @@ mod tests {
             reqwest::Client::new(), origin, "retained-token".into(),
             lifecycle.enter(crate::auth_lifecycle::Phase::Logout).unwrap(),
         );
-        assert_eq!(operation.revoke().await, LogoutOutcome::HttpFailure { status_code: 503 });
+        let token = CancellationToken::new();
+        assert_eq!(operation.revoke(&token).await, LogoutOutcome::HttpFailure { status_code: 503 });
         assert!(operation.finish(false, async { panic!("unconfirmed logout must not clean up") }).await.is_err());
         assert!(lifecycle.enter(crate::auth_lifecycle::Phase::Login).is_err());
         // The second request is issued by an explicit coordinator call, never automatically.
-        assert_eq!(operation.revoke().await, LogoutOutcome::Revoked);
+        assert_eq!(operation.revoke(&token).await, LogoutOutcome::Revoked);
         // Confirmed revocation is remembered: repeated commands must not send another request.
-        assert_eq!(operation.revoke().await, LogoutOutcome::Revoked);
+        assert_eq!(operation.revoke(&token).await, LogoutOutcome::Revoked);
         assert!(lifecycle.enter(crate::auth_lifecycle::Phase::Login).is_err());
         assert!(operation.finish(false, async { Err("storage unavailable".into()) }).await.is_err());
         assert!(lifecycle.enter(crate::auth_lifecycle::Phase::Login).is_err());
@@ -488,7 +516,7 @@ mod tests {
             read_request(&mut socket).await;
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
         });
-        assert_eq!(revoke_once(&reqwest::Client::new(), &origin, "ended", LOGOUT_TIMEOUT).await, LogoutOutcome::Revoked);
+        assert_eq!(revoke_once(&reqwest::Client::new(), &origin, "ended", LOGOUT_TIMEOUT, &CancellationToken::new()).await, LogoutOutcome::Revoked);
         accept.await.unwrap();
     }
 
@@ -506,10 +534,45 @@ mod tests {
                 .unwrap();
         });
         let client = reqwest::Client::new();
-        let attempt = revoke_once(&client, &origin, "ended", Duration::from_millis(100));
+        let cancel = CancellationToken::new();
+        let attempt = revoke_once(&client, &origin, "ended", Duration::from_millis(100), &cancel);
         assert_eq!(tokio::time::timeout(Duration::from_secs(2), attempt)
             .await
             .unwrap(), LogoutOutcome::TimedOut);
         accept.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn explicit_revoke_cancellation_interrupts_inflight_attempt_for_local_cleanup() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let (received, ready) = tokio::sync::oneshot::channel();
+        let accept = tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.unwrap();
+            read_request(&mut socket).await;
+            received.send(()).unwrap();
+            let mut remaining = Vec::new();
+            tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut remaining))
+                .await
+                .expect("cancelled revoke must close transport immediately")
+                .unwrap();
+        });
+        let lifecycle = Arc::new(crate::auth_lifecycle::AuthLifecycle::default());
+        let coordinator = Arc::new(LogoutCoordinator::default());
+        coordinator.begin(LogoutOperation::new(
+            reqwest::Client::new(), origin, "token".into(),
+            lifecycle.enter(crate::auth_lifecycle::Phase::Logout).unwrap(),
+        )).await.unwrap();
+        let waiting = coordinator.clone();
+        let worker = tokio::spawn(async move { waiting.revoke().await });
+        ready.await.unwrap();
+        coordinator.cancel_revoke();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), worker).await.unwrap().unwrap().unwrap(),
+            LogoutOutcome::TimedOut,
+        );
+        accept.await.unwrap();
+        coordinator.finish(true, async { Ok(()) }).await.unwrap();
+        assert!(lifecycle.enter(crate::auth_lifecycle::Phase::Login).is_ok());
     }
 }

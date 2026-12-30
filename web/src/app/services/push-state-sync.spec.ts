@@ -2,32 +2,46 @@ import { describe, expect, it } from 'vitest';
 import { syncPushState } from './push-state-sync';
 import type { AccountState } from '../../../../shared/account-state';
 
-describe('personal request notification deltas', () => {
-  it('marks partial read convergence existing-only and only alerts a new arrival', async () => {
-    let state = {
-      stateFeedId: 1,
-      stateFeedFullThrough: null,
-      stateFeedTarget: 1,
-      intentRequestEndId: '100',
-      intentRequestReadId: '0',
-      intentRequestOptimisticReadId: null,
-    } as AccountState;
+const baseState: AccountState = {
+  selfProfile: {
+    id: 1,
+    account: 'me',
+    isGroup: false,
+    namespaceId: 0,
+    profileRev: 1,
+    isDeleted: false,
+  },
+  selfIdentity: { account: 'me' },
+  composerDrafts: [],
+  threadFeedCursor: null,
+  stateFeedId: 1,
+  stateFeedFullThrough: null,
+  stateFeedTarget: 1,
+  profileNamespaceChangeEndId: null,
+  intentRequestEndId: '0',
+  intentRequestReadId: '0',
+  intentRequestOptimisticReadId: null,
+};
+
+describe('state feed synchronization', () => {
+  it('reports the post-sync cursor and converges the read target', async () => {
+    let state: AccountState = { ...baseState };
     const storage = {
-      readAccountState: async () => ({ ...state }),
-      advanceStateFeedTarget: async (target: number) => {
+      readAccountState: async (): Promise<AccountState> => ({ ...state }),
+      advanceStateFeedTarget: async (target: number): Promise<void> => {
         state = {
           ...state,
           stateFeedTarget: Math.max(state.stateFeedTarget, target),
         };
       },
-      applyStateFeedPage: async (_items: unknown[], cursor: number) => {
-        state = {
-          ...state,
-          stateFeedId: cursor,
-          intentRequestReadId: '50',
-          ...(cursor === 3 ? { intentRequestEndId: '101' } : {}),
-        };
+      applyStateFeedPage: async (
+        _items: unknown[],
+        cursor: number,
+      ): Promise<void> => {
+        state = { ...state, stateFeedId: cursor };
       },
+      withStateFeedLock: async <T>(work: () => Promise<T>): Promise<T> =>
+        work(),
     };
     const request = async (query: { through: number }) => ({
       code: 0,
@@ -39,20 +53,30 @@ describe('personal request notification deltas', () => {
         hasMore: false,
       },
     });
-    const preferences = {
-      get: async <T>(): Promise<T | undefined> => undefined,
+
+    const first = await syncPushState(storage, 2, request);
+    expect(first).toEqual({ cursor: 2 });
+    const second = await syncPushState(storage, 3, request);
+    expect(second).toEqual({ cursor: 3 });
+    expect(state.stateFeedTarget).toBe(3);
+  });
+
+  it('captures synchronization errors while still reporting the stored cursor', async () => {
+    let state: AccountState = { ...baseState, stateFeedId: 7, stateFeedTarget: 7 };
+    const failure = new Error('state feed unavailable');
+    const storage = {
+      readAccountState: async (): Promise<AccountState> => ({ ...state }),
+      advanceStateFeedTarget: async (): Promise<void> => undefined,
+      applyStateFeedPage: async (): Promise<void> => undefined,
+      withStateFeedLock: async <T>(work: () => Promise<T>): Promise<T> =>
+        work(),
     };
-    const read = await syncPushState(storage, 2, request, preferences, 'en');
-    expect(read.notifications[0]).toMatchObject({
-      count: 1,
-      silent: true,
-      updateExistingOnly: true,
-    });
-    const arrival = await syncPushState(storage, 3, request, preferences, 'en');
-    expect(arrival.notifications[0]).toMatchObject({
-      count: 1,
-      silent: false,
-      updateExistingOnly: false,
-    });
+    const request = async (): Promise<never> => {
+      throw failure;
+    };
+
+    const outcome = await syncPushState(storage, 9, request);
+    expect(outcome.cursor).toBe(7);
+    expect(outcome.error).toBe(failure);
   });
 });

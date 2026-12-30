@@ -32,7 +32,7 @@ import { MessageForwardController } from './message-forward.controller';
 import { MessageClipboard } from './message-clipboard.service';
 import { HttpItemSource } from './http-item-source';
 import { MessageRepository } from '../../services/message-repository.service';
-import type { SourceWindowResult } from '../../lib/chat-box/cb-source';
+import type { SourceWindowResult, WindowItem } from '../../lib/chat-box/cb-source';
 import { ChatboxPendingChanges, type ChangeCategory, type CapturedChanges } from './chatbox-pending-changes';
 import * as chatGeometry from './chatbox-geometry';
 import { atAppliedBottom, ChatboxFollow, followDistance } from './chatbox-follow';
@@ -49,7 +49,7 @@ import type { PaddingChange } from './chatbox-padding.contract';
 import type { AppliedEntry, ListEntry } from '../../lib/chat-box/chatbox-entry.contract';
 import type { SpinnerSlot } from './chatbox-auxiliary.contract';
 import type { SourceMessage } from './source-message';
-import type { MessageInput } from '../message-cards/message-input';
+
 import type { DialogRef } from '../../services/dialog-lifecycle';
 import type { MessageTombs } from '../message-cards/message-entry.directive';
 import {
@@ -166,11 +166,14 @@ import type { HistoryAnchor } from '../../../../../shared/quote-chain';
 import type { CenterEdge, ChatboxWindowTarget } from './chatbox-window-target';
 import type { WindowCompletionCallback } from '../../lib/chat-box/operation-completion';
 import { MemberProfileRepository } from '../../services/member-profile-store.service';
+import { UnderlayMotion } from '../../lib/overlay-motion';
+import { prefersReducedMotion } from '../../lib/motion-utils';
 import { PanelDialogController } from '../../services/panel-dialog.service';
 import type { ChatMember } from '../chat-editor/chat-editor.component';
 import { ChatboxPopupComponent } from '../chatbox-popup/chatbox-popup.component';
 import { GroupAnnouncementComponent } from '../group-announcement/group-announcement.component';
 import { MessageWindowStatusComponent } from './message-window-status.component';
+import { WindowSkeletonQueryDirective, type SkeletonDemand, type SkeletonChange } from './window-skeleton-query.directive';
 import { ThreadComposerController } from './thread-composer.controller';
 import { ThreadMessageSendController } from './thread-message-send.controller';
 import {
@@ -197,8 +200,8 @@ interface EntryCommit {
 @Component({
   selector: 'app-chatbox',
   host: {
-    '[style.visibility]': "active() ? 'visible' : 'hidden'",
-    '[inert]': '!active()',
+    '[style.visibility]': "show() ? 'visible' : 'hidden'",
+    '[inert]': '!show() || idle()',
     'style': 'position:absolute;inset:0',
   },
   standalone: true,
@@ -216,6 +219,7 @@ interface EntryCommit {
     MatIconModule,
     MessageHeaderComponent,
     MessageWindowStatusComponent,
+    WindowSkeletonQueryDirective,
     KbdOffsetDirective,
     ChatboxPopupComponent,
     DemandAvatarComponent,
@@ -265,7 +269,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     reducedMotion: () => matchMedia('(prefers-reduced-motion: reduce)').matches,
     settled: () => {
       this.scrolling = false;
-      if (!this.finishingMotion && this.interactionActive()) {
+      if (!this.finishingMotion && this.renderEnabled()) {
         this.retryChecks();
         this.reportVisibleRead();
       }
@@ -418,7 +422,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     return (
       !!this.lifecycle.binding &&
       !this.lifecycle.binding.signal.aborted &&
-      this.interactionActive() &&
+      this.renderEnabled() &&
       !this.rendering &&
       !!this.entriesRef() &&
       !!this.viewportRef()
@@ -542,6 +546,43 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     } finally {
       this.rendering = false;
     }
+  }
+
+  private transformWindow(result: SourceWindowResult, target: ChatboxWindowTarget, batch: CapturedChanges) {
+    const seam = Math.max(0, (windowSeq(target) ?? 0) - 1);
+    const slots = [...result.older, ...result.newer];
+    const localEdge = (i: number): boolean => {
+      const item = slots.at(i);
+      return !!item && !('seq' in item) && item.kind === 'localGap';
+    };
+    const hasOld = result.hasOld || (localEdge(0) && (slots.length > 1 || seam > 0));
+    const hasNew = result.hasNew || localEdge(-1);
+    const items = slots.slice(localEdge(0) ? 1 : 0, localEdge(-1) ? -1 : undefined);
+    const next = this.buildEntries(items);
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (hasOld)
+      next.unshift({
+        kind: 'spinner',
+        renderId: uuid(),
+        requestId: uuid(),
+        slot: 'top-spinner',
+        direction: 'older',
+        cursor: !first ? seam + 1 : 'seq' in first ? first.seq : first.left,
+      });
+    if (hasNew)
+      next.push({
+        kind: 'spinner',
+        renderId: uuid(),
+        requestId: uuid(),
+        slot: 'bottom-spinner',
+        direction: 'newer',
+        cursor: !last ? seam : 'seq' in last ? last.seq : last.right,
+      });
+    return {
+      ...this.stageWindow(next, !hasNew, batch, null),
+      empty: !items.length && !hasOld && !hasNew,
+    };
   }
 
   /** Stage raw replacements without publishing them as applied entries. */
@@ -886,7 +927,9 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
           current.kind === 'gap' &&
           lookahead.kind === 'gap' &&
           current.data.right === lookahead.data.left &&
-          current.data.state === lookahead.data.state
+          current.data.kind === lookahead.data.kind &&
+          (current.data.kind === 'localGap' ||
+            (lookahead.data.kind === 'serverGap' && current.data.state === lookahead.data.state))
         ) {
           beforeBaseline &&= left.has(lookahead);
           current = {
@@ -999,6 +1042,8 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       adjacent += step;
     const neighbour = entries[adjacent];
     if (!neighbour) return true;
+    if (neighbour.kind === 'spinner')
+      return neighbour.direction !== direction && neighbour.cursor === cursor - step;
     if (neighbour.kind === 'message') return neighbour.message.seq === cursor;
     if (neighbour.kind === 'album')
       return (
@@ -1028,7 +1073,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   }
 
   /** Minimal raw Entry construction; rich media/group presentation remains separate. */
-  private buildEntries(items: readonly MessageInput[]): ListEntry[] {
+  private buildEntries(items: readonly WindowItem[]): ListEntry[] {
     return items.map((item): ListEntry => {
       if (!('seq' in item)) return { kind: 'gap', renderId: uuid(), data: item };
       const { previewData, ...message } = item;
@@ -1166,7 +1211,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   }
 
   onViewportScroll(arrival?: SpinnerSlot): void {
-    if (!this.interactionActive()) return;
+    if (!this.renderEnabled()) return;
     const viewport = this.viewportRef()?.nativeElement;
     const content = this.contentRef()?.nativeElement;
     if (!viewport || !content) {
@@ -1198,7 +1243,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   onViewportScrollEnd(): void {
     if (this.player.running) return;
     this.scrolling = false;
-    if (this.interactionActive()) this.player.recover();
+    if (this.renderEnabled()) this.player.recover();
     this.scrolling = this.player.running;
     this.retryChecks();
     this.reportVisibleRead();
@@ -1208,6 +1253,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.player.cancel();
     this.highlights.cancel();
     this.initializedWindow = false;
+    this.clearJump();
     binding.signal.addEventListener('abort', () => this.highlights.cancel(), {
       once: true,
     });
@@ -1273,6 +1319,18 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     );
   });
   readonly currentComposerHeight = signal(0);
+  private readonly underlayRef =
+    viewChild<ElementRef<HTMLDivElement>>('underlay');
+  private readonly underlayMotion = new UnderlayMotion({
+    element: () => this.underlayRef()?.nativeElement,
+    applyState: (state) => {
+      this.underlayRef()?.nativeElement.classList.toggle(
+        'underlay-moving',
+        state === 'moving',
+      );
+    },
+  });
+  private unregisterPanelBase?: () => void;
   private readonly viewportRef =
     viewChild<ElementRef<HTMLDivElement>>('viewport');
   private readonly contentRef =
@@ -1435,21 +1493,59 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   private readonly owner = new AbortController();
   readonly lifetime = AbortSignal.any([this.owner.signal, this.profileSession.capture().signal]);
 
-  activate(): void {
-    if (!this.lifecycle.binding || this.lifetime.aborted) return;
-    this.registration.activate();
-    this.publishBottom();
-    this.applyComposer();
+  private readonly shown = signal(false);
+  private readonly idling = signal(true);
+  readonly show = this.shown.asReadonly();
+  readonly idle = this.idling.asReadonly();
+  private readonly renderEnabled = computed(() =>
+    !this.idle() && this.lifecycle.state().phase === 'bound');
+
+  prepareFrame(signal: AbortSignal, ready: () => void): void {
+    const binding = this.lifecycle.binding;
+    if (!binding) throw new Error('Cannot prepare an unbound chat');
+    this.setPresentation(false, false);
+    // Do not commit an empty viewport while the local window is still being read.
+    const lifetime = AbortSignal.any([signal, binding.signal]);
+    if (lifetime.aborted) return;
+    const firstFrame = effect(onCleanup => {
+      if (this.initialLoading() && !this.showWindowSkeleton()) return;
+      const frame = requestAnimationFrame(() => {
+        if (lifetime.aborted || this.lifecycle.binding !== binding) return;
+        firstFrame.destroy();
+        this.changeDetector.detectChanges();
+        ready();
+      });
+      onCleanup(() => cancelAnimationFrame(frame));
+    }, { injector: this.bindingInjector });
+    lifetime.addEventListener('abort', () => firstFrame.destroy(), { once: true });
+  }
+
+  setPresentation(show: boolean, idle: boolean): void {
+    if (this.lifetime.aborted) return;
+    const enteringIdle = idle && !this.idle();
+    const resumeComposer = show && !idle && (!this.show() || this.idle());
+    this.shown.set(show);
+    this.idling.set(idle);
+    if (resumeComposer && !this.composerSurface.isNative && !this.active()) this.applyComposer();
+    if (!show || idle) this.stopFollow();
+    if (enteringIdle && this.lifecycle.binding) this.finishAnimation();
+    if (!this.renderEnabled()) return;
     this.changeDetector.detectChanges();
+    this.publishBottom();
     this.applyLoadedWindow();
     this.retryChecks();
   }
 
+  activate(): void {
+    if (!this.lifecycle.binding || this.lifetime.aborted) return;
+    this.registration.activate();
+    this.setPresentation(true, false);
+    this.applyComposer();
+  }
+
   deactivate(): void {
     if (!this.active()) return;
-    this.stopFollow();
-    this.finishAnimation();
-    this.composerSurface.disable(this.info);
+    if (this.composerSurface.isNative) this.composerSurface.disable(this.info);
     this.registration.deactivate();
   }
 
@@ -1462,15 +1558,13 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       this.owner.abort();
     }
   }
-  // TODO: Apply explicit query/conversation empty evidence in the scene transaction.
-  // Missing initialization or a trimmed window is not an empty conversation.
+  // Only a committed window with both boundaries known can confirm an empty conversation.
   readonly confirmedEmpty = signal(false);
   private readonly presentation = signal<
     'unbound' | 'loading' | 'history' | 'blocked' | 'error'
   >('unbound');
   readonly interactionActive = computed(() => {
-    const state = this.lifecycle.state();
-    return this.active() && state.phase === 'bound';
+    return this.active() && this.show() && this.renderEnabled();
   });
   readonly composerBinding = computed(() =>
     this.blockedPeer() ||
@@ -1487,9 +1581,8 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
   readonly atBottom = signal(false);
   private readonly foreground = inject(ForegroundPresentation).focused;
   private readonly followEligible = computed(() =>
-    this.interactionActive() && this.foreground() && !this.blockedPeer());
-  // Native text input may take focus from the WebView without changing the active chat.
-  private readonly pinToBottom = computed(() => this.active() && this.atBottom());
+    this.show() && this.renderEnabled() && this.foreground() && !this.blockedPeer());
+  private readonly pinToBottom = computed(() => this.followEligible() && this.atBottom());
   private readonly follow = new ChatboxFollow();
   private following = false;
 
@@ -1553,12 +1646,12 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
 
   readonly initialLoading = signal(true);
   readonly initialLoadFailed = signal(false);
-  readonly showWindowSkeleton = computed(
-    () =>
-      this.windowJumpState() === 'loading' ||
-      (this.presentation() === 'loading' &&
-        this.initialLoading() &&
-        !this.initialLoadFailed()),
+  protected readonly skeletonDemand = signal<SkeletonDemand | null>(null);
+  readonly showWindowSkeleton = computed(() => this.skeletonDemand() !== null);
+  readonly windowLoading = computed(() =>
+    this.showWindowSkeleton() ||
+    this.windowJumpState() === 'loading' ||
+    (this.presentation() === 'loading' && this.initialLoading() && !this.initialLoadFailed()),
   );
   readonly windowOverlayOccludesHistory = computed(
     () =>
@@ -1662,31 +1755,31 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     effect(() => {
       if (!this.followEligible()) untracked(() => this.stopFollow());
     });
-    // Reference-counted avoidance leases scoped to this active Chatbox:
+    // Avoidance belongs to each visible pane, independent of global focus.
     // panel dialogs, global dialogs, selection mode, and full-screen calls.
     effect((onCleanup) => {
-      if (!this.active() || !this.chatboxDialogOpen()) return;
+      if (!this.show() || !this.chatboxDialogOpen()) return;
       const release = untracked(() =>
         this.composerSurface.acquireAvoidance({ owner: 'panel-dialogs', host: this }),
       );
       onCleanup(release);
     });
     effect((onCleanup) => {
-      if (!this.active() || !this.dialogOpen()) return;
+      if (!this.show() || !this.dialogOpen()) return;
       const release = untracked(() =>
         this.composerSurface.acquireAvoidance({ owner: 'global-dialogs', host: this }),
       );
       onCleanup(release);
     });
     effect((onCleanup) => {
-      if (!this.active() || !this.selectionMode()) return;
+      if (!this.show() || !this.selectionMode()) return;
       const release = untracked(() =>
         this.composerSurface.acquireAvoidance({ owner: 'selection-mode', host: this }),
       );
       onCleanup(release);
     });
     effect((onCleanup) => {
-      if (!this.active() || !this.fullScreenCallActive()) return;
+      if (!this.show() || !this.fullScreenCallActive()) return;
       const release = untracked(() =>
         this.composerSurface.acquireAvoidance({ owner: 'fullscreen-call', host: this }),
       );
@@ -1697,7 +1790,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       untracked(() => {
         const current = this.composerSurface.context();
         if (
-          this.active() &&
+          (this.active() || (this.show() && !this.composerSurface.isNative)) &&
           current?.binding === this.lifecycle.binding &&
           current &&
           (current.enabled !== settings.enabled ||
@@ -1760,6 +1853,25 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       request.nonce;
       if (this.presentation() === 'history' && this.interactionActive())
         this.returnToLatest();
+    });
+    this.unregisterPanelBase = this.panelDialogs.registerBasePlane({
+      rank: 0,
+      active: true,
+      occludesUnderlay: false,
+      setCovered: (covered, animated, durationMs) => {
+        const compact = this.layout.mode() === 'compact';
+        this.underlayMotion.update(
+          compact && covered,
+          compact && animated && !prefersReducedMotion(),
+          durationMs,
+        );
+      },
+      holdUnderlay: () => this.underlayMotion.interrupt(),
+    });
+    effect(() => {
+      if (this.layout.mode() !== 'compact') {
+        this.underlayMotion.update(false, false);
+      }
     });
     effect(() => {
       if (this.readOwner()) this.reportVisibleRead();
@@ -1949,24 +2061,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     }
   }
 
-  // TODO: Wire binding-owned conversation subscriptions before source creation.
-  // Seed blocked state; updates disable composer without suppressing context or
-  // activation. Preserve teardown facts and exact seq/author associations; enqueue
-  // notifications without routing them through source or collapsing to max(seq).
-  // Focus gain evaluates applied bottom geometry and never forces a jump.
-  // finishAnimation settles accepted relative motion without consuming pending checks.
-  // It must not consume queued changes or fabricate a player completion.
-  // Activation retries eligible work through independent change/padding/trim checks,
-  // preserving their scheduling and admission rules.
-
-  // TODO: Initialize binding-owned Entries, registered change dicts and independent
-  // check schedules directly in Chatbox, not through kernel installation. Chatbox
-  // performs traversal, render acknowledgement and positioning; source and relative
-  // player remain focused capabilities. Binding abort cancels schedules/operations.
-  // Report visible seqs through the conversation provider and publish applied bottom
-  // geometry; sticky content uses CSS. Reconnect padding and follow policy here.
-
-  /** Binding-scoped input for message/gap/spinner components, never the kernel. */
+  /** Binding-scoped deletion notifications for mounted entries. */
   readonly messageTombs = signal<Observable<MessageTombs>>(EMPTY);
 
   private initializeBinding(): void {
@@ -1994,7 +2089,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     }, { injector: this.bindingInjector });
     binding.signal.addEventListener('abort', () => sending.destroy(), { once: true });
     const source = new HttpItemSource(
-      binding.threadId, this.messageRepository, this.sendOutbox, binding.signal,
+      binding.threadId, this.messageRepository, binding.signal,
       this.database.tombstoneCommitted$, this.messages,
     );
     this.source = source;
@@ -2073,7 +2168,22 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       });
       return;
     }
-    const operation = { binding, target, complete: onComplete };
+    this.clearJump();
+    if (target.kind === 'message') this.windowJumpState.set('loading');
+    const operation = {
+      binding, target,
+      complete: ((result) => {
+        binding.signal.removeEventListener('abort', abort);
+        this.skeletonDemand.set(null);
+        if (target.kind === 'message') {
+          if (result.status === 'failed') {
+            this.failedJump = target;
+            this.windowJumpState.set(result.error instanceof MissingJumpTarget ? 'missing' : 'failed');
+          } else this.clearJump();
+        }
+        onComplete(result);
+      }) satisfies WindowCompletionCallback,
+    };
     this.windowOperation = operation;
     const abort = () => {
       if (this.windowOperation !== operation) return;
@@ -2085,8 +2195,8 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     const request = target.kind === 'latest' ? { kind: 'latest' as const, count: 40 } : seq === null || seq <= 0
       ? { kind: 'start' as const, count: 40 }
       : { kind: 'around' as const, messageId: seq, olderCount: 20, newerCount: 20 };
-    void this.source
-      .loadWindow(request, binding.signal)
+    const source = this.source;
+    void source.loadWindow(request, binding.signal)
       .then((result) => {
         if (
           this.windowOperation !== operation ||
@@ -2094,6 +2204,10 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
           this.lifecycle.binding !== binding
         )
           return;
+        if (needsWindowQuery(target, result)) {
+          this.skeletonDemand.set({ source, request, signal: binding.signal });
+          return;
+        }
         this.windowOperation.result = result;
         this.applyLoadedWindow();
       })
@@ -2104,11 +2218,23 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       });
   }
 
+  protected onSkeletonChange(change: SkeletonChange): void {
+    const operation = this.windowOperation;
+    if (!operation || change.demand !== this.skeletonDemand() || change.demand.signal.aborted) return;
+    if (change.kind === 'failed') {
+      this.windowOperation = undefined;
+      operation.complete({ status: 'failed', error: change.error });
+      return;
+    }
+    operation.result = change.result;
+    this.applyLoadedWindow();
+  }
+
   private applyLoadedWindow(): void {
     const operation = this.windowOperation;
     if (
       !operation?.result ||
-      !this.interactionActive() ||
+      !this.renderEnabled() ||
       this.rendering ||
       !this.entriesRef()
     )
@@ -2120,35 +2246,14 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       return;
     const result = operation.result;
     operation.result = undefined;
-    const next = this.buildEntries([...result.older, ...result.newer]);
-    // Until directional source consumers are mounted, retain explicit edge markers.
-    const items = [...result.older, ...result.newer];
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (result.hasOld && first)
-      next.unshift({
-        kind: 'spinner',
-        renderId: uuid(),
-        requestId: uuid(),
-        slot: 'top-spinner',
-        direction: 'older',
-        cursor: 'seq' in first ? first.seq : first.left,
-      });
-    if (result.hasNew && last)
-      next.push({
-        kind: 'spinner',
-        renderId: uuid(),
-        requestId: uuid(),
-        slot: 'bottom-spinner',
-        direction: 'newer',
-        cursor: 'seq' in last ? last.seq : last.right,
-      });
     // Every replacement establishes a new coordinate system. Only navigation
     // within the mounted window has a meaningful scroll distance to animate.
     const batch = this.pending.capture(
-      new Set<ChangeCategory>(['ordinary', 'activity', 'padding', 'highlight']),
+      new Set<ChangeCategory>(['ordinary', 'padding', 'highlight']),
     );
-    const transformed = this.stageWindow(next, !result.hasNew, batch, null);
+    // Initial projection never infers live activity from history gaps. Queued
+    // head notifications are consumed by the next incremental transform.
+    const transformed = this.transformWindow(result, operation.target, batch);
     const rendered = transformed.entries;
     const intent = operation.target;
     const seq = windowSeq(intent);
@@ -2157,7 +2262,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
       : entry.kind === 'album' && entry.messages.some(message => message.seq === seq)) : -1;
     if (index < 0 && intent.kind === 'message') {
       this.windowOperation = undefined;
-      operation.complete({ status: 'failed', error: new Error('Requested message is not in the returned window') });
+      operation.complete({ status: 'failed', error: new MissingJumpTarget('Requested message is not in the returned window') });
       return;
     }
     const position = () => {
@@ -2172,9 +2277,7 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.publishBottom();
     this.reportVisibleRead();
     this.completeBatch(batch);
-    this.confirmedEmpty.set(
-      items.length === 0 && !result.hasOld && !result.hasNew,
-    );
+    this.confirmedEmpty.set(transformed.empty);
     this.initializedWindow = true;
     if (this.windowOperation !== operation) return;
     this.windowOperation = undefined;
@@ -2673,14 +2776,20 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.presentation.set('blocked');
   }
 
+  private failedJump?: Extract<ChatboxWindowTarget, { kind: 'message' }>;
+
+  private clearJump(): void {
+    this.failedJump = undefined;
+    this.windowJumpState.set('idle');
+  }
+
   retryWindowJump(): void {
-    // TODO: Retry only the failed target belonging to the current binding/navigation.
-    // Reuse jumpTo with a new operation, not a cached scroller options object or
-    // the failed operation's callback. Supersession/unbind clears retry ownership.
-    throw new Error('TODO: connect binding-owned navigation retry');
+    const target = this.failedJump;
+    if (target) this.jumpTo(target.anchor, target.edge);
   }
 
   returnToLatest(): void {
+    this.clearJump();
     this.scrollToBottom(() => {});
   }
 
@@ -2708,13 +2817,6 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     );
   }
 
-  /** End binding-owned work. Workspace owns exit animation and composer hiding. */
-  unbind(): void {
-    this.deactivate();
-    this.changeDetector.detach();
-    this.lifecycle.unbind();
-  }
-
   /** Workspace supplies the assigned tab input after the Angular view is mounted.
    * Reopening bound content navigates separately; it does not reset the binding. */
   bind(input: ConversationBindingInput): void {
@@ -2724,12 +2826,12 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     const ct = this.contentRef()?.nativeElement;
     const trd = this.convList.items().find(item => item.threadId === input.threadId);
     if (!vp || !ct || !trd) throw new Error('Chatbox binding requires mounted content and conversation data');
-    if (this.lifecycle.binding?.threadId === input.threadId) return;
-    this.unbind();
+    // Explicit bind replaces the session even for a replay of the same thread.
+    this.deactivate();
+    this.lifecycle.unbind();
     this.entries.set([]);
     this.source = undefined;
-    this.changeDetector.reattach();
-    // Rebinding replaces the content owner, unlike unbind alone. Close old windows
+    // Rebinding replaces the content owner. Close old windows
     // without business results before admitting the new binding.
     this.panelDialogs.closeAllDialogs();
     // Transitional embedded paste ownership; move this release into PasteDlg.
@@ -2781,15 +2883,8 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     this.jumpTo({ kind: 'local', seq: id }, 'top');
   }
 
-  // TODO: Make this Chatbox's shared navigation path. Explicit thread-list reopen
-  // first submits its display read-position change; ordinary local jumps do not.
-  // Check mounted seq against the applied Entry list: admit/render pending changes
-  // before scrolling. Otherwise reloadWindow via the existing source/kernel and
-  // validate binding + navigation generation before applying the result. Do not use
-  // unbind/bind as window navigation or create a separate reopen scheduler.
-  // Submit highlighting separately after successful load/scroll completion.
-  // Navigation is not implemented; do not restore the removed smooth-scroll facade.
   jumpTo(target: HistoryAnchor, edge: CenterEdge): void {
+    this.clearJump();
     this.player.cancel();
     const complete = (
       result: ScrollCompletion | { status: 'failed'; error: unknown },
@@ -2819,11 +2914,29 @@ export class ChatboxComponent implements ChatboxHostRef, OnDestroy {
     try {
       this.destroy();
     } finally {
+      this.unregisterPanelBase?.();
+      this.underlayMotion.destroy();
       this.panelDialogs.closeAllDialogs();
       // Until the file-paste panel is dialog-owned, release its unsubmitted media.
       this.pasteQueue.cancel();
     }
   }
+}
+
+class MissingJumpTarget extends Error {}
+
+function needsWindowQuery(target: ChatboxWindowTarget, result: SourceWindowResult): boolean {
+  if (target.kind === 'read') return target.seq > (result.cacheEnd ?? 0);
+  if (target.kind === 'latest') {
+    const tail = result.older.at(-1);
+    return result.hasNew || (!!tail && !('seq' in tail) && tail.kind === 'localGap');
+  }
+  if (target.anchor.kind !== 'local') return false;
+  const seq = target.anchor.seq;
+  // The source splits at the first item reaching the target, including a
+  // gap spanning the seam. A missing row in covered history is not a miss.
+  const item = result.newer[0];
+  return !!item && !('seq' in item) && item.kind === 'localGap' && item.left < seq && seq <= item.right;
 }
 
 function windowSeq(target: ChatboxWindowTarget): number | null {

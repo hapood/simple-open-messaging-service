@@ -2,6 +2,8 @@ import { EnvironmentInjector } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Subject, of } from 'rxjs';
 import { AuthService } from '../../services/auth.service';
+import { DialogRef } from '../../services/dialog-lifecycle';
+import { GlobalDialogController } from '../../services/dialog-controller';
 import { ServerConfigDialogService } from '../../services/server-config-dialog.service';
 import { QrStageComponent } from './qr-stage.component';
 
@@ -30,6 +32,15 @@ describe('QrStageComponent polling', () => {
           },
         },
         ServerConfigDialogService,
+        {
+          provide: GlobalDialogController,
+          useValue: {
+            entries: vi.fn(() => []),
+            openEntry: vi.fn(
+              () => new DialogRef(vi.fn(), new AbortController().signal),
+            ),
+          },
+        },
       ],
     });
 
@@ -45,12 +56,13 @@ describe('QrStageComponent polling', () => {
     expect(qrPoll).toHaveBeenCalledTimes(1);
 
     const dialog = TestBed.inject(ServerConfigDialogService);
-    dialog.open();
+    const ref = dialog.open();
     expect(pendingPoll.observed).toBe(false);
     expect(component.qrToken()).toBeNull();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(qrPoll).toHaveBeenCalledTimes(1);
-    dialog.close();
+    // The dialog stack releases the window when the user closes it.
+    ref.release('close');
     expect(qrCreate).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1_500);
     expect(qrPoll).toHaveBeenCalledTimes(2);

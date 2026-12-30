@@ -16,8 +16,7 @@ export interface ChatboxActivationRegistration {
 
 // Notification hosts query activeThreadId at delivery, never cache a route or
 // infer focus from pinning. Backgrounding clears host focus, not active identity.
-// TODO: Reuse host focus for follow eligibility and Composer blur before release.
-// Do not add draft writes to activation registration.
+// Follow eligibility and editor lifetime belong to the pane, not global focus.
 /** Activation owns references only. Hosts derive info from their current binding. */
 @Injectable({ providedIn: 'root' })
 export class ChatboxActivationService {

@@ -1,4 +1,4 @@
-import { OverlayMotion } from './overlay-motion';
+import { OverlayMotion, OVERLAY_OPEN_DURATION_MS, OVERLAY_CLOSE_DURATION_MS } from './overlay-motion';
 
 const nextFrame = (): Promise<void> =>
   new Promise((resolve) =>
@@ -16,8 +16,6 @@ function setup() {
       element: () => el,
       applyState: (state) => events.push(state),
     },
-    () => events.push('freeze'),
-    () => events.push('thaw'),
   );
   async function advance(ms: number) {
     for (const animation of el.getAnimations()) {
@@ -63,7 +61,28 @@ describe('OverlayMotion', () => {
     }
   });
 
-  it('runs compositor WAAPI curves and settles after thaw', async () => {
+  it('holds a closing slide while preparing a replacement and rejects the old completion', async () => {
+    const { el, motion, advance, events, cleanup } = setup();
+    try {
+      motion.update(true, false);
+      motion.update(false, true, () => events.push('stale'));
+      await advance(80);
+      motion.interrupt();
+      expect(motion.animating()).toBe(false);
+      const held = el.style.transform;
+      expect(held).not.toBe('none');
+      await nextFrame();
+      expect(el.style.transform).toBe(held);
+      motion.update(true, true, () => events.push('opened'));
+      await advance(OVERLAY_OPEN_DURATION_MS);
+      expect(events).not.toContain('stale');
+      expect(events.at(-1)).toBe('opened');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('runs compositor WAAPI curves and publishes the resting state before completion', async () => {
     const { el, motion, advance, events, cleanup } = setup();
     try {
       motion.update(true, true, () => events.push('opened'));
@@ -72,29 +91,28 @@ describe('OverlayMotion', () => {
       await advance(73.5);
       const midTx = getComputedStyle(el).transform;
       expect(midTx).not.toBe('none');
-      await advance(226.5);
+      await advance(OVERLAY_OPEN_DURATION_MS - 73.5);
       expect(el.style.transform).toBe('none');
-      expect(events.slice(-3)).toEqual(['thaw', 1, 'opened']);
+      expect(events.slice(-2)).toEqual([1, 'opened']);
       expect(motion.animating()).toBe(false);
 
       motion.update(false, true, () => events.push('closed'));
       expect(el.getAnimations()).toHaveLength(1);
-      // Fast initial departure: >75% of exit travel completes in the first 75ms.
       await advance(75);
       expect(motion.animating()).toBe(true);
       const exitMidMatrix = getComputedStyle(el).transform;
       expect(exitMidMatrix).not.toBe('none');
       await advance(125);
       expect(motion.animating()).toBe(true);
-      await advance(50);
+      await advance(OVERLAY_CLOSE_DURATION_MS - 200);
       expect(el.style.transform).toContain('100%');
-      expect(events.slice(-3)).toEqual(['thaw', 0, 'closed']);
+      expect(events.slice(-2)).toEqual([0, 'closed']);
     } finally {
       cleanup();
     }
   });
 
-  it('reverses from the rendered mid-flight position without releasing reflow or accepting stale completions', async () => {
+  it('reverses from the rendered mid-flight position without accepting stale completions', async () => {
     const { el, motion, advance, events, cleanup } = setup();
     try {
       motion.update(true, true, () => events.push('stale'));
@@ -102,23 +120,25 @@ describe('OverlayMotion', () => {
       await advance(73.5);
       motion.update(false, true, () => events.push('closed'));
       expect(opening.playState).toBe('idle');
-      expect(events).toEqual(['freeze', 'moving', 'moving']);
+      expect(events).toEqual(['moving', 'moving']);
       const [closing] = el.getAnimations();
       const keyframes =
         closing.effect instanceof KeyframeEffect
           ? closing.effect.getKeyframes()
           : [];
-      // Reversed from ~77% progress (~23% translate3d), not 0% or 100%.
+      // Reverse from the rendered position, not either endpoint.
       expect(String(keyframes[0]?.['transform'])).not.toContain(
         'translate3d(0%',
       );
       expect(String(keyframes[0]?.['transform'])).not.toContain(
         'translate3d(100%',
       );
-      await advance(190);
+      const duration = Number(closing.effect!.getComputedTiming().duration);
+      expect(duration).toBeLessThan(OVERLAY_CLOSE_DURATION_MS);
+      await advance(duration / 2);
       expect(motion.animating()).toBe(true);
-      await advance(5);
-      expect(events.slice(-3)).toEqual(['thaw', 0, 'closed']);
+      await advance(duration);
+      expect(events.slice(-2)).toEqual([0, 'closed']);
       expect(el.getAnimations()).toHaveLength(0);
     } finally {
       cleanup();
@@ -133,9 +153,9 @@ describe('OverlayMotion', () => {
       await advance(100);
       motion.update(true, true, () => events.push('latest'));
       expect(el.getAnimations()[0]).toBe(initial);
-      await advance(200);
+      await advance(OVERLAY_OPEN_DURATION_MS - 100);
       expect(events).not.toContain('stale');
-      expect(events.slice(-3)).toEqual(['thaw', 1, 'latest']);
+      expect(events.slice(-2)).toEqual([1, 'latest']);
     } finally {
       cleanup();
     }
@@ -155,14 +175,10 @@ describe('OverlayMotion', () => {
       expect(closing.playState).toBe('idle');
       motion.update(false, false, () => events.push('disposed'));
       expect(events).toEqual([
-        'freeze',
         'moving',
-        'thaw',
         1,
         'snap',
-        'freeze',
         'moving',
-        'thaw',
       ]);
       expect(el.getAnimations()).toHaveLength(0);
       expect(motion.animating()).toBe(false);

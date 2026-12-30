@@ -29,7 +29,11 @@ describe('resolved thread profile identity', () => {
   }
 
   async function seedThread(item: ConversationItem) {
-    const feedId = item.threadFeedId ?? 1;
+    // The attention store keys rows uniquely by feed position; distinct seeded
+    // threads need distinct feed ids.
+    const feedId =
+      (item.threadFeedId && item.threadFeedId > 0 ? item.threadFeedId : 1) +
+      item.threadId * 1000;
     await storage.mergeThreadStates([
       threadFeedSnapshot(item.threadId, {
         threadFeedId: feedId,

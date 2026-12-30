@@ -9,14 +9,6 @@ import type { MessagePublicationReceipt } from '../../../../shared/message-publi
 export type PendingSendTask = StoredSendTask;
 export type SendPhase = 'sending' | 'failed';
 
-/** History may retire a failed leftover, never an in-flight send. */
-export function failedMatchingIntentIds(rows: readonly SendingTask[], messageIds: readonly string[]): string[] {
-  const present = new Set(messageIds);
-  return rows
-    .filter(row => row.execution.phase === 'failed' && present.has(row.task.clientMessageId))
-    .map(row => row.task.clientMessageId);
-}
-
 export type UploadFailure =
   | { kind: 'interrupted' }
   | { kind: 'attachment-unavailable' }
@@ -281,24 +273,6 @@ export class ThreadSendOutbox {
   // Consumers own display convergence; no preview acknowledgement may retire facts
   // for other consumers. Preserve terminal guards until durable cleanup succeeds,
   // then release receipt bookkeeping independently of any rendered conversation.
-
-  /** Canonical server messages can confirm multiple parts represented by one gallery row. */
-  async confirm(threadId: number, clientMessageIds: readonly string[]): Promise<void> {
-    const scope = this.lifecycle.capture();
-    const selected = [...new Set(clientMessageIds)].map(id => ({ id, row: this.get(id) }));
-    await Promise.all(selected.map(({ id, row }) => {
-      const eligible = () => row?.task.threadId === threadId && row.execution.phase === 'failed' &&
-        this.get(id) === row && !this.publications().has(id) && !this.removals.has(id);
-      if (!eligible()) return Promise.resolve();
-      return this.transition(id, scope, async () => {
-        if (!eligible()) return;
-        const task = await this.database.pendingSend(id);
-        this.lifecycle.assertCurrent(scope);
-        if (task?.threadId !== threadId || !eligible()) return;
-        await this.deleteRecord(id, task, scope);
-      });
-    }));
-  }
 
   /** Caller stops execution before removal and releases native files after the row is deleted. */
   remove(clientMessageId: string): Promise<void> {

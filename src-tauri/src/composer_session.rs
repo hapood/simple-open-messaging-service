@@ -3,9 +3,9 @@
 //! send validation/canonicalization and single-exit persistence on detach.
 
 use crate::composer_codec::{
-    composer_canonical_to_display_text, derive_composer_quote_preview,
-    normalize_composer_segments, parse_composer_segments, serialize_composer_segments,
-    trim_composer_segments, ComposerSegment, MessagePreviewPresentation,
+    composer_canonical_to_display_text, derive_composer_quote_preview, normalize_composer_segments,
+    parse_composer_segments, serialize_composer_segments, trim_composer_segments, ComposerSegment,
+    MessagePreviewPresentation,
 };
 use crate::native_db::account_state::{
     upsert_or_remove_composer_draft, AccountComposerDraft, AccountComposerDraftQuote,
@@ -109,7 +109,11 @@ pub struct ComposerBounds {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum ComposerSessionEvent {
     Replace {
         snapshot: ComposerSnapshot,
@@ -129,7 +133,11 @@ pub enum ComposerSessionEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum ComposerHostEvent {
     Geometry {
         context_id: String,
@@ -234,28 +242,98 @@ struct ActiveContext {
     link: ComposerLinkView,
 }
 
+#[derive(Default)]
 struct InnerState {
+    destroyed: bool,
     active: Option<ActiveContext>,
     thread_links: HashMap<i64, RememberedLink>,
     presenter: Option<Arc<dyn NativePresenterSink>>,
 }
 
+#[derive(Default)]
 pub struct ComposerSessionRuntime {
     inner: Mutex<InnerState>,
 }
 
-static COMPOSER_RUNTIME: OnceLock<Arc<ComposerSessionRuntime>> = OnceLock::new();
+#[derive(Default)]
+struct ComposerRegistry {
+    sessions: HashMap<uuid::Uuid, Arc<ComposerSessionRuntime>>,
+    // JNI can install the surface before the first IPC attach.
+    #[cfg(target_os = "android")]
+    surface: Arc<ComposerSessionRuntime>,
+}
 
-pub fn runtime() -> &'static Arc<ComposerSessionRuntime> {
-    COMPOSER_RUNTIME.get_or_init(|| {
-        Arc::new(ComposerSessionRuntime {
-            inner: Mutex::new(InnerState {
-                active: None,
-                thread_links: HashMap::new(),
-                presenter: None,
-            }),
-        })
-    })
+fn registry() -> &'static Mutex<ComposerRegistry> {
+    static REGISTRY: OnceLock<Mutex<ComposerRegistry>> = OnceLock::new();
+    REGISTRY.get_or_init(Default::default)
+}
+
+#[cfg(target_os = "android")]
+fn runtime() -> Arc<ComposerSessionRuntime> {
+    registry().lock().unwrap().surface.clone()
+}
+
+// Only attach may allocate. A delayed command must never resurrect a closed composer.
+fn runtime_for_attach(composer_id: &str) -> Result<Arc<ComposerSessionRuntime>, String> {
+    let id = uuid::Uuid::parse_str(composer_id).map_err(|_| "invalid composer id")?;
+    let mut registry = registry()
+        .lock()
+        .map_err(|_| "composer registry poisoned")?;
+    #[cfg(target_os = "android")]
+    {
+        let next = registry.sessions.entry(id).or_default().clone();
+        if !Arc::ptr_eq(&next, &registry.surface) {
+            // Pane lifetimes outlive their Android input lease. Only move the
+            // presenter after the previous context has saved its live buffer.
+            let presenter = {
+                let mut previous = registry
+                    .surface
+                    .inner
+                    .lock()
+                    .map_err(|_| "composer lock poisoned")?;
+                if previous.active.is_some() {
+                    return Err("native composer surface already owned".into());
+                }
+                previous.presenter.take()
+            };
+            next.set_presenter(presenter);
+            registry.surface = next.clone();
+        }
+        Ok(next)
+    }
+    #[cfg(not(target_os = "android"))]
+    Ok(registry.sessions.entry(id).or_default().clone())
+}
+
+fn find_runtime(composer_id: &str) -> Option<Arc<ComposerSessionRuntime>> {
+    let id = uuid::Uuid::parse_str(composer_id).ok()?;
+    registry().lock().ok()?.sessions.get(&id).cloned()
+}
+
+#[tauri::command]
+pub(crate) fn native_composer_destroy(composer_id: String) {
+    let Ok(id) = uuid::Uuid::parse_str(&composer_id) else {
+        return;
+    };
+    let Ok(mut registry) = registry().lock() else {
+        return;
+    };
+    let Some(runtime) = registry.sessions.remove(&id) else {
+        return;
+    };
+    let Ok(mut state) = runtime.inner.lock() else {
+        return;
+    };
+    state.destroyed = true;
+    if let Some(ctx) = state.active.take() {
+        ctx.cancel.cancel();
+    }
+    state.thread_links.clear();
+    #[cfg(target_os = "android")]
+    if Arc::ptr_eq(&runtime, &registry.surface) {
+        registry.surface = Arc::default();
+        registry.surface.set_presenter(state.presenter.take());
+    }
 }
 
 fn now_millis() -> i64 {
@@ -302,12 +380,46 @@ impl ComposerSessionRuntime {
     }
 
     pub fn emit_host_event(&self, app: Option<&tauri::AppHandle>, event: ComposerHostEvent) {
-        if let Some(handle) = app {
+        let context_id = match &event {
+            ComposerHostEvent::Geometry { context_id, .. }
+            | ComposerHostEvent::Interaction { context_id }
+            | ComposerHostEvent::OpenLinkCard { context_id, .. }
+            | ComposerHostEvent::PickAttachment { context_id, .. }
+            | ComposerHostEvent::PickContact { context_id }
+            | ComposerHostEvent::ConfirmPaste { context_id, .. }
+            | ComposerHostEvent::JumpToQuote { context_id, .. }
+            | ComposerHostEvent::SendRejected { context_id, .. }
+            | ComposerHostEvent::AdmitTextSend { context_id, .. } => Some(context_id.as_str()),
+            // Detach commits after the active context has already been removed.
+            ComposerHostEvent::DraftCommitted { .. } => None,
+        };
+        if let Some(handle) = app.filter(|_| self.can_publish(context_id)) {
             let _ = handle.emit("native-composer-host", &event);
         }
     }
 
+    fn can_publish(&self, context_id: Option<&str>) -> bool {
+        self.inner.lock().is_ok_and(|state| {
+            !state.destroyed
+                && context_id.is_none_or(|id| {
+                    state
+                        .active
+                        .as_ref()
+                        .is_some_and(|ctx| ctx.context_id == id && !ctx.cancel.is_cancelled())
+                })
+        })
+    }
+
     fn emit_session_event(&self, app: Option<&tauri::AppHandle>, event: ComposerSessionEvent) {
+        let id = match &event {
+            ComposerSessionEvent::Replace { snapshot } => &snapshot.context_id,
+            ComposerSessionEvent::Quote { context_id, .. }
+            | ComposerSessionEvent::Link { context_id, .. }
+            | ComposerSessionEvent::SendRejected { context_id, .. } => context_id,
+        };
+        if !self.can_publish(Some(id)) {
+            return;
+        }
         let presenter = self.inner.lock().ok().and_then(|g| g.presenter.clone());
         if let Some(sink) = presenter {
             sink.on_session_event(&event);
@@ -343,7 +455,7 @@ impl ComposerSessionRuntime {
         }
 
         let work = crate::native_db::capture_database_work()?;
-        let stored = crate::native_db::spawn_owned_database(Ok(work), move |conn| {
+        let stored = crate::native_db::spawn_owned_database(Ok(work.clone()), move |conn| {
             let drafts = crate::native_db::account_state::read_composer_drafts(conn)?;
             Ok(drafts.into_iter().find(|d| d.thread_id == thread_id))
         })
@@ -362,11 +474,15 @@ impl ComposerSessionRuntime {
             .filter(|seq| *seq > 0);
 
         let now = now_millis();
-        let cancel = CancellationToken::new();
+        work.assert_current().map_err(|e| e.to_string())?;
+        let cancel = work.cancellation().child_token();
         let quote_cancel = cancel.child_token();
 
         let (snapshot, presenter) = {
             let mut guard = self.inner.lock().map_err(|_| "composer lock poisoned")?;
+            if guard.destroyed || cancel.is_cancelled() {
+                return Err("composer attach cancelled".into());
+            }
             if let Some(old) = guard.active.take() {
                 old.quote_cancel.cancel();
                 old.cancel.cancel();
@@ -421,8 +537,14 @@ impl ComposerSessionRuntime {
             (snapshot, guard.presenter.clone())
         };
 
+        if !self.can_publish(Some(&context_id)) {
+            return Err("composer attach cancelled".into());
+        }
         if let Some(sink) = presenter {
             sink.on_attach(&snapshot, presentation.as_ref());
+        }
+        if !self.can_publish(Some(&context_id)) {
+            return Err("composer attach cancelled".into());
         }
         if let Some(ref handle) = app {
             let _ = handle.emit(
@@ -481,6 +603,9 @@ impl ComposerSessionRuntime {
     }
 
     pub fn hide_surface(&self, context_id: &str) {
+        if !self.can_publish(Some(context_id)) {
+            return;
+        }
         let presenter = self.inner.lock().ok().and_then(|g| g.presenter.clone());
         if let Some(sink) = presenter {
             sink.on_hide(context_id);
@@ -493,9 +618,7 @@ impl ComposerSessionRuntime {
         context_id: &str,
         url: Option<String>,
     ) {
-        let normalized = url
-            .map(|u| u.trim().to_owned())
-            .filter(|u| !u.is_empty());
+        let normalized = url.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty());
         let event = {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
@@ -556,9 +679,8 @@ impl ComposerSessionRuntime {
             if ctx.link.url.is_none() {
                 ctx.link.url = Some(url.clone());
             }
-            let text = composer_canonical_to_display_text(&serialize_composer_segments(
-                &ctx.segments,
-            ));
+            let text =
+                composer_canonical_to_display_text(&serialize_composer_segments(&ctx.segments));
             ComposerHostEvent::OpenLinkCard {
                 context_id: context_id.to_owned(),
                 url,
@@ -782,24 +904,27 @@ impl ComposerSessionRuntime {
             return;
         }
         let normalized = text.replace("\r\n", "\n");
+        if !self.can_publish(Some(context_id)) {
+            return;
+        }
+        let presenter = self.inner.lock().ok().and_then(|g| g.presenter.clone());
+        let live = presenter.and_then(|sink| sink.read_live_segments(context_id));
         let snapshot = {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
-            let presenter = guard.presenter.clone();
             let Some(ctx) = guard.active.as_mut() else {
                 return;
             };
             if ctx.context_id != context_id {
                 return;
             }
-            if let Some(sink) = presenter {
-                if let Some(live) = sink.read_live_segments(context_id) {
-                    ctx.segments = normalize_composer_segments(&live);
-                }
+            if let Some(live) = live {
+                ctx.segments = normalize_composer_segments(&live);
             }
             if ctx.segments.is_empty() {
-                ctx.segments.push(ComposerSegment::Text { text: normalized });
+                ctx.segments
+                    .push(ComposerSegment::Text { text: normalized });
             } else {
                 ctx.segments.push(ComposerSegment::Text {
                     text: format!("\n{normalized}"),
@@ -962,6 +1087,10 @@ impl ComposerSessionRuntime {
             }
             let presenter = guard.presenter.clone();
             let ctx = guard.active.take().unwrap();
+            drop(guard);
+            if ctx.cancel.is_cancelled() {
+                return Ok(false);
+            }
             ctx.quote_cancel.cancel();
             ctx.cancel.cancel();
 
@@ -1230,61 +1359,92 @@ async fn fetch_and_commit_server_quote(
 
 #[tauri::command]
 pub(crate) async fn native_composer_attach(
+    composer_id: String,
     app: tauri::AppHandle,
     proxy: tauri::State<'_, ServerSessionState>,
     context_id: String,
     thread_id: i64,
     presentation: Option<ComposerNativePresentationOptions>,
 ) -> Result<ComposerSnapshot, String> {
-    runtime()
+    runtime_for_attach(&composer_id)?
         .attach(Some(app), &proxy, context_id, thread_id, presentation)
         .await
 }
 
 #[tauri::command]
-pub(crate) fn native_composer_update_presentation(context_id: String, patch: Value) {
-    runtime().update_presentation(&context_id, &patch);
+pub(crate) fn native_composer_update_presentation(
+    composer_id: String,
+    context_id: String,
+    patch: Value,
+) {
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return;
+    };
+    runtime.update_presentation(&context_id, &patch);
 }
 
 #[tauri::command]
-pub(crate) fn native_composer_set_bounds(context_id: String, bounds: ComposerBounds) {
-    runtime().set_bounds(&context_id, &bounds);
+pub(crate) fn native_composer_set_bounds(
+    composer_id: String,
+    context_id: String,
+    bounds: ComposerBounds,
+) {
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return;
+    };
+    runtime.set_bounds(&context_id, &bounds);
 }
 
 #[tauri::command]
-pub(crate) fn native_composer_hide_surface(context_id: String) {
-    runtime().hide_surface(&context_id);
+pub(crate) fn native_composer_hide_surface(composer_id: String, context_id: String) {
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return;
+    };
+    runtime.hide_surface(&context_id);
 }
 
 #[tauri::command]
 pub(crate) fn native_composer_set_detected_link(
+    composer_id: String,
     app: tauri::AppHandle,
     context_id: String,
     url: Option<String>,
 ) {
-    runtime().set_detected_link(Some(&app), &context_id, url);
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return;
+    };
+    runtime.set_detected_link(Some(&app), &context_id, url);
 }
 
 #[tauri::command]
 pub(crate) fn native_composer_open_link_card(
+    composer_id: String,
     app: tauri::AppHandle,
     context_id: String,
     segments: Vec<ComposerSegment>,
 ) {
-    runtime().open_link_card(Some(&app), &context_id, segments);
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return;
+    };
+    runtime.open_link_card(Some(&app), &context_id, segments);
 }
 
 #[tauri::command]
 pub(crate) fn native_composer_retry_link_card(
+    composer_id: String,
     app: tauri::AppHandle,
     context_id: String,
     segments: Vec<ComposerSegment>,
 ) {
-    runtime().retry_link_card(Some(&app), &context_id, segments);
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return;
+    };
+    runtime.retry_link_card(Some(&app), &context_id, segments);
 }
 
 #[tauri::command]
 pub(crate) fn native_composer_record_link_generation(
+    composer_id: String,
     app: tauri::AppHandle,
     context_id: String,
     url: String,
@@ -1293,7 +1453,10 @@ pub(crate) fn native_composer_record_link_generation(
     status: String,
     favicon: Option<String>,
 ) {
-    runtime().record_link_generation(
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return;
+    };
+    runtime.record_link_generation(
         Some(&app),
         &context_id,
         url,
@@ -1306,58 +1469,176 @@ pub(crate) fn native_composer_record_link_generation(
 
 #[tauri::command]
 pub(crate) async fn native_composer_complete_link_send(
+    composer_id: String,
     app: tauri::AppHandle,
     context_id: String,
 ) -> Result<bool, String> {
-    runtime().complete_link_send(Some(app), &context_id).await
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return Ok(false);
+    };
+    runtime.complete_link_send(Some(app), &context_id).await
 }
 
 #[tauri::command]
 pub(crate) fn native_composer_set_quote(
+    composer_id: String,
     app: tauri::AppHandle,
     proxy: tauri::State<'_, ServerSessionState>,
     context_id: String,
     seq: i64,
 ) {
-    runtime().set_quote(Some(app), &proxy, &context_id, seq);
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return;
+    };
+    runtime.set_quote(Some(app), &proxy, &context_id, seq);
 }
 
 #[tauri::command]
-pub(crate) fn native_composer_clear_quote(app: tauri::AppHandle, context_id: String) {
-    runtime().clear_quote(Some(&app), &context_id);
+pub(crate) fn native_composer_clear_quote(
+    composer_id: String,
+    app: tauri::AppHandle,
+    context_id: String,
+) {
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return;
+    };
+    runtime.clear_quote(Some(&app), &context_id);
 }
 
 #[tauri::command]
-pub(crate) fn native_composer_activate_quote(app: tauri::AppHandle, context_id: String) {
-    runtime().activate_quote(Some(&app), &context_id);
+pub(crate) fn native_composer_activate_quote(
+    composer_id: String,
+    app: tauri::AppHandle,
+    context_id: String,
+) {
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return;
+    };
+    runtime.activate_quote(Some(&app), &context_id);
 }
 
 #[tauri::command]
 pub(crate) fn native_composer_append_text(
+    composer_id: String,
     app: tauri::AppHandle,
     context_id: String,
     text: String,
 ) {
-    runtime().append_text(Some(&app), &context_id, &text);
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return;
+    };
+    runtime.append_text(Some(&app), &context_id, &text);
 }
 
 #[tauri::command]
 pub(crate) async fn native_composer_send(
+    composer_id: String,
     app: tauri::AppHandle,
     context_id: String,
     segments: Vec<ComposerSegment>,
 ) -> Result<String, String> {
-    runtime().send(Some(app), &context_id, segments).await
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return Ok("empty".into());
+    };
+    runtime.send(Some(app), &context_id, segments).await
 }
 
 #[tauri::command]
 pub(crate) async fn native_composer_detach(
+    composer_id: String,
     app: tauri::AppHandle,
     context_id: String,
     segments: Option<Vec<ComposerSegment>>,
 ) -> Result<bool, String> {
-    runtime().detach(Some(app), &context_id, segments).await
+    let Some(runtime) = find_runtime(&composer_id) else {
+        return Ok(false);
+    };
+    runtime.detach(Some(app), &context_id, segments).await
 }
 
 #[cfg(target_os = "android")]
 mod android;
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use super::*;
+
+    fn activate(id: &str, context: &str) -> Arc<ComposerSessionRuntime> {
+        let runtime = runtime_for_attach(id).unwrap();
+        let cancel = CancellationToken::new();
+        runtime.inner.lock().unwrap().active = Some(ActiveContext {
+            context_id: context.into(),
+            thread_id: 7,
+            quote_cancel: cancel.child_token(),
+            cancel,
+            segments: Vec::new(),
+            quote: None,
+            link: ComposerLinkView::idle(),
+        });
+        runtime
+    }
+
+    #[test]
+    fn same_thread_composers_are_independent_and_check_context() {
+        let a = uuid::Uuid::new_v4().to_string();
+        let b = uuid::Uuid::new_v4().to_string();
+        let first = activate(&a, "first");
+        let second = activate(&b, "second");
+        assert!(Arc::ptr_eq(&first, &runtime_for_attach(&a).unwrap()));
+        find_runtime(&b)
+            .unwrap()
+            .append_text(None, "first", "wrong");
+        find_runtime(&a)
+            .unwrap()
+            .append_text(None, "first", "right");
+        assert!(second
+            .inner
+            .lock()
+            .unwrap()
+            .active
+            .as_ref()
+            .unwrap()
+            .segments
+            .is_empty());
+        assert_eq!(
+            first
+                .inner
+                .lock()
+                .unwrap()
+                .active
+                .as_ref()
+                .unwrap()
+                .segments,
+            parse_composer_segments("right")
+        );
+        native_composer_destroy(a);
+        assert!(second.can_publish(Some("second")));
+        native_composer_destroy(b);
+    }
+
+    #[test]
+    fn destroy_cancels_quotes_and_fences_retained_handles() {
+        assert!(runtime_for_attach("invalid").is_err());
+        let id = uuid::Uuid::new_v4().to_string();
+        let old = activate(&id, "old");
+        let quote = old
+            .inner
+            .lock()
+            .unwrap()
+            .active
+            .as_ref()
+            .unwrap()
+            .quote_cancel
+            .clone();
+        native_composer_destroy(id.clone());
+        native_composer_destroy(id.clone());
+        assert!(find_runtime(&id).is_none());
+        assert!(quote.is_cancelled());
+        let new = activate(&id, "new");
+        assert!(!old.can_publish(None));
+        assert!(!old.can_publish(Some("old")));
+        assert!(!new.can_publish(Some("old")));
+        assert!(new.can_publish(Some("new")));
+        native_composer_destroy(id);
+    }
+}

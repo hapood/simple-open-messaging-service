@@ -1,14 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EntryResult } from './entry-result';
 import type { ActivityResult } from '../message-thread/activity-entry';
-import type { Message } from '../../services/model';
+import { parseSourceMessage } from '../message-thread/source-message';
+import type { MessageInput } from './message-input';
 
-const message = (seq: number): Message => ({
-  seq, threadId: 1, namespaceId: 0, originSeq: null, publisherNamespaceId: 0,
-  profileNamespaceId: 0, profileRev: 1, creator: { namespaceId: 0, account: 'peer' },
-  contentType: 'PURE_TEXT', content: 'text', createdAt: 1, updatedAt: 1,
-  isDeleted: false, localState: 'READY',
-});
+const message = (seq: number): MessageInput =>
+  parseSourceMessage({
+    seq, threadId: 1, namespaceId: 0, originSeq: null, publisherNamespaceId: 0,
+    profileNamespaceId: 0, profileRev: 1, creator: { namespaceId: 0, account: 'peer' },
+    contentType: 'PURE_TEXT', content: JSON.stringify({ text: 'text' }),
+    createdAt: 1, updatedAt: 1,
+    isDeleted: false, localState: 'READY',
+  });
 const result = (): ActivityResult => ({
   kind: 'activity-result', request: { renderId: 'a', requestId: 'r', start: 3, end: 0, facts: [] },
   items: [message(1), message(2), message(3)], coveredAfter: 0, hasMore: false,
@@ -21,7 +24,7 @@ describe('component-local result and tomb merge', () => {
     delivery.tombs(new Map([[2, 'USER_RETRACTION']]));
     const fetched = result();
     delivery.receive(fetched);
-    expect(publish.mock.lastCall?.[0].items.map((item: Message) => item.seq)).toEqual([3]);
+    expect(publish.mock.lastCall?.[0].items.map((item: MessageInput) => ('seq' in item ? item.seq : null))).toEqual([3]);
     delivery.tombs(new Map([[3, 'USER_RETRACTION']]));
     expect(publish.mock.lastCall?.[0]).toEqual({ ...fetched, items: [] });
     delivery.receive(fetched);

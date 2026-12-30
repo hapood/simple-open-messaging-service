@@ -3,36 +3,56 @@ import type { StandardResponse } from '../../services/model';
 import type { ThreadAliasApplied } from '../../../../../shared/thread-attention';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { MsgService } from '../../services/message.service';
-import { ConversationService } from '../../services/conversation.service';
+import {
+  ConversationService,
+  type PeerConversationFacts,
+} from '../../services/conversation.service';
+import { DialogRef } from '../../services/dialog-lifecycle';
+import { createP2PConversation } from '../../services/model';
 import { ThreadAliasEditorComponent } from './thread-alias-editor.component';
 
 describe('ThreadAliasEditorComponent', () => {
   let fixture: ComponentFixture<ThreadAliasEditorComponent>;
   let comp: ThreadAliasEditorComponent;
   let response: Subject<StandardResponse<ThreadAliasApplied>>;
-  const confirm = vi.fn();
-  const save = vi.fn();
+  let save: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     response = new Subject();
-    confirm.mockReset();
-    save.mockReset().mockReturnValue(response);
+    save = vi.fn().mockReturnValue(response);
+    const { conversationState, ...facts } = createP2PConversation({
+      threadId: 5,
+      account: 'peer',
+      publisherNamespaceId: 0,
+      profileRev: 1,
+      profile: { name: 'Peer', bio: '', avatarDigest: null },
+    });
+    const conversation: PeerConversationFacts = {
+      ...facts,
+      relationshipStatus: 'normal',
+      displayName: 'Peer',
+    };
     TestBed.configureTestingModule({
       imports: [ThreadAliasEditorComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: MsgService, useValue: { setAlias: save } },
+        {
+          provide: DialogRef,
+          useValue: new DialogRef(vi.fn(), new AbortController().signal),
+        },
         {
           provide: ConversationService,
-          useValue: { items: signal([]), confirmThreadAlias: confirm },
+          useValue: {
+            conversation: signal(conversation),
+            setAlias: save,
+          },
         },
       ],
     }).overrideComponent(ThreadAliasEditorComponent, {
       set: { template: '<input #aliasInput />' },
     });
     fixture = TestBed.createComponent(ThreadAliasEditorComponent);
-    fixture.componentRef.setInput('threadId', 5);
+    fixture.componentRef.setInput('conversation', conversation);
     comp = fixture.componentInstance;
     fixture.detectChanges();
   });
@@ -43,19 +63,15 @@ describe('ThreadAliasEditorComponent', () => {
     comp.save();
     comp.save();
     expect(save).toHaveBeenCalledTimes(1);
-    expect(confirm).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledWith({ threadId: 5, alias: '  New  ' });
     expect(comp.draft()).toBe('  New  ');
     response.next({
       code: 0,
       message: '',
       data: { threadId: 5, threadFeedId: 9, alias: 'New' },
     });
-    expect(confirm).toHaveBeenCalledExactlyOnceWith({
-      threadId: 5,
-      threadFeedId: 9,
-      alias: 'New',
-    });
     expect(comp.editing()).toBe(false);
+    expect(comp.draft()).toBe('');
   });
 
   it('keeps failed drafts private and available for retry', () => {
@@ -63,14 +79,13 @@ describe('ThreadAliasEditorComponent', () => {
     comp.draft.set('Draft');
     comp.save();
     response.error(new Error('offline'));
-    expect(confirm).not.toHaveBeenCalled();
     expect(comp.draft()).toBe('Draft');
     expect(comp.editing()).toBe(true);
     expect(comp.failed()).toBe(true);
     expect(comp.saving()).toBe(false);
   });
 
-  it('does not clear text entered after submission and publishes explicit clears', () => {
+  it('does not clear text entered after submission and accepts explicit clears', () => {
     comp.start();
     comp.draft.set('');
     comp.save();
@@ -80,13 +95,20 @@ describe('ThreadAliasEditorComponent', () => {
       message: '',
       data: { threadId: 5, threadFeedId: 10, alias: null },
     });
-    expect(confirm).toHaveBeenCalledWith({
-      threadId: 5,
-      threadFeedId: 10,
-      alias: null,
-    });
     expect(comp.editing()).toBe(true);
     expect(comp.draft()).toBe('Next draft');
+
+    // The submitted editor clears when the same draft is still current.
+    comp.start();
+    comp.draft.set('');
+    comp.save();
+    response.next({
+      code: 0,
+      message: '',
+      data: { threadId: 5, threadFeedId: 11, alias: null },
+    });
+    expect(comp.editing()).toBe(false);
+    expect(comp.draft()).toBe('');
   });
 
   it('does not publish business rejections', () => {
@@ -94,8 +116,8 @@ describe('ThreadAliasEditorComponent', () => {
     comp.draft.set('Draft');
     comp.save();
     response.next({ code: 1, message: 'rejected' });
-    expect(confirm).not.toHaveBeenCalled();
     expect(comp.failed()).toBe(true);
+    expect(comp.editing()).toBe(true);
   });
 
   it('focuses the alias input after entering edit mode', () => {
@@ -108,11 +130,8 @@ describe('ThreadAliasEditorComponent', () => {
       'input',
     ) as HTMLInputElement;
     const focus = vi.spyOn(input, 'focus');
-
     comp.start();
     frame?.(0);
-
-    expect(comp.editing()).toBe(true);
-    expect(focus).toHaveBeenCalled();
+    expect(focus).toHaveBeenCalledOnce();
   });
 });

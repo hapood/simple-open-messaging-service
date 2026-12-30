@@ -1,5 +1,6 @@
 import type { Mock } from 'vitest';
 import { TestBed } from '@angular/core/testing';
+import { consumeHttpStream } from '../../../../shared/http-stream';
 import { provideZonelessChangeDetection } from '@angular/core';
 import {
   HttpClient,
@@ -13,7 +14,7 @@ import {
 } from '@angular/common/http/testing';
 import { firstValueFrom, of, Subject, throwError } from 'rxjs';
 import { DatabaseRestorationError } from './session/database-restoration-error';
-import { SessionSupersededError } from './session/session-identity';
+import { SessionSupersededError, parseLoginSessionId } from './session/session-identity';
 import { UserService } from './user.service';
 import { REQUEST_SCOPE, RequestScope } from '../request-context';
 import { LocalCacheCorruptionError, LocalCacheVersionMismatchError } from './client-storage.types';
@@ -58,6 +59,9 @@ describe('UserService federated resolve SSE', () => {
 
   it('ignores heartbeats, decodes fragmented progress, and closes on the terminal result', async () => {
     const service = Object.create(UserService.prototype) as UserService;
+    // The service reads the platform http stream transport; supply the browser
+    // implementation directly on the detached instance.
+    Object.assign(service, { platform: { httpStream: consumeHttpStream } });
     const cancel = vi.fn();
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -109,67 +113,36 @@ describe('UserService.localRelationship', () => {
     ).resolves.toBe(value.expected);
   });
 
-  it('matches transient federated users by exact Address across request pages', async () => {
+  it('reports local threads only, deferring pending rounds to the query service', async () => {
     const service = Object.create(UserService.prototype) as UserService;
-    const record = (account: string) => ({
-      id: `request:${account}`,
-      kind: 'FRIEND',
-      author: { account: 'me', namespaceId: 0 },
-      receiver: { id: 0, account, namespaceId: 7 },
-      direction: 'OUTGOING' as const,
-      snapshot: { displayName: account, avatar: null },
-      status: 'REQUESTED' as const,
-      note: '',
-      requestedAt: '2026-01-01T00:00:00Z',
-      expiresAt: '2026-01-08T00:00:00Z',
-      createdAt: '2026-01-01T00:00:00Z',
-      updatedAt: '2026-01-01T00:00:00Z',
-    });
-    const queryRelationshipRequests = vi.fn(
-      (params: { bucket: 'SENT' | 'RECEIVED'; before?: string }) => {
-        const continuation =
-          params.bucket === 'SENT' && params.before === undefined;
-        return of({
-          code: 0,
-          message: 'ok',
-          data: {
-            items:
-              params.bucket === 'SENT'
-                ? continuation
-                  ? [record('someone-else')]
-                  : [record('bob')]
-                : [],
-            hasMore: continuation,
-            before: continuation ? 'next-page' : null,
-          },
-        });
-      },
-    );
+    const hasPendingRound = vi.fn(async () => false);
     Object.assign(service, {
       webdb: {
         getThreads: async () => [
           {
             type: 'P2P',
             conversationState: 'ACTIVE',
-            peerUser: {
-              id: 0,
-              account: 'someone-else',
-              namespaceId: 7,
-            },
+            account: 'someone-else',
+            publisherNamespaceId: 7,
           },
         ],
       },
-      queryRelationshipRequests,
+      requestQueries: { hasPendingRound },
     });
 
     await expect(
-      service.localRelationship({
-        id: 0,
-        account: 'bob',
-        namespaceId: 7,
-      }),
-    ).resolves.toBe('OUTGOING_PENDING');
-    expect(queryRelationshipRequests).toHaveBeenCalledTimes(2);
+      service.localRelationship({ id: 0, account: 'bob', namespaceId: 7 }),
+    ).resolves.toBe('NONE');
+    expect(hasPendingRound).toHaveBeenCalledExactlyOnceWith(
+      'RECEIVED',
+      { account: 'bob', namespaceId: 7, id: 0 },
+      'FRIEND',
+    );
+
+    hasPendingRound.mockResolvedValue(true);
+    await expect(
+      service.localRelationship({ id: 0, account: 'bob', namespaceId: 7 }),
+    ).resolves.toBe('INCOMING_PENDING');
   });
 });
 
@@ -198,9 +171,9 @@ describe('UserService profile refresh', () => {
               .fn()
               .mockName('openForUser')
               .mockResolvedValue(undefined),
-            openExistingForUser: vi
+            openSession: vi
               .fn()
-              .mockName('openExistingForUser')
+              .mockName('openSession')
               .mockResolvedValue(undefined),
             recreateForUser: vi
               .fn()
@@ -471,20 +444,6 @@ describe('UserService profile refresh', () => {
     httpMock.expectNone(isMyProfile);
   });
 
-  it('keeps the revoke route but sends only the P2P thread id', async () => {
-    const result = firstValueFrom(svc.revokeRelationship({ threadId: 12 }));
-    const request = httpMock.expectOne(
-      (req) =>
-        req.method === 'POST' && req.url.endsWith('/relationship/revoke'),
-    );
-    expect(request.request.body).toEqual({ threadId: 12 });
-    request.flush({ code: 0, message: 'ok', data: { status: 'OK' } });
-    expect(await result).toEqual({
-      code: 0,
-      message: 'ok',
-      data: { status: 'OK' },
-    });
-  });
 
   it('derives the friend-request badge from the synchronized read watermark', async () => {
     expect(svc.friendReqBadge()).toBe(false);
@@ -583,11 +542,12 @@ describe('UserService profile refresh', () => {
 });
 
 describe('UserService session lifecycle (establishSession / restoreWebdb / resetSessionState)', () => {
+  const login = parseLoginSessionId('11111111-1111-4111-8111-111111111111');
   let svc: UserService;
   let httpMock: HttpTestingController;
   let webdb: {
     openForUser: Mock;
-    openExistingForUser: Mock;
+    openSession: Mock;
     recreateForUser: Mock;
     closeAndDelete: Mock;
     readAccountState: Mock;
@@ -630,9 +590,9 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
               .fn()
               .mockName('openForUser')
               .mockResolvedValue(undefined),
-            openExistingForUser: vi
+            openSession: vi
               .fn()
-              .mockName('openExistingForUser')
+              .mockName('openSession')
               .mockResolvedValue(undefined),
             recreateForUser: vi
               .fn()
@@ -707,7 +667,7 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
   it('establishSession binds the session cache to the HELLO user and session IDs', async () => {
     await svc.establishSession(1, 0, 11);
     expect(svc.sessionId()).toBe(11);
-    expect(webdb.openExistingForUser).not.toHaveBeenCalled();
+    expect(webdb.openSession).not.toHaveBeenCalled();
     expect(svc.sessionUserId()).toBe(1);
   });
 
@@ -865,17 +825,17 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
 
   it('establishSession is idempotent for the same user on reconnect', async () => {
     await svc.establishSession(1, 0, 11);
-    webdb.openExistingForUser.mockClear();
+    webdb.openSession.mockClear();
     await svc.establishSession(1, 0, 12);
     expect(svc.sessionId()).toBe(12);
-    expect(webdb.openExistingForUser).not.toHaveBeenCalled();
+    expect(webdb.openSession).not.toHaveBeenCalled();
     expect(svc.sessionUserId()).toBe(1);
   });
 
   it('rejects HELLO for another account without touching storage', async () => {
     await expect(svc.establishSession(2, 0, 12)).rejects.toThrow('HELLO does not match');
     expect(webdb.closeAndDelete).not.toHaveBeenCalled();
-    expect(webdb.openExistingForUser).not.toHaveBeenCalled();
+    expect(webdb.openSession).not.toHaveBeenCalled();
   });
 
   it('resetSessionState clears in-memory identity and announces completion without deleting the cache', async () => {
@@ -908,8 +868,8 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
   it('binds account storage before admission even without cached self display', async () => {
     TestBed.inject(SessionStateService).clear();
     webdb.readAccountState.mockResolvedValue(accountStateBase());
-    await svc.restoreWebdb(new AbortController().signal, { userId: 7, account: 'alice', namespaceId: 0 });
-    expect(webdb.openExistingForUser).toHaveBeenCalledExactlyOnceWith('7');
+    await svc.restoreWebdb(new AbortController().signal, login);
+    expect(webdb.openSession).toHaveBeenCalledExactlyOnceWith(login);
     expect(TestBed.inject(ThreadSendOutbox).restore).toHaveBeenCalledOnce();
     expect(TestBed.inject(SessionStateService).loggedIn()).toBe(false);
     expect(svc.sessionProfile()).toBeUndefined();
@@ -917,17 +877,17 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
   });
 
   it('does not reopen account storage when HELLO arrives', async () => {
-    await svc.restoreWebdb(new AbortController().signal, { userId: 1, account: 'me', namespaceId: 0 });
+    await svc.restoreWebdb(new AbortController().signal, login);
     await svc.establishSession(1, 0, 11);
-    expect(webdb.openExistingForUser).toHaveBeenCalledExactlyOnceWith('1');
+    expect(webdb.openSession).toHaveBeenCalledExactlyOnceWith(login);
     expect(webdb.closeAndDelete).not.toHaveBeenCalled();
   });
 
   it('rejects stale pre-admission work without publishing or deleting data', async () => {
     let finish!: () => void;
-    webdb.openExistingForUser.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    webdb.openSession.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
     const controller = new AbortController();
-    const pending = svc.restoreWebdb(controller.signal, { userId: 1, account: 'me', namespaceId: 0 });
+    const pending = svc.restoreWebdb(controller.signal, login);
     const rejected = expect(pending).rejects.toBeInstanceOf(SessionSupersededError);
     controller.abort();
     finish();
@@ -938,9 +898,9 @@ describe('UserService session lifecycle (establishSession / restoreWebdb / reset
 
   it('preserves data when pre-admission storage fails', async () => {
     const failure = new Error('storage unavailable');
-    webdb.openExistingForUser.mockRejectedValueOnce(failure);
-    await expect(svc.restoreWebdb(new AbortController().signal, { userId: 1, account: 'me', namespaceId: 0 })).rejects.toBe(failure);
-    expect(webdb.recreateForUser).not.toHaveBeenCalled();
+    webdb.openSession.mockRejectedValueOnce(failure);
+    await expect(svc.restoreWebdb(new AbortController().signal, login)).rejects.toBe(failure);
+    
     expect(webdb.closeAndDelete).not.toHaveBeenCalled();
   });
 });

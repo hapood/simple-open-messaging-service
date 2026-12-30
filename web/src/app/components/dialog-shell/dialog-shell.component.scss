@@ -7,6 +7,18 @@
   pointer-events: auto;
 }
 
+.dialog-underlay {
+  position: relative;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+}
+
+.dialog-underlay.underlay-moving {
+  will-change: transform;
+}
+
 .dialog-panel {
   position: relative;
   min-height: 0;
